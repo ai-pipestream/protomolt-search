@@ -10,6 +10,20 @@ type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
 
 type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
 
+/// What shard `shard` said of its vector backend, and how long that took.
+pub(super) struct ShardRead {
+    pub(super) shard: usize,
+    elapsed: Duration,
+    backend: Result<BackendAnswer, Status>,
+}
+
+impl ShardRead {
+    /// Whether the shard's primary answered.
+    pub(super) fn by_primary(&self) -> bool {
+        matches!(self.backend, Ok((_, None)))
+    }
+}
+
 fn backend_read_timed_out() -> Status {
     Status::deadline_exceeded("provider preflight exceeded the shard timeout")
 }
@@ -130,29 +144,57 @@ impl CoordinatorServiceImpl {
         self.fleet_vector_identity(false, false).await
     }
 
-    /// Verify uniform vector provider kind, scoring fingerprint, and dimension
-    /// across reachable shards. When `require_configured` is set, unconfigured
-    /// shards also fail preflight; otherwise they are skipped. With
-    /// `replicas`, a replica answers for a primary that fails on its own. A
-    /// request that accepts a partial answer goes on without a shard that
-    /// cannot be read.
     async fn fleet_vector_identity(
         &self,
         require_configured: bool,
         replicas: bool,
     ) -> Result<FleetVectorIdentity, Status> {
-        let mut agreement = FleetAgreement::default();
+        let reads = self.read_backends(replicas).await?;
+        self.agreed_identity(reads, require_configured)
+    }
+
+    /// What every shard the request still asks says of its vector backend.
+    /// With `replicas`, a replica answers for a primary that fails on its
+    /// own. Records nothing about the shards.
+    pub(super) async fn read_backends(&self, replicas: bool) -> Result<Vec<ShardRead>, Status> {
+        let mut reads = Vec::with_capacity(self.node_addrs.len());
         for (shard, task) in self.spawn_backend_reads(replicas)? {
-            let (elapsed, read) = task
+            let (elapsed, backend) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
-            let backend = match read {
+            reads.push(ShardRead {
+                shard,
+                elapsed,
+                backend,
+            });
+        }
+        Ok(reads)
+    }
+
+    /// Verify uniform vector provider kind, scoring fingerprint, and dimension
+    /// across the shards that were read. When `require_configured` is set,
+    /// unconfigured shards also fail preflight; otherwise they are skipped. A
+    /// request that accepts a partial answer goes on without a shard that
+    /// could not be read.
+    pub(super) fn agreed_identity(
+        &self,
+        reads: Vec<ShardRead>,
+        require_configured: bool,
+    ) -> Result<FleetVectorIdentity, Status> {
+        let mut agreement = FleetAgreement::default();
+        for read in reads {
+            let shard = read.shard;
+            let backend = match read.backend {
                 Ok((backend, None)) => backend,
                 Ok((backend, Some(primary_error))) => {
                     self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
                     backend
                 }
-                Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
+                // A scan beside the read went on without it already.
+                Err(_) if self.shard_lost(shard) => continue,
+                Err(error)
+                    if self.lose_shard(shard, QueryStage::Admission, &error, read.elapsed) =>
+                {
                     continue;
                 }
                 Err(error) => return Err(error),
