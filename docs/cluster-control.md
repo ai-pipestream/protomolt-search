@@ -492,9 +492,12 @@ the same split:
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
    replay; a closed copy refuses a coordinator of an older version, which
-   does not say it. The refusal says that this is a copy. The copy opens when
-   it is the primary again and the plan does not have its split, or when a new
-   image takes its place.
+   does not say it. The refusal says that this is a copy. A client's stream
+   that was open before ends with it, also one that sends nothing, so that the
+   catch-up gets the shard's one place for streams. Some rows of such a stream
+   can be in the copy; the client got no yes for them and sends the stream
+   again to the new primary. The copy opens when it is the primary again and
+   the plan does not have its split, or when a new image takes its place.
 
    Nothing brings such a copy up to date by itself yet. The agent does not
    follow a primary with a shard of the configuration. It does so with a placed
