@@ -58,7 +58,8 @@ pub use layout::{
     bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
 };
 pub use manifest::{
-    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, WalManifest,
+    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
+    WalManifest,
 };
 pub use tail::{read_clocked_records, ClockedTail};
 pub use writer::{open_or_create, WalWriter};

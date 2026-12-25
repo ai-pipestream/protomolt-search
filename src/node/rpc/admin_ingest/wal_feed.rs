@@ -14,6 +14,7 @@ struct PrefixHealth {
 /// The records after a requested clock plus the watermark they were read under.
 struct WalPrefix {
     generation: u64,
+    log_id: String,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,
@@ -25,6 +26,7 @@ fn spawn_wal_feed(
 ) -> ReceiverStream<Result<ReadWalResponse, Status>> {
     let WalPrefix {
         generation,
+        log_id,
         high_watermark,
         records,
         health,
@@ -58,6 +60,7 @@ fn spawn_wal_feed(
                 deleted_docs: health.deleted_docs,
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
+                log_id,
             }))
             .await;
     });
@@ -89,10 +92,11 @@ impl NodeServiceImpl {
                 wal.generation()
             )));
         }
-        if req.log_id != wal.log_id() {
+        if !wal.manifest().holds_position(&req.log_id, req.after_clock) {
             return Err(Status::failed_precondition(format!(
-                "WAL log mismatch: the reader follows log {:?}, this shard's live log is {:?}; \
-                 its clocks number other records, so the reader needs a new base snapshot",
+                "WAL log mismatch: the reader is at clock {} of log {:?}, this shard's live log \
+                 is {:?} and numbers other records there; the reader needs a new base snapshot",
+                req.after_clock,
                 req.log_id,
                 wal.log_id()
             )));
@@ -119,6 +123,7 @@ impl NodeServiceImpl {
             .map_or_else(String::new, |index| index.descriptor().scoring_fingerprint);
         Ok(WalPrefix {
             generation: wal.generation(),
+            log_id: wal.log_id().to_string(),
             high_watermark: wal.high_watermark(),
             records,
             health: PrefixHealth {

@@ -54,6 +54,7 @@ async fn round(
         documents: rows,
         scoring: scoring.scoring_fingerprint,
         slot_offset: 0,
+        log_id: state.source_log_id.clone(),
     };
     tail.finish(clock, &prefix).await?;
     Ok(tail.updated)
@@ -156,4 +157,24 @@ async fn a_cutover_needs_every_row_of_the_source() {
         refusal.contains("was written to during the cutover"),
         "{refusal}"
     );
+}
+
+/// A source that restarts goes on under a new log identity with its next
+/// record. The children follow it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn children_follow_a_source_over_a_restart() {
+    let mut source = Shard::start("restart-source").await;
+    let child = Shard::start("restart-child").await;
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
+    for row in 0..3 {
+        source.add_document(row, format!("row {row}")).await;
+        source.add_vector(row).await;
+        state = catch_up_children_once(&state).await.unwrap();
+        assert_eq!(state.children[0].applied_documents, row + 1);
+        if row == 0 {
+            source.reopen().await;
+            state.source.clone_from(&source.addr);
+        }
+    }
 }

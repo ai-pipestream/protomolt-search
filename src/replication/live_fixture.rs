@@ -35,16 +35,7 @@ impl Shard {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let index_path = dir.join("shard.tv");
-        let config = NodeConfig {
-            index_path: Some(index_path.clone()),
-            analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.to_string()),
-            vector_embedding: test_embedding(DIM),
-            wal: true,
-            ..Default::default()
-        };
-        let node = NodeServiceImpl::open(config, None).unwrap();
-        let (addr, _server) = serve_node(node).await;
-        let mut client = client(&addr).unwrap();
+        let (addr, mut client) = Self::serve(index_path.clone()).await;
         let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[1.0; DIM]);
         client.configure_vector_backend(backend).await.unwrap();
         Self {
@@ -53,6 +44,25 @@ impl Shard {
             addr,
             client,
         }
+    }
+
+    async fn serve(index_path: PathBuf) -> (String, NodeServiceClient<Channel>) {
+        let config = NodeConfig {
+            index_path: Some(index_path),
+            analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.to_string()),
+            vector_embedding: test_embedding(DIM),
+            wal: true,
+            ..Default::default()
+        };
+        let node = NodeServiceImpl::open(config, None).unwrap();
+        let (addr, _server) = serve_node(node).await;
+        let client = client(&addr).unwrap();
+        (addr, client)
+    }
+
+    /// Serve the shard from its files again, at a new address.
+    pub(super) async fn reopen(&mut self) {
+        (self.addr, self.client) = Self::serve(self.index_path.clone()).await;
     }
 
     /// The identity of the shard's live log.

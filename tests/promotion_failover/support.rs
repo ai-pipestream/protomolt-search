@@ -2,7 +2,7 @@
 //! one process, for the failover runs of `promotion_failover.rs`. A node
 //! is lost by its lease ending; the node itself may live on.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -56,6 +56,20 @@ impl Heartbeat {
     pub async fn stop(self) {
         self.stop.store(true, Ordering::Relaxed);
         self.task.await.expect("heartbeat task");
+    }
+}
+
+/// A copy of the folder `from` at `to`, as a backup holds one.
+pub fn copy_folder(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let copy = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &copy);
+        } else {
+            std::fs::copy(entry.path(), copy).unwrap();
+        }
     }
 }
 

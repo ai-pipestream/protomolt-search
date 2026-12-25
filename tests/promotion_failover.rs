@@ -1,7 +1,8 @@
 //! Promotion of a replica when a primary's lease ends, with real nodes:
 //! no write a primary acknowledged is lost to a promotion, across two
 //! shards on one node, a chain of failovers, a restarted control plane,
-//! a node replaced under the same name and a restarted copy. A log
+//! a node replaced under the same name, a restarted copy, restarts of the
+//! primary with its copy caught up or behind, and a restored backup. A log
 //! position names the log it is in by a random identity; positions in two
 //! logs are never compared.
 
@@ -16,6 +17,7 @@ mod ingest;
 #[path = "promotion_failover/support.rs"]
 mod support;
 
+use std::path::Path;
 use std::time::Duration;
 
 use pipestream_search::control_plane::{ClusterControlService, DurableControlPlane};
@@ -25,6 +27,7 @@ use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::node_agent::{NodeAgent, ServedShard};
 use pipestream_search::pb::{CompactShardRequest, DrainNodeRequest, ReadWalRequest};
 use support::*;
+use tokio::task::JoinHandle;
 
 const LEASE_ENDS: Duration = Duration::from_millis(4_300);
 
@@ -326,4 +329,170 @@ async fn a_copy_behind_by_deletes_is_not_promoted() {
         "{}",
         refusals(&plan)
     );
+}
+
+/// Node a again at its address, serving the shard in `folder`.
+async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>) {
+    let node = NodeServiceImpl::open(shard_config(folder.join("shard")), None).unwrap();
+    let addr = c.addrs_a[0].clone();
+    let server = serve_node_at(node.clone(), &addr).await;
+    let served = ServedShard::configured("s0", node, addr.clone(), Some((0, u64::MAX)));
+    let config = agent_config("a", c.dir.join("a-data"), &c.control, &addr, 4_000);
+    let a = NodeAgent::new(config, vec![served]);
+    a.register().await.unwrap();
+    (a, server)
+}
+
+/// A primary that restarts and goes on taking writes keeps its copies:
+/// they follow it without being copied again and can take over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_follows_its_primary_over_a_restart() {
+    let c = cluster("restarted", 1, 2, 4_000).await;
+    let b = c.placed_agent("b", 60_000).await;
+    c.copies(&b, 1).await;
+    c.kill_a();
+    let (a, server) = reopened_a(&c, &c.dir.join("a0")).await;
+    let addr = c.addrs_a[0].clone();
+    ingest_documents(&addr, DOCS..DOCS + 10).await;
+    flush(&addr).await;
+    a.report_all().await.unwrap();
+    b.run_once().await.unwrap();
+    b.report_all().await.unwrap();
+    server.abort();
+    tokio::time::sleep(LEASE_ENDS).await;
+    b.renew().await.unwrap();
+    let plan = reconcile(&c.control).await;
+    assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
+    let copy = b.shard_addr("s0").unwrap();
+    assert_eq!(counts(&copy).await.1, (DOCS + 10) as u64);
+}
+
+/// A primary put back from a backup and written to counts its new records
+/// from the clock of the backup. A copy that had caught up before is as far
+/// by number without holding them: it is not promoted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
+    let c = cluster("restored", 1, 2, 4_000).await;
+    let b = c.placed_agent("b", 60_000).await;
+    c.copies(&b, 1).await;
+    let backup = c.dir.join("backup");
+    copy_folder(&c.dir.join("a0"), &backup);
+    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    flush(&c.addrs_a[0]).await;
+    b.run_once().await.unwrap();
+    b.report_all().await.unwrap();
+    let before = health(&c.addrs_a[0]).await;
+    c.kill_a();
+
+    let (a, server) = reopened_a(&c, &backup).await;
+    let addr = c.addrs_a[0].clone();
+    ingest_documents(&addr, DOCS + 20..DOCS + 30).await;
+    flush(&addr).await;
+    let after = health(&addr).await;
+    assert_eq!(after.wal_high_watermark, before.wal_high_watermark);
+    assert_ne!(after.wal_log_id, before.wal_log_id);
+    a.report_all().await.unwrap();
+    let follow = b.run_once().await;
+    assert!(
+        format!("{follow:?}").contains("numbers other records"),
+        "{follow:?}"
+    );
+    b.report_all().await.unwrap();
+    server.abort();
+    tokio::time::sleep(LEASE_ENDS).await;
+    b.renew().await.unwrap();
+    let plan = reconcile(&c.control).await;
+    assert_ne!(role(&plan, "s0", "b"), "primary");
+    assert!(
+        refusals(&plan).contains("follows log"),
+        "{}",
+        refusals(&plan)
+    );
+}
+
+/// b stands behind a when a restarts: a's records before the restart and
+/// after it are one log, and b takes both in one catch-up, then takes over
+/// with all of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_behind_at_a_restart_catches_up_across_it() {
+    let c = cluster("behind-restart", 1, 2, 4_000).await;
+    let b = c.placed_agent("b", 60_000).await;
+    c.copies(&b, 1).await;
+    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    flush(&c.addrs_a[0]).await;
+    let before = health(&c.addrs_a[0]).await;
+    c.kill_a();
+    let (a, server) = reopened_a(&c, &c.dir.join("a0")).await;
+    let addr = c.addrs_a[0].clone();
+    assert_eq!(health(&addr).await.wal_log_id, before.wal_log_id);
+    ingest_documents(&addr, DOCS + 10..DOCS + 20).await;
+    flush(&addr).await;
+    assert_ne!(health(&addr).await.wal_log_id, before.wal_log_id);
+    a.report_all().await.unwrap();
+    b.run_once().await.unwrap();
+    b.report_all().await.unwrap();
+    let copy = b.shard_addr("s0").unwrap();
+    assert_eq!(counts(&copy).await, counts(&addr).await);
+    server.abort();
+    tokio::time::sleep(LEASE_ENDS).await;
+    b.renew().await.unwrap();
+    let plan = reconcile(&c.control).await;
+    assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
+    assert_eq!(counts(&copy).await.1, (DOCS + 20) as u64);
+}
+
+/// a restarts twice, the first time with writes after it and the second
+/// time with writes and with none before a third open. b follows every
+/// step and holds every record when a is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
+    let c = cluster("restarts", 1, 2, 4_000).await;
+    let b = c.placed_agent("b", 60_000).await;
+    c.copies(&b, 1).await;
+    let addr = c.addrs_a[0].clone();
+    let folder = c.dir.join("a0");
+    let mut ids = vec![health(&addr).await.wal_log_id];
+    c.kill_a();
+    let mut docs = DOCS;
+    let (mut a, mut server) = reopened_a(&c, &folder).await;
+    for round in 0..2 {
+        ingest_documents(&addr, docs..docs + 5).await;
+        docs += 5;
+        flush(&addr).await;
+        ids.push(health(&addr).await.wal_log_id);
+        a.report_all().await.unwrap();
+        b.run_once().await.unwrap();
+        b.report_all().await.unwrap();
+        server.abort();
+        drop(a);
+        (a, server) = reopened_a(&c, &folder).await;
+        if round == 1 {
+            // A restart with no write in between keeps the identity.
+            assert_eq!(health(&addr).await.wal_log_id, ids[ids.len() - 1]);
+            server.abort();
+            drop(a);
+            (a, server) = reopened_a(&c, &folder).await;
+        }
+    }
+    ingest_documents(&addr, docs..docs + 5).await;
+    docs += 5;
+    flush(&addr).await;
+    ids.push(health(&addr).await.wal_log_id);
+    let distinct: std::collections::BTreeSet<&String> = ids[1..].iter().collect();
+    assert_eq!(
+        distinct.len(),
+        3,
+        "one new identity per open that took a write"
+    );
+    a.report_all().await.unwrap();
+    b.run_once().await.unwrap();
+    b.report_all().await.unwrap();
+    let copy = b.shard_addr("s0").unwrap();
+    assert_eq!(counts(&copy).await, counts(&addr).await);
+    server.abort();
+    tokio::time::sleep(LEASE_ENDS).await;
+    b.renew().await.unwrap();
+    let plan = reconcile(&c.control).await;
+    assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
+    assert_eq!(counts(&copy).await.1, docs as u64);
 }

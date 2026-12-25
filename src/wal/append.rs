@@ -176,6 +176,9 @@ impl WalWriter {
     }
 
     fn write(&mut self, op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
+        if self.reopened {
+            self.renew_log_id()?;
+        }
         let hashed = hashed_bucket(&op, self.manifest.bucket_count);
         // A forced bucket applies to record ops; markers keep their file.
         let bucket = match (forced, hashed) {

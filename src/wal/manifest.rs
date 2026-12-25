@@ -77,14 +77,32 @@ pub struct WalManifest {
     /// that names none; a replay that meets a logged span then refuses.
     #[serde(default)]
     pub vector_field: String,
-    /// This generation's identity: random, drawn by [`new_log_id`] when
-    /// the generation is created, whatever the caller's manifest held.
+    /// The identity the log's newest records are under: random, drawn by
+    /// [`new_log_id`] when the generation is created and again by the first
+    /// record after every reopening, whatever the caller's manifest held.
     /// Two logs may number their records alike (every copy and every
-    /// generation counts from 1), so a replication position names the
-    /// log it is in by this id. A manifest without one was written before
+    /// generation counts from 1, and a restored folder goes on from the
+    /// clock it was copied at), so a replication position names the log it
+    /// is in by this id. A manifest without one was written before
     /// identities and is refused on read.
     #[serde(default)]
     pub log_id: String,
+    /// The identities the log wrote under before `log_id`, oldest first. A
+    /// position in one of them is a position in this log up to where that
+    /// identity ended ([`WalManifest::holds_position`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierLog>,
+}
+
+/// An identity a log wrote under before it was reopened
+/// (`WalManifest::earlier`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EarlierLog {
+    pub log_id: String,
+    /// The last clock the log held when it was reopened. Past it, the
+    /// identity counts records this log does not have.
+    pub end_clock: u64,
 }
 
 /// A fresh log identity: 128 random bits as 32 hex digits.
@@ -217,6 +235,28 @@ impl WalManifest {
     /// row count a log with no flush marker yet stands for.
     pub(super) fn started_over(&self) -> u64 {
         self.preexisting_vectors.max(self.preexisting_documents)
+    }
+
+    /// Go on under a new identity after `end_clock`. The records past it
+    /// may exist twice: the folder can be a copy or a restored backup of a
+    /// log that went on, and records lost in a crash can have been read.
+    pub(super) fn renew_log_id(&mut self, end_clock: u64) -> io::Result<()> {
+        let log_id = std::mem::replace(&mut self.log_id, new_log_id()?);
+        self.earlier.push(EarlierLog { log_id, end_clock });
+        for earlier in &mut self.earlier {
+            earlier.end_clock = earlier.end_clock.min(end_clock);
+        }
+        Ok(())
+    }
+
+    /// Whether this log holds every record up to `clock` of log `log_id`,
+    /// so that a reader standing there can go on in it.
+    pub fn holds_position(&self, log_id: &str, clock: u64) -> bool {
+        self.log_id == log_id
+            || self
+                .earlier
+                .iter()
+                .any(|earlier| earlier.log_id == log_id && clock <= earlier.end_clock)
     }
 
     /// The provider state the generation's vectors were built under.

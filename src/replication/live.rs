@@ -83,6 +83,8 @@ struct LivePrefix {
     documents: u64,
     scoring: String,
     slot_offset: u64,
+    /// The log the prefix ends in.
+    log_id: String,
 }
 
 /// A live tail in progress: the children's connections, and the state at
@@ -102,16 +104,10 @@ struct LiveTail {
 pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveReshardState, String> {
     state.validate_child_ranges()?;
     let source_health = health_of(&state.source, "source").await?;
-    if source_health.wal_generation != state.source_wal_generation
-        || source_health.wal_log_id != state.source_log_id
-    {
+    if source_health.wal_generation != state.source_wal_generation {
         return Err(format!(
-            "source WAL moved from log {:?} generation {} to log {:?} generation {}; install a \
-             new baseline",
-            state.source_log_id,
-            state.source_wal_generation,
-            source_health.wal_log_id,
-            source_health.wal_generation
+            "source WAL moved from generation {} to {}; install a new baseline",
+            state.source_wal_generation, source_health.wal_generation
         ));
     }
     if source_health.deleted_docs != 0 {
@@ -186,6 +182,7 @@ impl LiveTail {
                     documents: frame.document_slots,
                     scoring: frame.scoring_fingerprint,
                     slot_offset: frame.slot_offset,
+                    log_id: frame.log_id,
                 });
                 continue;
             }
@@ -288,6 +285,7 @@ impl LiveTail {
     /// to its scoring fingerprint. Returns how many documents they hold.
     async fn finish(&mut self, high_watermark: u64, prefix: &LivePrefix) -> Result<u64, String> {
         self.record(high_watermark);
+        self.updated.source_log_id.clone_from(&prefix.log_id);
         let mut documents = 0u64;
         for child in &mut self.children {
             child.flush_every_row().await?;

@@ -121,6 +121,7 @@ pub(super) fn spill_manifest(
         columns: None,
         vector_field: shape.vector_field.clone(),
         log_id: String::new(),
+        earlier: Vec::new(),
     };
     manifest.set_backend_config(shape.backend_config.clone());
     if let Some(derived) = &shape.derived {

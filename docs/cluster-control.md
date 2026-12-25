@@ -544,6 +544,14 @@ one, a new primary writes its own, and a node replaced under the same
 name and address starts from the beginning again. Equal numbers in two
 logs say nothing about each other, so a position names its log.
 
+The first record after a restart goes under a new identity, and the
+log's manifest keeps the earlier ones, each with the clock it ended at.
+A replica whose position is within an earlier identity goes on from
+there and takes over the new one. A replica that stands past its end has
+records this log does not hold: the primary's folder was restored from a
+backup or rolled back, or is a copy of one that went on elsewhere.
+`ReadWal` refuses it, and it must be copied again.
+
 A replica qualifies when its position is in the log the primary last
 reported, its clock is at least as far, and it holds at least as many
 rows. A position in another log is not comparable, neither ahead nor
