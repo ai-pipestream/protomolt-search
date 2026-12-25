@@ -182,12 +182,12 @@ impl StreamRun<'_> {
 impl StreamCollector {
     /// Hold the seed pass's rows. Only a row stream takes a seed: a
     /// request that keeps parents cannot ask for `SEEDED_CAP`.
-    pub(super) fn seed(&mut self, replies: &[ShardDone], k: u32) -> Result<(), Status> {
+    pub(super) fn seed(&mut self, replies: &[ShardDone]) -> Result<(), Status> {
         let Self::Rows(rows) = self else {
             return Err(Status::internal("a parent stream cannot take seed rows"));
         };
         for (shard, _, done) in replies {
-            rows.batch(*shard as usize, &seed_batch(&done.hits), k)?;
+            rows.batch(*shard as usize, seed_batch(&done.hits))?;
         }
         Ok(())
     }

@@ -83,4 +83,7 @@ struct Startup<'a> {
     advertise: Option<(String, u16)>,
     /// Woken by every configured shard's flush.
     flush_notify: Arc<tokio::sync::Notify>,
+    /// Memory for keeping sealed vectors ready to scan, one limit for every
+    /// shard this process serves.
+    scan_memory: pipestream_search::vector::ScanMemory,
 }

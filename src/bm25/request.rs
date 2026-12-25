@@ -182,7 +182,7 @@ impl Hooks<'_> {
     /// The floor the other shards have reached, never under `floor`.
     fn raised(&mut self, floor: f64) -> f64 {
         let live = self.live.as_mut().and_then(|live| live(None));
-        live.map_or(floor, |live| floor.max(f64::from(live)))
+        live.map_or(floor, |live| floor.max(super::inclusive_floor(live)))
     }
 
     /// Offer a finished exhaustive top-k as candidates, best first, and stop

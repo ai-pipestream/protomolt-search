@@ -80,11 +80,11 @@ impl StreamCollector {
     fn batch(
         &mut self,
         shard: usize,
-        batch: &crate::pb::StreamSearchBatch,
+        batch: crate::pb::StreamSearchBatch,
         k: u32,
     ) -> Result<BatchUpdate, Status> {
         match self {
-            Self::Rows(rows) => rows.batch(shard, batch, k),
+            Self::Rows(rows) => rows.batch(shard, batch),
             Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
                 "shard {shard} sent identities on a collapse stream"
             ))),
@@ -109,9 +109,9 @@ impl StreamCollector {
     }
 
     /// Put back what [`Self::take_shard`] took.
-    fn restore(&mut self, stash: Stash, k: u32) -> Result<(), Status> {
+    fn restore(&mut self, stash: Stash) -> Result<(), Status> {
         match (self, stash) {
-            (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held, k),
+            (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held),
             (Self::Parents(parents), Stash::Parents(held)) => {
                 parents.restore(held);
                 Ok(())
@@ -122,7 +122,10 @@ impl StreamCollector {
         }
     }
 
-    fn publish(&self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
+    fn publish(&mut self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
+        if coordinator.query_progress.is_none() {
+            return;
+        }
         if let Self::Rows(rows) = self {
             coordinator.publish_progress(
                 crate::pb::QueryStreamPhase::Dense,
@@ -363,7 +366,7 @@ impl StreamQuery<'_> {
         if self.collapse {
             Ok(open)
         } else {
-            open.with_inline_identities()
+            open.with_keep_rows(Some(self.k)).with_inline_identities()
         }
     }
 }
@@ -458,7 +461,7 @@ impl CoordinatorServiceImpl {
         .opened_by(mask.as_ref());
         let mut collector = StreamCollector::new(query.k, query.collapse);
         if let Some(seeded) = seeded {
-            collector.seed(&seeded.seed.replies, query.k)?;
+            collector.seed(&seeded.seed.replies)?;
         }
         let fanout = self.open_stream_context(open, mask.as_ref())?;
         Ok(StreamRun {

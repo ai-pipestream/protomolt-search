@@ -26,8 +26,19 @@ impl RaftHost {
         self.log_store.entries()
     }
 
+    /// The core's reports, to wait for a change of them. To read the latest,
+    /// take [`Self::report`].
     pub fn metrics(&self) -> watch::Receiver<RaftMetrics<NodeId, BasicNode>> {
         self.raft.metrics()
+    }
+
+    /// A copy of the core's latest report. The report itself lies behind a
+    /// lock that the core takes after each of its steps, to put the next one
+    /// there. A caller that holds on to the report stops the core for as long,
+    /// and one that reads it a second time meanwhile stops both for good: the
+    /// second read waits behind the core, and the core behind the first.
+    pub fn report(&self) -> RaftMetrics<NodeId, BasicNode> {
+        self.raft.metrics().borrow().clone()
     }
 
     /// Confirm fixture leadership without taking an application admission or
@@ -104,7 +115,7 @@ impl RaftHost {
     /// The leader this node currently believes in, if any: an applied
     /// view, never an admission.
     pub fn believed_leader(&self) -> Option<NodeId> {
-        self.raft.metrics().borrow().current_leader
+        self.report().current_leader
     }
 
     /// This member's gauges, sampled live for the metrics page: the
@@ -113,7 +124,7 @@ impl RaftHost {
     /// applied, awaiting snapshot unknown as false) rather than fail
     /// a scrape.
     pub fn member_gauges(&self) -> crate::metrics::MemberGauges {
-        let metrics = self.raft.metrics().borrow().clone();
+        let metrics = self.report();
         let build = self.last_snapshot_build();
         crate::metrics::MemberGauges {
             is_leader: metrics.state == openraft::ServerState::Leader,

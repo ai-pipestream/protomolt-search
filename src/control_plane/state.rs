@@ -145,10 +145,16 @@ pub(super) struct StoredTopology {
 }
 
 impl StoredTopology {
-    /// Whether a route has `addr` as its primary or its replica.
-    pub(super) fn leads_to(&self, addr: &str) -> bool {
+    /// Whether a route has `copy` as its primary or its replica. A node can
+    /// serve several shards at one address, so the range counts too.
+    pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
+        let range = (copy.hash_lo, copy.hash_hi);
         let mut routes = self.routes.iter();
-        routes.any(|route| route.addr == addr || route.replica.as_deref() == Some(addr))
+        routes.any(|route| {
+            let has_it = |addr: &str| addr == copy.addr;
+            let leads = has_it(&route.addr) || route.replica.as_deref().is_some_and(has_it);
+            leads && (route.hash_lo, route.hash_hi) == range
+        })
     }
 }
 
