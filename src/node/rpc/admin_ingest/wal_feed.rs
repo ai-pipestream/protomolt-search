@@ -170,6 +170,7 @@ impl NodeServiceImpl {
         &self,
         request: Request<crate::pb::ApplyWalBindingRequest>,
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
+        let brings = self.brought_by(&request, Brings::Other);
         let req = request.into_inner();
         self.admit_collection(&req.collection)?;
         if req.plan_fingerprint.is_empty() || req.body_path.is_empty() {
@@ -188,6 +189,7 @@ impl NodeServiceImpl {
         };
         let _mutation = self.mutation_gate.read().await;
         let mut guard = write_shard(&self.state);
+        self.check_fence_for(brings)?;
         let analysis_sha = incoming.analysis_sha.clone();
         let vector_binding = incoming.vector_binding.clone();
         let index_contract = incoming.index_contract.clone();

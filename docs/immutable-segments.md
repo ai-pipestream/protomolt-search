@@ -20,20 +20,62 @@ files when the manifest cannot be read. The catalog refuses a different
 publication while that acknowledgment is unresolved, preventing a later write
 from replacing the disk manifest using the older in-memory snapshot.
 
-Only a `segments.json` path with nothing at it reads as a catalog that has
-published nothing. A manifest that is there but cannot be read (a link to a
-missing file, or a catalog root linked to a missing directory, included), or
-does not parse, refuses the open before the catalog is served or the log is
-opened. Taken for none, it would make a WAL
-shard cut its log back to a catalog tip of 0.
+A catalog's first write puts an empty `segments.json` in place, synced, before
+it stages a segment. Like a compaction, that needs a file system with hard
+links. So only a catalog without a manifest and without a segment has published
+nothing. A manifest that is missing beside a segment was lost, and is refused by
+name like one that cannot be read (a link to a missing file, or a catalog root
+linked to a missing directory, included) or does not parse: by the open, before
+the catalog is served or the log is opened, and by every write. Taken for none,
+it would make a WAL shard cut its log back to a catalog tip of 0, and make a
+write remove published segments as leftovers. With the manifest restored every
+row is served again.
+
+Versions before this rule staged the first segment without a manifest. A shard
+whose very first write was killed under one holds `segments/seg-00000001` and
+no `segments.json`. That looks the same as a lost manifest and is refused the
+same way, but there is no manifest to restore, and nothing in it was reported
+as saved. So beside that one segment alone the refusal says what else to do:
+copy the shard's files, move `segments/` aside, start the node and ingest
+again. Any other segment tells that a manifest was there, or belongs to a
+document source, and the refusal asks only for the manifest.
+
+Do this only for a shard that never finished a flush or a seal. If a `Flush`
+did save rows, the open refuses again with `segments/` moved aside, because the
+live-doc overlay (`<index path>.live`) covers them, and changes nothing: put
+`segments/` back. A seal set off by `--seal-tail-docs` with no `Flush` after it
+can't be told apart. Its rows were not reported as saved either, but the
+manifest would bring them back.
 
 An append retry with the same segment id verifies its generation, positional
 range, backend, partition metadata, and hashes of both its source and published
 artifacts. It then republishes the same manifest to reaffirm durability,
 without adding duplicate rows or advancing the epoch. Changed content refuses.
-An existing staged directory absent from the manifest requires recovery; it
-is never adopted on its name alone. Compaction recovery continues to use its
-commit marker and rollback protocol.
+Compaction recovery continues to use its commit marker and rollback
+protocol.
+
+A process that dies between staging a segment and publishing it leaves a
+directory the manifest does not name: under the segment's id, or under a
+private name (`.tmp-<id>-<pid>-<generation>`) before the rename. It is never
+adopted: the next append or row update that writes the id removes it, logs
+its path and stages the segment anew from its own rows. It does so only for a
+directory that nothing refers to:
+
+- the manifest on disk is the one this catalog holds, belongs to the owner
+  that is writing, and does not name the segment;
+- the manifest copy a compaction cutover keeps for its rollback, where there
+  is one, does not name it either;
+- no running write is staging it. A write locks the directory it stages from
+  its creation until the manifest names it or the write gives up. The lock
+  goes with its process, and every process on the machine sees it.
+
+Otherwise the write refuses, naming the directory and the reason, and removes
+nothing. So does one that finds something other than a directory there.
+
+A compaction of a shard's log lets go of its outputs while it catches up with
+the shard, so no lock tells that they are in use. Their names do: they start
+with `cmp-`, no other write takes such a name, and that compaction takes no
+other.
 
 These guarantees concern segment publication. They do not yet publish a
 logical document version and all its projected rows as one transaction.

@@ -141,9 +141,7 @@ impl NodeServiceImpl {
                 .ok_or_else(|| Status::invalid_argument("vector backend config is required"))?,
         )?;
         let mut guard = write_shard(&self.state);
-        if guard.index.is_none() {
-            self.check_ingest_fence()?;
-        }
+        self.check_ingest_fence()?;
         self.check_takes_writes(&guard)?;
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {

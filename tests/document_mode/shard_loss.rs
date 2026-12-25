@@ -56,14 +56,16 @@ fn document(row: usize) -> AddDocumentsRequest {
     }
 }
 
-struct Fleet {
-    coordinator: CoordinatorServiceImpl,
-    qvec: Vec<f32>,
-    faults: Vec<Faults>,
+pub(super) struct Fleet {
+    pub(super) coordinator: CoordinatorServiceImpl,
+    pub(super) qvec: Vec<f32>,
+    pub(super) addrs: Vec<String>,
+    pub(super) analysis: String,
+    pub(super) faults: Vec<Faults>,
     _handles: Vec<ShardGuard>,
 }
 
-async fn fleet() -> Fleet {
+pub(super) async fn fleet() -> Fleet {
     let corpus = unit_vectors(ROWS, DIM, 0xD0C5);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (analysis, mock) = start_mock_analysis().await;
@@ -94,12 +96,14 @@ async fn fleet() -> Fleet {
         faults.push(fault);
         handles.push(task.into());
     }
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_bm25(Some(analysis), Default::default())
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis.clone()), Default::default())
         .with_allow_partial_results(true);
     Fleet {
         coordinator,
         qvec: corpus[5 * DIM..6 * DIM].to_vec(),
+        addrs,
+        analysis,
         faults,
         _handles: handles,
     }
@@ -143,7 +147,7 @@ fn leaf(kind: &str, qvec: &[f32]) -> SelectionQuery {
     }
 }
 
-fn request(
+pub(super) fn request(
     kind: &str,
     qvec: &[f32],
     k: u32,

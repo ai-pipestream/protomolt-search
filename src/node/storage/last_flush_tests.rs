@@ -24,12 +24,12 @@ async fn a_seal_that_fails_at_a_stop_loses_nothing() {
     delete_row(&node, 1);
     delete_row(&node, 4);
     let taken = next_segment_dir(&config, &node);
-    std::fs::create_dir_all(&taken).unwrap();
-    std::fs::write(taken.join("in-the-way"), b"").unwrap();
+    // No write of the catalog left a file there, so the seal keeps it.
+    std::fs::write(&taken, b"in the way").unwrap();
     let last = node.flush_before_exit().await;
     last.flushed.unwrap_err();
     assert_eq!((last.unsealed, last.kept), (3, Ok(())));
-    std::fs::remove_dir_all(&taken).unwrap();
+    std::fs::remove_file(&taken).unwrap();
 
     let served = ["row2 common", "last0 common", "last2 common"];
     let node = started_again(&config, node).await;

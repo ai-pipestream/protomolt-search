@@ -12,7 +12,7 @@ use crate::pb::{
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
-use super::{client, ReplicaCursor};
+use super::{client, to_replica, ReplicaCursor};
 
 /// The primary's counts at the end of the exported prefix.
 struct PrefixHealth {
@@ -193,7 +193,7 @@ impl ReplicaWriter {
                     doc_ids: vec![delete.doc_id],
                 };
                 self.client
-                    .delete_documents(request)
+                    .delete_documents(to_replica(request))
                     .await
                     .map_err(|error| format!("replicate delete: {error}"))?;
                 Ok(())
@@ -207,7 +207,7 @@ impl ReplicaWriter {
                     }],
                 };
                 self.client
-                    .commit_replacements(request)
+                    .commit_replacements(to_replica(request))
                     .await
                     .map_err(|error| format!("replicate replacement: {error}"))?;
                 Ok(())

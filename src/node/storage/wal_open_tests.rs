@@ -17,6 +17,8 @@ mod kept_rows;
 mod last_flush;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
+#[path = "seal_crash_tests.rs"]
+mod seal_crash;
 #[path = "stat_error_tests.rs"]
 mod stat_error;
 #[path = "swap_recovery_tests.rs"]

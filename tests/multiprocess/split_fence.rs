@@ -30,7 +30,7 @@ const LEFT: [Left; 2] = [
                 fenced: true,
                 ..Default::default()
             };
-            state.write(&data.join("s0.split")).unwrap();
+            state.write(&data.join("unnamed/splits/s0")).unwrap();
         },
         named: "s0-0 and s0-1",
     },
@@ -38,10 +38,11 @@ const LEFT: [Left; 2] = [
     Left {
         name: "retired",
         write: |data| {
-            std::fs::create_dir_all(data.join("retired")).unwrap();
-            std::fs::write(data.join("retired").join("s0"), "split by action 7\n").unwrap();
+            let markers = data.join("unnamed/retired");
+            std::fs::create_dir_all(&markers).unwrap();
+            std::fs::write(markers.join("s0"), "split by action 7\n").unwrap();
         },
-        named: "retired",
+        named: "split by action 7",
     },
 ];
 

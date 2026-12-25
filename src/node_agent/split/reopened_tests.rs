@@ -4,17 +4,18 @@
 use super::super::unfinished_tests::Plane;
 use super::fence::assert_fenced;
 use super::open_row::{
-    add_document, add_vector, assert_drains, delete_both_ways, tailed, OpenStream,
+    add_document, add_vector, assert_drains, delete_both_ways, tailed, Client, OpenStream,
 };
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
 use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
+use crate::replication::ReplicaCursor;
 
 /// No control plane answers there.
 pub(super) const NOWHERE: &str = "http://127.0.0.1:1";
 
 fn fence_on_record(agent: &NodeAgent) -> bool {
-    let state = SplitState::load(&agent.split_dir("s0")).unwrap();
+    let state = SplitState::load(&agent.split_dir("s0").unwrap()).unwrap();
     state.expect("the split has a record").fenced
 }
 
@@ -143,27 +144,22 @@ async fn a_source_opens_again_under_a_plane_that_does_not_know_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The other copy of the source takes the writes now, and this one has to
-/// follow it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_source_that_is_no_primary_any_more_opens_again() {
-    let dir = directory("demoted");
-    let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
-    let running = before_the_split(&dir, Home::Configuration, &mut plane).await;
-    let served = running.agent.served("s0").unwrap();
-    until_the_completion(&running).await;
-    let other = agent_with(&dir.join("b"), "b", &plane.addr, Vec::new());
+/// Node b has every row of the source, and the plane makes it the primary.
+async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAgent, Client) {
+    let held = source(&dir.join("b")).await;
+    let mut client = NodeServiceClient::connect(held.addr.clone()).await.unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    add_vector(&mut client, ROWS).await.unwrap();
+    let other = agent_with(&dir.join("b"), "b", &plane.addr, vec![held]);
     let lease = other.register().await.unwrap();
-    let plan = plane.reconcile().await;
-    let copy = running.agent.replica_state(&served, &plan).await.unwrap();
+    let copy = other.served("s0").unwrap();
+    let copy = other.replica_state(&copy, &ClusterPlan::default()).await;
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
         replica: Some(ShardReplicaState {
-            node_id: "b".to_string(),
             role: ShardReplicaRole::Replica as i32,
-            addr: "http://b.invalid:2".to_string(),
-            ..copy.unwrap()
+            ..copy.unwrap().unwrap()
         }),
         ..Default::default()
     };
@@ -175,62 +171,87 @@ async fn a_source_that_is_no_primary_any_more_opens_again() {
     };
     plane.client.drain_node(leaving).await.unwrap();
     plane.reconcile().await;
-    running.assert_source_is_closed("before the tick").await;
-    let stopped = running.agent.run_once().await.unwrap_err();
-    assert!(stopped.contains("no primary record"), "{stopped}");
-    assert!(!fence_on_record(&running.agent));
-    running.write_to_source().await.unwrap();
-    running.stop().await;
-    std::fs::remove_dir_all(&dir).unwrap();
+    (other, client)
 }
 
-/// Shards of two collections can have one name under one data directory, and
-/// each collection's plane counts its actions from one.
+/// A client that still writes to it would get a yes for a row that the new
+/// primary never gets. The primary's own rows go in.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_split_of_another_collection_is_left_alone() {
-    let dir = directory("other-collection");
-    let agent = agent_with_a_plan(&dir).await;
-    let path = SplitState::path(&agent.split_dir("s0"));
-    let state = SplitState {
-        fenced: true,
-        ..SplitState::load(&agent.split_dir("s0")).unwrap().unwrap()
-    };
-    state.write(&agent.split_dir("s0")).unwrap();
-    let ours = std::fs::read_to_string(&path).unwrap();
-    let mut lines: Vec<&str> = ours.lines().collect();
-    lines.retain(|line| !line.starts_with("collection = "));
-    let theirs = format!("collection = \"another\"\n{}\n", lines.join("\n"));
-    std::fs::write(&path, &theirs).unwrap();
-    agent.stop();
+async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
+    for home in [Home::Configuration, Home::Placed] {
+        let dir = directory(&format!("demoted-{home:?}"));
+        let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+        let running = before_the_split(&dir, home, &mut plane).await;
+        until_the_completion(&running).await;
+        let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
+        let stopped = running.agent.run_once().await.unwrap_err();
+        assert!(stopped.contains("no primary record"), "{stopped}");
+        running.assert_source_is_closed("after the tick").await;
 
-    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
-    running.write_to_source().await.unwrap();
-    let refused = tick(&running.agent).await.unwrap_err();
-    assert!(refused.contains("\"another\""), "{refused}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
-    running.stop().await;
-    std::fs::remove_dir_all(&dir).unwrap();
+        add_document(&mut primary, ROWS + 1).await.unwrap();
+        add_vector(&mut primary, ROWS + 1).await.unwrap();
+        let answers = delete_both_ways(primary.clone()).await;
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+        let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
+        let (from, to) = (from.unwrap(), to.unwrap());
+        match home {
+            // The agent follows with what a plan has placed.
+            Home::Placed => drop(running.agent.run_once().await),
+            Home::Configuration => {
+                let cursor = ReplicaCursor {
+                    primary: from.clone(),
+                    replica: to.clone(),
+                    ..Default::default()
+                };
+                crate::replication::sync_once(&cursor).await.unwrap();
+            }
+        }
+        let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
+        assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
+        assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");
+        running.assert_source_is_closed("while it follows").await;
+        assert!(fence_on_record(&running.agent));
+        other.stop();
+        running.stop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
-/// A record that says nothing could be the one of a finished split. An earlier
-/// build wrote a line of text about it.
+/// It is there, and the link to it leads nowhere that can be read.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_whose_record_cannot_be_reached_takes_no_write() {
+    for place in ["splits/s0", "retired/s0"] {
+        let dir = directory("record-out-of-reach");
+        stored_source(&dir, Home::Configuration).await;
+        let path = dir.join("data/unnamed").join(place);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("s0", &path).unwrap();
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        let refused = running.write_to_source().await.expect_err(place);
+        assert!(refused.message().contains(place), "{refused}");
+        running.stop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A record that cannot be read could be the one of a finished split. A marker
+/// says so by being there, whatever is in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_with_an_unreadable_or_older_record_takes_no_write() {
-    let (split, retired) = ("s0.split/split.toml", "retired/s0");
-    for (record, text, says) in [
-        (split, "half a rec", split),
-        (retired, "half a rec", retired),
-        (
-            retired,
-            "split by action 3 into \"s0-0\"",
-            "was split and is",
-        ),
-    ] {
+    let (split, retired) = ("splits/s0/split.toml", "retired/s0");
+    let records: [(&str, &[u8], &str); 4] = [
+        (split, b"half a rec", "half a rec"),
+        (retired, b"\xff", "read split marker"),
+        (retired, b"", "taken out of service"),
+        (retired, b"split by action 3\n", "split by action 3, marker"),
+    ];
+    for (record, bytes, says) in records {
         let dir = directory("record-on-disk");
         stored_source(&dir, Home::Configuration).await;
-        let path = dir.join("data").join(record);
+        let path = dir.join("data/unnamed").join(record);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
         let refused = running.write_to_source().await.unwrap_err();
         assert!(refused.message().contains(says), "{refused}");

@@ -164,6 +164,13 @@ impl LogSync {
     }
 }
 
+impl Synced {
+    /// The clock the log is durable through.
+    pub(crate) fn through(&self) -> u64 {
+        self.through
+    }
+}
+
 impl WalWriter {
     /// Hand every buffered record to the kernel and return the handles
     /// whose fsync makes the log durable through the current watermark.

@@ -30,6 +30,18 @@ pub(super) fn next_segment_dir(config: &NodeConfig, node: &NodeServiceImpl) -> P
         .join(format!("seg-{generation:08}"))
 }
 
+/// Fail one seal: a file is where its segment goes, and no write of this
+/// catalog left it, so the seal refuses and keeps it.
+fn fail_a_seal_at(taken: &Path, node: &NodeServiceImpl) {
+    std::fs::write(taken, b"in the way").unwrap();
+    let refusal = node.seal_tail().unwrap_err();
+    assert!(
+        refusal.message().contains("is not a directory"),
+        "{refusal}"
+    );
+    std::fs::remove_file(taken).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_flushed_delete_keeps_its_record_and_a_second_flush_adds_none() {
     tokio::task::spawn_blocking(|| {
@@ -61,12 +73,8 @@ async fn a_seal_retried_after_a_failure_keeps_a_later_delete_out_of_its_segment(
         let (config, node) = wal_shard("fence-retried-seal");
         flush_rows(&node, "row", 4);
         append_rows(&node, "frozen", 2);
-        // The segment cannot be renamed over a directory that holds a file.
         let taken = next_segment_dir(&config, &node);
-        std::fs::create_dir_all(&taken).unwrap();
-        std::fs::write(taken.join("in-the-way"), b"").unwrap();
-        node.seal_tail().unwrap_err();
-        std::fs::remove_dir_all(&taken).unwrap();
+        fail_a_seal_at(&taken, &node);
         // The frozen rows' marker is in the log; this delete follows it.
         delete_row(&node, 4);
         assert!(node.seal_tail().unwrap());
@@ -121,10 +129,7 @@ async fn a_flush_after_a_failed_seal_fences_the_deletes_behind_it() {
         flush_rows(&node, "row", 4);
         append_rows(&node, "frozen", 2);
         let taken = next_segment_dir(&config, &node);
-        std::fs::create_dir_all(&taken).unwrap();
-        std::fs::write(taken.join("in-the-way"), b"").unwrap();
-        node.seal_tail().unwrap_err();
-        std::fs::remove_dir_all(&taken).unwrap();
+        fail_a_seal_at(&taken, &node);
         append_rows(&node, "behind", 1);
         delete_row(&node, 0);
         node.flush_index().unwrap();
