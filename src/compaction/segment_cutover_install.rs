@@ -59,6 +59,7 @@ fn install_fenced(
     let mut state = ShardState {
         multi_res_vectors: std::mem::take(&mut prepared.multi_res_vectors),
         index: prepared.index.take(),
+        empty_image: Default::default(),
         exact_vectors: prepared.exact_vectors.take(),
         bm25: Some(Bm25Shard::Segmented(shard)),
         live_docs: prepared.overlay.clone(),

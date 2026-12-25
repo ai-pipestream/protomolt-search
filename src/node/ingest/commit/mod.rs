@@ -68,14 +68,18 @@ impl NodeServiceImpl {
     ) -> Result<(), Status> {
         guard.check_index_owned_write()?;
         validate_source_and_identity(&req.doc)?;
+        let vector_tip = guard.index.as_ref().map_or(0, |i| i.len() as u32);
+        if req.vector.is_some() {
+            vector::check_legs_are_level(guard, vector_tip)?;
+        }
         // Invalidate before any fallible mutation, including builder/provider
         // creation; a refused append must not leave old files marked current.
         guard.advance_stats_epoch_keeping_rows();
 
-        let vector_tip = guard.index.as_ref().map_or(0, |i| i.len() as u32);
         let prepared_vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;
         self.ensure_bm25_builder(guard)?;
-        let doc_id = assign_doc_id(guard, vector_tip, prepared_vector.is_some())?;
+        let documents = guard.bm25.as_ref().expect("builder just ensured");
+        let doc_id = vector_tip.max(documents.next_doc_id());
         self.config.check_slot_room(u64::from(doc_id), 1)?;
         self.validate_and_record_analysis(guard, &req.doc, &req.analyzed)?;
 
@@ -96,7 +100,7 @@ impl NodeServiceImpl {
             }
         }
 
-        let logged_vector = vector::apply_and_lock_mapped_vector(guard, doc_id, prepared_vector)?;
+        let logged_vector = vector::apply_and_lock_mapped_vector(guard, prepared_vector)?;
         vector::append_committed_wal_ops(
             &mut guard.wal,
             global_id,
@@ -163,24 +167,4 @@ fn validate_source_and_identity(doc: &AddDocumentsRequest) -> Result<(), Status>
             .map_err(|error| Status::invalid_argument(error.to_string()))?;
     }
     Ok(())
-}
-
-/// Assign the next positional `doc_id` across both legs, enforcing lockstep
-/// alignment when a mapped vector accompanies the document.
-fn assign_doc_id(guard: &ShardState, vector_tip: u32, has_vector: bool) -> Result<u32, Status> {
-    let doc_id = vector_tip.max(
-        guard
-            .bm25
-            .as_ref()
-            .expect("builder just ensured")
-            .next_doc_id(),
-    );
-    if has_vector && u64::from(doc_id) != u64::from(vector_tip) {
-        return Err(Status::failed_precondition(format!(
-            "the shard's document leg is ahead of its vector leg ({doc_id} documents, \
-             {vector_tip} vectors); mapped ingest appends both legs in lockstep — \
-             rebuild the shard or backfill vectors with AddVectors first"
-        )));
-    }
-    Ok(doc_id)
 }

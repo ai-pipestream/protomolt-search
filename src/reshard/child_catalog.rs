@@ -6,6 +6,7 @@ use crate::live_docs::LiveDocs;
 use crate::postings::{Bm25Reader, Bm25Store, ColumnKind, StoredBinding};
 use crate::segments::{SegmentCatalog, SegmentSource};
 
+use super::child_build::FieldLayers;
 use super::{ChildImage, ReshardOutput};
 
 /// Seal every child of a split or merge into the catalog its shard serves
@@ -37,11 +38,6 @@ pub(super) fn sealed(
 /// child that carries documents: every child declares the same field
 /// table, so a vector-only child's empty store must declare the same
 /// layers or the catalog and the node tail disagree on reopen.
-struct FieldLayers {
-    positions: Vec<String>,
-    sentences: Vec<String>,
-}
-
 fn sibling_layers(children: &[ChildImage]) -> Result<FieldLayers, String> {
     for image in children {
         let Some(path) = image.bm25_path.as_deref() else {
@@ -60,10 +56,7 @@ fn sibling_layers(children: &[ChildImage]) -> Result<FieldLayers, String> {
             sentences: names(&|f| reader.field_has_sentences(f)),
         });
     }
-    Ok(FieldLayers {
-        positions: Vec::new(),
-        sentences: Vec::new(),
-    })
+    Ok(FieldLayers::default())
 }
 
 fn seal_child_catalog(
@@ -260,11 +253,13 @@ impl StagedFiles {
     }
 
     /// The catalog holds copies of every staged file; remove the originals.
+    /// The image of a child without vectors is in no segment. It stays at
+    /// the index path, where a node takes the calibration from.
     fn remove(self, image: &ChildImage) -> Result<(), String> {
         let retained = image.multi_res_path.as_deref();
         let declaration = retained.map(crate::multi_res_storage::declaration_path);
         let files = [
-            Some(image.vector_path.as_path()),
+            (image.num_vectors > 0).then_some(image.vector_path.as_path()),
             Some(image.exact_vector_path.as_path()),
             Some(self.bm25.as_path()),
             Some(self.live.as_path()),
@@ -275,6 +270,18 @@ impl StagedFiles {
             remove_if_present(path)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(feature = "net")]
+impl ChildImage {
+    /// Remove the image that a child without vectors has at its index path. A
+    /// node that opens the child finds no calibration then.
+    pub(crate) fn remove_empty_vector_image(&self) -> Result<(), String> {
+        match self.num_vectors {
+            0 => remove_if_present(&self.vector_path),
+            _ => Ok(()),
+        }
     }
 }
 
