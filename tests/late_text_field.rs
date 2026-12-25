@@ -33,6 +33,8 @@ use scratch::{scratch_path, ScratchPath};
 
 #[path = "late_text_field/documents_alone.rs"]
 mod documents_alone;
+#[path = "late_text_field/mixed_rows.rs"]
+mod mixed_rows;
 #[path = "late_text_field/unnamed_analyzer.rs"]
 mod unnamed_analyzer;
 #[path = "late_text_field/vectors_first.rs"]
