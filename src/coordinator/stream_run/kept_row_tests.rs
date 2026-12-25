@@ -6,12 +6,19 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::coordinator::request_policy::RequestAsks;
+use crate::coordinator::stream_transport::{CopyDelivery, CopyTag};
 use crate::pb::{
     DocumentIdentity, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, StreamSearchBatch,
 };
 
 #[path = "certificate_tests.rs"]
 mod certificate_tests;
+#[path = "failover_exchange_tests.rs"]
+mod failover_exchange_tests;
+#[path = "failover_seed_tests.rs"]
+mod failover_seed_tests;
+#[path = "failover_tests.rs"]
+mod failover_tests;
 #[path = "late_delivery_tests.rs"]
 mod late_delivery_tests;
 
@@ -19,7 +26,7 @@ const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
 const SHARD_TIMEOUT: Duration = Duration::from_millis(5_000);
 
-type ShardReplies = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type ShardReplies = mpsc::Sender<CopyDelivery>;
 
 /// The far ends of a two-shard fan-out: where shards reply, and what the
 /// coordinator sent each of them.
@@ -54,6 +61,8 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
+        failovers: (0..2).map(|_| None).collect(),
+        by_replica: vec![false; 2],
     };
     let run = StreamRun {
         query,
@@ -115,7 +124,7 @@ async fn prune_below_the_floor(
         };
         if update.floor > score {
             replies
-                .send((1, Ok(Some(certified_scan(0)))))
+                .send((CopyTag::primary(1), Ok(Some(certified_scan(0)))))
                 .await
                 .unwrap();
             pruned.send(update.floor).unwrap();
@@ -162,7 +171,11 @@ async fn run_until_shard_a_times_out(
         pruned_tx,
     ));
     let row = one_row(7, 0.95, b"doc-7");
-    shards.replies.send((0, Ok(Some(row)))).await.unwrap();
+    shards
+        .replies
+        .send((CopyTag::primary(0), Ok(Some(row))))
+        .await
+        .unwrap();
     let started = tokio::time::Instant::now();
     let collect = async {
         run.collect(coordinator).await?;
@@ -283,8 +296,16 @@ async fn a_shard_error_that_is_not_about_availability_fails_even_a_lenient_reque
     ] {
         let (mut run, shards) = two_shard_run(query);
         let row = one_row(7, 0.95, b"doc-7");
-        shards.replies.send((0, Ok(Some(row)))).await.unwrap();
-        shards.replies.send((1, Err(fatal.clone()))).await.unwrap();
+        shards
+            .replies
+            .send((CopyTag::primary(0), Ok(Some(row))))
+            .await
+            .unwrap();
+        shards
+            .replies
+            .send((CopyTag::primary(1), Err(fatal.clone())))
+            .await
+            .unwrap();
         let error = run.collect(&coordinator).await.unwrap_err();
         assert_eq!(error.code(), fatal.code());
         assert!(error.message().starts_with("shard 1 failed: "));
@@ -308,7 +329,10 @@ async fn flood_the_lane(
     let mut next = 0u64;
     while (next as usize) < FLOOD {
         let row = one_row(next, 0.5, &next.to_le_bytes());
-        if replies.try_send((0, Ok(Some(row)))).is_ok() {
+        if replies
+            .try_send((CopyTag::primary(0), Ok(Some(row))))
+            .is_ok()
+        {
             next += 1;
             sent.store(next as usize, std::sync::atomic::Ordering::Relaxed);
             continue;
@@ -334,7 +358,11 @@ async fn a_shard_that_keeps_sending_rows_past_the_shard_timeout_has_timed_out() 
     };
     let (mut run, shards) = two_shard_run_over(query, LANE);
     let done = certified_scan(0);
-    shards.replies.send((1, Ok(Some(done)))).await.unwrap();
+    shards
+        .replies
+        .send((CopyTag::primary(1), Ok(Some(done))))
+        .await
+        .unwrap();
     let (full_tx, full_rx) = oneshot::channel();
     let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let shard_a = tokio::spawn(flood_the_lane(
@@ -403,7 +431,10 @@ async fn a_certificate_that_was_delivered_before_the_shard_timeout_counts() {
     // the query runs again only after it has.
     for shard in 0..2 {
         let done = certified_scan(0);
-        shards.replies.try_send((shard, Ok(Some(done)))).unwrap();
+        shards
+            .replies
+            .try_send((CopyTag::primary(shard), Ok(Some(done))))
+            .unwrap();
     }
     tokio::time::sleep(SHARD_TIMEOUT + Duration::from_millis(1)).await;
     collect

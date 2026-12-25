@@ -17,4 +17,5 @@ pub(in crate::node) use self::wal::{
     check_wal_tables, internal_backend_config, open_wal, wire_backend_config,
     wire_backend_descriptor,
 };
+pub use self::wal::{refuse_unnamed_logs, unnamed_log};
 pub(crate) use self::wal::{wal_append_or_degrade, wal_manifest};

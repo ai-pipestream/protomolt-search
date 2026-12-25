@@ -1,5 +1,5 @@
 //! A node of one collection that is started over the files of another
-//! one's shard stops, and leaves the shard to its own node.
+//! one's shard does not start, and leaves the shard to its own node.
 
 use super::*;
 
@@ -27,14 +27,13 @@ async fn a_node_of_another_collection_leaves_the_log_as_it_is() {
 
         for collection in ["second", ""] {
             let other = named(&unnamed, collection);
-            let stopped = std::panic::catch_unwind(|| NodeServiceImpl::open(other, None));
+            let refused = NodeServiceImpl::open(other, None).err();
             let files = shard_files(shard_dir(&config));
             assert_eq!(files, before, "after a node of {collection:?}");
-            let stopped = stopped.err().expect("the open stops");
-            let message = stopped.downcast_ref::<String>().unwrap();
+            let refused = refused.expect("the open is refused");
             assert!(
-                message.contains("belongs to collection \"first\""),
-                "{message}"
+                refused.contains("belongs to collection \"first\""),
+                "{refused}"
             );
         }
         running.flush_index().unwrap();

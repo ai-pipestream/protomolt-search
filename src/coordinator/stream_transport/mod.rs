@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod copy_tag;
+mod failover;
 mod fanout;
 mod identities;
 mod open;
@@ -10,6 +12,7 @@ pub(crate) mod open_hooks;
 mod reader;
 mod signals;
 
+pub(crate) use copy_tag::{CopyDelivery, CopyTag};
 #[cfg(feature = "net")]
 pub(crate) use fanout::ShardDeadline;
 pub(crate) use fanout::{closed_after_summary, shard_failure, Inbound, StreamFanout};
