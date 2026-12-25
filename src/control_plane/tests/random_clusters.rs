@@ -9,9 +9,9 @@
 //!
 //! The nodes do what `NodeAgent` does: they work through the actions of one
 //! plan before they ask for the next, ask again right before they remove a
-//! copy, and refuse to remove a primary, or anything while the plane counts on
-//! another copy of theirs that is not ready. Every cluster has a seed of its own,
-//! so a failure names one that shows it again.
+//! copy, and refuse to remove a primary, or a copy while the plane counts on
+//! another one of theirs with some of its rows that is not ready. Every cluster
+//! has a seed of its own, so a failure names one that shows it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::take;

@@ -153,7 +153,8 @@ impl Cluster {
             held.is_some_and(|held| held.ready)
         };
         let is_counted_on = |one: &&ShardReplicaState| {
-            one.node_id == node_id && one.ready && one.shard_id != action.shard_id
+            let has_its_rows = one.hash_lo <= action.hash_hi && action.hash_lo <= one.hash_hi;
+            one.node_id == node_id && one.ready && one.shard_id != action.shard_id && has_its_rows
         };
         let mut others = plan.replicas.iter().filter(is_counted_on);
         if others.any(|one| !is_ready(&one.shard_id)) {

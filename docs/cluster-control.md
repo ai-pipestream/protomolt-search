@@ -378,12 +378,13 @@ to them and the rows are safe without them: each output has as many
 ready copies as the replication factor asks for, or the node has a ready
 copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
-asks for the plan again before it removes anything. It removes nothing
-while the plane counts on another copy of the node that is not ready there.
-Until then the node needs the space for the old copy and the new ones
-together. The drop of a retired copy is listed only while another ready copy
-of the shard, one that is not to go itself, is on a node that holds its lease
-or drains. A copy that becomes the primary again is no longer dropped.
+asks for the plan again before it removes anything. It waits while the
+plane counts on another copy of the node that has rows of the shard and
+is not ready there. Until then the node needs the space for the old copy
+and the new ones together. The drop of a retired copy is listed only
+while another ready copy of the shard, one that is not to go itself, is
+on a node that holds its lease or drains. A copy that becomes the
+primary again is no longer dropped.
 `refused_actions` names the drops that wait, and each shard that keeps a
 draining node from being emptied because no other active node is there to take
 a copy.

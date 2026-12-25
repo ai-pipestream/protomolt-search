@@ -3,7 +3,9 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::pb::{ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole};
+use crate::pb::{
+    ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+};
 use crate::replication::{sync_once, ReplicaCursor};
 
 use super::host::node_health;
@@ -65,7 +67,7 @@ impl NodeAgent {
         if !listed.any(|listed| listed.action_id == action.action_id) {
             return Ok(());
         }
-        if let Some(copy) = self.not_ready_after_all(&action.shard_id, &plan).await? {
+        if let Some(copy) = self.not_ready_after_all(action, &plan).await? {
             return Err(format!(
                 "shard {:?} is not removed yet: the plane counts on the copy of {copy:?} here, \
                  which is not ready",
@@ -75,16 +77,23 @@ impl NodeAgent {
         self.execute_drop(action, &plan).await
     }
 
-    /// A shard other than `shard_id` whose copy here is ready for the plane and
-    /// not in fact, if there is one.
+    /// Another shard with rows of the one that `removal` is for, whose copy here
+    /// is ready for the plane and not in fact, if there is one. Those are the
+    /// copies that the plane can have counted on. One with other rows is no
+    /// reason to wait: it can be lost for good.
     async fn not_ready_after_all(
         &self,
-        shard_id: &str,
+        removal: &PlacementAction,
         plan: &ClusterPlan,
     ) -> Result<Option<String>, String> {
         let node_id = &self.inner.config.node_id;
+        let has_its_rows = |it: &ShardReplicaState| {
+            it.shard_id != removal.shard_id
+                && it.hash_lo <= removal.hash_hi
+                && removal.hash_lo <= it.hash_hi
+        };
         for copy in plan.replicas.iter().filter(|it| &it.node_id == node_id) {
-            if !copy.ready || copy.shard_id == shard_id {
+            if !copy.ready || !has_its_rows(copy) {
                 continue;
             }
             let state = match self.served(&copy.shard_id) {

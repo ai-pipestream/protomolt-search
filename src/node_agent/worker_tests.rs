@@ -48,43 +48,63 @@ async fn a_removal_that_the_plane_has_taken_back_is_not_done() {
 /// The plane lists the removal of a shard that was split because this node has
 /// a ready copy of each part. One of them did not open, or is not finished.
 #[tokio::test]
-async fn a_copy_stays_while_another_that_the_plane_counts_on_is_not_ready() {
+async fn a_copy_stays_while_another_with_its_rows_is_not_ready() {
     let plane = ScriptedPlane::new(0, &[15_000]);
     let channel = channel_to(ClusterControlServer::new(plane.clone()));
     let agent = agent_over(channel, "counted-on");
     agent.register().await.unwrap();
     let mut plan = with_a_removal();
-    let copy_of = |shard_id: &str, node_id: &str, ready| ShardReplicaState {
+    (plan.actions[0].hash_lo, plan.actions[0].hash_hi) = (50, 99);
+    let copy_of = |shard_id: &str, (hash_lo, hash_hi)| ShardReplicaState {
         shard_id: shard_id.into(),
-        node_id: node_id.into(),
-        hash_hi: u64::MAX,
-        ready,
+        node_id: "a".into(),
+        hash_lo,
+        hash_hi,
+        ready: true,
         ..Default::default()
     };
-    // The shard itself, a copy that the plane does not count on, and one of
-    // another node are no reason to wait.
+    // The shard itself, a copy that the plane does not count on, one of another
+    // node, and those with other rows are no reason to wait. The last can be
+    // lost for good.
     plan.replicas = vec![
-        copy_of("s0", "a", true),
-        copy_of("s1", "a", false),
-        copy_of("s2", "b", true),
-        copy_of("s3", "a", true),
+        copy_of("s0", (50, 99)),
+        ShardReplicaState {
+            ready: false,
+            ..copy_of("s1", (50, 99))
+        },
+        ShardReplicaState {
+            node_id: "b".into(),
+            ..copy_of("s2", (50, 99))
+        },
+        copy_of("lost below", (0, 49)),
+        copy_of("lost above", (100, u64::MAX)),
     ];
-    let placed = PlacedShard {
-        shard_id: "s3".into(),
-        hash_hi: u64::MAX,
-        ..Default::default()
-    };
-    for (state, is_done) in [("not served", false), ("not ready", false), ("ready", true)] {
-        match state {
-            "not ready" => drop(agent.serve_placed(placed.clone()).await.unwrap()),
-            "ready" => drop(agent.update_placed("s3", |it| it.ready = true).unwrap()),
-            _ => {}
+    let parts = [("s3", (0, 50)), ("s4", (99, u64::MAX))];
+    plan.replicas
+        .extend(parts.map(|(id, range)| copy_of(id, range)));
+    let states = [
+        None,
+        Some([false, true]),
+        Some([true, false]),
+        Some([true; 2]),
+    ];
+    for ready in states {
+        for ((shard_id, _), is_ready) in parts.into_iter().zip(ready.into_iter().flatten()) {
+            let placed = PlacedShard {
+                shard_id: shard_id.into(),
+                hash_hi: u64::MAX,
+                ..Default::default()
+            };
+            agent.serve_placed(placed).await.unwrap();
+            let set = |it: &mut PlacedShard| it.ready = is_ready;
+            agent.update_placed(shard_id, set).unwrap();
         }
         *plane.plans.lock().unwrap() = vec![plan.clone(); 2].into();
         let round = agent.run_once().await;
-        assert_eq!(round.is_ok(), is_done, "{state}: {round:?}");
+        let is_done = ready == Some([true; 2]);
+        assert_eq!(round.is_ok(), is_done, "{ready:?}: {round:?}");
         let completed = plane.completed.lock().unwrap();
-        assert_eq!(!completed.is_empty(), is_done, "{state}");
+        assert_eq!(!completed.is_empty(), is_done, "{ready:?}");
     }
     agent.stop();
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
