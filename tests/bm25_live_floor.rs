@@ -312,3 +312,42 @@ fn a_floor_that_arrives_after_the_scan_cuts_the_answer() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A minimum score is inclusive. A caller takes it from an answer, whose
+/// scores are rounded to `f32`, so the hit it came from is kept whichever way
+/// its score was rounded, and also when the floor arrives during the scan.
+#[test]
+fn a_hit_that_scores_exactly_the_floor_is_kept() {
+    let (dir, reader) = open_reader("exact");
+    let terms: Vec<String> = vec!["t0".into(), "t5".into()];
+    let stats = stats_for(&reader, &terms);
+    let params = Bm25Params::default();
+    let whole = bm25::top_k(&reader, &terms, &stats, params, 100);
+    let mut rounded = [false; 2];
+    for hit in &whole {
+        let floor = hit.score as f32;
+        rounded[usize::from(f64::from(floor) > hit.score)] = true;
+        let kept: Vec<_> = whole.iter().filter(|h| h.score as f32 >= floor).collect();
+        let expected: Vec<_> = kept.iter().map(|h| h.doc_id).collect();
+        let ids = |hits: Vec<ScoredDoc>| hits.iter().map(|h| h.doc_id).collect::<Vec<_>>();
+        for block_max in [true, false] {
+            let seeded = bm25::TopK::new(100)
+                .floor(bm25::inclusive_floor(floor))
+                .block_max(block_max);
+            let hits = bm25::top_k(&reader, &terms, &stats, params, seeded);
+            assert_eq!(ids(hits), expected, "floor {floor}, block-max {block_max}");
+        }
+        for poll in 1..=2 {
+            let mut polls = 0;
+            let mut hook = |_: Option<f32>| {
+                polls += 1;
+                (polls >= poll).then_some(floor)
+            };
+            let none = f64::NEG_INFINITY;
+            let hits = run_live(&reader, &terms, &stats, params, 100, none, &mut hook);
+            assert_eq!(ids(hits), expected, "floor {floor} at poll {poll}");
+        }
+    }
+    assert_eq!(rounded, [true; 2], "scores were rounded both ways");
+    let _ = std::fs::remove_dir_all(&dir);
+}
