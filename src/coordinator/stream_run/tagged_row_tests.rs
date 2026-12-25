@@ -4,8 +4,8 @@
 
 use super::*;
 
-const SHARD_0: CopyTag = CopyTag::primary(0);
-const SHARD_1: CopyTag = CopyTag::primary(1);
+const SHARD_0: CopyTag = CopyTag::first(0);
+const SHARD_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn bounded() -> RequestFilters {
