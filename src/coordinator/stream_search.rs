@@ -372,12 +372,10 @@ mod tests {
             // The other rounds end with rows no selection has weighed yet.
             if round % 2 == 0 {
                 rows.settle();
-                let bytes = want.iter().map(|hit| identity(hit.vector_id));
-                let bytes = bytes.map(|identity| identity_bytes(Some(&identity)));
+                let bytes = (want.iter()).map(|hit| identity_bytes(Some(&identity(hit.vector_id))));
                 assert_eq!(rows.identity_bytes, bytes.sum::<usize>(), "round {round}");
             }
-            let kth = (want.len() == k).then(|| want[k - 1].score);
-            assert_eq!(rows.settled_kth(), kth, "round {round}, k {k}");
+            assert_eq!(rows.settled_kth(), want.get(k - 1).map(|hit| hit.score));
             let mut shown = rows.snapshot();
             shown.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
             assert_eq!(shown.len(), want.len(), "round {round}, k {k}");

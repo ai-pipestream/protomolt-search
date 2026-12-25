@@ -43,6 +43,26 @@ async fn a_search_for_rows_says_how_many_it_keeps_and_one_for_parents_does_not()
     assert_eq!(kept, [Some(K), None]);
 }
 
+/// A shard of 3,000 rows walks with 21 candidates more than the rows asked
+/// for, and the answer says so on both routes, also through a relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_names_the_widest_beam_its_shards_walked_with() {
+    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let relays = vec![
+        relay(addrs[..2].to_vec()).await,
+        relay(addrs[2..].to_vec()).await,
+    ];
+    let ask = local_only(&seeded_request(&query_vector(0), None));
+    for entries in [&addrs, &relays] {
+        for streaming in [false, true] {
+            let coordinator = coordinator(entries).with_stream_search(streaming);
+            let answer = search(&coordinator, ask.clone()).await;
+            let asked = format!("{} entries, streaming {streaming}", entries.len());
+            assert_eq!(answer.widest_beam, K + 21, "{asked}");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_streamed_answer_is_the_unary_one() {
     let (addrs, _handles) = fleet(&Faults::default()).await;
