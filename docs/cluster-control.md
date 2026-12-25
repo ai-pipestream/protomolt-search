@@ -351,6 +351,13 @@ receipt. `Flush.written=false` refuses durable catch-up. Binding replication
 also requires exact acknowledgments of analysis, vector and explicit index
 policy contracts; an older receiver that omits one refuses by name.
 
+A document behind vectors that the replica has not sealed waits for the next
+record that decides it. A vector says that the rows are whole. A flush marker
+or the end of the log says that the documents are alone, and the replica seals
+the rows before them first, because no segment takes both. At most 64 MiB of
+records wait. Past that the replica seals without an answer, which costs one
+segment more if vectors do follow.
+
 After completion the worker keeps a placed replica following its
 primary every reconcile interval (the coordinator's `--replica-sync-ms`
 loop can do the same for mapped replicas; run one of the two for a

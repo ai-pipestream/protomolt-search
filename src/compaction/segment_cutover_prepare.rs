@@ -106,14 +106,18 @@ impl NodeServiceImpl {
         staged: &[SegmentMetadata],
     ) -> Result<PreparedSegmentCutover, Status> {
         let root = crate::node::segments_root(&pre.index_path);
-        let (manifest_now, overlay_now) = {
+        let (manifest_now, overlay_now, calibration) = {
             let guard = crate::node::read_shard(&self.state);
             let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
                 return Err(Status::internal(
                     "the shard changed layout while a compaction was running",
                 ));
             };
-            (shard.snapshot().manifest().clone(), guard.live_docs.clone())
+            (
+                shard.snapshot().manifest().clone(),
+                guard.live_docs.clone(),
+                super::served_calibration(&guard)?,
+            )
         };
         let source = &pre.set.manifest().segments;
         let (segments, s_rows, total, dense) =
@@ -143,10 +147,16 @@ impl NodeServiceImpl {
                 Status::failed_precondition(format!("the compacted set does not open: {e}"))
             })?;
         let set = shard.snapshot().clone();
-        let (index, exact_vectors) = match open_segmented_vectors(&set)? {
-            Some((vec_index, exact)) => (Some(vec_index), Some(exact)),
-            None => (None, None),
+        let vectors = match (open_segmented_vectors(&set)?, calibration) {
+            (Some(opened), _) => Some(opened),
+            (None, Some((dim, config))) => {
+                let empty = VectorIndex::from_backend_config(dim, &config)
+                    .map_err(|e| Status::internal(format!("segment tail image: {e}")))?;
+                Some(open_documents_alone(&set, empty)?)
+            }
+            (None, None) => None,
         };
+        let (index, exact_vectors) = vectors.unzip();
         Ok(PreparedSegmentCutover {
             multi_res_vectors: set.retained_vectors().map_err(Status::internal)?,
             catalog,

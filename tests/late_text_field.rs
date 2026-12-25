@@ -15,7 +15,7 @@ use pipestream_search::node::{segments_root, NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, AnalysisSpec, Bm25FieldLeg, Bm25QueryRequest,
-    CompactShardRequest, DocumentField, FlushRequest, HealthRequest, IntegerValue,
+    CompactShardRequest, DocumentField, FlushRequest, HealthRequest, HealthResponse, IntegerValue,
 };
 use pipestream_search::placement::{PlacementNodeConfig, PlacementTreeConfig};
 use pipestream_search::postings::StoredBinding;
@@ -117,9 +117,14 @@ async fn flush(shard: &mut Client) {
     flushed.expect("the shard seals its rows");
 }
 
+async fn health(shard: &mut Client) -> HealthResponse {
+    let health = shard.health(HealthRequest {}).await;
+    health.unwrap().into_inner()
+}
+
 /// The rows and the vectors the shard holds.
 async fn rows(shard: &mut Client) -> (u64, u64) {
-    let health = shard.health(HealthRequest {}).await.unwrap().into_inner();
+    let health = health(shard).await;
     (health.document_slots, health.num_vectors)
 }
 

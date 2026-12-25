@@ -3,9 +3,11 @@
 //! last ones were sealed before their vectors came.
 
 use super::vectors_first::{
-    delete, in_order, keeps_layers, pair, row, sealed, shard_to_compact, write_rows, Row,
+    bind, delete, in_order, keeps_layers, pair, row, sealed, shard_to_compact, write_rows, Row,
 };
 use super::*;
+use pipestream_search::pb::install_snapshot_from_request::Source;
+use pipestream_search::pb::InstallSnapshotFromRequest;
 use pipestream_search::replication::sync_once;
 
 /// The row at `at` with its document and no vector.
@@ -145,5 +147,75 @@ async fn a_new_replica_catches_up_over_every_kind_of_row() {
             sealed(&directory.join("primary")),
             "{how}"
         );
+    }
+}
+
+/// The compaction drops the last row with a vector and leaves the documents.
+#[tokio::test]
+async fn a_shard_whose_vectors_were_all_compacted_away_installs_elsewhere() {
+    for wal in [true, false] {
+        let directory = directory("vectors-gone");
+        let source_directory = directory.join("source");
+        std::fs::create_dir_all(&source_directory).unwrap();
+        if !wal {
+            bind(&source_directory);
+        }
+        let (address, mut source) = serve_config(keeps_layers(&source_directory, wal)).await;
+        calibrate(&mut source).await;
+        write_rows(&mut source, 0, &[true]).await;
+        write_document(&mut source, 1, true).await;
+        flush(&mut source).await;
+        delete(&mut source, 0).await;
+        compact(&mut source, "year", 256).await.unwrap();
+
+        let receiver_directory = directory.join("receiver");
+        let (_, mut receiver) = serve_config(keeps_layers(&receiver_directory, wal)).await;
+        calibrate(&mut receiver).await;
+        let install = InstallSnapshotFromRequest {
+            source: Some(Source::PeerAddr(address)),
+            ..Default::default()
+        };
+        let installed = receiver.install_snapshot_from(install).await;
+        installed.unwrap_or_else(|refused| panic!("log {wal}: {refused}"));
+        assert_eq!(
+            sealed(&receiver_directory),
+            [document_alone(1)],
+            "log {wal}"
+        );
+        let reopened = serve_config(keeps_layers(&receiver_directory, wal)).await;
+        assert_eq!(rows(&mut { reopened.1 }).await, (1, 1), "log {wal}");
+    }
+}
+
+/// Nothing but documents is left after the first compaction. The shard keeps
+/// its calibration and compacts again, also after a restart.
+#[tokio::test]
+async fn documents_left_without_any_vector_compact_again() {
+    for (wal, restart) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("log {wal}, restart {restart}");
+        let directory = directory("vectors-gone-again");
+        let mut shard = shard_to_compact(&directory, wal).await;
+        write_rows(&mut shard, 0, &[false, true]).await;
+        for at in [2, 3, 4] {
+            write_document(&mut shard, at, true).await;
+        }
+        flush(&mut shard).await;
+        let calibrated = health(&mut shard).await.scoring_fingerprint;
+        assert!(!calibrated.is_empty());
+        delete(&mut shard, 0).await;
+        delete(&mut shard, 1).await;
+        compact(&mut shard, "year", 1).await.unwrap();
+        delete(&mut shard, 1).await;
+        if restart {
+            flush(&mut shard).await;
+            shard = serve_config(keeps_layers(&directory, wal)).await.1;
+        }
+        let again = compact(&mut shard, "year", 1).await;
+        again.unwrap_or_else(|refused| panic!("{case}: {refused}"));
+        let left = [document_alone(2), document_alone(4)];
+        assert_eq!(sealed(&directory), left, "{case}");
+        let served = health(&mut shard).await;
+        assert_eq!(served.scoring_fingerprint, calibrated, "{case}");
+        assert_eq!((served.num_vectors, served.document_slots), (2, 2));
     }
 }

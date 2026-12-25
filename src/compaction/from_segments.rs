@@ -8,13 +8,13 @@ use crate::live_docs::LiveDocs;
 use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::{CompactShardRequest, CompactShardResponse};
 use crate::segments::{SegmentCatalog, SegmentMetadata, SegmentSetManifest};
-use crate::vector::VectorIndex;
+use crate::vector::{VectorBackendConfig, VectorIndex};
 
 #[cfg(test)]
 use super::segment_staging_hook::{self, Point};
 use super::shadow::{
-    open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
-    StageImagesSpec,
+    open_documents_alone, open_segmented_vectors, stage_compacted_images,
+    verify_compacted_vector_descriptor, StageImagesSpec,
 };
 use super::{
     PreparedSegmentCutover, SegmentPreflight, CUTOVER_RETRIES, LAYOUT, MAX_TAIL_PASSES,
@@ -43,6 +43,7 @@ impl NodeServiceImpl {
             build_threads: request.build_threads.max(1) as usize,
             build_queue: (request.build_queue != 0).then_some(request.build_queue as usize),
             build_memory: (request.build_memory != 0).then_some(request.build_memory),
+            calibration: None,
         };
         if request.dry_run {
             return Ok(CompactShardResponse {
@@ -87,6 +88,10 @@ impl NodeServiceImpl {
         marker_written: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         self.pin_segment_cutoff(pre)?;
+        let options = crate::reshard::SegmentCompactionOptions {
+            calibration: served_calibration(&crate::node::read_shard(&self.state))?,
+            ..options.clone()
+        };
         require_sealed_partition_column(pre)?;
         let build_dir = pre.work_dir.join("build");
         let build = crate::reshard::compact_segments_partitioned(
@@ -98,7 +103,7 @@ impl NodeServiceImpl {
                 column: &pre.partition,
                 bound: tail_bound,
             },
-            options,
+            &options,
         )
         .map_err(|e| Status::failed_precondition(format!("compaction build: {e}")))?;
         let staged = self.stage_segment_outputs(pre, &build)?;
@@ -374,6 +379,23 @@ impl NodeServiceImpl {
         opened?;
         Ok(staged)
     }
+}
+
+/// The dimension and the provider state that the shard serves vectors under.
+/// Documents alone do not carry them.
+pub(super) fn served_calibration(
+    guard: &ShardState,
+) -> Result<Option<(usize, VectorBackendConfig)>, Status> {
+    let Some(index) = guard.index.as_ref() else {
+        return Ok(None);
+    };
+    let Some(dim) = index.dim_opt() else {
+        return Ok(None);
+    };
+    let config = index
+        .backend_config()
+        .map_err(|e| Status::internal(format!("the served vector backend: {e}")))?;
+    Ok(Some((dim, config)))
 }
 
 /// A column no sealed row carries cannot order the outputs (the build
