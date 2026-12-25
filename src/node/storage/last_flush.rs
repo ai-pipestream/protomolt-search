@@ -3,7 +3,7 @@
 
 use tokio::sync::OwnedRwLockWriteGuard;
 
-use super::seal::TailSeal;
+use super::seal::{keep_state_of_unsealed_vectors, TailSeal};
 use crate::node::*;
 
 /// How a shard is left by the last flush of its process.

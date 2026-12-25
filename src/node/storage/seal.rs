@@ -13,7 +13,8 @@ mod seal_flush;
 mod seal_write;
 
 pub(in crate::node) use self::seal_fence::durable_live_docs;
-pub(in crate::node) use self::seal_flush::{keep_state_of_unsealed_vectors, persist_live_docs};
+pub(super) use self::seal_flush::keep_state_of_unsealed_vectors;
+pub(in crate::node) use self::seal_flush::persist_live_docs;
 
 /// What a seal does with a tail that stops inside a row: its last
 /// documents have no vectors yet ([`stops_inside_a_row`]). A segment that

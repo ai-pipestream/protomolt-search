@@ -273,9 +273,6 @@ impl NodeServiceImpl {
         let _sealing = self.seal_lock.lock().expect("seal lock poisoned");
         let guard = read_shard(&self.state);
         guard.check_catalog_publication()?;
-        if unsealed_rows(&guard) > 0 {
-            keep_state_of_unsealed_vectors(&guard, index_path)?;
-        }
         // Rows that are back can have been sealed since that flush, which
         // writes no overlay.
         let live_docs = live_docs_sidecar_path(index_path);

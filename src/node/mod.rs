@@ -119,10 +119,9 @@ pub(in crate::node) use self::shard::{
 };
 pub(in crate::node) use self::snapshot::stream_file;
 pub(in crate::node) use self::storage::{
-    check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config,
-    keep_state_of_unsealed_vectors, open_wal, persist_live_docs, refuse_rows_without_manifest,
-    sealed_rows, segments_old_dir, unsealed_rows, wire_backend_config, wire_backend_descriptor,
-    SealedRows,
+    check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
+    persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,
+    wire_backend_config, wire_backend_descriptor, SealedRows,
 };
 pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 

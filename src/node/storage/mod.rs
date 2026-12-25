@@ -17,9 +17,7 @@ pub use self::paths::{
 pub(in crate::node) use self::paths::{export_staging_dir, segments_old_dir};
 pub(crate) use self::paths::{generation_tmp_dir, heap_store};
 pub(crate) use self::seal::RowPart;
-pub(in crate::node) use self::seal::{
-    durable_live_docs, keep_state_of_unsealed_vectors, persist_live_docs,
-};
+pub(in crate::node) use self::seal::{durable_live_docs, persist_live_docs};
 pub(in crate::node) use self::sealed_rows::{sealed_rows, unsealed_rows, SealedRows};
 pub(in crate::node) use self::sealed_tip::refuse_rows_without_manifest;
 pub(crate) use self::sealed_tip::sealed_row_tip;

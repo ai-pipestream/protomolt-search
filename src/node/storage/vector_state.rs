@@ -123,10 +123,6 @@ pub(in crate::node) fn settle_log_or_degrade(
     config: &VectorBackendConfig,
 ) {
     let Some(wal) = wal_slot.as_mut() else { return };
-    if wal.kept_rows().is_some() {
-        // The vectors come from this log, which says it since they went in.
-        return;
-    }
     let failed = match wal.settle_vector_state(dim as u32, config) {
         // Vectors stand under a state of the same dimension: a replay
         // builds these beside them from their values, under that state.
