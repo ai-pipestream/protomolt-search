@@ -2,10 +2,12 @@
 //! again, and only then.
 
 use super::super::unfinished_tests::Plane;
-use super::open_row::{add_vector, delete_both_ways, tailed, OpenStream};
+use super::calls::send;
+use super::open_row::{add_document, add_vector, delete_both_ways, tailed, Client, OpenStream};
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
 use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
+use crate::replication::ReplicaCursor;
 
 /// No control plane answers there.
 pub(super) const NOWHERE: &str = "http://127.0.0.1:1";
@@ -105,27 +107,22 @@ async fn a_source_opens_again_under_a_plane_that_does_not_know_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The other copy of the source takes the writes now, and this one has to
-/// follow it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_source_that_is_no_primary_any_more_opens_again() {
-    let dir = directory("demoted");
-    let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
-    let running = before_the_split(&dir, Home::Configuration, &mut plane).await;
-    let served = running.agent.served("s0").unwrap();
-    until_the_completion(&running).await;
-    let other = agent_with(&dir.join("b"), "b", &plane.addr, Vec::new());
+/// Node b has every row of the source, and the plane makes it the primary.
+async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAgent, Client) {
+    let held = source(&dir.join("b")).await;
+    let mut client = NodeServiceClient::connect(held.addr.clone()).await.unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    add_vector(&mut client, ROWS).await.unwrap();
+    let other = agent_with(&dir.join("b"), "b", &plane.addr, vec![held]);
     let lease = other.register().await.unwrap();
-    let plan = plane.reconcile().await;
-    let copy = running.agent.replica_state(&served, &plan).await.unwrap();
+    let copy = other.served("s0").unwrap();
+    let copy = other.replica_state(&copy, &ClusterPlan::default()).await;
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
         replica: Some(ShardReplicaState {
-            node_id: "b".to_string(),
             role: ShardReplicaRole::Replica as i32,
-            addr: "http://b.invalid:2".to_string(),
-            ..copy.unwrap()
+            ..copy.unwrap().unwrap()
         }),
         ..Default::default()
     };
@@ -137,13 +134,51 @@ async fn a_source_that_is_no_primary_any_more_opens_again() {
     };
     plane.client.drain_node(leaving).await.unwrap();
     plane.reconcile().await;
-    running.assert_source_is_closed("before the tick").await;
-    let stopped = running.agent.run_once().await.unwrap_err();
-    assert!(stopped.contains("no primary record"), "{stopped}");
-    assert!(!fence_on_record(&running.agent));
-    running.write_to_source().await.unwrap();
-    running.stop().await;
-    std::fs::remove_dir_all(&dir).unwrap();
+    (other, client)
+}
+
+/// A client that still writes to it would get a yes for a row that the new
+/// primary never gets. The primary's own rows go in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
+    for home in [Home::Configuration, Home::Placed] {
+        let dir = directory(&format!("demoted-{home:?}"));
+        let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+        let running = before_the_split(&dir, home, &mut plane).await;
+        until_the_completion(&running).await;
+        let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
+        let stopped = running.agent.run_once().await.unwrap_err();
+        assert!(stopped.contains("no primary record"), "{stopped}");
+        running.assert_source_is_closed("after the tick").await;
+
+        add_document(&mut primary, ROWS + 1).await.unwrap();
+        add_vector(&mut primary, ROWS + 1).await.unwrap();
+        let answers = delete_both_ways(primary.clone()).await;
+        assert!(answers.iter().all(Result::is_ok), "{answers:?}");
+        send(&mut primary, "ApplyWalBinding", "").await.unwrap();
+        let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
+        let (from, to) = (from.unwrap(), to.unwrap());
+        match home {
+            // The agent follows with what a plan has placed.
+            Home::Placed => drop(running.agent.run_once().await),
+            Home::Configuration => {
+                let cursor = ReplicaCursor {
+                    primary: from.clone(),
+                    replica: to.clone(),
+                    ..Default::default()
+                };
+                crate::replication::sync_once(&cursor).await.unwrap();
+            }
+        }
+        let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
+        assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
+        assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");
+        running.assert_source_is_closed("while it follows").await;
+        assert!(fence_on_record(&running.agent));
+        other.stop();
+        running.stop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// It is there, and the link to it leads nowhere that can be read.

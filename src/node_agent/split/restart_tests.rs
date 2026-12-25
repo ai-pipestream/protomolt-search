@@ -187,6 +187,12 @@ async fn assert_the_split_is_over(running: &Running, plane: &mut Plane, home: Ho
     }
 }
 
+/// Else the record closes a later shard with the name of the source.
+fn assert_the_record_is_over(running: &Running, when: &str) {
+    let record = SplitState::load(&running.agent.split_dir("s0").unwrap());
+    assert!(record.unwrap().unwrap().completed, "{when}");
+}
+
 async fn assert_the_children_are_routed(plane: &mut Plane) {
     let plan = plane.reconcile().await;
     assert_eq!(recorded(&plan), CHILDREN.map(|child| (child, "a")));
@@ -229,6 +235,7 @@ async fn a_source_whose_children_the_plane_took_stays_closed_over_a_restart() {
         let running = Running::start(&dir, home, &plane.addr).await;
         running.agent.register().await.unwrap();
         assert_the_split_is_over(&running, &mut plane, home).await;
+        assert_the_record_is_over(&running, &when);
         running.stop().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -248,8 +255,7 @@ async fn a_split_whose_answer_was_lost_ends_on_the_next_tick() {
         assert_the_children_are_routed(&mut plane).await;
         running.agent.run_once().await.unwrap();
         assert_the_split_is_over(&running, &mut plane, home).await;
-        let record = SplitState::load(&running.agent.split_dir("s0").unwrap());
-        assert!(record.unwrap().unwrap().completed, "{home:?}");
+        assert_the_record_is_over(&running, &format!("{home:?}"));
         running.stop().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }

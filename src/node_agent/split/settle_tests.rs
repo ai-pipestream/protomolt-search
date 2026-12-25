@@ -97,11 +97,12 @@ async fn only_a_taken_child_is_ready_before_its_record_says_so() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// No other plan brings the split to its end.
+/// No other plan brings the split to its end, and a source that is a copy now
+/// has a primary that takes the writes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_stays_closed_only_under_a_plan_that_has_its_split() {
     type Change = fn(&mut ClusterPlan);
-    let plans: [(&str, Change, bool); 7] = [
+    let plans: [(&str, Change, bool); 9] = [
         ("the split", |_| {}, true),
         ("no report yet", |plan| plan.replicas.clear(), true),
         (
@@ -122,6 +123,19 @@ async fn a_source_stays_closed_only_under_a_plan_that_has_its_split() {
             "another shard's split",
             |plan| plan.actions[0].shard_id.clear(),
             false,
+        ),
+        (
+            "a copy",
+            |plan| plan.replicas[0].role = ShardReplicaRole::Replica as i32,
+            true,
+        ),
+        (
+            "a copy, and no split",
+            |plan| {
+                plan.actions.clear();
+                plan.replicas[0].role = ShardReplicaRole::Replica as i32;
+            },
+            true,
         ),
         (
             "a newer source",
@@ -219,6 +233,32 @@ async fn the_records_of_another_collection_close_no_shard() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
+}
+
+/// A node that stops right after the marker of the source has not written down
+/// that the split is over. The marker says so, if it is the one of that split,
+/// and when somebody takes it away, a new shard can have the name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_marker_ends_the_record_of_its_own_split() {
+    let dir = directory("forgotten-name");
+    stored_source(&dir, Home::Configuration).await;
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let state = stopped_behind_the_fence(&running).await;
+    running.stop().await;
+    let marker = retired_marker(&dir.join("data"), "", "s0").unwrap();
+    for (action, free) in [(7, false), (state.action_id, true)] {
+        let text = format!("split by action {action} into s0-0 and s0-1\n");
+        write_retired_marker(&marker, &text).unwrap();
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        assert!(running.agent.served("s0").is_none(), "{action}");
+        running.stop().await;
+        std::fs::remove_file(&marker).unwrap();
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        let written = running.write_to_source().await;
+        assert_eq!(written.is_ok(), free, "{action}: {written:?}");
+        running.stop().await;
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The configuration can name a shard as no directory can be named. It is not

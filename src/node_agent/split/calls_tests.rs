@@ -77,7 +77,11 @@ fn every_call_of_a_node_is_a_write_or_is_not() {
 }
 
 /// Send the write `call` to a shard with rows. `image` is an export of it.
-async fn send(client: &mut Client, call: &str, image: &str) -> Result<(), tonic::Status> {
+pub(super) async fn send(
+    client: &mut Client,
+    call: &str,
+    image: &str,
+) -> Result<(), tonic::Status> {
     match call {
         "AddDocuments" => add_document(client, ROWS).await,
         "AddVectors" => add_vector(client, ROWS).await,
