@@ -3,6 +3,8 @@
 use crate::node::rpc::RequestLeg;
 use crate::node::*;
 use crate::read_to_end::ReadToEnd;
+use std::future::Future;
+use std::task::Poll;
 use tokio_stream::StreamExt;
 
 #[cfg(test)]
@@ -148,17 +150,26 @@ const RECORD: usize = 12;
 /// The most records of one batch: 64 KiB amortizes framing, and stays below
 /// tonic's default 4 MiB even if a caller lowers the process-wide cap.
 const MOST_RECORDS: usize = 64 * 1024 / RECORD;
-/// The fewest records of a batch before the scan ends.
-const FEWEST_RECORDS: usize = 128;
+/// The fewest records gathered before the scan ends. Every batch wakes the
+/// coordinator while the shards work, so for a top 100 smaller ones cost more
+/// time than the floors they raise save.
+const FEWEST_RECORDS: usize = 64;
 
 /// Packs the scan's candidates and sends them on in batches.
 struct CandidateBatches<'a> {
     tx: &'a StreamTx,
     cancelled: &'a AtomicBool,
     slot_offset: u64,
-    /// Bytes of a full batch.
+    /// Bytes of the first full batch, and of the next one after the shared
+    /// floor rises.
+    first: usize,
+    /// Bytes of a full batch now.
     full: usize,
+    /// The highest floor the search as a whole has reached.
+    shared: f32,
     pending: Vec<u8>,
+    /// Rows that score under this are in no answer.
+    floor: f32,
     /// The records the client accepted.
     emitted: u64,
 }
@@ -166,16 +177,35 @@ struct CandidateBatches<'a> {
 impl<'a> CandidateBatches<'a> {
     /// The coordinator can raise a floor once it holds `k` rows, so a batch
     /// is a part of `k`: the first rows then count while the scan goes on.
+    /// Rows sent early only pay when a higher shared floor comes back for them.
+    /// From a shard far away none does before the scan ends, so each batch is
+    /// twice the one before it until the shared floor rises.
     fn new(tx: &'a StreamTx, cancelled: &'a AtomicBool, slot_offset: u64, k: usize) -> Self {
-        let full = RECORD * (k / 4).clamp(FEWEST_RECORDS, MOST_RECORDS);
+        let first = RECORD * (k / 4).clamp(FEWEST_RECORDS, MOST_RECORDS);
         Self {
             tx,
             cancelled,
             slot_offset,
-            full,
-            pending: Vec::with_capacity(full),
+            first,
+            full: first,
+            shared: f32::NEG_INFINITY,
+            pending: Vec::with_capacity(first),
+            floor: f32::NEG_INFINITY,
             emitted: 0,
         }
+    }
+
+    /// Take out the pending rows that better ones have since left out.
+    fn drop_ruled_out(&mut self) {
+        let mut kept = 0;
+        for at in (0..self.pending.len()).step_by(RECORD) {
+            let score = &self.pending[at + 8..at + RECORD];
+            if f32::from_le_bytes(score.try_into().expect("4-byte score")) >= self.floor {
+                self.pending.copy_within(at..at + RECORD, kept);
+                kept += RECORD;
+            }
+        }
+        self.pending.truncate(kept);
     }
 
     /// Send what is pending. A stopped scan is never certified, so its
@@ -205,11 +235,29 @@ impl bm25::CandidateSink for CandidateBatches<'_> {
         self.pending.extend_from_slice(&id.to_le_bytes());
         self.pending.extend_from_slice(&score.to_le_bytes());
         if self.pending.len() >= self.full {
-            self.send();
+            self.drop_ruled_out();
+            // Under half, there is room for as many more before the next look.
+            if self.pending.len() * 2 > self.full {
+                self.full = (self.full * 2).min(RECORD * MOST_RECORDS);
+                self.send();
+            }
+        }
+    }
+
+    fn rule_out(&mut self, floor: f32) {
+        self.floor = self.floor.max(floor);
+    }
+
+    fn reached(&mut self, floor: f32) {
+        self.rule_out(floor);
+        if floor > self.shared {
+            self.shared = floor;
+            self.full = self.first;
         }
     }
 
     fn finish(&mut self) {
+        self.drop_ruled_out();
         self.send();
     }
 }
@@ -285,8 +333,12 @@ async fn run_query_stream(
     };
     let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let cancelled = Arc::new(AtomicBool::new(false));
-    tokio::spawn(pump_floors(inbound, floor_tx, Arc::clone(&cancelled)));
-    scan_and_certify(service, req, tx, cancelled, floor_rx).await;
+    let pump = pump_floors(inbound, floor_tx, Arc::clone(&cancelled));
+    // The scan is polled first, so it is under way before anything else is.
+    tokio::join!(
+        scan_and_certify(service, req, tx, cancelled, floor_rx),
+        pump
+    );
 }
 
 impl NodeServiceImpl {
@@ -297,7 +349,13 @@ impl NodeServiceImpl {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let inbound = ReadToEnd::new(request);
             let (tx, rx) = mpsc::channel::<Result<Bm25QueryStreamResponse, Status>>(64);
-            tokio::spawn(run_query_stream(self.clone(), inbound, tx));
+            // The start message mostly comes right behind the call, so the scan
+            // can begin here, without another task to wake.
+            let mut run = Box::pin(run_query_stream(self.clone(), inbound, tx));
+            let begun = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+            if begun.is_pending() {
+                tokio::spawn(run);
+            }
             Ok(Response::new(ReceiverStream::new(rx)))
         })
         .await

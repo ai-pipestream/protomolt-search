@@ -252,3 +252,90 @@ async fn a_stop_read_during_the_scan_ends_in_an_incomplete_certificate() {
     assert!(done.response.is_none(), "a stopped scan has no response");
     stream.await.unwrap();
 }
+
+/// Rows that better ones have left out are not sent, whether they wait for a
+/// batch to fill or for the scan to end. One that ties with the floor is.
+#[test]
+fn rows_already_out_of_the_answer_are_not_sent() {
+    use crate::bm25::CandidateSink;
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancelled = AtomicBool::new(false);
+    let mut batches = CandidateBatches::new(&tx, &cancelled, 1_000, 4);
+    let few = FEWEST_RECORDS as u32;
+    let mut sent = move || {
+        let Ok(Ok(message)) = rx.try_recv() else {
+            return Vec::new();
+        };
+        let Some(Outbound::CandidateBatch(batch)) = message.payload else {
+            panic!("not a batch: {message:?}");
+        };
+        let records = batch.candidates.as_chunks::<RECORD>().0.iter();
+        records
+            .map(|record| u64::from_le_bytes(record[..8].try_into().unwrap()))
+            .collect()
+    };
+
+    // Each row scores its own number. Most of a full batch is out: it waits.
+    batches.offer(0, 0.0);
+    batches.rule_out(few as f32 - 4.0);
+    batches.rule_out(3.0);
+    for row in 1..few {
+        batches.offer(row, row as f32);
+    }
+    assert!(sent().is_empty(), "four rows are no batch");
+    // They fill it with rows that are all still in.
+    for row in few..2 * few - 4 {
+        batches.offer(row, row as f32);
+    }
+    let first: Vec<u64> = (few - 4..2 * few - 4)
+        .map(|row| u64::from(row) + 1_000)
+        .collect();
+    assert_eq!(sent(), first);
+    // The end of the scan sends the rest, without those left out since.
+    for row in 200..203 {
+        batches.offer(row, row as f32);
+    }
+    batches.rule_out(201.0);
+    batches.finish();
+    assert_eq!(sent(), [1_201, 1_202]);
+    assert_eq!(batches.emitted, u64::from(few) + 2);
+}
+
+/// Batches double while no higher shared floor comes back, up to the largest
+/// one, and start small again when it rises. The scan's own floor, and a
+/// shared one that stays where it was, change nothing.
+#[test]
+fn batches_grow_until_the_shared_floor_rises() {
+    use crate::bm25::CandidateSink;
+    let (tx, mut rx) = mpsc::channel(8);
+    let cancelled = AtomicBool::new(false);
+    let mut batches = CandidateBatches::new(&tx, &cancelled, 0, 4);
+    let mut next_batch = |batches: &mut CandidateBatches<'_>| {
+        for offered in 1.. {
+            batches.offer(0, 9.0);
+            let Ok(Ok(message)) = rx.try_recv() else {
+                continue;
+            };
+            let Some(Outbound::CandidateBatch(batch)) = message.payload else {
+                panic!("not a batch: {message:?}");
+            };
+            assert_eq!(batch.candidates.len(), offered * RECORD);
+            return offered;
+        }
+        unreachable!("a batch goes out when it is full");
+    };
+    assert_eq!(next_batch(&mut batches), FEWEST_RECORDS);
+    assert_eq!(next_batch(&mut batches), 2 * FEWEST_RECORDS);
+    batches.reached(1.0);
+    assert_eq!(next_batch(&mut batches), FEWEST_RECORDS);
+    batches.reached(1.0);
+    batches.rule_out(2.0);
+    assert_eq!(next_batch(&mut batches), 2 * FEWEST_RECORDS);
+    let mut size = 4 * FEWEST_RECORDS;
+    while size < MOST_RECORDS {
+        assert_eq!(next_batch(&mut batches), size);
+        size *= 2;
+    }
+    assert_eq!(next_batch(&mut batches), MOST_RECORDS);
+    assert_eq!(next_batch(&mut batches), MOST_RECORDS);
+}
