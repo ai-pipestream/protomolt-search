@@ -200,6 +200,7 @@ pub unsafe fn score_nodes_avx512f(
     out: &mut [f32],
 ) {
     let row_cap = rows.len() / dim;
+    let width = q.len();
     let pq = q.as_ptr();
     let rows_ptr = rows.as_ptr();
     if lines > 0 {
@@ -224,7 +225,7 @@ pub unsafe fn score_nodes_avx512f(
             checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 6]),
             checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 7]),
         ];
-        let s = dot_batch8_avx512f_ptr(pq, batch, dim);
+        let s = dot_batch8_avx512f_ptr(pq, batch, width);
         out[at..at + 8].copy_from_slice(&s);
         at += 8;
     }
@@ -240,13 +241,17 @@ pub unsafe fn score_nodes_avx512f(
             checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 1]),
             checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 2]),
             checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 3]),
-            dim,
+            width,
         );
         out[at..at + 4].copy_from_slice(&s);
         at += 4;
     }
     while at < nodes.len() {
-        out[at] = dot_avx512f_ptr(pq, checked_row_ptr(rows_ptr, dim, row_cap, nodes[at]), dim);
+        out[at] = dot_avx512f_ptr(
+            pq,
+            checked_row_ptr(rows_ptr, dim, row_cap, nodes[at]),
+            width,
+        );
         at += 1;
     }
 }

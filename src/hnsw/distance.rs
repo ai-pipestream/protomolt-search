@@ -193,6 +193,7 @@ impl Kernel {
     /// Score every node id in `nodes` against `q` from a contiguous
     /// `n_rows × dim` `rows` table, writing `nodes.len()` scores into
     /// `out[..nodes.len()]` in order, each bit-identical to [`Self::dot`].
+    /// A `q` shorter than `dim` is scored against as much of each row.
     ///
     /// Running the full list inside one target-feature boundary keeps the
     /// batch SIMD loops inline without per-batch ABI or slice-packing
@@ -208,7 +209,7 @@ impl Kernel {
         lines: usize,
         out: &mut [f32],
     ) {
-        assert_eq!(q.len(), dim);
+        assert!(q.len() <= dim);
         assert!(out.len() >= nodes.len());
         if nodes.is_empty() {
             return;
@@ -217,7 +218,7 @@ impl Kernel {
             out[..nodes.len()].fill(0.0);
             return;
         }
-        let lines = lines.min(dim.div_ceil(16));
+        let lines = lines.min(q.len().div_ceil(16));
         match self {
             Self::Scalar => score_nodes_scalar(q, rows, dim, nodes, lines, out),
             // SAFETY: `Avx2Fma` is only constructed after `avx2` and `fma`

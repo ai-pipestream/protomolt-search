@@ -51,7 +51,7 @@ pub(super) fn score_nodes_scalar(
         let idx = node as usize;
         assert!(idx < row_cap);
         let start = idx * dim;
-        &rows[start..start + dim]
+        &rows[start..start + q.len()]
     };
     let mut at = 0usize;
     while at + 4 <= nodes.len() {
