@@ -95,6 +95,7 @@ fn pass<const N: usize>(replies: Vec<ShardReply>, raised: [Raised; N]) -> ShardD
         dropped: DroppedPasses::default(),
         answered_by: AnsweredBy::new(),
         stage: QueryStage::Dense,
+        beams: vec![None; N],
     }
 }
 
