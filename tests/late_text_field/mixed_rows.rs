@@ -53,7 +53,7 @@ async fn compact(shard: &mut Client, column: &str, tail_bound: u32) -> Result<()
 #[tokio::test]
 async fn a_compaction_keeps_every_kind_of_row() {
     for (column, wal) in [("year", true), ("year", false), ("", true)] {
-        for bound in [1, 256] {
+        for bound in [256, 1] {
             let case = format!("{column:?}, log {wal}, bound {bound}");
             let directory = directory("mixed-compacted");
             let mut shard = shard_to_compact(&directory, wal).await;
