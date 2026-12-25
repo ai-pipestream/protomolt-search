@@ -1,6 +1,7 @@
 //! Shared relay tree topologies and lexical/columned leaf cluster builders.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 pub(crate) async fn add_documents(addr: &str, texts: &[&str]) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
@@ -136,9 +137,11 @@ pub(crate) async fn add_faceted_documents(addr: &str, texts: &[String]) {
 pub(crate) async fn add_vectors(addr: &str, vectors: Vec<f32>) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (tx, rx) = mpsc::channel(1);
-    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
-        .await
-        .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors, DIM as u32, TEST_MODEL,
+    ))
+    .await
+    .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
 }

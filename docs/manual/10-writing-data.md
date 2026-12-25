@@ -35,6 +35,14 @@ id of the first, and the write-ahead log generation.
 server and positional. Coordinates must be finite. Batches apply in stream order
 under the shard's write lock, so no search observes a partly applied batch.
 
+Each batch that carries vectors names the embedding model they came from
+(`embedding_model`). The node compares it with the embedding its vector field
+holds: the mapped binding's, else the one the node was started with
+(`--vector-embedding-model`). A batch without a model is `INVALID_ARGUMENT`; a
+different model, or a node that declares no embedding, is
+`FAILED_PRECONDITION` naming both. Replication and live split copies name the
+source shard's model the same way.
+
 ## Protobuf-native ingest
 
 `NodeService.IngestMapped` takes your serialized protobuf messages as they

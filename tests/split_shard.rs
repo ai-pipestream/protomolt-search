@@ -4,6 +4,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -117,6 +118,7 @@ async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
     let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
         corpus[i * DIM..(i + 1) * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
@@ -166,7 +168,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
             c,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

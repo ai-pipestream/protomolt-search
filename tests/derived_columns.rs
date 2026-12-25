@@ -7,6 +7,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -123,6 +124,7 @@ fn document(i: usize) -> AddDocumentsRequest {
 
 fn config(index_path: Option<PathBuf>, derived: Option<Arc<Declaration>>) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: index_path.clone(),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -235,6 +237,7 @@ async fn ingest_aligned(addr: &str, docs: Vec<AddDocumentsRequest>) {
         tx.send(pipestream_search::pb::AddVectorsRequest::vectors_only(
             vectors[start..start + chunk.len() * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -516,6 +519,7 @@ fn a_declaration_the_tables_cannot_satisfy_is_refused_at_startup() {
     let code = Placement::validate(&tree).unwrap().leaves()[0].code;
     let err = NodeServiceImpl::open(
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             placement_column: Some("placement".into()),
             placement_leaf: Some(code),
             placement_tree: Some(Arc::new(PinnedLeaf::pin(&tree, "placement", code).unwrap())),
@@ -560,6 +564,7 @@ async fn a_pinned_shard_judges_direct_rows_on_the_derived_column() {
     let recent = placement.leaf_by_name("recent").unwrap().code;
     let archive = placement.leaf_by_name("archive").unwrap().code;
     let pinned = |code: i64| NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         placement_column: Some("placement".into()),
         placement_leaf: Some(code),
         placement_tree: Some(Arc::new(PinnedLeaf::pin(&tree, "placement", code).unwrap())),
@@ -833,6 +838,7 @@ async fn the_backfill_stores_what_direct_ingest_stores() {
 #[tokio::test]
 async fn an_undeclared_fingerprint_is_refused_without_allocating_a_row() {
     let (addr, server) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         ..Default::default()
     })

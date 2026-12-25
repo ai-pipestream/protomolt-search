@@ -3,6 +3,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -102,6 +103,7 @@ fn generation(dir: &Path, name: &str, id: u64, declaration: &[DerivedColumnConfi
             batch: Some(AddVectorsRequest::vectors_only(
                 common::unit_vectors(1, DIM, id + 1),
                 DIM as u32,
+                TEST_MODEL,
             )),
             stable_routing_keys: Vec::new(),
         }))
@@ -266,6 +268,7 @@ fn document(i: usize) -> AddDocumentsRequest {
 async fn sealed_source(dir: &Path, n: usize, derived: Option<Arc<Declaration>>) -> PathBuf {
     let index_path = dir.join("source.tv");
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.clone()),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: 8,
@@ -297,6 +300,7 @@ async fn sealed_source(dir: &Path, n: usize, derived: Option<Arc<Declaration>>) 
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start..start + rows.len() * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();

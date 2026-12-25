@@ -7,6 +7,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
 use common::{fit_calibration, start_empty_node, unit_vectors};
@@ -227,6 +228,7 @@ async fn source_shard_at(
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -1075,6 +1077,7 @@ async fn sources_with_different_analyzers_are_refused() {
     tx.send(AddVectorsRequest::vectors_only(
         corpus()[..8 * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     ))
     .await
     .unwrap();

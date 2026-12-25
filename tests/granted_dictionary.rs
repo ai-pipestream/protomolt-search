@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -118,6 +119,7 @@ async fn write_rows(
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vectors[i * 2 * dim..(i * 2 + batch.len()) * dim].to_vec(),
                 dim as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -288,6 +290,7 @@ async fn visible_dictionaries_survive_segments_deletes_compaction_and_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(dir.join("shard.tv")),
         seal_tail_docs: 2,
         wal: true,

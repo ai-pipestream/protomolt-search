@@ -38,6 +38,7 @@ fn tempdir(tag: &str) -> PathBuf {
 
 fn config(index_path: &Path) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(index_path.to_path_buf()),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         wal: true,

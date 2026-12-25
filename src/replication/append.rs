@@ -11,7 +11,7 @@ use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 
 use super::batch::{Held, Piece, Run, MAX_STREAM_ROWS};
 use super::sync::ReplicaWriter;
-use super::vector_row;
+use super::{from_source_model, vector_row};
 use crate::replication_wire::{
     encode_replay_first_id, encode_stable_keys, plan_keyed_streams, STABLE_KEYS_METADATA,
     WAL_REPLAY_METADATA,
@@ -104,15 +104,16 @@ impl ReplicaWriter {
         if !Self::admit(add.first_id, rows, tip, "vector")? {
             return Ok(());
         }
+        let source = self.source_embedding.as_ref();
         let requests = if add.stable_routing_keys.is_empty() {
-            vec![batch]
+            vec![from_source_model(batch, source)?]
         } else {
             batch
                 .vectors
                 .chunks_exact(dim)
                 .enumerate()
-                .map(|(row, vector)| vector_row(&batch, row, vector))
-                .collect()
+                .map(|(row, vector)| from_source_model(vector_row(&batch, row, vector), source))
+                .collect::<Result<_, _>>()?
         };
         let mut first_id = add.first_id;
         for piece in pieces(rows, 0, add.stable_routing_keys, requests) {

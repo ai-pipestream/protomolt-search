@@ -239,6 +239,22 @@ fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }
 
+/// Name the source's embedding model on a vector batch copied from its log.
+/// A receiver checks the model of each vector batch it is sent, and a copy
+/// carries the vectors the source took, of the model the source declares.
+fn from_source_model(
+    mut batch: crate::pb::AddVectorsRequest,
+    source: Option<&crate::pb::VectorEmbedding>,
+) -> Result<crate::pb::AddVectorsRequest, String> {
+    let embedding = source.ok_or_else(|| {
+        "the source declares no embedding, so the model of its vectors cannot be named to \
+         the receiver"
+            .to_string()
+    })?;
+    batch.embedding_model = embedding.model.clone();
+    Ok(batch)
+}
+
 async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
     Ok(client(addr)?
         .health(HealthRequest {})
@@ -297,5 +313,6 @@ fn vector_row(
             .cloned()
             .into_iter()
             .collect(),
+        embedding_model: String::new(),
     }
 }

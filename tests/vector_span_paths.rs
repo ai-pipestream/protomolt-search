@@ -8,6 +8,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
 use common::{fit_calibration, unit_vectors, BIT_WIDTH, DIM};
@@ -67,6 +68,7 @@ fn row_of(text: &str) -> usize {
 
 fn config(index_path: &Path, analysis: &str) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.to_path_buf()),
         analysis_addr: Some(analysis.to_string()),
         wal: true,
@@ -160,6 +162,7 @@ async fn add_vectors(
             vectors,
             dim: DIM as u32,
             source_spans: spans,
+            embedding_model: TEST_MODEL.into(),
         }]))
         .await
         .map(|r| r.into_inner().added)
@@ -424,7 +427,11 @@ async fn a_vector_only_shard_refuses_spans() {
     let dir = tempdir("span-vector-only");
     let corpus = unit_vectors(2, DIM, 7);
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &corpus);
-    let (addr, handle) = common::start_empty_node(NodeConfig::default()).await;
+    let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        ..Default::default()
+    })
+    .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     client
         .configure_vector_backend(pipestream_search::harness::embedded_backend_request(

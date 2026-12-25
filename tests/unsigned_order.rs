@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -266,6 +267,7 @@ async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, ro
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 57890 + row as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -282,6 +284,7 @@ async fn unsigned_sort_collapse_and_cursors_survive_reopen_and_compaction() {
     let mut servers = Vec::new();
     for range in [0..5, 5..VALUES.len()] {
         let config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             index_path: Some(dir.join(format!("{}.tv", range.start))),
             wal: true,
             wal_buckets: 2,

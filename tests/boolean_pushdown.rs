@@ -6,6 +6,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_empty_node, unit_vectors};
@@ -126,6 +127,7 @@ async fn load_shard(addr: &str, shard: usize) {
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -339,6 +341,7 @@ async fn uneven_fleet(tag: &str) -> Fleet {
             tx.send(AddVectorsRequest::vectors_only(
                 vectors[..with_vectors * DIM].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             ))
             .await
             .unwrap();
@@ -357,6 +360,7 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     tx.send(AddVectorsRequest::vectors_only(
         vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     ))
     .await
     .unwrap();

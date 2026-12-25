@@ -1,5 +1,6 @@
 //! What a split or a merge makes of the binding of its inputs.
 
+use crate::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -75,7 +76,7 @@ fn bind() -> Op {
 fn vector() -> Op {
     Op::AddVectors(LoggedAddVectors {
         first_id: 0,
-        batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8)),
+        batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8, TEST_MODEL)),
         stable_routing_keys: vec![b"row".to_vec()],
     })
 }

@@ -114,12 +114,20 @@ async fn add_vectors(addr: &str, vectors: Vec<f32>) -> pipestream_search::pb::Ad
     let (tx, rx) = mpsc::channel(4);
     // Two batches, to exercise the streaming path.
     let half = vectors.len() / 2;
-    tx.send(AddVectorsRequest::vectors_only(vectors[..half].to_vec(), 0))
-        .await
-        .unwrap();
-    tx.send(AddVectorsRequest::vectors_only(vectors[half..].to_vec(), 0))
-        .await
-        .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors[..half].to_vec(),
+        0,
+        "multiprocess-unit-vectors",
+    ))
+    .await
+    .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors[half..].to_vec(),
+        0,
+        "multiprocess-unit-vectors",
+    ))
+    .await
+    .unwrap();
     drop(tx);
     client
         .add_vectors(ReceiverStream::new(rx))

@@ -3,6 +3,7 @@
 //! score an exhaustive scan gives it.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::{
     node_service_client::NodeServiceClient, AddVectorsRequest, DenseExecutionMode,
     DenseFilterStrategy, DenseQuery, FlushRequest,
@@ -39,6 +40,7 @@ async fn start_graph_fleet() -> (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuar
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -57,7 +59,7 @@ fn graph_leaf(vector: &[f32], mode: DenseExecutionMode) -> SelectionQuery {
             id: "d".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: mode as i32,
                 filter_strategy: if mode == DenseExecutionMode::Balanced {

@@ -17,6 +17,7 @@
 mod common;
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
@@ -100,9 +101,11 @@ async fn seed_shard(
     feeder.await.unwrap();
 
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
-        .await
-        .unwrap();
+    tx.send(AddVectorsRequest::vectors_only(
+        vectors, DIM as u32, TEST_MODEL,
+    ))
+    .await
+    .unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     (addr, handle)
@@ -162,7 +165,7 @@ async fn vector_search(
     coord
         .search(Request::new(SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             k,
             vector: query.to_vec(),
             filter: filter.into(),
@@ -299,7 +302,7 @@ async fn every_fusion_mode_filters_both_legs() {
         let response = coord
             .hybrid_search(Request::new(HybridSearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 text: "opinion".into(),
                 vector: query.clone(),
                 k: N_DOCS as u32,

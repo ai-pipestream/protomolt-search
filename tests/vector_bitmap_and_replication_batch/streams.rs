@@ -2,6 +2,7 @@
 //! retry that finds every row already present.
 
 use crate::pair::{appended, document, key, Pair};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::wal::wal_record::Op;
 
 #[tokio::test]
@@ -127,11 +128,15 @@ async fn keyed_vector_rows_share_a_stream_apart_from_unkeyed_ones() {
 #[tokio::test]
 async fn an_empty_keyed_vector_batch_is_refused_without_consuming_the_next_key() {
     let pair = Pair::start("empty-keyed-vectors", true).await;
-    let empty =
-        pipestream_search::pb::AddVectorsRequest::vectors_only(Vec::new(), crate::pair::DIM as u32);
+    let empty = pipestream_search::pb::AddVectorsRequest::vectors_only(
+        Vec::new(),
+        crate::pair::DIM as u32,
+        TEST_MODEL,
+    );
     let valid = pipestream_search::pb::AddVectorsRequest::vectors_only(
         crate::common::unit_vectors(1, crate::pair::DIM, 0xB17_0600),
         crate::pair::DIM as u32,
+        TEST_MODEL,
     );
     let mut request = tonic::Request::new(tokio_stream::iter([empty, valid]));
     let keys = pipestream_search::replication::encode_stable_keys(&[key(0), key(1)]).unwrap();

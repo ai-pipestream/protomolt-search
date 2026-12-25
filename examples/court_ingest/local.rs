@@ -322,8 +322,10 @@ async fn ingest_block(
     assert_eq!(docs.added as usize, n);
     let t0 = Instant::now();
     let (tx, rx) = mpsc::channel(8);
+    let model = pipestream_search::security::embedding_model_flag()
+        .expect("run checks --embedding-model before any ingest");
     let vf = tokio::spawn(async move {
-        for batch in court::vector_batches(&vectors, &spans, dim, 512).unwrap() {
+        for batch in court::vector_batches(&vectors, &spans, dim, 512, &model).unwrap() {
             tx.send(batch).await.unwrap();
         }
     });

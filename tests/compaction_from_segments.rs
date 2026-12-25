@@ -590,9 +590,13 @@ async fn reference_shard(
             vectors.extend_from_slice(&row(i).vector);
         }
         let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
-            .await
-            .unwrap();
+        tx.send(AddVectorsRequest::vectors_only(
+            vectors,
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        ))
+        .await
+        .unwrap();
         drop(tx);
         client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     }

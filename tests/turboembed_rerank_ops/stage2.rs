@@ -2,6 +2,7 @@
 //! composite shortlists.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// What the dense request asks the reranker.
 const RERANK_TEXT: &str = "constitutional appellate jurisdiction maritime appeals";
@@ -21,7 +22,7 @@ fn hybrid(vector: &[f32]) -> QueryRequest {
     };
     let dense = search_query::Query::Dense(DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: vector.to_vec(),
         execution_mode: DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -117,6 +118,7 @@ async fn start_shard(
     link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus_vecs[start..start + 2 * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -170,7 +172,7 @@ async fn check_dense_rerank(
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                        embedding_model: TEST_MODEL.into(),
                         vector: q_vec.to_vec(),
                         execution_mode: DenseExecutionMode::Exhaustive as i32,
                         query_text: RERANK_TEXT.into(),

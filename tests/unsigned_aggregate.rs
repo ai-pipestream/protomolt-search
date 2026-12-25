@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -287,6 +288,7 @@ async fn write_row(
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 816 + row as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -303,6 +305,7 @@ async fn unsigned_folds_and_percentiles_survive_reopen_compaction_and_query_pool
     let mut servers = Vec::new();
     for shard in 0..3 {
         let config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             index_path: Some(temp.join(format!("{shard}.tv"))),
             wal: true,
             wal_buckets: 2,

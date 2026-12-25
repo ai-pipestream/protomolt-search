@@ -3,6 +3,7 @@
 //! that word of its own text.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::OffsetSpan;
 
 /// Row `i`'s span: its group word.
@@ -23,7 +24,8 @@ pub(crate) fn vector_batch(rows: std::ops::Range<usize>) -> AddVectorsRequest {
     }
     AddVectorsRequest {
         source_spans: rows.map(span_of).collect(),
-        ..AddVectorsRequest::vectors_only(vectors, DIM as u32)
+        embedding_model: TEST_MODEL.into(),
+        ..AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL)
     }
 }
 

@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
 use common::{fit_calibration, unit_vectors, BIT_WIDTH, DIM};
@@ -107,7 +108,9 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
     let batch = corpus.clone();
     tokio::spawn(async move {
         let _ = tx
-            .send(AddVectorsRequest::vectors_only(batch, DIM as u32))
+            .send(AddVectorsRequest::vectors_only(
+                batch, DIM as u32, TEST_MODEL,
+            ))
             .await;
     });
     let added = c
@@ -158,7 +161,7 @@ async fn scan_a_few_times(coordinator: &CoordinatorServiceImpl, corpus: &[f32]) 
             coordinator,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 request_id: format!("scan-{i}"),
                 k: 5,
                 vector,

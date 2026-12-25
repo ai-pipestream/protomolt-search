@@ -12,6 +12,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use common::fit_calibration;
@@ -136,6 +137,7 @@ async fn ingest_in_document_order(
             vec![AddVectorsRequest::vectors_only(
                 doc_vectors.concat(),
                 DIM as u32,
+                TEST_MODEL,
             )],
         )
         .await
@@ -153,7 +155,7 @@ async fn hybrid(
     runtime
         .hybrid_search(HybridSearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             text: text.into(),
             vector: embedder.embed(text).unwrap(),
             k: 2,
@@ -184,9 +186,8 @@ async fn embed_ingest_hybrid_loop() {
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &sample);
 
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::in_memory(0).with_vector_embedding(
-            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-        ),
+        EmbeddedShardConfig::in_memory(0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .unwrap();

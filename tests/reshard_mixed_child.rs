@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, unit_vectors, BIT_WIDTH, DIM};
@@ -31,6 +32,7 @@ fn tempdir(tag: &str) -> PathBuf {
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         position_fields: vec!["body".into()],
@@ -92,9 +94,11 @@ async fn add_vectors(client: &mut NodeServiceClient<tonic::transport::Channel>, 
     let rows = rows.to_vec();
     let count = rows.len() / DIM;
     tokio::spawn(async move {
-        tx.send(AddVectorsRequest::vectors_only(rows, DIM as u32))
-            .await
-            .unwrap();
+        tx.send(AddVectorsRequest::vectors_only(
+            rows, DIM as u32, TEST_MODEL,
+        ))
+        .await
+        .unwrap();
     });
     let added = client
         .add_vectors(ReceiverStream::new(rx))

@@ -2,6 +2,7 @@
 //! node and across shards through the coordinator.
 
 mod common;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::{CoordinatorServiceImpl, RequestFilters},
@@ -14,6 +15,7 @@ const SELF_PARENT: u64 = 1 << 63;
 
 fn config(slot_offset: u64) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         facet_fields: vec!["audience".into()],
         slot_offset,
@@ -61,6 +63,7 @@ async fn append(client: &mut NodeServiceClient<Channel>, chunks: &[Chunk], vecto
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vector.to_vec(),
                 16,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -366,6 +369,7 @@ async fn expansion_matches_the_lineage_oracle_through_seal_compaction_and_reopen
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(dir.join("shard.tv")),
         wal: true,
         ..config(0)
@@ -419,6 +423,7 @@ async fn add_vector_only_row(client: &mut NodeServiceClient<Channel>, seed: u64)
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 16, seed),
             16,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();

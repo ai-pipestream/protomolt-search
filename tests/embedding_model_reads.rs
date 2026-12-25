@@ -9,6 +9,7 @@ mod common;
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND;
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{seeded_index, stated_embedding};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -28,13 +29,11 @@ type Node = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 async fn shard(config: NodeConfig) -> (CoordinatorServiceImpl, Node) {
     let corpus = unit_vectors(ROWS, DIM, 0x392B_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
-    let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), config).await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    let batch = AddVectorsRequest::vectors_only(corpus, DIM as u32);
-    client
-        .add_vectors(tokio_stream::iter([batch]))
-        .await
-        .unwrap();
+    // The shard opens holding its rows: a shard that states no embedding
+    // takes no AddVectors, and these tests are about reads.
+    let mut index = seeded_index(DIM, 4, &shift, &scale);
+    index.add(&corpus, DIM).unwrap();
+    let (addr, handle) = start_node(index, config).await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr])
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
     (coordinator, handle)
@@ -215,8 +214,8 @@ async fn a_shard_refuses_a_direct_read_naming_another_model() {
     }
 }
 
-/// A Matryoshka node holding two 16-wide rows whose active tier is 8,
-/// declaring `embedding` (or none).
+/// A Matryoshka node whose active tier is 8, declaring `embedding` and
+/// holding two 16-wide rows, or declaring none and holding no rows.
 async fn matryoshka_node(
     embedding: Option<pipestream_search::pb::VectorEmbedding>,
 ) -> std::sync::Arc<pipestream_search::node::NodeServiceImpl> {
@@ -224,7 +223,7 @@ async fn matryoshka_node(
     let node = std::sync::Arc::new(NodeServiceImpl::new(
         None,
         NodeConfig {
-            vector_embedding: embedding,
+            vector_embedding: embedding.clone(),
             matryoshka_prefix_dims: vec![8, 16],
             matryoshka_active_dim: Some(8),
             ..Default::default()
@@ -237,12 +236,17 @@ async fn matryoshka_node(
     ))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-        unit_vectors(2, 16, 0x392B_0003),
-        16,
-    )]))
-    .await
-    .unwrap();
+    // A node that declares no embedding takes no vectors; its refusal of a
+    // rescore comes before it reads any.
+    if let Some(embedding) = embedding {
+        link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            unit_vectors(2, 16, 0x392B_0003),
+            16,
+            &embedding.model,
+        )]))
+        .await
+        .unwrap();
+    }
     node
 }
 
@@ -265,14 +269,14 @@ async fn a_matryoshka_rescore_names_its_model() {
         embedding_model: model.into(),
     };
     let served = client
-        .rescore_matryoshka(ask(pipestream_search::harness::TEST_MODEL))
+        .rescore_matryoshka(ask(TEST_MODEL))
         .await
         .unwrap()
         .into_inner();
     assert_eq!(served.scores.len(), 2);
     let other = client.rescore_matryoshka(ask("model-b")).await.unwrap_err();
     assert_eq!(other.code(), Code::FailedPrecondition, "{other}");
-    for needle in [pipestream_search::harness::TEST_MODEL, "model-b"] {
+    for needle in [TEST_MODEL, "model-b"] {
         assert!(other.message().contains(needle), "{other}");
     }
     let none = client.rescore_matryoshka(ask("")).await.unwrap_err();
@@ -294,7 +298,7 @@ async fn a_matryoshka_rescore_names_its_model() {
         .rescore_matryoshka_tier(
             pipestream_search::node::MatryoshkaRead {
                 field: "vector",
-                model: pipestream_search::harness::TEST_MODEL,
+                model: TEST_MODEL,
                 tier_dim: 16,
             },
             &unit_vectors(1, 16, 0x392B_0004),

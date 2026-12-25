@@ -3,6 +3,7 @@
 
 use crate::common;
 use pipestream_search::derived::Declaration;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::wal::{wal_record::Op, WalRecord};
 use pipestream_search::pb::{self, node_service_client::NodeServiceClient};
@@ -74,6 +75,7 @@ impl Pair {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let config = |name: &str| NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(DIM),
             index_path: Some(root.join(format!("{name}.tv"))),
             wal: true,
             analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -154,8 +156,11 @@ impl Pair {
     /// Append one logged record of `rows` vectors to the primary, under
     /// `key` when one is given.
     pub(crate) async fn vectors(&mut self, rows: usize, seed: u64, key: Option<&[u8]>) {
-        let batch =
-            pb::AddVectorsRequest::vectors_only(common::unit_vectors(rows, DIM, seed), DIM as u32);
+        let batch = pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(rows, DIM, seed),
+            DIM as u32,
+            TEST_MODEL,
+        );
         let mut request = tonic::Request::new(tokio_stream::iter([batch]));
         if let Some(key) = key {
             request.metadata_mut().insert_bin(

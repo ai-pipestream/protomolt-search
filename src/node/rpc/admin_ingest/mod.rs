@@ -177,7 +177,11 @@ impl NodeServiceImpl {
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
-            while let Some(batch) = inbound.message().await? {
+            while let Some(mut batch) = inbound.message().await? {
+                if !batch.vectors.is_empty() {
+                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                }
+                batch.embedding_model.clear();
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
                 let mutation = self.mutation_gate.clone().read_owned().await;

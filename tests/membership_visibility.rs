@@ -1,6 +1,7 @@
 mod common;
 
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::*;
@@ -46,6 +47,7 @@ async fn seed(client: &mut NodeServiceClient<Channel>, rows: usize) {
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vector.to_vec(),
                 16,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -88,7 +90,7 @@ async fn membership(
     let vector = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             visibility,
         })
         .await
@@ -240,14 +242,14 @@ async fn vector_only_rows_have_no_authorized_document_membership() {
         .unwrap();
     client
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vectors, 16,
+            vectors, 16, TEST_MODEL,
         )]))
         .await
         .unwrap();
     let all = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             visibility: None,
         })
         .await
@@ -257,7 +259,7 @@ async fn vector_only_rows_have_no_authorized_document_membership() {
     let restricted = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             visibility: Some(view("!has(audience)")),
         })
         .await
@@ -311,7 +313,7 @@ async fn malformed_views_refuse_on_all_membership_routes_even_when_empty() {
             client
                 .resolve_vector_bitmap(VectorBitmapRequest {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     visibility: Some(visibility),
                 })
                 .await

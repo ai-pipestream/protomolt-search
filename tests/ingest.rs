@@ -4,6 +4,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{AddVectorsRequest, FlushRequest, GetVectorBackendRequest};
@@ -28,7 +29,7 @@ async fn push_batches(
 }
 
 fn batch(vectors: Vec<f32>) -> AddVectorsRequest {
-    AddVectorsRequest::vectors_only(vectors, 0)
+    AddVectorsRequest::vectors_only(vectors, 0, TEST_MODEL)
 }
 
 /// Seed the calibration, seed it again idempotently, then send another one.
@@ -66,7 +67,11 @@ async fn seed_then_reseed_then_disagree(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn calibration_lifecycle_and_ingest_rules() {
-    let (addr, handle) = common::start_empty_node(NodeConfig::default()).await;
+    let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        ..Default::default()
+    })
+    .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
 
     // Fresh empty node: no calibration, no dim.
@@ -122,6 +127,7 @@ async fn calibration_lifecycle_and_ingest_rules() {
         vec![AddVectorsRequest::vectors_only(
             unit_vectors(10, 64, 0xA000_0003),
             64,
+            TEST_MODEL,
         )],
     )
     .await;
@@ -132,7 +138,11 @@ async fn calibration_lifecycle_and_ingest_rules() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unseeded_from_scratch_add_constructs_index() {
-    let (addr, handle) = common::start_empty_node(NodeConfig::default()).await;
+    let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        ..Default::default()
+    })
+    .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
 
     // No dim known and none supplied: FAILED_PRECONDITION.
@@ -141,6 +151,7 @@ async fn unseeded_from_scratch_add_constructs_index() {
         vec![AddVectorsRequest::vectors_only(
             unit_vectors(10, DIM, 0xB0B0_0001),
             0,
+            TEST_MODEL,
         )],
     )
     .await;
@@ -157,6 +168,7 @@ async fn unseeded_from_scratch_add_constructs_index() {
         vec![AddVectorsRequest::vectors_only(
             unit_vectors(2_000, DIM, 0xB0B0_0002),
             DIM as u32,
+            TEST_MODEL,
         )],
     )
     .await
@@ -189,6 +201,7 @@ async fn flush_persists_and_reload_matches() {
     let vectors = unit_vectors(1_500, DIM, 0xA100_0001);
 
     let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(path.clone()),
         ..Default::default()
     })
@@ -228,4 +241,74 @@ async fn flush_persists_and_reload_matches() {
     assert_eq!(a.slots, b.slots);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A batch with vectors names the model they came from, and the node takes
+/// it only when its vector field holds that model.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_vector_batch_names_the_model_its_node_holds() {
+    let model = TEST_MODEL;
+    let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        ..Default::default()
+    })
+    .await;
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let vectors = || unit_vectors(4, DIM, 0xA000_0010);
+
+    let missing = push_batches(
+        &mut client,
+        vec![AddVectorsRequest::vectors_only(vectors(), DIM as u32, "")],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code(), tonic::Code::InvalidArgument);
+    assert!(missing.message().contains("embedding_model"), "{missing}");
+
+    let other = push_batches(
+        &mut client,
+        vec![AddVectorsRequest::vectors_only(
+            vectors(),
+            DIM as u32,
+            "other-model",
+        )],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(other.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        other.message().contains("other-model") && other.message().contains(model),
+        "{other}"
+    );
+
+    // A refused batch changes nothing; the right model is taken.
+    let taken = push_batches(
+        &mut client,
+        vec![AddVectorsRequest::vectors_only(
+            vectors(),
+            DIM as u32,
+            model,
+        )],
+    )
+    .await
+    .unwrap();
+    assert_eq!((taken.first_id, taken.added), (0, 4));
+    handle.abort();
+}
+
+/// A node that declares no embedding cannot confirm any model, so it takes
+/// no vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_without_an_embedding_takes_no_vectors() {
+    let (addr, handle) = common::start_empty_node(NodeConfig::default()).await;
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let refused = push_batches(&mut client, vec![batch(unit_vectors(4, DIM, 0xA000_0011))])
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        refused.message().contains("declares no embedding"),
+        "{refused}"
+    );
+    handle.abort();
 }

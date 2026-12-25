@@ -1,6 +1,7 @@
 //! Snapshot export, install, and publication fencing.
 
 use super::*;
+use crate::harness::TEST_MODEL;
 use crate::postings::StoredBinding;
 
 fn persisted_config(index_path: PathBuf) -> NodeConfig {
@@ -46,7 +47,10 @@ fn configuring_and_appending_vectors_require_a_new_snapshot_flush() {
             service.flush_index().unwrap();
             let epoch = read_shard(&service.state).stats_epoch;
             service
-                .apply_batch(AddVectorsRequest::vectors_only(vec![0.25; 8], 8), None)
+                .apply_batch(
+                    AddVectorsRequest::vectors_only(vec![0.25; 8], 8, TEST_MODEL),
+                    None,
+                )
                 .unwrap();
             assert_ne!(read_shard(&service.state).stats_epoch, epoch);
             assert!(service
@@ -218,7 +222,10 @@ fn an_image_past_the_slot_limit_is_not_installed() {
             .unwrap();
         let vectors: Vec<f32> = (0..rows * 8).map(|i| (i % 5) as f32 + 0.5).collect();
         service
-            .apply_batch(AddVectorsRequest::vectors_only(vectors, 8), None)
+            .apply_batch(
+                AddVectorsRequest::vectors_only(vectors, 8, TEST_MODEL),
+                None,
+            )
             .unwrap();
         service.flush_index().unwrap();
         (service, path)

@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -300,6 +301,7 @@ async fn write_row(
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 62880 + row as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -312,6 +314,7 @@ async fn write_row(
 /// and both map columns declared.
 fn range_config(dir: &std::path::Path, range: &std::ops::Range<usize>) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(dir.join(format!("segments-{}.tv", range.start))),
         wal: true,
         wal_buckets: 2,

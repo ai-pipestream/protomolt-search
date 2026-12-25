@@ -1,5 +1,6 @@
 //! Snapshot admission and stale catalog publication preserve serving generations.
 
+use pipestream_search::harness::TEST_MODEL;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -91,7 +92,7 @@ impl Node {
         assert_eq!(
             client
                 .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-                    vectors, DIM as u32
+                    vectors, DIM as u32, TEST_MODEL
                 )]))
                 .await
                 .unwrap()
@@ -202,7 +203,7 @@ async fn signature(node: &Node) -> Signature {
     let vectors = client
         .exact_vector_rescore(ExactVectorRescoreRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             vector,
             candidate_ids: vec![0, 1],
             ..Default::default()

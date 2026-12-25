@@ -11,10 +11,9 @@ use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{seeded_index, stated_embedding};
 use pipestream_search::node::NodeConfig;
-use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    AddVectorsRequest, DenseExecutionMode as Mode, DensePrecisionRequest as Precision, QueryRequest,
+    DenseExecutionMode as Mode, DensePrecisionRequest as Precision, QueryRequest,
 };
 use tonic::Request;
 
@@ -34,14 +33,16 @@ async fn fleet(configs: Vec<NodeConfig>) -> (CoordinatorServiceImpl, Vec<Node>) 
             slot_offset: (shard * PER_SHARD) as u64,
             ..config
         };
-        let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), config).await;
-        let rows = corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM].to_vec();
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let batch = AddVectorsRequest::vectors_only(rows, DIM as u32);
-        client
-            .add_vectors(tokio_stream::iter([batch]))
-            .await
+        // The shard opens holding its rows: a shard that states no
+        // embedding takes no AddVectors, and these tests are about reads.
+        let mut index = seeded_index(DIM, 4, &shift, &scale);
+        index
+            .add(
+                &corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM],
+                DIM,
+            )
             .unwrap();
+        let (addr, handle) = start_node(index, config).await;
         addrs.push(addr);
         handles.push(handle);
     }

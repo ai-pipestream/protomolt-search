@@ -42,6 +42,8 @@ impl PrefixHealth {
 pub(super) struct ReplicaWriter {
     pub(super) client: NodeServiceClient<Channel>,
     pub(super) target: HealthResponse,
+    /// The embedding the primary declares, named on each vector batch.
+    pub(super) source_embedding: Option<crate::pb::VectorEmbedding>,
     /// An earlier attempt may have applied a record but failed before
     /// flushing or acknowledging it. In-memory tips and already_bound do
     /// not prove durability, so retries must cross the flush boundary too.
@@ -99,6 +101,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
     let mut writer = ReplicaWriter {
         client: replica,
         target,
+        source_embedding: source.vector_embedding.clone(),
         requires_flush: false,
         held: Held::Nothing,
     };

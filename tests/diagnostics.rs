@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -115,6 +116,7 @@ async fn load_shard(addr: &str) {
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start..end].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();

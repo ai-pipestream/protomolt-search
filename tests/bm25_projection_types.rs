@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -87,6 +88,7 @@ async fn start_leaf(
 ) -> (String, Server, NodeServiceClient<tonic::transport::Channel>) {
     use pb::ScalarValueType as T;
     let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         slot_offset: slot as u64,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         unsigned_integer_fields: if ty == T::UnsignedInteger {
@@ -150,6 +152,7 @@ async fn start_leaf(
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 891 + slot as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();

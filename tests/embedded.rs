@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -71,7 +72,7 @@ fn lexical_query(text: &str) -> QueryRequest {
 fn dense_query(vector: Vec<f32>) -> QueryRequest {
     let d = DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector,
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -83,9 +84,8 @@ fn local_shards() -> Vec<EmbeddedShardConfig> {
     [0, 100]
         .into_iter()
         .map(|slot_offset| {
-            let mut shard = EmbeddedShardConfig::in_memory(slot_offset).with_vector_embedding(
-                pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-            );
+            let mut shard = EmbeddedShardConfig::in_memory(slot_offset)
+                .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM));
             shard.node.integer_fields = vec!["year".into()];
             shard
         })
@@ -97,7 +97,8 @@ fn named_shards(names: &[&str]) -> Vec<EmbeddedShardConfig> {
         .iter()
         .enumerate()
         .map(|(slot, name)| {
-            let mut shard = EmbeddedShardConfig::in_memory((slot * 100) as u64);
+            let mut shard = EmbeddedShardConfig::in_memory((slot * 100) as u64)
+                .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM));
             shard.node.collection = (*name).into();
             shard
         })
@@ -256,6 +257,7 @@ async fn populate_embedded(runtime: &EmbeddedSearch, corpus: &[f32]) {
                 vec![AddVectorsRequest::vectors_only(
                     corpus[start..end].to_vec(),
                     DIM as u32,
+                    TEST_MODEL,
                 )],
             )
             .await
@@ -298,6 +300,7 @@ async fn populate_network(addrs: &[String], corpus: &[f32], shift: &[f32], scale
             .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 corpus[start..end].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -440,7 +443,12 @@ async fn write_keep_delete_and_replace(runtime: &EmbeddedSearch, corpus: Vec<f32
         .await
         .unwrap();
     runtime
-        .add_vectors(0, vec![AddVectorsRequest::vectors_only(corpus, DIM as u32)])
+        .add_vectors(
+            0,
+            vec![AddVectorsRequest::vectors_only(
+                corpus, DIM as u32, TEST_MODEL,
+            )],
+        )
         .await
         .unwrap();
     runtime
@@ -476,7 +484,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     let corpus = unit_vectors(4, DIM, 0xF105_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .unwrap();
@@ -493,7 +502,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     assert!(flushed[0].written);
     drop(runtime);
     let reopened = EmbeddedSearch::open(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .unwrap();
@@ -507,7 +517,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     );
     drop(reopened);
     let refusal = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .err()

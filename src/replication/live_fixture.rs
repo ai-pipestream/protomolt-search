@@ -94,7 +94,7 @@ pub(super) fn document(text: String) -> AddDocumentsRequest {
 }
 
 pub(super) fn vector(row: u64) -> AddVectorsRequest {
-    AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row + 1), DIM as u32)
+    AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row + 1), DIM as u32, TEST_MODEL)
 }
 
 /// Two rows that route to the first and the second of two children.

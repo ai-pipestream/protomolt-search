@@ -1,6 +1,7 @@
 mod common;
 
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::*;
@@ -146,6 +147,7 @@ async fn ingest_rows(addr: &str, rows: &[(&str, &str, &str)]) {
 
 fn config() -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         bm25_fields: vec!["body".into(), "title".into()],
         facet_fields: vec!["audience".into()],
@@ -270,6 +272,7 @@ async fn relay_levels_compose_the_same_visibility_and_reject_legacy_shares() {
     use pipestream_search::relay::merge_term_stats;
     let (a, ah) = common::start_empty_node(config()).await;
     let (b, bh) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         slot_offset: 2,
         ..config()
     })
@@ -369,6 +372,7 @@ async fn seed_two_row_segments(
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vectors[i * 2 * dim..(i + 1) * 2 * dim].to_vec(),
                 dim as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -385,6 +389,7 @@ async fn visibility_survives_tombstones_flush_compaction_and_reopen() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(dir.join("shard.tv")),
         seal_tail_docs: 2,
         wal: true,
@@ -454,6 +459,7 @@ async fn version_probe_carries_the_version_and_rejects_statistics_inputs() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(dir.join("shard.tv")),
         ..config()
     })

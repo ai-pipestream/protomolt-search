@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{
     fit_calibration, start_empty_node, start_opened_node, unit_vectors,
 };
@@ -180,9 +181,8 @@ async fn ingest(addr: &str, p: &Params, vectors: &[f32]) {
         let dim = p.dim as u32;
         let sender = tokio::spawn(async move {
             for chunk in block.chunks(2_000 * dim as usize) {
-                tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), dim))
-                    .await
-                    .unwrap();
+                let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), dim, TEST_MODEL);
+                tx.send(batch).await.unwrap();
             }
         });
         client.add_vectors(ReceiverStream::new(rx)).await.unwrap();

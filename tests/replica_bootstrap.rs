@@ -13,6 +13,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -153,6 +154,7 @@ async fn ingest_range(addr: &str, from: usize, to: usize) {
             .send(AddVectorsRequest::vectors_only(
                 corpus[from * DIM..to * DIM].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             ))
             .await;
     });
@@ -242,7 +244,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
             c,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()

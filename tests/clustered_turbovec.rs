@@ -114,7 +114,9 @@ async fn serve_product_filter_shard(
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
     client
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            vectors, DIM as u32,
+            vectors,
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
         )]))
         .await
         .unwrap();

@@ -1,6 +1,7 @@
 //! Shared HNSW lifecycle shard, corpus, and query verification fixtures.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 pub(crate) const DIM: usize = 24;
 pub(crate) const SEED: u64 = 0x11FE_C7C1_E000_0001;
@@ -63,7 +64,7 @@ pub(crate) async fn ingest_rows(addr: &str, rows: &[Row]) -> u64 {
     let vectors: Vec<f32> = rows.iter().flat_map(|r| r.vector.iter().copied()).collect();
     let added = client
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            vectors, DIM as u32,
+            vectors, DIM as u32, TEST_MODEL,
         )]))
         .await
         .unwrap()
@@ -105,7 +106,7 @@ pub(crate) fn coordinator(addr: &str) -> CoordinatorServiceImpl {
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
         )
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
 }
 
 pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
@@ -114,7 +115,7 @@ pub(crate) fn speed_dense_leaf(vector: &[f32]) -> SelectionQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: DenseExecutionMode::Balanced as i32,
                 filter_strategy: DenseFilterStrategy::Speed as i32,

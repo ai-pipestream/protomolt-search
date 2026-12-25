@@ -3,6 +3,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -126,6 +127,7 @@ async fn build_two_shard_fixture() -> (CoordinatorServiceImpl, Vec<f32>) {
         link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             vecs[start..start + per_shard * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -147,7 +149,7 @@ fn dense_query(q_vec: &[f32], fp32_rerank: bool, reranked: bool) -> QueryRequest
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: q_vec.to_vec(),
                     execution_mode: if fp32_rerank {
                         DenseExecutionMode::Balanced as i32
@@ -204,7 +206,7 @@ fn composite_query(q_vec: &[f32], highlight: bool) -> QueryRequest {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
                                 field: "vector".into(),
-                                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                                embedding_model: TEST_MODEL.into(),
                                 vector: q_vec.to_vec(),
                                 execution_mode:
                                     pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,

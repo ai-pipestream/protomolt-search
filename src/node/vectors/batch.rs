@@ -90,6 +90,7 @@ fn log_vectors(
                     vectors: vector.to_vec(),
                     dim: dim as u32,
                     source_spans: spans.get(i).cloned().into_iter().collect(),
+                    embedding_model: String::new(),
                 }),
                 stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
             }),

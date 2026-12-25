@@ -121,12 +121,18 @@ async fn add_documents(addr: &str, texts: Vec<String>, spec: &AnalysisSpec, shar
 
 async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: usize) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let model = pipestream_search::security::embedding_model_flag()
+        .expect("main checks --embedding-model before any ingest");
     let (tx, rx) = mpsc::channel(8);
     let feed = tokio::spawn(async move {
         for batch in vectors.chunks(VECTOR_BATCH * dim) {
-            tx.send(AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
-                .await
-                .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(
+                batch.to_vec(),
+                dim as u32,
+                &model,
+            ))
+            .await
+            .unwrap();
         }
     });
     let response = client

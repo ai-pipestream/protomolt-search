@@ -1,4 +1,5 @@
 mod common;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -15,6 +16,7 @@ fn view(predicate: &str) -> DocumentVisibility {
 }
 fn config() -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         facet_fields: vec!["audience".into()],
         ..Default::default()
@@ -51,6 +53,7 @@ async fn seed(client: &mut NodeServiceClient<Channel>) {
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vector.to_vec(),
                 16,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -161,6 +164,7 @@ async fn lineage_survives_compaction_and_restart_with_fresh_physical_claims() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(dir.join("shard.tv")),
         wal: true,
         ..config()
@@ -237,7 +241,7 @@ async fn vector_only_and_empty_shards_cannot_satisfy_a_document_view() {
                 .unwrap();
             client
                 .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-                    vectors, 16,
+                    vectors, 16, TEST_MODEL,
                 )]))
                 .await
                 .unwrap();

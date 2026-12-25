@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     node::{self, NodeConfig},
@@ -86,6 +87,7 @@ fn verify_disk(index: &Path, expected: &BTreeMap<String, Option<u64>>) {
 
 fn unsigned_ingest_config(index: std::path::PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(index),
         wal: true,
         wal_buckets: 2,
@@ -319,6 +321,7 @@ async fn ingest_unsigned_batches(
         let vec_req = pb::AddVectorsRequest::vectors_only(
             vectors[range.start * 8..range.end * 8].to_vec(),
             8,
+            TEST_MODEL,
         );
         client
             .add_vectors(tokio_stream::iter([vec_req]))
@@ -408,26 +411,32 @@ async fn exact_integer_grpc_values_survive_flush_reopen_and_compaction() {
 async fn direct_node_configuration_refuses_column_type_aliases() {
     for mut config in [
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             integer_fields: vec!["value".into()],
             ..Default::default()
         },
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             numeric_fields: vec!["value".into()],
             ..Default::default()
         },
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             map_integer_fields: vec!["value".into()],
             ..Default::default()
         },
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             map_unsigned_integer_fields: vec!["value".into()],
             ..Default::default()
         },
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             placement_column: Some("value".into()),
             ..Default::default()
         },
         NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             unsigned_integer_fields: vec!["value".into()],
             ..Default::default()
         },

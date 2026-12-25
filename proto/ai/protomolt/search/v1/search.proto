@@ -2271,6 +2271,13 @@ message AddVectorsRequest {
   // reversed, past the row's text, or off a character boundary. A
   // vector-only shard (no document store) must not receive spans.
   repeated OffsetSpan source_spans = 4;
+  // REQUIRED on every batch that carries vectors: the embedding model the
+  // vectors came from. The node compares it with the embedding its vector
+  // field holds (the mapped binding, else --vector-embedding-model): a
+  // missing model is INVALID_ARGUMENT, another model or a node that
+  // declares no embedding is FAILED_PRECONDITION naming both. The node
+  // checks it on receipt and does not store it with each vector.
+  string embedding_model = 5;
 }
 
 // Terminal response of an `AddVectors` stream.

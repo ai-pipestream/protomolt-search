@@ -136,6 +136,7 @@ async fn load_shard(addr: &str) {
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start..end].to_vec(),
             DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
         ))
         .await
         .unwrap();

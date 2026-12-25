@@ -6,6 +6,7 @@
 use super::*;
 use common::faulty_node::{serve_faulty, Faults};
 use pipestream_search::coordinator::{FanoutResult, RequestFilters};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{FloorPruneMode, QueryStage, QueryStatus, ScoredHit, SearchRequest};
 use std::collections::HashSet;
@@ -72,8 +73,7 @@ async fn fleet_of(
 }
 
 pub(super) fn coordinator(addrs: &[String]) -> CoordinatorServiceImpl {
-    CoordinatorServiceImpl::new(addrs.to_vec())
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+    CoordinatorServiceImpl::new(addrs.to_vec()).with_vector_field("vector", TEST_MODEL)
 }
 
 pub(super) fn seeded() -> RequestFilters {
@@ -206,7 +206,7 @@ async fn a_seeded_cap_answer_holds_its_seed_rows_and_does_not_depend_on_timing()
 pub(super) fn seeded_request(q: &[f32], allow_partial_results: Option<bool>) -> SearchRequest {
     SearchRequest {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         k: K,
         vector: q.to_vec(),
         floor_prune: Some(true),
@@ -337,7 +337,7 @@ pub(super) async fn append_identified(addr: &str, rows: &[usize], version: u64, 
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(vectors, fixtures::DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(vectors, fixtures::DIM as u32, TEST_MODEL);
     client
         .add_vectors(tokio_stream::iter([vectors]))
         .await
@@ -372,7 +372,7 @@ pub(super) fn identified_coordinator(addrs: Vec<String>) -> CoordinatorServiceIm
             Default::default(),
         )
         .with_topology_generation(fixtures::GENERATION)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
 }
 
 /// Two graph shards whose rows carry document identities, behind a

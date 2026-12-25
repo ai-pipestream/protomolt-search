@@ -10,6 +10,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -171,6 +172,7 @@ async fn load_shard(addr: &str, shard: usize, vectors: &[f32]) {
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -269,8 +271,11 @@ async fn uneven_fleet(tag: &str) -> Fleet {
             .unwrap();
         if rows.start == 0 {
             let (tx, rx) = mpsc::channel(2);
-            let batch =
-                AddVectorsRequest::vectors_only(vectors[..with_vectors * DIM].to_vec(), DIM as u32);
+            let batch = AddVectorsRequest::vectors_only(
+                vectors[..with_vectors * DIM].to_vec(),
+                DIM as u32,
+                TEST_MODEL,
+            );
             tx.send(batch).await.unwrap();
             drop(tx);
             client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
@@ -296,6 +301,7 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     tx.send(AddVectorsRequest::vectors_only(
         vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     ))
     .await
     .unwrap();

@@ -38,6 +38,9 @@ struct Plan {
     block_rows: usize,
     /// What made the embeddings file, when it records that.
     model_record: Option<court::Provenance>,
+    /// The model every vector batch names: the record's, else the
+    /// `--embedding-model` flag's.
+    model: String,
     /// The chunks the run leaves out, as the record names them.
     skip: Option<court::SkipList>,
     /// The chunks in the source: the rows kept and the chunks left out.
@@ -182,6 +185,10 @@ fn plan(
     let dim = dim as usize;
     let model_record = checked_record(&embeddings_path, dim, m)?;
     court::check_skips(model_record.as_ref(), skip.as_ref())?;
+    let model = match &model_record {
+        Some(record) => record.model.clone(),
+        None => pipestream_search::security::embedding_model_flag()?,
+    };
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -210,6 +217,7 @@ fn plan(
         dim,
         block_rows,
         model_record,
+        model,
         skip,
         corpus,
     };
@@ -389,7 +397,7 @@ async fn resume_shard(
             paired_vectors(&cp, &ep, skip.as_ref(), shard, from..from + count, dim)
         });
         let (values, spans) = vf.await??;
-        let batches = court::vector_batches(&values, &spans, dim, 512)?;
+        let batches = court::vector_batches(&values, &spans, dim, 512, &plan.model)?;
         let response = client
             .add_vectors(tokio_stream::iter(batches))
             .await?
@@ -449,6 +457,7 @@ async fn send_vectors_only(
     let dim = plan.dim;
     let (tx, rx) = mpsc::channel::<AddVectorsRequest>(8);
     let ep = plan.embeddings_path.clone();
+    let model = plan.model.clone();
     let vf = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut emb = EmbBlock::open(&ep, start as u64, dim).map_err(|e| e.to_string())?;
         let mut batch: Vec<f32> = Vec::with_capacity(512 * dim);
@@ -458,12 +467,13 @@ async fn send_vectors_only(
                 tx.blocking_send(AddVectorsRequest::vectors_only(
                     std::mem::replace(&mut batch, Vec::with_capacity(512 * dim)),
                     dim as u32,
+                    &model,
                 ))
                 .map_err(|e| e.to_string())?;
             }
         }
         if !batch.is_empty() {
-            tx.blocking_send(AddVectorsRequest::vectors_only(batch, dim as u32))
+            tx.blocking_send(AddVectorsRequest::vectors_only(batch, dim as u32, &model))
                 .map_err(|e| e.to_string())?;
         }
         Ok(())

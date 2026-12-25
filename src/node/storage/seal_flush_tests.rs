@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
+use crate::harness::TEST_MODEL;
 use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
@@ -147,7 +148,7 @@ async fn vectors_can_follow_a_deferred_tail_and_then_seal() {
     let (added, _) = fixture
         .node
         .apply_batch(
-            AddVectorsRequest::vectors_only(fixture.vector.clone(), DIM as u32),
+            AddVectorsRequest::vectors_only(fixture.vector.clone(), DIM as u32, TEST_MODEL),
             None,
         )
         .unwrap();

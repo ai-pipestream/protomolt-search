@@ -22,6 +22,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -81,6 +82,7 @@ async fn start_wal_node(
 ) {
     let index_path = dir.join(name);
     let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         index_path: Some(index_path.clone()),
         analysis_addr: Some(analysis_addr.to_string()),
@@ -168,9 +170,13 @@ async fn add_vector_rows(client: &mut NodeServiceClient<tonic::transport::Channe
     let count = rows.len() / DIM;
     tokio::spawn(async move {
         for chunk in rows.chunks(500 * DIM) {
-            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
-                .await
-                .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(
+                chunk.to_vec(),
+                0,
+                TEST_MODEL,
+            ))
+            .await
+            .unwrap();
         }
     });
     let resp = client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
@@ -664,6 +670,7 @@ fn segmented_replay_refuses_a_foreign_batch_that_straddles_buckets() {
                 batch: Some(AddVectorsRequest::vectors_only(
                     unit_vectors(2, DIM, 0xBAD0_0001),
                     DIM as u32,
+                    TEST_MODEL,
                 )),
                 stable_routing_keys: Vec::new(),
             },
@@ -997,6 +1004,7 @@ async fn ingest_multifield_parent(
     calibration: (&[f32], &[f32]),
 ) {
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
         index_path: Some(index_path.to_path_buf()),
         analysis_addr: Some(analysis_addr.to_string()),
@@ -1033,7 +1041,7 @@ async fn ingest_multifield_parent(
     let flat = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in flat.chunks(500 * DIM) {
-            let req = AddVectorsRequest::vectors_only(chunk.to_vec(), 0);
+            let req = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
             tx.send(req).await.unwrap();
         }
     });

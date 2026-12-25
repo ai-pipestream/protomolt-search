@@ -8,6 +8,7 @@ mod common;
 #[path = "segment_layout/union_fixture.rs"]
 mod union_fixture;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::start_empty_node;
@@ -466,6 +467,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus.clone(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -485,7 +487,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
     for q in 0..docs.len() {
         let request = SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             k: 5,
             vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
             ..Default::default()

@@ -1,4 +1,5 @@
 mod common;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -243,6 +244,7 @@ async fn ingest_map_score_fixture(
             .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
                 common::unit_vectors(1, 8, 511 + row as u64),
                 8,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -259,6 +261,7 @@ async fn integer_map_score_values_explain_and_fetch_survive_relay_reopen_and_com
         .join(format!("map-score-segments-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(dir.join("index.tv")),
         wal: true,
         wal_buckets: 2,
@@ -274,6 +277,7 @@ async fn integer_map_score_values_explain_and_fetch_survive_relay_reopen_and_com
     ingest_map_score_fixture(&mut client, &shift, &scale).await;
     verify(addr.clone()).await;
     let (empty, empty_h) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         slot_offset: 16,
         map_integer_fields: vec!["signed".into()],
         map_unsigned_integer_fields: vec!["unsigned".into()],

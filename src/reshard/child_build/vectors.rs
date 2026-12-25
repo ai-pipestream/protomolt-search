@@ -72,6 +72,7 @@ fn remap_retained(
             dim,
             materialized_rows: vec![bytes],
             source_spans: Vec::new(),
+            embedding_model: String::new(),
         };
         let row = crate::multi_res_wal::decode_batch(&batch)?
             .into_iter()

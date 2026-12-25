@@ -10,6 +10,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::collections::{BTreeMap, BTreeSet};
 
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
@@ -48,7 +49,7 @@ fn config(dir: &std::path::Path) -> NodeConfig {
         facet_fields: vec!["audience".into()],
         wal: true,
         wal_buckets: 4,
-        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
+        ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
     }
 }
 
@@ -80,6 +81,7 @@ async fn write_and_delete(client: &mut NodeServiceClient<Channel>, corpus: &[f32
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             corpus.to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -143,7 +145,7 @@ async fn check_bitmap(stage: &str, client: &mut NodeServiceClient<Channel>) {
         let bitmap = client
             .resolve_vector_bitmap(VectorBitmapRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 visibility,
             })
             .await
@@ -196,7 +198,7 @@ async fn check_dense_reads(
                 &coordinator,
                 Request::new(SearchRequest {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     k: ROWS as u32 * 2,
                     vector: vector.clone(),
                     ..Default::default()
@@ -212,7 +214,7 @@ async fn check_dense_reads(
         let rescored = client
             .exact_vector_rescore(ExactVectorRescoreRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector,
                 candidate_ids: (0..ROWS as u64 * 2).collect(),
                 ..Default::default()
