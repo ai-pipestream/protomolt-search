@@ -267,6 +267,20 @@ fn assert_rebuilt(before: &OpenedSegmentSet, after: &OpenedSegmentSet) {
     );
 }
 
+/// No other write takes the outputs for leftovers while they wait to be
+/// published.
+fn assert_held(set: &OpenedSegmentSet) {
+    for index in 0..set.len() {
+        let id = &set.metadata(index).segment_id;
+        let output = SegmentCatalog::segment_dir(set.root(), id);
+        let output = std::fs::File::open(output).unwrap();
+        assert!(matches!(
+            output.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+}
+
 #[tokio::test]
 async fn mixed_vectors_typed_values_and_lattice_splade_survive_bounded_rebuilding() {
     let directory = Directory::create(&std::env::temp_dir()).unwrap();
@@ -340,4 +354,5 @@ async fn mixed_vectors_typed_values_and_lattice_splade_survive_bounded_rebuildin
         .unwrap();
     assert_eq!(proof.live_rows, 8);
     assert_rebuilt(&before, staged.snapshot());
+    assert_held(staged.snapshot());
 }

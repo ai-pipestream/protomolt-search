@@ -8,6 +8,8 @@ use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::vector::VectorIndex;
 use crate::wal::ClockedTail;
 
+use super::shadow::compacted_wal;
+use super::staged_commit::StagedCommit;
 use super::{Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, STALLED_TAIL_PASSES};
 
 #[path = "cutover_install.rs"]
@@ -43,7 +45,7 @@ impl NodeServiceImpl {
         let mut attempt = 0usize;
         loop {
             attempt += 1;
-            let watermark = self.flush_live_wal(pre)?;
+            let watermark = self.sync_live_wal(pre)?;
             let records = tail
                 .read_through(watermark)
                 .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
@@ -56,21 +58,28 @@ impl NodeServiceImpl {
             // validate the live generation and watermark before installing it.
             // Defer this result so a rotated generation, live-WAL error or
             // watermark retry retains the same precedence as before.
-            let shadow_sync = flush_shadow(shadow);
+            let commit = flush_shadow(shadow).and_then(|()| install::stage_commit(pre, shadow));
+            #[cfg(test)]
+            super::segment_staging_hook::run(
+                super::segment_staging_hook::Point::CommitStaged,
+                self,
+                &pre.index_path,
+            )
+            .map_err(|error| Status::internal(format!("staged commit hook: {error}")))?;
             let mut guard = crate::node::write_shard(&self.state);
             let started = Instant::now();
-            if Self::flush_live_wal_locked(&mut guard, pre)? != watermark {
+            let Some(commit) = current_commit(&mut guard, pre, watermark, commit)? else {
                 drop(guard);
                 if attempt >= CUTOVER_RETRIES {
                     return Err(Status::resource_exhausted(format!(
-                        "writes outpace compaction: the live WAL advanced during all \
-                         {CUTOVER_RETRIES} cutover preparations"
+                        "writes outpace compaction: the live WAL or the files a rollback \
+                         restores changed during all {CUTOVER_RETRIES} cutover preparations"
                     )));
                 }
                 continue;
-            }
-            shadow_sync?;
-            let previous = self.install(pre, shadow, &mut guard)?;
+            };
+            self.check_ingest_fence()?;
+            let previous = self.install(pre, shadow, commit, &mut guard)?;
             let held = started.elapsed().as_millis() as u64;
             drop(guard);
             drop(previous);
@@ -97,7 +106,7 @@ impl NodeServiceImpl {
                      than {tail_bound} records to apply"
                 )));
             }
-            let watermark = self.flush_live_wal(pre)?;
+            let watermark = self.sync_live_wal(pre)?;
             let records = tail
                 .read_through(watermark)
                 .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
@@ -182,4 +191,21 @@ impl NodeServiceImpl {
             .and_then(VectorIndex::as_segmented)
             .is_none_or(|p| p.tail().is_empty() && p.frozen().is_none())
     }
+}
+
+/// The staged commit, once the write lock is held and nothing has moved
+/// under it: the log ends at `watermark`, through which it is synced
+/// already, and the commit's copies are still what a rollback restores.
+/// `None` when the cutover has to prepare again.
+fn current_commit(
+    guard: &mut ShardState,
+    pre: &Preflight,
+    watermark: u64,
+    commit: Result<StagedCommit, Status>,
+) -> Result<Option<StagedCommit>, Status> {
+    if compacted_wal(guard, pre)?.high_watermark() != watermark {
+        return Ok(None);
+    }
+    let commit = commit?;
+    Ok(commit.is_current()?.then_some(commit))
 }

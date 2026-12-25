@@ -779,7 +779,7 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   pass runs without a cap, as `LOCAL_ONLY` with nothing of the seed
   (`seeded_cap_dropped`), when the second cap does not hold either, or when a
   shard cannot account for its rows: another copy answered after a failover
-  or a hedge, the shard restarted, was compacted, lost more rows than it
+  or a hedge, its replica won a race and then broke, the shard restarted, was compacted, lost more rows than it
   remembers, or is gone. Every pass runs within the request's one deadline.
   Appended rows change nothing: the seed's rows still stand.
 

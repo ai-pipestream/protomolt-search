@@ -149,6 +149,12 @@ pub fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("collection name is empty".to_string());
     }
+    if name == "." || name == ".." {
+        return Err(format!(
+            "collection name {name:?} cannot name a directory; a node keeps each \
+             collection's placed shards under a directory of that name"
+        ));
+    }
     if name.len() > 128 {
         return Err(format!("collection name {name:?} is longer than 128 bytes"));
     }

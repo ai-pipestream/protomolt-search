@@ -317,12 +317,14 @@ pub(in crate::reshard) fn write_store_range(
         row_parent_ids: parent_ids[lo as usize..hi as usize].to_vec(),
         parent_of_local,
     };
+    let layers = tables.layers();
     let schema = ChildSchema {
         bm25_fields: Some(&tables.fields),
-        pinned_fingerprints: Some(&tables.fingerprints),
+        pinned_fingerprints: Some(tables.analysis.fingerprints()),
         binding: reader.binding(),
         derived: reader.derived(),
         columns: Some(&tables.columns),
+        layers: Some(&layers),
         hnsw_sources: None,
     };
     let mut no_analyze = |_: &[(&str, Option<&AnalysisSpec>, SessionLayers)]| {
@@ -345,4 +347,50 @@ fn documents_path(vector_path: &std::path::Path) -> std::path::PathBuf {
     let mut path = vector_path.as_os_str().to_owned();
     path.push(".bm25");
     std::path::PathBuf::from(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::postings::{Bm25Reader, Bm25Store};
+
+    /// The rows before the first document are vectors alone. They hold no
+    /// record that names the layers, and the rows behind them do.
+    #[test]
+    fn a_range_without_a_document_declares_the_layers_of_its_store() {
+        let name = format!("store-range-{}", std::process::id());
+        let directory = std::env::temp_dir().join(name);
+        std::fs::create_dir(&directory).unwrap();
+        let body = AnalyzedField {
+            terms: vec![("late".into(), 1, vec![(0, 4)])],
+            length: 1,
+            positions: Some(vec![vec![0]]),
+            sentences: Some(vec![(0, 4)]),
+            ..Default::default()
+        };
+        let document = AnalyzedDoc {
+            fields: vec![body],
+            ..Default::default()
+        };
+        let mut store = Bm25Store::with_text_fields(&["body"])
+            .with_positions(&["body"])
+            .with_sentences(&["body"]);
+        store.add_document(1, "late".into(), document);
+        let path = directory.join("child.bm25");
+        store.save(&path).unwrap();
+        let whole = Bm25Reader::open(&path).unwrap();
+        for (lo, documents) in [(0, 0), (1, 1)] {
+            let stem = directory.join(format!("part-{lo}"));
+            let part = write_store_range(&stem, &whole, &[7, 8], lo, lo + 1).unwrap();
+            let part = Bm25Reader::open(&part).unwrap();
+            let layers = (part.field_has_positions(0), part.field_has_sentences(0));
+            assert_eq!(layers, (true, true), "from row {lo}");
+            let rows = (
+                part.next_doc_id(),
+                crate::postings::Bm25Index::doc_count(&part),
+            );
+            assert_eq!(rows, (1, documents), "from row {lo}");
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }

@@ -11,13 +11,15 @@ pub fn rows_of(health: &HealthResponse) -> u64 {
     health.num_vectors.max(health.document_slots)
 }
 
-/// Per-field analysis fingerprints as one string, field-table order.
-pub fn fingerprint_string(fingerprints: &[u64]) -> String {
-    fingerprints
-        .iter()
-        .map(|fp| format!("{fp:016x}"))
-        .collect::<Vec<_>>()
-        .join(",")
+/// The analyzer of each text field as one string, in field-table order:
+/// its fingerprint, zeros for a field that no row uses, and `unnamed` for
+/// text whose analyzer no row names.
+pub fn fingerprint_string(analyzers: &[Option<u64>]) -> String {
+    let field = |named: &Option<u64>| match named {
+        Some(fingerprint) => format!("{fingerprint:016x}"),
+        None => "unnamed".to_string(),
+    };
+    analyzers.iter().map(field).collect::<Vec<_>>().join(",")
 }
 
 /// The health of the node listening at `addr`.
@@ -143,7 +145,7 @@ mod tests {
         std::fs::write(dir.join("other"), b"zzzzzz").unwrap();
         assert_eq!(shard_bytes(&dir.join("shard")), 6);
         assert_eq!(
-            fingerprint_string(&[1, 255]),
+            fingerprint_string(&[Some(1), Some(255)]),
             "0000000000000001,00000000000000ff"
         );
         let (total, used) = filesystem_bytes(&dir);

@@ -1,10 +1,12 @@
 //! What a WAL cutover that fails once its manifest is on disk leaves: the
-//! catalog it found, with the manifest it kept, or with none on a shard
-//! that has never sealed.
+//! catalog it found, with the manifest it kept. On a shard that has never
+//! sealed that is the empty one the staging put there, or none when no row
+//! was live and nothing was staged.
 
 use super::wal_install::{append_rows, reopen_serves_and_compacts, texts, wal_shard};
 use super::walless_fixture::served_texts;
 use super::*;
+use crate::segments::SegmentSetManifest;
 
 /// Every entry under the catalog's `segments` directory.
 fn segment_dirs(index_path: &Path) -> Vec<String> {
@@ -17,12 +19,17 @@ fn segment_dirs(index_path: &Path) -> Vec<String> {
     names
 }
 
-/// The shard is where it was before the run: no marker, no manifest and no
-/// copy of one, no segment, and the log's first generation alone.
-fn assert_back_to_no_manifest(node: &NodeServiceImpl, index_path: &Path) {
+/// The shard has published nothing, as before the run: no marker, the
+/// manifest is `manifest` with no copy of one, no segment, and the log's
+/// first generation alone.
+fn assert_nothing_published(
+    node: &NodeServiceImpl,
+    index_path: &Path,
+    manifest: Option<SegmentSetManifest>,
+) {
     let root = crate::node::segments_root(index_path);
     assert!(!marker_path(index_path).exists());
-    assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), None);
+    assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), manifest);
     assert!(!manifest_backup_path(&root).exists());
     assert_eq!(segment_dirs(index_path), Vec::<String>::new());
     assert!(!wal::gen_dir(&wal::wal_dir(index_path), 1).exists());
@@ -69,11 +76,11 @@ fn compact_failing(node: &NodeServiceImpl, fault: AfterPublication) {
 }
 
 /// The cutover's manifest reaches disk and the run then fails and rolls
-/// back while it still holds its fences. The catalog had no manifest and
-/// the serving catalog still expects none, so the rollback leaves none:
-/// with one in place every later Flush would refuse until a reopen, which
-/// drops the rows no Flush could ack. The rows the tail held and the rows
-/// written after the failed run flush and survive a reopen.
+/// back while it still holds its fences. The serving catalog has published
+/// nothing, so the rollback leaves the empty manifest the staging began
+/// with: over the cutover's own, every later Flush would refuse until a
+/// reopen, which drops the rows no Flush could ack. The rows the tail held
+/// and the rows written after the failed run flush and survive a reopen.
 fn run_unsealed_failure_after_publication(fault: AfterPublication) {
     let (config, node) = wal_shard(&format!("unsealed-{fault:?}"));
     append_rows(&node, "row", 4);
@@ -82,7 +89,7 @@ fn run_unsealed_failure_after_publication(fault: AfterPublication) {
     assert_eq!(SegmentCatalog::read_manifest(&root).unwrap(), None);
 
     compact_failing(&node, fault);
-    assert_back_to_no_manifest(&node, &index_path);
+    assert_nothing_published(&node, &index_path, Some(SegmentSetManifest::default()));
     assert_eq!(served_texts(&node), texts(&[("row", 4)]));
     std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
@@ -96,7 +103,7 @@ fn run_unsealed_failure_after_publication(fault: AfterPublication) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_publication_landed_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
+async fn a_publication_landed_before_a_failure_on_an_unsealed_shard_leaves_nothing_published() {
     tokio::task::spawn_blocking(|| {
         run_unsealed_failure_after_publication(AfterPublication::ManifestSync)
     })
@@ -105,9 +112,40 @@ async fn a_publication_landed_before_a_failure_on_an_unsealed_shard_leaves_no_ma
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_durable_publication_before_a_failure_on_an_unsealed_shard_leaves_no_manifest() {
+async fn a_durable_publication_before_a_failure_on_an_unsealed_shard_leaves_nothing_published() {
     tokio::task::spawn_blocking(|| {
         run_unsealed_failure_after_publication(AfterPublication::Adoption)
+    })
+    .await
+    .unwrap();
+}
+
+/// A shard whose every row was deleted before it ever sealed: the run
+/// stages nothing, so the cutover finds no manifest to keep, and the
+/// rollback removes the one it published. The shard takes rows from there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_publication_before_a_failure_without_a_live_row_leaves_no_manifest() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("unsealed-without-rows");
+        append_rows(&node, "row", 4);
+        {
+            let mut guard = node.state.write().unwrap();
+            node.delete_documents_locked(&mut guard, &[0, 1, 2, 3], None)
+                .unwrap();
+        }
+        let index_path = config.index_path.clone().unwrap();
+
+        compact_failing(&node, AfterPublication::Adoption);
+        assert_nothing_published(&node, &index_path, None);
+        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
+
+        append_rows(&node, "later", 2);
+        node.flush_index().unwrap();
+        drop(node);
+        let node = NodeServiceImpl::open(config, None).unwrap();
+        assert_eq!(served_texts(&node), texts(&[("later", 2)]));
+        drop(node);
+        std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
     })
     .await
     .unwrap();
@@ -164,11 +202,11 @@ async fn a_durable_publication_before_a_failure_on_a_sealed_shard_restores_its_m
 }
 
 /// A restart while the cutover of a shard that never sealed is pending its
-/// commit: the open rolls back to a catalog without a manifest. No Flush
+/// commit: the open rolls back to a catalog that has published nothing. No Flush
 /// acked a row before the run, so the reopened shard serves none, as after
 /// any restart without a Flush, and it flushes from there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restart_while_an_unsealed_shards_commit_is_pending_rolls_back_to_no_manifest() {
+async fn a_restart_while_an_unsealed_shards_commit_is_pending_rolls_back_to_nothing_published() {
     use super::super::recovery::{CommitFault, FAIL_COMMIT};
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("unsealed-pending-restart");
@@ -185,13 +223,13 @@ async fn a_restart_while_an_unsealed_shards_commit_is_pending_rolls_back_to_no_m
             "{status}"
         );
         assert!(marker_path(&index_path).is_file());
-        assert!(!manifest_backup_path(&root).exists());
+        assert!(manifest_backup_path(&root).is_file());
         let published = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
         assert_eq!(published.segments.len(), segment_dirs(&index_path).len());
         drop(node);
 
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        assert_back_to_no_manifest(&node, &index_path);
+        assert_nothing_published(&node, &index_path, Some(SegmentSetManifest::default()));
         assert_eq!(served_texts(&node), Vec::<String>::new());
         std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
         append_rows(&node, "later", 3);

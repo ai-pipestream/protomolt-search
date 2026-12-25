@@ -15,7 +15,7 @@ use crate::pb::{
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
-use super::{NodeAgent, ServedShard};
+use super::{NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
     pub(super) async fn control(&self) -> Result<ClusterControlClient<Channel>, String> {
@@ -211,8 +211,14 @@ impl NodeAgent {
             None if shard.placed.is_some() => ShardReplicaRole::Replica as i32,
             None => ShardReplicaRole::Primary as i32,
         };
+        // The plane has a record of a child once it took the split, whatever
+        // this node has written down since.
+        let is_taken = |placed: &PlacedShard| {
+            placed.split_action != 0
+                && record.is_some_and(|record| record.slot_offset == placed.slot_offset)
+        };
         let (generation, ready) = match &shard.placed {
-            Some(placed) => (placed.source_generation, placed.ready),
+            Some(placed) => (placed.source_generation, placed.ready || is_taken(placed)),
             None => (health.wal_generation, true),
         };
         let index_path = shard.node.config().index_path.clone();
@@ -230,7 +236,7 @@ impl NodeAgent {
             role,
             ready: ready && !health.bm25_building,
             scoring_fingerprint: health.scoring_fingerprint.clone(),
-            analysis_fingerprint: fingerprint_string(&shard.node.analysis_fingerprints()),
+            analysis_fingerprint: fingerprint_string(&shard.node.named_analyzers()),
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
@@ -299,16 +305,51 @@ impl NodeAgent {
         Ok(true)
     }
 
-    /// Report every served shard.
+    /// Report every served shard but the children of a split that the plane
+    /// has not taken, and the source of one that it has: it holds the ids of
+    /// the first for that split, and the second is out of use. A report that
+    /// fails does not keep the others from the plane, and the error names
+    /// every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
-        let plan = self.plan().await?;
+        self.report_all_with(&self.plan().await?).await
+    }
+
+    pub(super) async fn report_all_with(&self, plan: &ClusterPlan) -> Result<usize, String> {
         let mut reported = 0;
+        let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
-            if self.report_shard_with(&shard_id, &plan).await? {
-                reported += 1;
+            if self.awaits_its_split(&shard_id, plan) {
+                continue;
+            }
+            if let Some(shard) = self.served(&shard_id) {
+                match self.is_replaced(&shard, plan) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => failed.push(error),
+                }
+            }
+            match self.report_shard_with(&shard_id, plan).await {
+                Ok(true) => reported += 1,
+                Ok(false) => {}
+                Err(error) => failed.push(error),
             }
         }
-        Ok(reported)
+        if failed.is_empty() {
+            Ok(reported)
+        } else {
+            Err(failed.join("; "))
+        }
+    }
+
+    /// Whether a split placed the shard here as a child and is not finished,
+    /// as far as this node and `plan` know. A node can stop after the plane
+    /// took the children and before it wrote that down.
+    pub(super) fn awaits_its_split(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let is_child = |placed: PlacedShard| placed.split_action != 0;
+        let node_id = &self.inner.config.node_id;
+        let mut records = plan.replicas.iter();
+        self.placed(shard_id).is_some_and(is_child)
+            && !records.any(|record| record.shard_id == shard_id && &record.node_id == node_id)
     }
 }
 

@@ -196,7 +196,7 @@ impl NodeServiceImpl {
         let (doc, analyzed) =
             self.materialize_document(doc, analyzed, stable_routing_key.as_deref(), logged)?;
         let _mutation = self.mutation_gate.read().await;
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_in_stream()?;
         self.apply_document_locked(
             &mut guard,
             crate::node::MaterializedDocument {

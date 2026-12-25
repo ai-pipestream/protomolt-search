@@ -24,6 +24,7 @@ mod backup_retained;
 mod checkpoint;
 mod cutover;
 mod journal;
+mod killed;
 mod maintenance;
 mod maintenance_checkpoint;
 mod restore;

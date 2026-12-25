@@ -102,11 +102,14 @@ impl SegmentCatalog {
         let mut manifest = transaction.manifest(&current, epoch)?;
         let RowTransaction { sources, owner, .. } = transaction;
         let mut outputs = Vec::new();
+        let mut claims = Vec::new();
         let mut overlays = Vec::new();
         let result = (|| {
             self.retire_rows(&current, &mut manifest, updates, &mut overlays)?;
             for source in sources {
-                outputs.push(stage_segment(&self.root, source)?);
+                let (metadata, claim) = stage_over_leftovers(&self.root, source)?;
+                outputs.push(metadata);
+                claims.push(claim);
             }
             manifest.segments.extend(outputs.iter().cloned());
             manifest.segments.sort_by_key(|segment| segment.base_label);

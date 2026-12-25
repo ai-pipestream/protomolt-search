@@ -117,8 +117,15 @@ impl NodeServiceImpl {
         }
 
         let tail_passes = self.catch_up_segment_tail(&root, &staged)?;
-        let (write_lock_ms, carried_rows, _mutation) =
-            self.cut_over_staged_segments(pre, &build, &staged, &root, marker_written)?;
+        // A marker hands the staged outputs to its rollback; without one
+        // nothing but this run removes them.
+        let (write_lock_ms, carried_rows, _mutation) = self
+            .cut_over_staged_segments(pre, &build, &staged, marker_written)
+            .inspect_err(|_| {
+                if !*marker_written {
+                    crate::segments::remove_segment_dirs(&root, &staged);
+                }
+            })?;
         // rows_after is the cutover's answer: the dense partitions plus
         // the carried rows. Read it before the closing flush, whose seal
         // would fold in writes that landed after the swap.
@@ -246,13 +253,13 @@ impl NodeServiceImpl {
     /// Install the staged outputs under the mutation gate, which the caller
     /// keeps through the closing flush; returns the write-lock milliseconds and
     /// the rows carried past the cutoff. `marker_written` is set once the
-    /// install's commit marker has reached disk.
+    /// install's commit marker has reached disk; after a failure before that
+    /// the caller removes the staged outputs.
     fn cut_over_staged_segments(
         &self,
         pre: &SegmentPreflight,
         build: &crate::reshard::SegmentCompactionBuild,
         staged: &[SegmentMetadata],
-        root: &std::path::Path,
         marker_written: &mut bool,
     ) -> Result<(u64, u64, tokio::sync::RwLockWriteGuard<'_, ()>), Status> {
         // The cutover. Reserve commits first: with the gate held, no
@@ -264,8 +271,6 @@ impl NodeServiceImpl {
         loop {
             let mutation = self.mutation_gate.blocking_write();
             if Self::tail_awaits_vectors(&crate::node::read_shard(&self.state)) {
-                drop(mutation);
-                crate::segments::remove_segment_dirs(root, staged);
                 return Err(Status::failed_precondition(
                     "the tail holds documents whose vectors have not arrived; send AddVectors \
                      for each AddDocuments batch, then retry the compaction",
@@ -273,39 +278,29 @@ impl NodeServiceImpl {
             }
             attempt += 1;
             #[cfg(test)]
-            if let Err(error) = segment_staging_hook::run(Point::CutoverSeal, self, &pre.index_path)
-            {
-                crate::segments::remove_segment_dirs(root, staged);
-                return Err(Status::internal(format!("segment cutover hook: {error}")));
-            }
-            self.seal_tail_beside_staged(root, staged)?;
+            segment_staging_hook::run(Point::CutoverSeal, self, &pre.index_path)
+                .map_err(|error| Status::internal(format!("segment cutover hook: {error}")))?;
+            self.seal_cutoff_tail()?;
             let _seal = self.seal_lock.lock().expect("seal lock poisoned");
-            {
-                let guard = crate::node::read_shard(&self.state);
-                if !Self::segment_tail_is_clear(&guard) {
-                    if attempt >= CUTOVER_RETRIES {
-                        crate::segments::remove_segment_dirs(root, staged);
-                        return Err(Status::resource_exhausted(format!(
-                            "writes outpace compaction: the tail was not empty after \
-                             {CUTOVER_RETRIES} cutover preparations"
-                        )));
-                    }
-                    continue;
+            if !Self::segment_tail_is_clear(&crate::node::read_shard(&self.state)) {
+                if attempt >= CUTOVER_RETRIES {
+                    return Err(Status::resource_exhausted(format!(
+                        "writes outpace compaction: the tail was not empty after \
+                         {CUTOVER_RETRIES} cutover preparations"
+                    )));
                 }
+                continue;
             }
-            let prepared = match self.prepare_segment_cutover(pre, build, staged) {
-                Ok(prepared) => prepared,
-                Err(status) => {
-                    crate::segments::remove_segment_dirs(root, staged);
-                    return Err(status);
-                }
-            };
+            let prepared = self.prepare_segment_cutover(pre, build, staged)?;
+            let commit = install::stage_commit(pre, &prepared)?;
+            #[cfg(test)]
+            segment_staging_hook::run(Point::CommitStaged, self, &pre.index_path)
+                .map_err(|error| Status::internal(format!("staged commit hook: {error}")))?;
             let mut guard = crate::node::write_shard(&self.state);
             let started = Instant::now();
-            if !self.segment_cutover_fence(&guard, &prepared) {
+            if !self.segment_cutover_fence(&guard, &prepared) || !commit.is_current()? {
                 drop(guard);
                 if attempt >= CUTOVER_RETRIES {
-                    crate::segments::remove_segment_dirs(root, staged);
                     return Err(Status::resource_exhausted(format!(
                         "writes outpace compaction: the live catalog or its overlay advanced \
                          during all {CUTOVER_RETRIES} cutover preparations"
@@ -313,16 +308,14 @@ impl NodeServiceImpl {
                 }
                 continue;
             }
+            self.check_ingest_fence()?;
             let carried_rows = prepared.carried_rows;
-            let installed = self.install_segments(pre, prepared, &mut guard, marker_written);
+            let previous =
+                self.install_segments(pre, prepared, commit, &mut guard, marker_written)?;
             let write_lock_ms = started.elapsed().as_millis() as u64;
             drop(guard);
-            // A marker hands the staged outputs to its rollback; without one
-            // nothing but this run removes them.
-            if installed.is_err() && !*marker_written {
-                crate::segments::remove_segment_dirs(root, staged);
-            }
-            return installed.map(|()| (write_lock_ms, carried_rows, mutation));
+            drop(previous);
+            return Ok((write_lock_ms, carried_rows, mutation));
         }
     }
 

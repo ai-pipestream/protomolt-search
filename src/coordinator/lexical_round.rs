@@ -369,53 +369,76 @@ fn trace_fused_timing(timing: Option<FusedTiming>, query_elapsed: Option<Duratio
     }
 }
 
+/// The best `k` hits of the round, best first. A streamed round certifies
+/// them against the rows it kept from the candidate streams.
 pub(super) fn finish_bm25_hits(
     mut all: Vec<(u32, Bm25Hit)>,
     stream_heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
     k: u32,
 ) -> Result<Vec<Bm25Hit>, Status> {
+    all.sort_by(|(sa, a), (sb, b)| {
+        (b.score + 0.0)
+            .total_cmp(&(a.score + 0.0))
+            .then_with(|| sa.cmp(sb))
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+    });
     if let Some(stream_heap) = stream_heap {
-        let winners: Vec<MergedHit> = {
+        let mut winners: Vec<MergedHit> = {
             let state = stream_heap.lock().expect("BM25 stream heap poisoned");
-            let mut winners: Vec<MergedHit> = state.heap.iter().map(|entry| entry.0).collect();
-            winners.sort_by(crate::merge::cmp_lexical_hits);
-            winners
+            state.heap.iter().map(|entry| entry.0).collect()
         };
-        let mut details: HashMap<(u32, u64), Bm25Hit> = all
-            .drain(..)
-            .map(|(shard, hit)| ((shard, hit.doc_id), hit))
-            .collect();
-        all = winners
-                .into_iter()
-                .map(|winner| {
-                    let hit = details
-                        .remove(&(winner.shard, winner.vector_id))
-                        .ok_or_else(|| {
-                            Status::data_loss(format!(
-                                "BM25 global winner {} from shard {} was absent from its certified local top-k",
-                                winner.vector_id, winner.shard
-                            ))
-                        })?;
-                    if hit.score.to_bits() != winner.score.to_bits() {
-                        return Err(Status::data_loss(format!(
-                            "BM25 global winner {} from shard {} changed score from {:?} in the candidate stream to {:?} in the certified response",
-                            winner.vector_id,
-                            winner.shard,
-                            winner.score,
-                            hit.score
-                        )));
-                    }
-                    Ok((winner.shard, hit))
-                })
-                .collect::<Result<_, _>>()?;
-    } else {
-        all.sort_by(|(sa, a), (sb, b)| {
-            (b.score + 0.0)
-                .total_cmp(&(a.score + 0.0))
-                .then_with(|| sa.cmp(sb))
-                .then_with(|| a.doc_id.cmp(&b.doc_id))
-        });
-        all.truncate(k as usize);
+        winners.sort_by(crate::merge::cmp_lexical_hits);
+        certify_winners(&all, &winners, k as usize)?;
     }
+    all.truncate(k as usize);
     Ok(all.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// The `k` best of the certified responses must be the rows the candidate
+/// streams left as winners, with the same scores.
+fn certify_winners(
+    ranked: &[(u32, Bm25Hit)],
+    winners: &[MergedHit],
+    k: usize,
+) -> Result<(), Status> {
+    let same = |(shard, hit): &(u32, Bm25Hit), winner: &MergedHit| {
+        *shard == winner.shard && hit.doc_id == winner.vector_id
+    };
+    for (at, winner) in winners.iter().enumerate() {
+        let (id, shard) = (winner.vector_id, winner.shard);
+        let hit = match ranked.get(at).filter(|row| same(row, winner)) {
+            Some((_, hit)) => hit,
+            None => match ranked.iter().find(|row| same(row, winner)) {
+                Some((_, hit)) if hit.score.to_bits() == winner.score.to_bits() => {
+                    return Err(Status::data_loss(format!(
+                        "a certified response ranks a hit above BM25 global winner {id} from \
+                         shard {shard} that no candidate stream carried"
+                    )));
+                }
+                Some((_, hit)) => hit,
+                None => {
+                    return Err(Status::data_loss(format!(
+                        "BM25 global winner {id} from shard {shard} was absent from its certified \
+                         local top-k"
+                    )));
+                }
+            },
+        };
+        if hit.score.to_bits() != winner.score.to_bits() {
+            return Err(Status::data_loss(format!(
+                "BM25 global winner {id} from shard {shard} changed score from {:?} in the \
+                 candidate stream to {:?} in the certified response",
+                winner.score, hit.score
+            )));
+        }
+    }
+    let expected = ranked.len().min(k);
+    if winners.len() != expected {
+        return Err(Status::data_loss(format!(
+            "the certified responses hold {expected} BM25 winners but the candidate streams \
+             carried {}",
+            winners.len()
+        )));
+    }
+    Ok(())
 }

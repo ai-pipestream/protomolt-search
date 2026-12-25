@@ -8,6 +8,7 @@ pub(crate) struct StagedMaintenance {
     before: Arc<OpenedSegmentSet>,
     after: Arc<OpenedSegmentSet>,
     outputs: Vec<SegmentMetadata>,
+    _claims: Vec<StageClaim>,
     retain: std::cell::Cell<bool>,
 }
 impl StagedMaintenance {
@@ -58,9 +59,12 @@ impl SegmentCatalog {
             }
         }
         let mut outputs = Vec::with_capacity(sources.len());
+        let mut claims = Vec::with_capacity(sources.len());
         let result = (|| {
             for source in sources {
-                outputs.push(stage_segment(&self.root, source)?);
+                let (metadata, claim) = stage_segment(&self.root, source)?;
+                outputs.push(metadata);
+                claims.push(claim);
             }
             manifest.segments = outputs.clone();
             manifest.segments.sort_by_key(|segment| segment.base_label);
@@ -78,6 +82,7 @@ impl SegmentCatalog {
                 before,
                 after,
                 outputs,
+                _claims: claims,
                 retain: std::cell::Cell::new(false),
             }),
             Err(error) => {

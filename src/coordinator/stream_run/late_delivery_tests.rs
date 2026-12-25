@@ -33,7 +33,7 @@ async fn answer_after_the_late_shard(
         Ok(None),
     ];
     for delivery in late {
-        replies.send((CopyTag::primary(0), delivery)).await.unwrap();
+        replies.send((CopyTag::first(0), delivery)).await.unwrap();
     }
     let row = |id: &u64| StreamIdentity {
         vector_id: *id,
@@ -47,12 +47,12 @@ async fn answer_after_the_late_shard(
         payload: Some(found),
     };
     replies
-        .send((CopyTag::primary(1), Ok(Some(found))))
+        .send((CopyTag::first(1), Ok(Some(found))))
         .await
         .unwrap();
     let done = certified_scan(1);
     replies
-        .send((CopyTag::primary(1), Ok(Some(done))))
+        .send((CopyTag::first(1), Ok(Some(done))))
         .await
         .unwrap();
 }
@@ -90,7 +90,7 @@ async fn a_shard_left_out_at_the_shard_timeout_cannot_break_the_identity_exchang
         (1, ready),
     ];
     for (shard, delivery) in scanned {
-        let delivery = (CopyTag::primary(shard), Ok(Some(delivery)));
+        let delivery = (CopyTag::first(shard), Ok(Some(delivery)));
         shards.replies.send(delivery).await.unwrap();
     }
     let started = tokio::time::Instant::now();
@@ -137,7 +137,7 @@ async fn a_failure_read_at_the_shard_timeout_leaves_a_shard_still_scanning_marke
     }
     // Shard B's failure is in the lane when the shard timeout passes, and
     // the query runs again only after it has. Shard A has said nothing.
-    let away = (CopyTag::primary(1), Err(Status::unavailable("away")));
+    let away = (CopyTag::first(1), Err(Status::unavailable("away")));
     shards.replies.try_send(away).unwrap();
     tokio::time::sleep(SHARD_TIMEOUT + Duration::from_millis(1)).await;
     let error = collect.await.expect_err("a strict request");
@@ -160,9 +160,9 @@ async fn a_shard_that_fails_on_its_stream_is_marked_when_it_is_left_out() {
         collapse: false,
     };
     let (mut run, shards) = two_shard_run(query);
-    let away = (CopyTag::primary(0), Err(Status::unavailable("away")));
+    let away = (CopyTag::first(0), Err(Status::unavailable("away")));
     shards.replies.send(away).await.unwrap();
-    let done = (CopyTag::primary(1), Ok(Some(certified_scan(0))));
+    let done = (CopyTag::first(1), Ok(Some(certified_scan(0))));
     shards.replies.send(done).await.unwrap();
     run.collect(&coordinator)
         .await
@@ -210,7 +210,7 @@ async fn a_shard_that_can_no_longer_be_asked_for_identities_is_named_and_marked(
     for (shard, delivery) in scanned {
         shards
             .replies
-            .send((CopyTag::primary(shard), Ok(Some(delivery))))
+            .send((CopyTag::first(shard), Ok(Some(delivery))))
             .await
             .unwrap();
     }
@@ -244,9 +244,9 @@ async fn a_shard_that_fails_after_certifying_its_scan_has_still_answered_in_full
     // Shard A's connection breaks once its scan is certified, while shard
     // B is still scanning.
     let deliveries = [
-        (CopyTag::primary(0), Ok(Some(certified_scan(0)))),
-        (CopyTag::primary(0), Err(Status::unavailable("reset"))),
-        (CopyTag::primary(1), Ok(Some(certified_scan(0)))),
+        (CopyTag::first(0), Ok(Some(certified_scan(0)))),
+        (CopyTag::first(0), Err(Status::unavailable("reset"))),
+        (CopyTag::first(1), Ok(Some(certified_scan(0)))),
     ];
     for delivery in deliveries {
         shards.replies.send(delivery).await.unwrap();
@@ -300,15 +300,15 @@ async fn a_shard_that_fails_after_closing_its_identity_exchange_has_answered_in_
     // Shard A's connection breaks once it has closed the exchange, while
     // shard B is still answering it.
     let deliveries = [
-        (CopyTag::primary(0), Ok(Some(one_row(7, 0.95, b"doc-7")))),
-        (CopyTag::primary(0), Ok(Some(ready.clone()))),
-        (CopyTag::primary(1), Ok(Some(one_row(9, 0.90, b"doc-9")))),
-        (CopyTag::primary(1), Ok(Some(ready))),
-        (CopyTag::primary(0), Ok(Some(resolved(7, b"doc-7")))),
-        (CopyTag::primary(0), Ok(Some(certified_scan(1)))),
-        (CopyTag::primary(0), Err(Status::unavailable("reset"))),
-        (CopyTag::primary(1), Ok(Some(resolved(9, b"doc-9")))),
-        (CopyTag::primary(1), Ok(Some(certified_scan(1)))),
+        (CopyTag::first(0), Ok(Some(one_row(7, 0.95, b"doc-7")))),
+        (CopyTag::first(0), Ok(Some(ready.clone()))),
+        (CopyTag::first(1), Ok(Some(one_row(9, 0.90, b"doc-9")))),
+        (CopyTag::first(1), Ok(Some(ready))),
+        (CopyTag::first(0), Ok(Some(resolved(7, b"doc-7")))),
+        (CopyTag::first(0), Ok(Some(certified_scan(1)))),
+        (CopyTag::first(0), Err(Status::unavailable("reset"))),
+        (CopyTag::first(1), Ok(Some(resolved(9, b"doc-9")))),
+        (CopyTag::first(1), Ok(Some(certified_scan(1)))),
     ];
     for delivery in deliveries {
         shards.replies.send(delivery).await.unwrap();
@@ -349,9 +349,9 @@ async fn a_shard_that_breaks_its_stream_after_certifying_its_scan_fails_the_quer
         let coordinator = scoped(true);
         let (mut run, shards) = two_shard_run(query);
         let deliveries = [
-            (CopyTag::primary(0), Ok(Some(certified_scan(0)))),
-            (CopyTag::primary(0), after),
-            (CopyTag::primary(1), Ok(Some(certified_scan(0)))),
+            (CopyTag::first(0), Ok(Some(certified_scan(0)))),
+            (CopyTag::first(0), after),
+            (CopyTag::first(1), Ok(Some(certified_scan(0)))),
         ];
         for delivery in deliveries {
             shards.replies.send(delivery).await.unwrap();

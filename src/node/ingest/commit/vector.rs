@@ -1,6 +1,8 @@
-//! Mapped-vector validation, provider commit, WAL manifest lock, and WAL append.
+//! Mapped-vector validation, provider commit, and WAL append.
 
 use crate::multi_res::RetainedVector;
+use crate::node::storage::vector_state::settle_log_or_degrade;
+use crate::node::vectors::check_sealed_rows_have_vectors;
 use crate::node::*;
 
 /// Validated vector payload and multi-resolution projections ready for commit.
@@ -150,12 +152,26 @@ impl NodeServiceImpl {
     }
 }
 
-/// Commit a prepared mapped vector to the provider and sidecar stores, then
-/// persist lazy WAL `manifest.dim` and `backend_config` before any WAL record
-/// increments `records_appended`.
+/// Refuse a vector that has no place beside its document, before anything
+/// changes: both go into the next row, so the shard may hold no document
+/// without a vector before them, sealed or not.
+pub(super) fn check_legs_are_level(guard: &ShardState, vector_tip: u32) -> Result<(), Status> {
+    check_sealed_rows_have_vectors(guard)?;
+    let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
+    if documents > vector_tip {
+        return Err(Status::failed_precondition(format!(
+            "the shard's document leg is ahead of its vector leg ({documents} documents, \
+             {vector_tip} vectors); mapped ingest appends both legs in lockstep — \
+             rebuild the shard or backfill vectors with AddVectors first"
+        )));
+    }
+    Ok(())
+}
+
+/// Commit a prepared mapped vector to the provider and sidecar stores, and
+/// have the log say how it is stored before a record of it is logged.
 pub(super) fn apply_and_lock_mapped_vector(
     guard: &mut ShardState,
-    doc_id: u32,
     prepared: Option<PreparedVector>,
 ) -> Result<Option<LoggedVector>, Status> {
     let Some(prepared) = prepared else {
@@ -193,55 +209,12 @@ pub(super) fn apply_and_lock_mapped_vector(
                 "read vector backend config after mapped ingest: {e}"
             ))
         })?;
-    lock_wal_vector_manifest(&mut guard.wal, doc_id, dim, committed_config);
+    settle_log_or_degrade(&mut guard.wal, dim, &committed_config);
     Ok(Some(LoggedVector {
         values: prepared.values,
         dim,
         multi_log: prepared.multi_log,
     }))
-}
-
-/// Persist `dim` and `committed_config` into `manifest.toml` before the first
-/// bucketed WAL record makes the manifest immutable. If rewriting the manifest
-/// fails on the generation's initial row (`records_appended == 0`), retire the
-/// log as `.broken` rather than appending vector records under `dim == 0`.
-fn lock_wal_vector_manifest(
-    wal_slot: &mut Option<WalWriter>,
-    doc_id: u32,
-    dim: usize,
-    committed_config: VectorBackendConfig,
-) {
-    let Some(wal) = wal_slot.as_mut() else { return };
-    let manifest_locked = wal.manifest().dim == dim as u32
-        && wal.manifest().backend_config().ok().as_ref() == Some(&committed_config);
-    if manifest_locked {
-        return;
-    }
-    let first_generation_row = doc_id == 0
-        && wal.manifest().preexisting_vectors == 0
-        && wal.manifest().preexisting_documents == 0;
-    let manifest_incomplete = wal.manifest().dim == 0 || wal.manifest().backend_config().is_err();
-    let updated = wal.update_manifest(|m| {
-        if m.dim == 0 {
-            m.dim = dim as u32;
-        }
-        m.set_backend_config(committed_config.clone());
-    });
-    if !updated && (first_generation_row || manifest_incomplete) {
-        let dir = wal.dir().to_path_buf();
-        let broken = dir.with_extension("broken");
-        eprintln!(
-            "wal: manifest update in {} failed before first record; retiring the log as {} — \
-             this shard continues UNLOGGED and can no longer be resharded from its log (rebuild \
-             required)",
-            dir.display(),
-            broken.display()
-        );
-        *wal_slot = None;
-        if let Err(e) = std::fs::rename(&dir, &broken) {
-            eprintln!("wal: could not rename the broken generation: {e}");
-        }
-    }
 }
 
 /// Append `LoggedAddDocuments` and, when present, `LoggedAddVectors` in clock

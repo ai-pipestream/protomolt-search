@@ -8,6 +8,9 @@ use crate::live_docs::LiveDocs;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "read_log_tests.rs"]
+mod read_log;
+
 const DIM: usize = 64;
 
 struct Fixture {
@@ -70,12 +73,15 @@ impl Fixture {
             .unwrap();
     }
 
-    fn sealed_rows(&self) -> u64 {
+    fn catalog(&self) -> crate::segments::SegmentSetManifest {
         let root = segments_root(self.config.index_path.as_ref().unwrap());
-        let manifest = crate::segments::SegmentCatalog::read_manifest(&root)
+        crate::segments::SegmentCatalog::read_manifest(&root)
             .unwrap()
-            .expect("a flushed shard has a catalog");
-        manifest.segments.iter().map(|s| s.rows).sum()
+            .expect("a flushed shard has a catalog")
+    }
+
+    fn sealed_rows(&self) -> u64 {
+        self.catalog().segments.iter().map(|s| s.rows).sum()
     }
 
     /// Drop the node without removing its directory: a crash, after
@@ -161,4 +167,57 @@ async fn vectors_can_follow_a_deferred_tail_and_then_seal() {
     assert_eq!(physical_rows(&read_shard(&reopened.state)), 2);
     drop(reopened);
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// A shard whose vector index is outside its catalog cannot seal vectors.
+/// Documents sealed without them would leave a shard that does not open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flush_refused_for_its_vector_index_seals_nothing() {
+    let fixture = Fixture::new();
+    let vector = Some(fixture.vector.clone());
+    fixture.append("sealed", vector.clone()).await;
+    fixture.node.flush_index().unwrap();
+    fixture.append("in the tail", vector).await;
+    {
+        let mut guard = write_shard(&fixture.node.state);
+        let backend = guard.index.as_ref().unwrap().backend_config().unwrap();
+        guard.index = Some(VectorIndex::from_backend_config(DIM, &backend).unwrap());
+        guard.mapped_binding = Some(crate::postings::StoredBinding {
+            plan_fingerprint: "plan".into(),
+            ..Default::default()
+        });
+    }
+
+    let refused = [
+        fixture.node.flush_index().map(|_| ()),
+        fixture.node.seal_tail().map(|_| ()),
+    ];
+    let catalog = fixture.catalog();
+    assert_eq!((catalog.segments.len(), catalog.binding), (1, None));
+    for refused in refused {
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.message().contains("outside its segment catalog"),
+            "{refused}"
+        );
+    }
+    let config = fixture.config.clone();
+    let directory = fixture.crash();
+    let reopened = NodeServiceImpl::open(config, None).unwrap();
+    assert_eq!(physical_rows(&read_shard(&reopened.state)), 1);
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&directory);
+}
+
+/// Rows that are sealed without vectors hold every later vector off, so a
+/// split has none to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
+    let fixture = Fixture::new();
+    fixture.append("sealed alone", None).await;
+    assert_eq!(fixture.node.awaited_part(), Some(RowPart::Vector));
+    fixture.node.flush_index().unwrap();
+    assert_eq!(fixture.node.awaited_part(), None);
+    fixture.append("the next", None).await;
+    assert_eq!(fixture.node.awaited_part(), None);
 }

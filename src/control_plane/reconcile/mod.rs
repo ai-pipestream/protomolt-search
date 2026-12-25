@@ -38,6 +38,7 @@ impl DurableControlPlane {
         Self::queue_rebalance(state)?;
 
         let topology_changed = self.publish_routes(state)?;
+        Self::queue_leftover_drops(state)?;
         state.revision = revision;
         Ok(topology_changed)
     }

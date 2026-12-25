@@ -114,6 +114,15 @@ impl Bm25Shard {
         }
     }
 
+    /// Whether field `f` has text of which no row named the analyzer.
+    pub(crate) fn leaves_unnamed(&self, f: usize) -> bool {
+        let has_text = match self {
+            Bm25Shard::Building(s) => crate::segments::has_text(&s.field(f)),
+            Bm25Shard::Segmented(g) => crate::segments::has_text(&g.field(f)),
+        };
+        has_text && self.analysis_fingerprint(f) == 0
+    }
+
     /// Whether field `f` stores token positions in active storage.
     pub(in crate::node) fn field_has_positions(&self, f: usize) -> bool {
         match self {

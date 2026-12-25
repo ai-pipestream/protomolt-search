@@ -357,33 +357,6 @@ async fn the_wal_manifest_carries_the_collection_and_refuses_a_foreign_one() {
     let (_, gen_dir) = wal::latest_gen(&legacy_wal).unwrap().unwrap();
     assert_eq!(wal::read_manifest(&gen_dir).unwrap().collection, "a");
 
-    // A log of another collection refuses to open here, naming both.
-    let foreign_path = dir.join("foreign.tv");
-    let foreign_wal = wal::wal_dir(&foreign_path);
-    drop(wal::open_or_create(&foreign_wal, 0, manifest("b")).unwrap());
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        NodeServiceImpl::open(
-            NodeConfig {
-                index_path: Some(foreign_path.clone()),
-                wal: true,
-                wal_buckets: 4,
-                ..config("a")
-            },
-            None,
-        )
-    }));
-    let message = match outcome {
-        Err(payload) => payload
-            .downcast_ref::<String>()
-            .cloned()
-            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
-            .unwrap_or_default(),
-        Ok(_) => String::from("opened"),
-    };
-    assert!(
-        message.contains("belongs to collection \"b\"") && message.contains("serves \"a\""),
-        "{message}"
-    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 

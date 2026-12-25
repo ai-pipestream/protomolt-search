@@ -10,6 +10,9 @@
 #[path = "common/scratch.rs"]
 mod scratch;
 
+#[path = "common/stubs.rs"]
+mod stubs;
+
 #[path = "main_sync/rig.rs"]
 mod rig;
 

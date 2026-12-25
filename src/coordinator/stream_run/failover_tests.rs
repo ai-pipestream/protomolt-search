@@ -12,8 +12,8 @@ fn fail_over_shard_1(run: &mut StreamRun<'_>) {
     run.set_rows_aside(1, &Status::unavailable("primary went away"));
 }
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn query(filters: &RequestFilters) -> StreamQuery<'_> {
@@ -39,8 +39,8 @@ async fn primary_sent_two_rows(
         (PRIMARY_OF_0, one_row(1, 0.85, b"doc-0")),
     ] {
         shards.replies.send((tag, Ok(Some(row)))).await.unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
-        run.inbound(coordinator, inbound).unwrap();
+        let delivery = run.fanout.next_delivery().await.unwrap();
+        run.inbound(coordinator, delivery).unwrap();
     }
     fail_over_shard_1(run);
 }
@@ -285,7 +285,7 @@ async fn a_primary_that_sent_nothing_leaves_no_dropped_rows_to_tell_of() {
             .send((PRIMARY_OF_0, Ok(Some(batch))))
             .await
             .unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
         run.inbound(&coordinator, inbound).unwrap();
     }
     assert_eq!(run.completion.floors_sent, 1);

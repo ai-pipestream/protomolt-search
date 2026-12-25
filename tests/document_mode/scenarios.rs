@@ -159,7 +159,7 @@ async fn lexical_documents_list_chunks_without_the_term_after_the_scored_ones() 
     );
 }
 
-fn filtered(vector: &[f32], cel: &str) -> SelectionQuery {
+pub(super) fn filtered(vector: &[f32], cel: &str) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
             operator: SelectionOperator::And as i32,

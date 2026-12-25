@@ -245,3 +245,70 @@ fn an_infinite_floor_from_the_hook_ends_the_scan_at_that_poll() {
     assert_eq!(polls_and_hits(8).0, 8, "no poll follows the stop");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The rows a scan offers as candidates: each was among its shard's best `k`
+/// when it was offered, and the final best `k` are among them.
+#[test]
+fn a_scan_offers_only_rows_of_its_own_running_best() {
+    let (dir, reader) = open_reader("offers");
+    let terms: Vec<String> = vec!["t0".into(), "t5".into()];
+    let stats = stats_for(&reader, &terms);
+    for (k, block_max) in [(10usize, true), (100, true), (10, false)] {
+        let mut offered: Vec<(u32, f32)> = Vec::new();
+        let mut sink = |doc, score| offered.push((doc, score));
+        let request = bm25::TopK::new(k)
+            .block_max(block_max)
+            .candidate(Some(&mut sink));
+        let hits = bm25::top_k(&reader, &terms, &stats, Bm25Params::default(), request);
+        assert_eq!(hits.len(), k);
+        for hit in &hits {
+            assert!(offered.contains(&(hit.doc_id, hit.score as f32)));
+        }
+        let better = |a: &(u32, f32), b: &(u32, f32)| a.1 > b.1 || (a.1 == b.1 && a.0 < b.0);
+        for (at, row) in offered.iter().enumerate() {
+            let ahead = offered[..at].iter().filter(|held| better(held, row));
+            assert!(ahead.count() < k, "offer {at} was out of its own best {k}");
+        }
+        if !block_max {
+            assert_eq!(offered.len(), k, "an exhaustive scan offers its answer");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A floor that arrives after the last document was scored still shortens
+/// the answer: it ends at the first hit under the floor.
+#[test]
+fn a_floor_that_arrives_after_the_scan_cuts_the_answer() {
+    use std::cell::Cell;
+    struct Finished<'a>(&'a Cell<bool>);
+    impl bm25::CandidateSink for Finished<'_> {
+        fn offer(&mut self, _: u32, _: f32) {}
+        fn finish(&mut self) {
+            self.0.set(true);
+        }
+    }
+    let (dir, reader) = open_reader("late");
+    let terms: Vec<String> = vec!["t0".into(), "t5".into()];
+    let stats = stats_for(&reader, &terms);
+    let params = Bm25Params::default();
+    let whole = bm25::top_k(&reader, &terms, &stats, params, 100);
+    let floor = bm25::floor_seed(whole[29].score as f32);
+    let kept = |hits: &[ScoredDoc]| {
+        let over = hits.iter().filter(|hit| hit.score >= f64::from(floor));
+        over.count()
+    };
+    assert!(kept(&whole) >= 30 && kept(&whole) < 100);
+    for block_max in [true, false] {
+        let scanned = Cell::new(false);
+        let mut sink = Finished(&scanned);
+        let mut hook = |_seed: Option<f32>| scanned.get().then_some(floor);
+        let request = bm25::TopK::new(100)
+            .block_max(block_max)
+            .live(Some(&mut hook))
+            .candidate(Some(&mut sink));
+        let cut = bm25::top_k(&reader, &terms, &stats, params, request);
+        assert_eq!(sig(&cut), sig(&whole[..kept(&whole)]));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

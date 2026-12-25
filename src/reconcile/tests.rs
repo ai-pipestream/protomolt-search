@@ -135,6 +135,42 @@ fn reconstructed_rows_and_tables_retain_both_integer_map_families() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// The child served after its split and got the first title then.
+#[test]
+fn a_child_that_took_a_title_later_can_be_read() {
+    use crate::postings::{AnalyzedDoc, Bm25Store};
+    let root = std::env::temp_dir().join(format!("reconcile-late-title-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let catalog = crate::segments::SegmentCatalog::open(root.join("child.segments")).unwrap();
+    let (bm25, live_docs) = (root.join("documents.bm25"), root.join("live-docs.bin"));
+    let live = crate::live_docs::LiveDocs::default();
+    live.write(&live_docs, 1).unwrap();
+    for (base, title) in [0, 7].into_iter().enumerate() {
+        let mut store = Bm25Store::with_text_fields(&["body", "title"]);
+        store.add_document(0, "text".into(), AnalyzedDoc::body(Vec::new(), 0));
+        store.set_analysis_fingerprint(0, 5).unwrap();
+        store.set_analysis_fingerprint(1, title).unwrap();
+        store.save(&bm25).unwrap();
+        let segment = crate::segments::SegmentSource {
+            multi_res_path: None,
+            segment_id: &format!("segment-{base}"),
+            generation: 1,
+            base_label: base as u64,
+            backend_kind: "",
+            vector_path: None,
+            exact_vector_path: None,
+            bm25_path: &bm25,
+            live_docs_path: &live_docs,
+            partition_column: None,
+            parents_colocated: false,
+        };
+        catalog.append(segment).unwrap();
+    }
+    let (_, tables) = rows::open_child(&root.join("child.segments")).unwrap();
+    assert_eq!(tables.analysis.fingerprints(), [5, 7]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_check_spec_names_two_columns() {
     assert_eq!(

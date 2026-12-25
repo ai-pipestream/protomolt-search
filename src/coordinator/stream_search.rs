@@ -273,6 +273,12 @@ impl RowCollector {
         taken
     }
 
+    /// How many held rows score at least `floor`.
+    pub(super) fn hits_from(&self, floor: f32) -> usize {
+        let from = self.heap.iter().filter(|entry| entry.0.score >= floor);
+        from.count()
+    }
+
     /// Put back rows [`Self::take_shard`] took.
     pub(super) fn restore(&mut self, rows: Vec<HeldRow>) -> Result<(), Status> {
         for row in rows {

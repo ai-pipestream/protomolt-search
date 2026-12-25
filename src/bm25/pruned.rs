@@ -49,10 +49,11 @@ fn run(
         }
         let score = scan.score(doc, controls.chain, prune);
         if passes(controls.filter, doc) && score >= controls.floor {
-            if let Some(sink) = hooks.candidate.as_mut() {
-                sink(doc, score as f32);
+            // A row that its own shard's best k leave out is in no answer.
+            let admitted = scan.admit(doc, score, controls.k, controls.include_offsets);
+            if let Some(sink) = hooks.candidate.as_mut().filter(|_| admitted) {
+                sink.offer(doc, score as f32);
             }
-            scan.admit(doc, score, controls.k, controls.include_offsets);
         }
         scan.advance(doc, false);
     }
@@ -107,13 +108,12 @@ pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
         weight: 1.0,
     }];
     let Some(entries) = scan(&fields, controls, prune, &mut hooks) else {
-        let docs = exhaustive::flat(query, &controls);
-        hooks.emit_all(docs.iter().map(|doc| (doc.doc_id, doc.score)));
-        return docs;
+        return exhaustive::flat(query, &controls, &mut hooks);
     };
-    entries
-        .into_iter()
-        .map(|entry| {
+    hooks.render(
+        entries.into_iter(),
+        |entry| entry.score,
+        |entry| {
             let term_offsets = if controls.include_offsets {
                 entry
                     .matched
@@ -135,8 +135,8 @@ pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
                 score: entry.score,
                 term_offsets,
             }
-        })
-        .collect()
+        },
+    )
 }
 
 pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDoc> {
@@ -145,9 +145,7 @@ pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDo
         return Vec::new();
     }
     let Some(entries) = scan(fields, controls, prune, &mut hooks) else {
-        let docs = exhaustive::fused(fields, &controls, None);
-        hooks.emit_all(docs.iter().map(|doc| (doc.doc_id, doc.score)));
-        return docs;
+        return exhaustive::fused(fields, &controls, None, &mut hooks);
     };
     let pairs: Vec<(usize, usize)> = if controls.include_offsets && !entries.is_empty() {
         fields
@@ -158,9 +156,10 @@ pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDo
     } else {
         Vec::new()
     };
-    entries
-        .into_iter()
-        .map(|entry| FusedDoc {
+    hooks.render(
+        entries.into_iter(),
+        |entry| entry.score,
+        |entry| FusedDoc {
             doc_id: entry.doc_id,
             score: entry.score,
             term_offsets: if controls.include_offsets {
@@ -168,6 +167,6 @@ pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDo
             } else {
                 Vec::new()
             },
-        })
-        .collect()
+        },
+    )
 }

@@ -1,7 +1,10 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
+mod analysis;
 mod balance;
+mod leftover_copies;
 mod reconcile;
+mod replaced;
 mod slot_limits;
 mod topology;
 

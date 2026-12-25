@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::element::Element;
 use super::{LoadError, StaticEmbedder};
 
 /// Largest `tokenizer.json` and safetensors header accepted: both are parsed
@@ -31,19 +32,20 @@ impl StaticEmbedder {
         let max_word_chars = model["max_input_chars_per_word"].as_u64().unwrap_or(100) as usize;
         let table = map_table(&dir.join("model.safetensors"))?;
         let (header, header_end) = read_header(&table)?;
-        let (shape, emb_offset, emb_bytes) =
-            tensor_region(&header, "embeddings", 2, header_end, table.len())?;
-        let (rows, dim) = (shape[0], shape[1]);
+        let embeddings = tensor_region(&header, "embeddings", 2, header_end, table.len())?;
+        let (rows, dim) = (embeddings.shape[0], embeddings.shape[1]);
         check_table_shape(rows, dim, &vocab, &special)?;
         // A non-finite row would silently poison every pooled vector, so the
         // table is scanned once at load. This touches every page once; the
         // pages stay clean and evictable, so the resident cost is transient.
-        for chunk in table[emb_offset..emb_offset + emb_bytes].as_chunks::<4>().0 {
-            if !f32::from_le_bytes(*chunk).is_finite() {
-                return Err(LoadError::Format(
-                    "embeddings table holds a non-finite value".into(),
-                ));
-            }
+        let mut finite = true;
+        embeddings
+            .element
+            .for_each(embeddings.bytes_of(&table), |v| finite &= v.is_finite());
+        if !finite {
+            return Err(LoadError::Format(
+                "embeddings table holds a non-finite value".into(),
+            ));
         }
         let weights = read_weights(&header, header_end, &table, rows)?;
         Ok(Self {
@@ -53,7 +55,8 @@ impl StaticEmbedder {
             max_word_chars,
             table,
             weights,
-            data_offset: emb_offset,
+            data_offset: embeddings.offset,
+            element: embeddings.element,
             dim,
             rows,
         })
@@ -242,29 +245,42 @@ fn read_weights(
         Some(tensor) if !tensor.is_null() => {}
         _ => return Ok(None),
     }
-    let (wshape, woffset, wbytes) = tensor_region(header, "weights", 1, header_end, table.len())?;
-    if wshape[0] != rows {
+    let tensor = tensor_region(header, "weights", 1, header_end, table.len())?;
+    if tensor.shape[0] != rows {
         return Err(LoadError::Format(format!(
             "weights length {} != table rows {rows}",
-            wshape[0]
+            tensor.shape[0]
         )));
     }
-    let mut values = Vec::with_capacity(wshape[0]);
-    for chunk in table[woffset..woffset + wbytes].as_chunks::<4>().0 {
-        let w = f32::from_le_bytes(*chunk);
-        if !w.is_finite() || w < 0.0 {
-            return Err(LoadError::Format(
-                "weights must be finite and non-negative".into(),
-            ));
-        }
-        values.push(w);
+    let mut values = Vec::with_capacity(rows);
+    tensor
+        .element
+        .for_each(tensor.bytes_of(table), |w| values.push(w));
+    if values.iter().any(|w| !w.is_finite() || *w < 0.0) {
+        return Err(LoadError::Format(
+            "weights must be finite and non-negative".into(),
+        ));
     }
     Ok(Some(values))
 }
 
-/// Validates one safetensors tensor entry and returns its shape, its absolute
-/// data offset in the file, and its byte length. Every bound is checked
-/// before it is used: malformed shapes, offsets, and sizes are `LoadError`s,
+/// One validated tensor of the file: its shape, element type, absolute data
+/// offset and byte length.
+struct Tensor {
+    shape: Vec<usize>,
+    element: Element,
+    offset: usize,
+    bytes: usize,
+}
+
+impl Tensor {
+    fn bytes_of<'a>(&self, table: &'a [u8]) -> &'a [u8] {
+        &table[self.offset..self.offset + self.bytes]
+    }
+}
+
+/// Validates one safetensors tensor entry. Every bound is checked before it
+/// is used: malformed shapes, offsets, sizes and dtypes are `LoadError`s,
 /// never panics.
 fn tensor_region(
     header: &serde_json::Value,
@@ -272,19 +288,14 @@ fn tensor_region(
     expected_dims: usize,
     header_end: usize,
     table_len: usize,
-) -> Result<(Vec<usize>, usize, usize), LoadError> {
+) -> Result<Tensor, LoadError> {
     let tensor = &header[name];
     if tensor.is_null() {
         return Err(LoadError::Format(format!(
             "safetensors has no {name} tensor"
         )));
     }
-    if tensor["dtype"] != "F32" {
-        return Err(LoadError::Format(format!(
-            "{name} dtype {} is not F32",
-            tensor["dtype"]
-        )));
-    }
+    let element = Element::from_dtype(name, &tensor["dtype"])?;
     let shape: Vec<usize> = tensor["shape"]
         .as_array()
         .ok_or_else(|| LoadError::Format(format!("{name} shape missing")))?
@@ -305,7 +316,7 @@ fn tensor_region(
         .iter()
         .try_fold(1usize, |acc, &d| acc.checked_mul(d))
         .ok_or_else(|| LoadError::Format(format!("{name} shape overflows addressable memory")))?;
-    let bytes = elements.checked_mul(4).ok_or_else(|| {
+    let bytes = elements.checked_mul(element.size()).ok_or_else(|| {
         LoadError::Format(format!("{name} byte size overflows addressable memory"))
     })?;
     let offsets = tensor["data_offsets"]
@@ -341,5 +352,10 @@ fn tensor_region(
             "{name} data extends past end of file"
         )));
     }
-    Ok((shape, data_offset, bytes))
+    Ok(Tensor {
+        shape,
+        element,
+        offset: data_offset,
+        bytes,
+    })
 }

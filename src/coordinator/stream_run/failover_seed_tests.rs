@@ -8,8 +8,8 @@ use super::*;
 use crate::coordinator::vector_fanout::{Seed, ShardDone};
 use crate::pb::{FloorPruneMode, RowsRetired, ScoredHit, SearchShardDone};
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 /// Just under 0.80.
 const CAP: f32 = 0.80_f32.next_down();
@@ -164,6 +164,42 @@ async fn rows_have_to_reach_the_highest_floor_the_run_shared() {
         let outcome = run.join(&mut seed()).unwrap();
         assert_eq!(matches!(outcome, Joined::Proven(_)), enough, "{floor}");
         assert_eq!(matches!(outcome, Joined::Short), !enough, "{floor}");
+    }
+}
+
+/// A replica that races its primary's silent stream answers for the shard
+/// alone once it wins, with a row or because the primary fails. The seed's
+/// rows of that shard were the primary's, under the primary's own ids, and
+/// the replica cannot account for them: none of them join the answer, and
+/// the run is not proven under the cap.
+#[tokio::test]
+async fn a_replica_that_wins_a_race_leaves_no_seed_row_of_the_primary_beside_its_own() {
+    for primary_fails in [false, true] {
+        let coordinator = scoped(true);
+        let filters = seeded_filters(CAP);
+        let (mut run, shards) = super::two_shard_run_over(seeded_query(&filters), 16);
+        let (racer, _asked) = run.fanout.race_stand_in(1);
+        if primary_fails {
+            let away = Err(Status::unavailable("primary went away"));
+            shards.replies.send((PRIMARY_OF_1, away)).await.unwrap();
+        }
+        for (tag, reply) in [
+            (racer, one_row(70, 0.90, b"doc-a")),
+            (racer, one_row(80, 0.80, b"doc-b")),
+            (racer, scanned(None, 2)),
+            (PRIMARY_OF_0, scanned(Some(vec![]), 0)),
+        ] {
+            shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+        }
+        run.collect(&coordinator).await.unwrap();
+        let outcome = run.join(&mut seed()).unwrap();
+        assert!(
+            matches!(outcome, Joined::Unaccounted),
+            "primary_fails={primary_fails}"
+        );
+        let result = run.finish(&coordinator).await.unwrap();
+        let ids: Vec<u64> = result.hits.iter().map(|hit| hit.vector_id).collect();
+        assert_eq!(ids, vec![70, 80], "primary_fails={primary_fails}");
     }
 }
 

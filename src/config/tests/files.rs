@@ -144,6 +144,61 @@ fn every_shard_names_its_vector_field_itself_or_through_the_process() {
     assert!(parse(&clustered).unwrap_err().contains("--vector-field"));
 }
 
+/// Two shards on one index path would open one set of files twice.
+#[test]
+fn two_shards_on_one_index_fail() {
+    let path = temp_file(
+        "pipestream_search_shared_index",
+        "role = \"node\"\n\n[[shards]]\nindex = \"/data/a.tv\"\ncollection = \"books\"\n\n\
+         [[shards]]\nindex = \"/data/a.tv\"\ncollection = \"films\"\n",
+    );
+    let result = parse(&args(&[&config_flag(&path)]));
+    let _ = std::fs::remove_file(&path);
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("shards[0] and shards[1] both use index /data/a.tv"),
+        "{error}"
+    );
+}
+
+/// One index reached by two spellings, or through a link, is one index.
+#[cfg(unix)]
+#[test]
+fn two_spellings_of_one_index_fail() {
+    let dir = std::env::temp_dir().join(format!("pipestream_spelling_{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::os::unix::fs::symlink(&dir, dir.join("link")).unwrap();
+    let d = dir.display();
+    // The index not on disk yet (its directory is resolved), then an
+    // index on disk reached through a link to it.
+    for second in [
+        format!("{d}/sub/../a.tv"),
+        format!("{d}/./a.tv"),
+        format!("{d}/link/a.tv"),
+        format!("{d}/b.tv"),
+    ] {
+        if second.ends_with("b.tv") {
+            std::fs::write(dir.join("a.tv"), b"").unwrap();
+            std::os::unix::fs::symlink("a.tv", dir.join("b.tv")).unwrap();
+        }
+        let path = temp_file(
+            "pipestream_search_spelled_index",
+            &format!(
+                "role = \"node\"\n\n[[shards]]\nindex = \"{d}/a.tv\"\ncollection = \"books\"\n\n\
+                 [[shards]]\nindex = \"{second}\"\ncollection = \"films\"\n"
+            ),
+        );
+        let result = parse(&args(&[&config_flag(&path)]));
+        let _ = std::fs::remove_file(&path);
+        let error = result.unwrap_err();
+        assert!(
+            error.contains("shards[0] and shards[1] both use index"),
+            "{second}: {error}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn file_shard_needs_exactly_one_source() {
     let path = temp_file(

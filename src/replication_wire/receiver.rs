@@ -12,6 +12,12 @@
 /// caller needs an ADMIN grant on the receiver's collection.
 pub const WAL_REPLAY_METADATA: &str = "x-protomolt-wal-replay-bin";
 
+/// Metadata entry on every write that brings a replica what its primary has
+/// logged. A replica that is closed for clients takes such a write, from a
+/// sender that may replay a WAL ([`WAL_REPLAY_METADATA`]). To any other shard
+/// it says nothing.
+pub const REPLICA_WRITE_METADATA: &str = "x-protomolt-replica-write";
+
 /// The [`WAL_REPLAY_METADATA`] value for a stream starting at `first_id`.
 #[cfg(feature = "net")]
 pub fn encode_replay_first_id(first_id: u64) -> [u8; 8] {

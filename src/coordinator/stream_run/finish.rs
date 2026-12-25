@@ -8,6 +8,13 @@ use crate::coordinator::stream_search::HeldRow;
 use crate::pb::QueryStage;
 
 impl StreamRun<'_> {
+    /// The floor the shards pruned under at the end: the last one shared,
+    /// or the seeded cap when that is higher.
+    pub(super) fn shared_floor(&self) -> f32 {
+        let cap = self.seeded_cap().unwrap_or(f32::NEG_INFINITY);
+        self.completion.last_floor.max(cap)
+    }
+
     pub(super) async fn finish(
         mut self,
         coordinator: &CoordinatorServiceImpl,

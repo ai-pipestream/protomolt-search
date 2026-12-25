@@ -31,6 +31,12 @@ const DIM: usize = 8;
 
 impl Shard {
     pub(super) async fn start(name: &str) -> Self {
+        Self::calibrated(name, 1.0).await
+    }
+
+    /// A shard with its own `scale` of the vector coordinates. Shards of
+    /// different scales score differently.
+    pub(super) async fn calibrated(name: &str, scale: f32) -> Self {
         let dir = std::env::temp_dir().join(format!("live-tail-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -45,7 +51,7 @@ impl Shard {
         let node = NodeServiceImpl::open(config, None).unwrap();
         let (addr, _server) = serve_node(node).await;
         let mut client = client(&addr).unwrap();
-        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[1.0; DIM]);
+        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[scale; DIM]);
         client.configure_vector_backend(backend).await.unwrap();
         Self {
             dir,

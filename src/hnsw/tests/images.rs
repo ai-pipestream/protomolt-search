@@ -105,6 +105,38 @@ fn an_empty_image_round_trips() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A write that ends early leaves the old image, and one that is open keeps
+/// its bytes.
+#[test]
+fn a_new_image_takes_the_place_of_the_old_one_whole() {
+    let dir = temp_dir("replace");
+    let (vectors, _) = corpus_with_queries(20, 1, 16, 0x99);
+    let (path, held) = (dir.join("image"), dir.join("held"));
+    built(&vectors[..10 * 16], 16, BuildMode::Parallel)
+        .write(&path)
+        .unwrap();
+    std::fs::hard_link(&path, &held).unwrap();
+    let old = std::fs::read(&held).unwrap();
+    let grown = built(&vectors, 16, BuildMode::Parallel);
+    grown.write(&path).unwrap();
+    let kept = std::fs::read(&held).unwrap() == old;
+    assert!(kept, "the old image was written over");
+    assert_eq!(HnswIndex::load(&path).unwrap().len(), 20);
+
+    // No file can take the place of a directory.
+    std::fs::create_dir(dir.join("taken")).unwrap();
+    let refused = grown.write(&dir.join("taken")).unwrap_err().to_string();
+    assert!(refused.contains("taken"), "{refused}");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["held", "image", "taken"], "nothing is left over");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 fn u64_at(b: &[u8], at: usize) -> u64 {
     u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
 }

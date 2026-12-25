@@ -26,35 +26,61 @@ use crate::coordinator::request_entry::FanoutTerms;
 
 type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
+/// Where one copy of a shard is served.
+#[derive(Clone)]
+pub(super) struct CopyAt {
+    client: crate::link::NodeLink,
+    /// Where the copy's node listens for floors and cancels.
+    floor_target: Option<std::net::SocketAddr>,
+}
+
 /// What it takes to open the stream of a shard's other copy later.
+#[derive(Clone)]
 pub(crate) struct StreamFailover {
-    pub(super) tag: super::CopyTag,
-    pub(super) client: crate::link::NodeLink,
-    /// The first copy's Start, with this copy's own floor token.
+    /// The copy this opens.
+    pub(super) to: CopyAt,
+    /// The copy that answers until then.
+    pub(super) from: CopyAt,
+    /// The first copy's Start, without a floor token: every stream opened
+    /// from this names its own ([`StreamFanout::open_copy`]).
     pub(super) start: StreamSearchRequest,
-    pub(super) lane: Option<(u64, std::net::SocketAddr)>,
     pub(super) merged: StreamInboundSender,
     pub(super) terms: FanoutTerms,
     pub(super) receipt_by: tokio::time::Instant,
 }
 
+impl StreamFailover {
+    /// The way back: opens the copy this one opened from.
+    pub(super) fn back(self) -> Self {
+        Self {
+            to: self.from,
+            from: self.to,
+            ..self
+        }
+    }
+}
+
 impl CoordinatorServiceImpl {
-    /// A shard's other copy, `tag` at `addr`, held ready to open with
-    /// `start`. `reads` are what its reader feeds: the merged lane, the
+    /// The other copy of a shard scanned at `from`, held ready at `to` to
+    /// open with `start`. `reads` are what its reader feeds: the merged lane, the
     /// fan-out's terms and its receipt deadline.
     pub(super) fn stream_failover(
         &self,
-        (tag, addr): (super::CopyTag, &str),
-        start: &dyn Fn(u64) -> Result<StreamSearchRequest, Status>,
+        (from, to): (&str, &str),
+        start: StreamSearchRequest,
         reads: (&StreamInboundSender, &FanoutTerms, tokio::time::Instant),
     ) -> Result<StreamFailover, Status> {
-        let lane = self.stream_lane(addr);
         let (merged, terms, receipt_by) = reads;
+        let at = |addr: &str| {
+            Ok::<_, Status>(CopyAt {
+                client: self.node_client(addr)?,
+                floor_target: self.floor_target(addr),
+            })
+        };
         Ok(StreamFailover {
-            tag,
-            client: self.node_client(addr)?,
-            start: start(super::open::lane_token(lane))?,
-            lane,
+            to: at(to)?,
+            from: at(from)?,
+            start,
             merged: merged.clone(),
             terms: terms.clone(),
             receipt_by,
@@ -73,29 +99,61 @@ impl StreamFanout {
         if let Some(failed) = self.reader_aborts[shard].take() {
             failed.abort();
         }
-        self.answer_with(shard, failover.tag);
+        let replica = self.open_copy(shard, failover, floor);
+        self.answer_with(replica.tag);
+        self.floor_txs[shard] = Some(replica.requests);
+        self.udp_lanes[shard] = replica.lane;
+        self.reader_aborts[shard] = Some(replica.reader);
+        true
+    }
+
+    /// Open a new stream of `shard` on its other copy, its scan starting at
+    /// `floor`, its deliveries tagged as that copy's (`copy_tag.rs`). The
+    /// stream gets a floor token of its own: a node finds a stream by its
+    /// token alone, so a stopped racer that shared one would take the lane
+    /// of the stream opened after it, by a late cancel or by its own end.
+    pub(super) fn open_copy(
+        &mut self,
+        shard: usize,
+        failover: StreamFailover,
+        floor: f32,
+    ) -> OpenCopy {
+        let lane = failover.to.floor_target.map(super::open::fresh_lane);
         let mut start = failover.start;
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
+            open.floor_token = super::open::lane_token(lane);
         }
         let (requests_tx, requests) = mpsc::channel(64);
         requests_tx
             .try_send(start)
             .expect("fresh channel accepts the Start message");
-        self.floor_txs[shard] = Some(requests_tx);
-        self.udp_lanes[shard] = failover.lane;
+        let tag = self.new_copy(shard);
         let reader = StreamReader {
-            tag: failover.tag,
-            client: failover.client,
+            tag,
+            client: failover.to.client,
             requests,
             merged: failover.merged,
             admission: None,
             terms: failover.terms,
             receipt_by: failover.receipt_by,
         };
-        self.reader_aborts[shard] = Some(self.readers.spawn(reader.run()));
-        true
+        OpenCopy {
+            tag,
+            requests: requests_tx,
+            lane,
+            reader: self.readers.spawn(reader.run()),
+        }
     }
+}
+
+/// The lanes of one copy's open stream.
+pub(crate) struct OpenCopy {
+    /// Which copy of its shard it is (`copy_tag.rs`).
+    pub(super) tag: super::CopyTag,
+    pub(super) requests: mpsc::Sender<StreamSearchRequest>,
+    pub(super) lane: Option<(u64, std::net::SocketAddr)>,
+    pub(super) reader: tokio::task::AbortHandle,
 }
 
 /// The floor a replica opens at: the higher of the request's own and the

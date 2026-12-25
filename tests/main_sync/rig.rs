@@ -3,12 +3,11 @@
 //! every git command line, and a run of the real script against them.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::sync::{Mutex, MutexGuard};
+use std::path::PathBuf;
+use std::process::{Command, Output};
 
 use super::scratch::{scratch_path, ScratchPath};
+use super::stubs::{isolate, on_path, spawn_output, write_script};
 
 pub const FORGEJO_TOKEN: &str = "forgejo-test-token";
 pub const GITHUB_TOKEN: &str = "github-test-token";
@@ -329,27 +328,7 @@ impl Rig {
     /// scratch files under this rig, and ignore any repository an outer git
     /// pointed at.
     fn isolated(&self, mut command: Command) -> Command {
-        for var in [
-            "GIT_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_CONFIG_COUNT",
-        ] {
-            command.env_remove(var);
-        }
-        command
-            .current_dir(&*self.root)
-            .env("HOME", self.path("home"))
-            .env("XDG_CONFIG_HOME", self.path("home"))
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("TMPDIR", self.path("tmp"))
-            .env("GIT_AUTHOR_NAME", "Sync Test")
-            .env("GIT_AUTHOR_EMAIL", "sync-test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "Sync Test")
-            .env("GIT_COMMITTER_EMAIL", "sync-test@example.invalid")
-            .stdin(Stdio::null());
+        isolate(&mut command, &self.root);
         command
     }
 
@@ -388,39 +367,4 @@ fn assert_plain_push(line: &str) {
         && refspec[..40].bytes().all(|b| b.is_ascii_hexdigit())
         && words.get(at + 4).is_some_and(|next| next.starts_with('['));
     assert!(plain, "not a plain fast-forward push: {line}");
-}
-
-/// Held while a stub is written and while this process starts a child.
-/// A child started in between would hold the stub's write descriptor until
-/// its own exec, and the kernel refuses to run a file open for writing.
-fn no_stub_open_for_writing() -> MutexGuard<'static, ()> {
-    static GATE: Mutex<()> = Mutex::new(());
-    GATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-fn write_script(path: &Path, body: &str) {
-    let _exclusive = no_stub_open_for_writing();
-    fs::write(path, format!("#!/usr/bin/env bash\n{body}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-fn spawn_output(command: &mut Command) -> Output {
-    let child = {
-        let _exclusive = no_stub_open_for_writing();
-        command
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
-    };
-    child.wait_with_output().unwrap()
-}
-
-/// An executable from this process's PATH, by absolute path.
-fn on_path(name: &str) -> PathBuf {
-    let path = std::env::var_os("PATH").expect("PATH");
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file())
-        .unwrap_or_else(|| panic!("a {name} executable on PATH"))
 }

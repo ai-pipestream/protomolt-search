@@ -7,6 +7,7 @@ pub(in crate::compaction) use self::open::{
     open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
     StageImagesSpec,
 };
+pub(in crate::compaction) use self::tail::compacted_wal;
 
 use std::time::Instant;
 
@@ -167,6 +168,7 @@ impl NodeServiceImpl {
             pinned_fingerprints: pins.as_deref(),
             columns: pre.columns.as_ref(),
             derived: derived.as_ref(),
+            layers: Some(&pre.layers),
             hnsw_sources: pre.hnsw_sources.as_ref(),
             ..crate::reshard::CompactionRequest::new(&pre.gen_dir, pre.cutoff_clock, &build_dir)
         };

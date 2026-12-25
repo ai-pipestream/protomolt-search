@@ -11,7 +11,7 @@ use super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard};
 /// A port below the ephemeral range that is free with the two above it,
 /// for TCP and for UDP. Every call searches a window of its own, so tests
 /// running side by side do not pick the same ports.
-fn free_port_run() -> u16 {
+pub(super) fn free_port_run() -> u16 {
     static WINDOW: AtomicU16 = AtomicU16::new(0);
     let window = WINDOW.fetch_add(1, Ordering::Relaxed);
     let start = 20_000 + (std::process::id() % 8_000) as u16 + window * 64;
@@ -22,7 +22,7 @@ fn free_port_run() -> u16 {
         .expect("three free consecutive ports")
 }
 
-fn tcp_free(port: u16) -> bool {
+pub(super) fn tcp_free(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
@@ -41,13 +41,13 @@ async fn eventually(what: &str, done: impl Fn() -> bool) {
     panic!("timed out waiting until {what}");
 }
 
-fn data_dir(name: &str) -> PathBuf {
+pub(super) fn data_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("node-agent-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     dir
 }
 
-fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent {
+pub(super) fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) -> NodeAgent {
     agent_with(data_dir, base, configured, NodeConfig::default())
 }
 
@@ -100,15 +100,75 @@ async fn a_dropped_shards_port_is_taken_by_the_next_placement() {
     let agent = agent(&dir, base, Vec::new());
     assert_eq!(place(&agent, "r0").await, Ok(base));
     assert_eq!(place(&agent, "r1").await, Ok(base + 1));
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     // One placed shard is left, on base + 1; base is the lowest free port.
     assert_eq!(place(&agent, "r2").await, Ok(base));
     assert_eq!(place(&agent, "r3").await, Ok(base + 2));
-    assert_eq!(agent.drop_placed("r1").await, Ok(Some(dir.join("r1"))));
+    assert_eq!(
+        agent.drop_placed("r1").await,
+        Ok(Some(agent.shard_dir("r1").unwrap()))
+    );
     assert_eq!(place(&agent, "r4").await, Ok(base + 1));
     assert_eq!(agent.drop_placed("r1").await, Ok(None));
     agent.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The next start serves every directory with a shard's record in it, however
+/// little of the shard is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data_dir("half-removed");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let place = agent.shard_dir("r0").unwrap();
+    let locked = place.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("file"), "").unwrap();
+    let permit = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    permit(&locked, 0o500);
+    // The superuser removes such a directory all the same.
+    let removed = agent.drop_placed("r0").await;
+    assert!(!place.exists(), "{removed:?}");
+    let rest = dir.join("unnamed/removed-by-agent/r0");
+    let next = self::agent(&dir, 0, Vec::new());
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    if removed.is_err() {
+        permit(&rest.join("locked"), 0o700);
+    }
+    // Somebody moved this one away and may want it back.
+    let by_hand = dir.join("unnamed/removed/r1");
+    std::fs::create_dir_all(&by_hand).unwrap();
+    std::fs::write(by_hand.join("shard.docs"), "their rows").unwrap();
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    assert!(!rest.exists());
+    assert!(by_hand.join("shard.docs").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The node went on after a removal that stopped half way, and the plan placed
+/// and dropped a shard of that name once more.
+#[tokio::test]
+async fn a_removal_takes_the_rest_of_an_earlier_one_along() {
+    let dir = data_dir("removed-again");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let place = agent.shard_dir("r0").unwrap();
+    let rest = dir.join("unnamed/removed-by-agent/r0");
+    std::fs::create_dir_all(&rest).unwrap();
+    std::fs::write(rest.join("file"), "").unwrap();
+    assert_eq!(agent.drop_placed("r0").await, Ok(Some(place.clone())));
+    assert!(!place.exists());
+    assert!(!rest.exists());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -133,7 +193,10 @@ async fn a_dropped_shards_signal_socket_closes_with_its_listener() {
     let agent = agent(&dir, base, Vec::new());
     assert_eq!(place(&agent, "r0").await, Ok(base));
     eventually("r0's signal lane is bound", || !udp_free(base)).await;
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     assert!(
         udp_free(base) && tcp_free(base),
         "the dropped shard holds neither socket of its port"
@@ -172,7 +235,10 @@ async fn a_restart_keeps_each_shards_port_and_places_around_them() {
     let before = agent(&dir, base, Vec::new());
     assert_eq!(place(&before, "r0").await, Ok(base));
     assert_eq!(place(&before, "r1").await, Ok(base + 1));
-    assert_eq!(before.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        before.drop_placed("r0").await,
+        Ok(Some(before.shard_dir("r0").unwrap()))
+    );
     assert_eq!(place(&before, "r2").await, Ok(base));
     before.stop();
     eventually("the stopped agent's listeners close", || {
@@ -252,16 +318,16 @@ async fn an_unlimited_placed_shard_gets_a_limit_from_the_offline_step() {
     eventually("the stopped agent's listener closes", || tcp_free(base)).await;
 
     let set = super::set_placed_slot_limit;
-    let err = set(&dir, "missing", 8192).unwrap_err();
+    let err = set(&dir, "", "missing", 8192).unwrap_err();
     assert!(err.contains("no placed shard \"missing\""), "{err}");
-    let err = set(&dir, "old", 4096).unwrap_err();
+    let err = set(&dir, "", "old", 4096).unwrap_err();
     assert!(
         err.contains("slot limit 4096 is not above its slot offset 4096"),
         "{err}"
     );
-    assert_eq!(set(&dir, "old", 8192).unwrap().slot_limit, Some(8192));
-    assert_eq!(set(&dir, "old", 8192).unwrap().slot_limit, Some(8192));
-    let err = set(&dir, "old", 9000).unwrap_err();
+    assert_eq!(set(&dir, "", "old", 8192).unwrap().slot_limit, Some(8192));
+    assert_eq!(set(&dir, "", "old", 8192).unwrap().slot_limit, Some(8192));
+    let err = set(&dir, "", "old", 9000).unwrap_err();
     assert!(err.contains("already states slot limit 8192"), "{err}");
 
     let after = agent(&dir, base, Vec::new());
@@ -311,7 +377,10 @@ async fn a_client_connected_before_the_drop_gets_no_answer_after_it() {
     let started = tx.reserve().await.unwrap();
     drop(started);
 
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     let answer = client.health(HealthRequest {}).await;
     assert_transport_error("a new call on the old connection", answer.map(drop));
     drop(tx);
@@ -353,7 +422,10 @@ async fn dropping_one_placed_shard_leaves_another_shards_connections_open() {
     dropped.health(HealthRequest {}).await.unwrap();
     kept.health(HealthRequest {}).await.unwrap();
 
-    assert_eq!(agent.drop_placed("r0").await, Ok(Some(dir.join("r0"))));
+    assert_eq!(
+        agent.drop_placed("r0").await,
+        Ok(Some(agent.shard_dir("r0").unwrap()))
+    );
     let answer = dropped.health(HealthRequest {}).await;
     assert_transport_error("the removed shard", answer.map(drop));
     kept.health(HealthRequest {})

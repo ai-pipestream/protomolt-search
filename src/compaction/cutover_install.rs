@@ -1,9 +1,8 @@
 //! Commit a caught-up shadow while holding the serving and catalog fences.
 
-use super::super::recovery::{
-    keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
-};
+use super::super::recovery::{CommitMarker, PendingCommit};
 use super::super::rollback::roll_back_own_cutover;
+use super::super::staged_commit::{KeptInputs, StagedCommit};
 use super::super::MARKER_FORMAT;
 use super::*;
 use crate::segments::CatalogCutover;
@@ -15,6 +14,7 @@ impl NodeServiceImpl {
         &self,
         pre: &Preflight,
         shadow: &mut Shadow,
+        commit: StagedCommit,
         live: &mut ShardState,
     ) -> Result<ShardState, Status> {
         let Some(Bm25Shard::Segmented(serving)) = live.bm25.as_ref() else {
@@ -30,7 +30,7 @@ impl NodeServiceImpl {
         let prepared = prepared.catalog().clone();
         prepared
             .with_caught_up_shadow(&serving, &serving_snapshot, |cutover| {
-                self.install_and_activate(pre, shadow, live, cutover)
+                self.install_and_activate(pre, shadow, commit, live, cutover)
             })
             .map_err(Status::aborted)?
     }
@@ -39,13 +39,13 @@ impl NodeServiceImpl {
         &self,
         pre: &Preflight,
         shadow: &mut Shadow,
+        commit: StagedCommit,
         live: &mut ShardState,
         cutover: &CatalogCutover<'_>,
     ) -> Result<ShardState, Status> {
-        let marker = prepare_marker(pre, shadow)?;
         // Whether a marker landed changes nothing here: the caller removes
         // the staged outputs after any failure and keeps the work directory.
-        write_marker_or_roll_back(&pre.index_path, &marker).map_err(|failed| failed.status)?;
+        let marker = commit.land().map_err(|failed| failed.status)?;
         let result = move_shadow_generation(pre, shadow)
             .and_then(|()| publish_segment_shadow(shadow, live, cutover));
         if let Err(status) = result {
@@ -84,12 +84,11 @@ fn carry_acknowledged_retirements(shadow: &mut Shadow, live: &ShardState) {
     }
 }
 
-fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Status> {
-    let live_docs_kept = keep_live_docs(&pre.index_path)
-        .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
-    let kept =
-        keep_manifest(&crate::node::segments_root(&pre.index_path)).map_err(Status::internal)?;
-    Ok(CommitMarker {
+/// Copy what a rollback restores and stage the marker that names it, before
+/// the cutover takes the write lock.
+pub(super) fn stage_commit(pre: &Preflight, shadow: &Shadow) -> Result<StagedCommit, Status> {
+    let kept = KeptInputs::copy(&pre.index_path)?;
+    let marker = CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: pre.cutoff_generation,
         new_wal_generation: pre.cutoff_generation + 1,
@@ -97,13 +96,15 @@ fn prepare_marker(pre: &Preflight, shadow: &Shadow) -> Result<CommitMarker, Stat
         work_dir: pre.work_dir.clone(),
         staged_segments: shadow.staged.iter().map(|s| s.segment_id.clone()).collect(),
         replaced_segments: kept
+            .manifest()
             .iter()
             .flat_map(|manifest| &manifest.segments)
             .map(|segment| segment.segment_id.clone())
             .collect(),
-        live_docs_kept,
-        manifest_kept: kept.is_some(),
-    })
+        live_docs_kept: kept.live_docs(),
+        manifest_kept: kept.manifest().is_some(),
+    };
+    StagedCommit::new(kept, marker)
 }
 
 fn move_shadow_generation(pre: &Preflight, shadow: &mut Shadow) -> Result<(), Status> {

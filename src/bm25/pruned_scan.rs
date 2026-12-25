@@ -232,7 +232,8 @@ impl<'a> Scan<'a> {
         score
     }
 
-    pub fn admit(&mut self, doc: u32, score: f64, k: usize, include_offsets: bool) {
+    /// Take `doc` into the best `k` so far, if it is one of them.
+    pub fn admit(&mut self, doc: u32, score: f64, k: usize, include_offsets: bool) -> bool {
         let replace = if self.heap.len() < k {
             false
         } else if self.heap.peek().is_some_and(|worst| {
@@ -240,7 +241,7 @@ impl<'a> Scan<'a> {
         }) {
             true
         } else {
-            return;
+            return false;
         };
         if replace {
             self.heap.pop();
@@ -255,6 +256,7 @@ impl<'a> Scan<'a> {
             score,
             matched,
         });
+        true
     }
 
     pub fn advance(&mut self, doc: u32, shallow: bool) {

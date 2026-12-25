@@ -155,11 +155,17 @@ fn copy_sources(
 }
 
 impl NodeServiceImpl {
-    /// Per-field analysis fingerprints of the BM25 store, in field-table
-    /// order (empty without a store).
-    pub fn analysis_fingerprints(&self) -> Vec<u64> {
+    /// The analyzer that the rows name for each text field, in field-table
+    /// order: `None` for a field that has text and no name for its analyzer,
+    /// and 0 for one that no row uses. Empty without a store.
+    pub fn named_analyzers(&self) -> Vec<Option<u64>> {
         let guard = read_shard(&self.state);
-        Self::analysis_fingerprints_of(&guard)
+        let named = |bm25: &Bm25Shard| {
+            (0..bm25.field_count())
+                .map(|f| (!bm25.leaves_unnamed(f)).then(|| bm25.analysis_fingerprint(f)))
+                .collect()
+        };
+        guard.bm25.as_ref().map_or_else(Vec::new, named)
     }
 
     pub(in crate::node) fn analysis_fingerprints_of(guard: &ShardState) -> Vec<u64> {

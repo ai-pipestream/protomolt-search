@@ -45,6 +45,17 @@ impl SeedPart {
     }
 }
 
+/// What a run knows of the shards' copies before it opens a stream.
+#[derive(Default)]
+pub(super) struct KnownCopies {
+    /// Shards to ask through their replica first.
+    pub(super) on_replica: Vec<u32>,
+    /// Shards whose replica failed in the run before, after it had won the
+    /// race or in it, with its error. It is not asked again: it could win
+    /// and fail once more, and take rows with it that had raised the floor.
+    pub(super) replica_failed: Vec<(usize, Status)>,
+}
+
 /// What joining a seed to a collected run came to.
 pub(super) enum Joined {
     /// The rows prove the cap: what else the seed gives the answer.
@@ -92,21 +103,44 @@ impl StreamRun<'_> {
         kth.is_some_and(|kth| kth >= floor)
     }
 
+    /// Whether the answer is short because a replica won a shard's race,
+    /// raised the floor with its rows and broke: the primary answered in
+    /// its place, and a graph walk under that floor may miss rows it holds.
+    /// Without the race the primary would have answered alone, in full.
+    pub(super) fn short_by_a_broken_replica(&self) -> bool {
+        let completion = &self.completion;
+        let given_back = (0..completion.summaries.len()).any(|shard| {
+            completion.summaries[shard].is_some()
+                && completion.pruned_with[shard]
+                && !completion.by_replica[shard]
+        });
+        given_back && self.collector.hits_from(self.shared_floor()) < self.query.k as usize
+    }
+
     /// Drop a collected run whose rows the answer cannot use, and close its
     /// streams. The request is told of the shards that answered it, and
     /// goes on without the ones it lost, none of whose rows are kept.
-    /// Returns the shards whose replica answered, for the next run to ask.
-    pub(super) fn drop_answer(mut self, coordinator: &CoordinatorServiceImpl) -> Vec<u32> {
+    /// Returns what the next run is to know of the copies.
+    pub(super) fn drop_answer(mut self, coordinator: &CoordinatorServiceImpl) -> KnownCopies {
         let shards = self.completion.lost.len();
         // No row this run pruned is missing from the next one's answer.
         self.completion.pruned_with = vec![false; shards];
         let kept = (0..shards).map(|_| Vec::new()).collect();
         self.completion
             .report(coordinator, kept, false, self.started.elapsed());
-        let by_replica = self.completion.by_replica.iter().zip(0u32..);
-        by_replica
-            .filter_map(|(by_replica, shard)| by_replica.then_some(shard))
-            .collect()
+        let completion = self.completion;
+        let mut known = KnownCopies::default();
+        for (shard, by_replica) in completion.by_replica.iter().enumerate() {
+            if *by_replica {
+                known.on_replica.push(shard as u32);
+                continue;
+            }
+            let given_back = completion.failed_over[shard].as_ref();
+            let error = completion.replica_error[shard].as_ref().or(given_back);
+            let failed = error.map(|error| (shard, error.clone()));
+            known.replica_failed.extend(failed);
+        }
+        known
     }
 }
 
@@ -119,14 +153,17 @@ impl CoordinatorServiceImpl {
         query: StreamQuery<'_>,
         mut seed: Seed,
     ) -> Result<StreamRunResult, Status> {
-        let mut on_replica = seed.on_replica();
+        let mut known = KnownCopies {
+            on_replica: seed.on_replica(),
+            ..Default::default()
+        };
         for pass in 0..PASSES_UNDER_A_CAP {
             let filters = seed.filters(query.filters);
             let under_cap = StreamQuery {
                 filters: &filters,
                 ..query
             };
-            let mut run = self.start_stream_run(under_cap, &on_replica)?;
+            let mut run = self.start_stream_run(under_cap, &known)?;
             run.collect(self).await?;
             let joined = run.join(&mut seed)?;
             if let Joined::Proven(part) = joined {
@@ -135,12 +172,12 @@ impl CoordinatorServiceImpl {
                 result.seeded_cap_lowered = pass > 0;
                 return Ok(result);
             }
-            on_replica = run.drop_answer(self);
+            known = run.drop_answer(self);
             if matches!(joined, Joined::Unaccounted) || !seed.lower_cap(query.k) {
                 break;
             }
         }
-        let mut again = self.start_stream_run(query, &on_replica)?;
+        let mut again = self.start_stream_run(query, &known)?;
         again.collect(self).await?;
         let mut result = again.finish(self).await?;
         result.seeded_cap_dropped = true;
@@ -194,5 +231,15 @@ impl StreamCollector {
             rows.batch(*shard as usize, seed_batch(&done.hits))?;
         }
         Ok(())
+    }
+}
+
+impl StreamRun<'_> {
+    /// The seeded cap every stream of this run opened under, if any.
+    pub(super) fn seeded_cap(&self) -> Option<f32> {
+        let filters = self.query.filters;
+        (filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap)
+            .then_some(filters.prune_floor)
+            .flatten()
     }
 }

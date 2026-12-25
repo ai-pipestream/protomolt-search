@@ -101,7 +101,7 @@ impl SegmentCatalog {
         expected: Option<SegmentSetManifest>,
         load: VectorLoad,
     ) -> Result<Self, String> {
-        if Self::read_manifest(&root)? != expected {
+        if !same_generation(Self::read_manifest(&root)?.as_ref(), expected.as_ref()) {
             return Err("catalog generation changed while opening; reopen for recovery".into());
         }
         let update = root_lock(&root)?;
@@ -144,7 +144,9 @@ impl SegmentCatalog {
             .lock()
             .map_err(|_| "segment generation lock poisoned")?;
         let disk = Self::read_manifest(&self.root)?;
-        if disk != *expected && !(pending.is_some() && disk.as_ref() == pending.as_ref()) {
+        if !same_generation(disk.as_ref(), expected.as_ref())
+            && !(pending.is_some() && disk.as_ref() == pending.as_ref())
+        {
             return Err("catalog generation changed; reopen before publication".into());
         }
         Ok(())
@@ -254,7 +256,7 @@ impl SegmentCatalog {
             .lock()
             .map_err(|_| "segment generation lock poisoned")?;
         let disk = Self::read_manifest(&self.root)?;
-        if disk != *expected
+        if !same_generation(disk.as_ref(), expected.as_ref())
             && !(pending.as_ref() == Some(manifest) && disk.as_ref() == Some(manifest))
         {
             return Err("catalog generation changed; reopen before publication".into());

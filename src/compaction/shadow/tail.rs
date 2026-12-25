@@ -8,6 +8,8 @@ use crate::node::{NodeServiceImpl, ShardState};
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors};
 use crate::pb::AddDocumentsRequest;
 
+use crate::wal::WalWriter;
+
 use super::super::{Analyze, Preflight, Shadow};
 
 type RecordTextsBatch<'a> = (
@@ -279,32 +281,53 @@ impl NodeServiceImpl {
         Ok(out)
     }
 
-    /// Fsyncs the live WAL under the shard write lock and returns its high watermark.
-    pub(in crate::compaction) fn flush_live_wal(&self, pre: &Preflight) -> Result<u64, Status> {
+    /// Syncs the live WAL and returns the clock it is durable through. The
+    /// records are handed to the kernel under the shard's write lock and
+    /// synced without it, so readers do not wait for the disk.
+    pub(in crate::compaction) fn sync_live_wal(&self, pre: &Preflight) -> Result<u64, Status> {
+        let failed =
+            |e: std::io::Error| Status::internal(format!("wal fsync during compaction: {e}"));
+        let sync = {
+            let mut guard = crate::node::write_shard(&self.state);
+            compacted_wal(&mut guard, pre)?
+                .begin_sync()
+                .map_err(failed)?
+        };
+        #[cfg(test)]
+        crate::compaction::segment_staging_hook::run(
+            crate::compaction::segment_staging_hook::Point::LiveWalSyncing,
+            self,
+            &pre.index_path,
+        )
+        .map_err(|error| Status::internal(format!("live WAL sync hook: {error}")))?;
+        let synced = sync.finish().map_err(failed)?;
+        let through = synced.through();
         let mut guard = crate::node::write_shard(&self.state);
-        Self::flush_live_wal_locked(&mut guard, pre)
+        compacted_wal(&mut guard, pre)?.note_synced(synced);
+        Ok(through)
     }
+}
 
-    /// Fsyncs the live WAL on a caller-held write guard, aborting if a snapshot rotated it.
-    pub(in crate::compaction) fn flush_live_wal_locked(
-        guard: &mut ShardState,
-        pre: &Preflight,
-    ) -> Result<u64, Status> {
-        let wal = guard.wal.as_mut().ok_or_else(|| {
-            Status::failed_precondition("the shard lost its WAL during compaction")
-        })?;
-        if wal.generation() != pre.cutoff_generation {
-            return Err(Status::aborted(format!(
-                "a snapshot was installed on this shard during compaction (the WAL rotated from \
-                 generation {} to {}); the compaction is aborted and the live shard is untouched",
-                pre.cutoff_generation,
-                wal.generation()
-            )));
-        }
-        wal.flush()
-            .map_err(|e| Status::internal(format!("wal fsync during compaction: {e}")))?;
-        Ok(wal.high_watermark())
+/// The live WAL under the caller's write guard, while it is still the
+/// generation this run compacts: a snapshot install rotates it, and the run
+/// then has nothing left to cut over.
+pub(in crate::compaction) fn compacted_wal<'a>(
+    guard: &'a mut ShardState,
+    pre: &Preflight,
+) -> Result<&'a mut WalWriter, Status> {
+    let wal = guard
+        .wal
+        .as_mut()
+        .ok_or_else(|| Status::failed_precondition("the shard lost its WAL during compaction"))?;
+    if wal.generation() != pre.cutoff_generation {
+        return Err(Status::aborted(format!(
+            "a snapshot was installed on this shard during compaction (the WAL rotated from \
+             generation {} to {}); the compaction is aborted and the live shard is untouched",
+            pre.cutoff_generation,
+            wal.generation()
+        )));
     }
+    Ok(wal)
 }
 
 fn map_tailed(id_map: &mut BTreeMap<u64, u64>, old: u64, new: u64) -> Result<(), Status> {

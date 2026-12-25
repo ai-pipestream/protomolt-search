@@ -74,11 +74,11 @@ pub struct SegmentCompactionBuild {
 /// `set` is the cutoff snapshot of the live catalog and `overlay` the
 /// shard-wide live-document overlay at the cutoff: a row either names is
 /// tombstoned and does not move. Every segment must share one field
-/// table, one fingerprint per field, one column table, one derived-column
-/// declaration, and one vector provider state; a difference is refused
-/// naming the segment. The outputs pin those tables and the declaration
-/// (the kind-15 entry) on every image, and `binding` is the catalog's own
-/// generation binding.
+/// table, one fingerprint per field it uses, one column table, one
+/// derived-column declaration, and one vector provider state; a difference
+/// is refused naming the segment. The outputs pin those tables and the
+/// declaration (the kind-15 entry) on every image, and `binding` is the
+/// catalog's own generation binding.
 ///
 /// Three passes, none holding more than one segment's transposes or one
 /// cut's replay in memory: a key count over the column tables, a spill of
@@ -115,14 +115,16 @@ pub fn compact_segments_partitioned(
     check_build_memory(&bucket_rows, options)?;
     let hnsw_sources = HnswCompactionSources::from_segment_set(slot_offset, set);
     let manifest = spill_manifest(rows, &shape)?;
+    let layers = shape.tables.layers();
     let cuts = CutBuild {
         manifest: &manifest,
         schema: super::child_build::ChildSchema {
             bm25_fields: Some(&shape.tables.fields),
-            pinned_fingerprints: Some(&shape.tables.fingerprints),
+            pinned_fingerprints: Some(shape.tables.analysis.fingerprints()),
             binding: Some(&binding),
             derived: shape.derived.as_ref(),
             columns: Some(&shape.tables.columns),
+            layers: Some(&layers),
             hnsw_sources: hnsw_sources.as_ref(),
         },
         column: spec.column,
