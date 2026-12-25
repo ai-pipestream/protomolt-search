@@ -236,7 +236,10 @@ one process on a machine; several that share one are each given their part.
 - **At the limit** a write waits for the seal. A stream first applies the
   documents it has in flight and takes no more meanwhile. Vectors for
   documents the tail holds are always taken, because those documents cannot
-  be sealed without them.
+  be sealed without them. So is one document behind a vector without one:
+  that tail can be sealed once a whole row follows.
+  Documents behind a segment that was flushed without vectors can get none,
+  so they wait for none and are sealed.
 - **When nothing can be sealed** a write waits for as long as vectors that
   documents wait for keep landing on any shard. It is refused with
   `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no

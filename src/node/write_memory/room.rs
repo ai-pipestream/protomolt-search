@@ -8,7 +8,7 @@ use tokio::time::timeout;
 use tonic::Status;
 
 use super::{lock, WriteMemory};
-use crate::node::storage::{TailSeal, TailSealer};
+use crate::node::storage::{RowPart, TailSeal, TailSealer};
 use crate::node::NodeServiceImpl;
 
 /// How long a write at the limit waits for vectors to land on any shard
@@ -150,8 +150,8 @@ impl WriteMemory {
             return Err(self.refuse(&format!(
                 "{stuck} bytes of them cannot be written out: documents wait for the vectors \
                  of the same rows, and a shard with no index path, or with vectors and no \
-                 documents, keeps its rows in memory. Send those vectors, give the shard an \
-                 index path, or raise the limit"
+                 documents, keeps its rows in memory. Send those vectors, flush the shard if \
+                 none are to come, give it an index path, or raise the limit"
             )));
         }
     }
@@ -233,5 +233,17 @@ impl NodeServiceImpl {
     /// write when none can.
     pub(in crate::node) async fn write_room(&self) -> Result<Room, Status> {
         self.config.write_memory.room().await
+    }
+
+    /// [`Self::write_room`] for a document. When the last row of a tail with
+    /// documents is a vector alone, the tail can be written out only once a
+    /// whole row follows, so the document of that row always gets in, and
+    /// then its vector does.
+    pub(in crate::node) async fn document_room(&self) -> Result<Room, Status> {
+        let shared = &self.config.write_memory.shared;
+        if shared.held() > shared.limit && self.awaited_part() == Some(RowPart::Document) {
+            return Ok(Room::Apply);
+        }
+        self.write_room().await
     }
 }

@@ -87,11 +87,11 @@ fn freeze_vector_image(
     }
 }
 
-/// In Aligned and Deferred modes a provider-backed tail with
-/// documents but no vectors yet is mid-row: its vectors are still
-/// coming, so it must not seal documents-only.
-fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bool {
-    matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && has_provider && vectors == 0
+/// In Aligned and Deferred modes a tail with documents but no vectors yet
+/// is mid-row on a shard that `takes_vectors`: they are still coming, so it
+/// must not seal documents-only.
+fn tail_awaits_vectors(mode: TailSeal, takes_vectors: bool, vectors: usize) -> bool {
+    matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && takes_vectors && vectors == 0
 }
 
 /// Whether a vector that comes now has a row to join or to open. The
@@ -114,14 +114,14 @@ fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool 
 /// tail by name.
 fn rows_to_freeze(
     mode: TailSeal,
-    has_provider: bool,
+    takes_vectors: bool,
     docs: usize,
     vectors: usize,
 ) -> Result<Option<usize>, Status> {
     if docs == 0 && vectors == 0 {
         return Ok(None);
     }
-    let awaits_vectors = tail_awaits_vectors(mode, has_provider, vectors);
+    let awaits_vectors = tail_awaits_vectors(mode, takes_vectors, vectors);
     if stops_inside_a_row(awaits_vectors, docs, vectors) {
         if mode == TailSeal::Deferred {
             return Ok(None);
@@ -182,17 +182,10 @@ fn sealable_rows(guard: &ShardState) -> Option<usize> {
         return None;
     };
     let docs = shard.tail().next_doc_id() as usize;
-    let vectors = guard
-        .index
-        .as_ref()
-        .and_then(VectorIndex::as_segmented)
-        .map_or(0, |p| p.tail().len());
-    // With a provider configured the documents' vectors are coming.
-    if docs == 0 {
-        Some(vectors)
-    } else {
-        (guard.index.is_none() || docs == vectors).then_some(docs)
-    }
+    let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+    let vectors = provider.map_or(0, |p| p.tail().len());
+    let takes_vectors = provider.is_some_and(takes_vectors);
+    (!stops_inside_a_row(takes_vectors, docs, vectors)).then_some(docs.max(vectors))
 }
 
 impl NodeServiceImpl {
@@ -400,7 +393,8 @@ impl TailSealer {
                 let base = shard.tail_base() as usize;
                 let docs = shard.tail().next_doc_id() as usize;
                 let vectors = provider.as_deref().map_or(0, |p| p.tail().len());
-                let Some(rows) = rows_to_freeze(mode, provider.is_some(), docs, vectors)? else {
+                let takes_vectors = provider.as_deref().is_some_and(takes_vectors);
+                let Some(rows) = rows_to_freeze(mode, takes_vectors, docs, vectors)? else {
                     return Ok(None);
                 };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;

@@ -227,7 +227,7 @@ impl NodeServiceImpl {
             if !ready || self.tail_full() {
                 return Ok(());
             }
-            self.write_room().await?;
+            self.document_room().await?;
             let analyzed = results.remove(next_apply).expect("readiness just checked");
             let held = pending.remove(next_apply).expect("readiness just checked");
             let cased = cased_field_index(&self.config, self.phrase_index.as_deref(), &held.doc)?;

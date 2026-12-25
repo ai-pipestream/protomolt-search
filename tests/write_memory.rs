@@ -386,6 +386,54 @@ async fn vectors_that_documents_wait_for_get_in_past_the_limit() {
     assert_eq!(memory.usage().refused, 0);
 }
 
+/// A tail of documents that ends in a vector alone can be written out once a
+/// whole row follows. At the limit the document of that row gets in, and its
+/// vector then has the tail written out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_document_behind_a_vector_alone_gets_in_past_the_limit() {
+    const WORDS: usize = 5_000;
+    let dir = dir::tempdir("write-memory-document-awaited");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(100_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    configure_vectors(&mut client).await;
+    assert_eq!(add_documents(&mut client, 0..1, WORDS).await.unwrap(), 1);
+    assert_eq!(add_vectors(&mut client, 2).await.unwrap(), 2);
+    let held = memory.usage();
+    assert!(held.unsealed_bytes > held.limit_bytes, "{held:?}");
+    assert_eq!(held.early_seals, 0, "the last row has no document");
+    assert_eq!(add_documents(&mut client, 1..2, WORDS).await.unwrap(), 1);
+    assert_eq!(document_slots(&mut client).await, 3);
+    assert_eq!(add_vectors(&mut client, 1).await.unwrap(), 1);
+    let held = memory.usage();
+    assert_eq!(
+        (held.unsealed_bytes, held.early_seals, held.refused),
+        (0, 1, 0)
+    );
+}
+
+/// Documents that were flushed without vectors end the vectors of a shard, so
+/// the ones after them wait for none and are written out at the limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn documents_that_can_get_no_vectors_are_written_out_at_the_limit() {
+    const WORDS: usize = 40;
+    let dir = dir::tempdir("write-memory-documents-alone");
+    let (analysis, _sidecar) = harness::mock_analysis::start_mock_analysis().await;
+    let memory = WriteMemory::with_limit(300_000);
+    let path = dir.join("shard.tv");
+    let mut client = connect(config(Some(&path), &analysis, &memory)).await;
+    configure_vectors(&mut client).await;
+    assert_eq!(add_documents(&mut client, 0..5, WORDS).await.unwrap(), 5);
+    client.flush(FlushRequest {}).await.unwrap();
+    let added = add_documents(&mut client, 5..1_000, WORDS).await;
+    assert_eq!(added.unwrap(), 995);
+    assert_rows(&mut client, 1_000, WORDS).await;
+    let held = memory.usage();
+    assert_eq!(held.refused, 0);
+    assert!(held.early_seals > 1, "{held:?}");
+}
+
 /// Vectors that complete a tail past half of the limit have it written out
 /// before the next document can make it wait for vectors again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
