@@ -87,32 +87,36 @@ async fn a_fence_for_new_rows_takes_what_the_last_row_waits_for() {
 /// with the next row would give each later document the vector after its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_document_that_got_past_the_fence_gets_its_vector() {
-    let dir = directory("awaited-vector");
-    let agent = agent_over(&dir, source(&dir).await);
-    let planned = planned("a", 1);
-    let (mut split, mut client) = tailed(&agent, &planned).await;
-    // The drain flushes only when there is something to read.
-    add_document(&mut client, ROWS).await.unwrap();
-    add_vector(&mut client, ROWS).await.unwrap();
-    let stream = OpenStream::to(&split, ROWS + 1).await;
-    let (tell, during) = std::sync::mpsc::channel();
-    let runtime = tokio::runtime::Handle::current();
-    let mut writer = client.clone();
-    install_at(Point::FlushSynced, dir.join("source"), move |_| {
-        runtime.block_on(stream.send())?;
-        let awaited = runtime.block_on(add_vector(&mut writer, ROWS + 1));
-        let next = runtime.block_on(add_vector(&mut writer, ROWS + 2));
-        let answers = [awaited, next];
-        tell.send(answers).map_err(|error| error.to_string())
-    });
-    let drained = agent.fence_and_drain(&mut split).await;
-    let [awaited, next] = during.recv().unwrap();
-    awaited.unwrap();
-    assert_fenced(next, "a vector without a document");
-    drained.unwrap();
-    assert_drains(&agent, &mut split, ROWS + 2).await;
-    agent.stop();
-    std::fs::remove_dir_all(&dir).unwrap();
+    // A row that comes after the drain has read the log is for the next one.
+    for (point, moved) in [(Point::FlushSynced, false), (Point::FlushSealed, true)] {
+        let dir = directory(&format!("awaited-vector-{moved}"));
+        let agent = agent_over(&dir, source(&dir).await);
+        let planned = planned("a", 1);
+        let (mut split, mut client) = tailed(&agent, &planned).await;
+        // The drain flushes only when there is something to read.
+        add_document(&mut client, ROWS).await.unwrap();
+        add_vector(&mut client, ROWS).await.unwrap();
+        let stream = OpenStream::to(&split, ROWS + 1).await;
+        let (tell, during) = std::sync::mpsc::channel();
+        let runtime = tokio::runtime::Handle::current();
+        let mut writer = client.clone();
+        install_at(point, dir.join("source"), move |_| {
+            runtime.block_on(stream.send())?;
+            let awaited = runtime.block_on(add_vector(&mut writer, ROWS + 1));
+            let next = runtime.block_on(add_vector(&mut writer, ROWS + 2));
+            let answers = [awaited, next];
+            tell.send(answers).map_err(|error| error.to_string())
+        });
+        let drained = agent.fence_and_drain(&mut split).await;
+        let [awaited, next] = during.recv().unwrap();
+        awaited.unwrap();
+        assert_fenced(next, "a vector without a document");
+        let refused = drained.err().unwrap_or_default();
+        assert_eq!(refused.contains("still moved"), moved, "{refused}");
+        assert_drains(&agent, &mut split, ROWS + 2).await;
+        agent.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// The rows of an installed image would be in the retired source alone, and

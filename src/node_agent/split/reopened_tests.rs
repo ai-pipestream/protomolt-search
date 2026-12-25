@@ -72,6 +72,10 @@ async fn a_source_opens_again_when_its_split_cannot_go_on() {
         assert!(!fence_on_record(&running.agent), "{left}");
         running.write_to_source().await.expect(left);
         running.stop().await;
+
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        running.write_to_source().await.expect("after a restart");
+        running.stop().await;
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -170,17 +174,31 @@ async fn the_split_of_another_collection_is_left_alone() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A record that says nothing could be the one of a finished split.
+/// A record that says nothing could be the one of a finished split. An earlier
+/// build wrote a line of text about it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_source_with_an_unreadable_split_takes_no_write() {
-    let dir = directory("unreadable-split");
-    let agent = agent_with_a_plan(&dir).await;
-    let path = SplitState::path(&agent.split_dir("s0"));
-    std::fs::write(&path, "half a rec").unwrap();
-    agent.stop();
-    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
-    let refused = running.write_to_source().await.unwrap_err();
-    assert!(refused.message().contains("split.toml"), "{refused}");
-    running.stop().await;
-    std::fs::remove_dir_all(&dir).unwrap();
+async fn a_source_with_an_unreadable_or_older_record_takes_no_write() {
+    let (split, retired) = ("s0.split/split.toml", "retired/s0");
+    for (record, text, says) in [
+        (split, "half a rec", split),
+        (retired, "half a rec", retired),
+        (
+            retired,
+            "split by action 3 into \"s0-0\"",
+            "was split and is",
+        ),
+    ] {
+        let dir = directory("record-on-disk");
+        stored_source(&dir, Home::Configuration).await;
+        let path = dir.join("data").join(record);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+        let refused = running.write_to_source().await.unwrap_err();
+        assert!(refused.message().contains(says), "{refused}");
+        // Nor is a retired one reported.
+        assert_eq!(running.agent.shard_ids().is_empty(), record == retired);
+        running.stop().await;
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

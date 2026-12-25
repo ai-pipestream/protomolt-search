@@ -65,7 +65,7 @@ impl Running {
         }
     }
 
-    async fn client(&self) -> Client {
+    pub(super) async fn client(&self) -> Client {
         let addr = self.source.clone().expect("the source is served");
         NodeServiceClient::connect(addr).await.unwrap()
     }
@@ -174,7 +174,11 @@ async fn assert_the_split_is_over(running: &Running, plane: &mut Plane, home: Ho
     assert_the_children_are_routed(plane).await;
     match home {
         Home::Configuration => running.assert_source_is_closed("after the split").await,
-        Home::Placed => assert!(!agent.shard_dir("s0").exists()),
+        Home::Placed => {
+            for left in ["s0", "s0.removed-by-agent"] {
+                assert!(!agent.shard_dir(left).exists(), "{left}");
+            }
+        }
     }
 }
 
@@ -287,6 +291,13 @@ pub(super) async fn until_the_completion(running: &Running) {
     running.agent.set_before_complete(None);
 }
 
+/// The shard placed at `place` gets any free port at the next start.
+fn give_another_port(place: &Path) {
+    let mut placed = PlacedShard::load(place).unwrap().unwrap();
+    placed.port = 0;
+    placed.write(place).unwrap();
+}
+
 /// The node cannot know whether the plane heard it, so it asks before the
 /// source takes a write again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -297,6 +308,7 @@ async fn a_split_that_stops_with_its_fence_up_goes_on_behind_it() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         running.stop().await;
+        give_another_port(&dir.join("data").join(CHILDREN[0]));
 
         let running = Running::start(&dir, home, &plane.addr).await;
         running.assert_source_is_closed("before the plane").await;
