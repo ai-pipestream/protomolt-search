@@ -905,6 +905,20 @@ floor, so they no longer describe this pruning, and the straggler speedups
 were produced by an injected delay. Issue #252 re-measures on clean shards
 without injected delays.
 
+### Replicas build separate graphs (#609)
+
+Each copy of a shard builds its HNSW graph by itself: `BuildMode::Parallel`
+is the default, every node seals its segments, and every copy numbers its
+rows independently. Copies share one graph only at a snapshot base
+installed from the repository; segments sealed later are built per copy.
+A replica that answers for a shard, after a hedge or a failover, therefore
+walks a different graph from the primary's and can return slightly
+different rows near the `k`-th score. That is accepted on two conditions.
+The shard's rows come from one copy: the copy whose first message was
+taken gets the shard's bar, the other copy is cancelled, and nothing it
+sent reaches the collector, the shared floor or the cutoff. And the
+replica's answer meets the same recall bar as the primary's.
+
 ## Rows and their identity
 
 The graph traverses and scores FP32 rows behind the `RowSource` trait
