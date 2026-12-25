@@ -173,6 +173,10 @@ impl DurableControlPlane {
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
+        // The plane gives the roles. A node reads its own from a plan, and
+        // another copy can have become the primary since.
+        let recorded = state.replicas.get(&key).map(|held| held.role);
+        let role = recorded.unwrap_or(role);
         state.replicas.insert(
             key,
             StoredReplica {

@@ -202,6 +202,8 @@ impl Cluster {
                 replica: Some(replica),
             };
             let _ = self.plane.report(request, self.now);
+            // As the service does after each report and each completion.
+            self.plane.reconcile(false, self.now).unwrap();
         }
     }
 
@@ -228,6 +230,7 @@ impl Cluster {
         if let Some(outputs) = outputs.filter(|_| !dice.one_in(8)) {
             let lease = self.nodes[at].lease.clone();
             let _ = complete(&self.plane, &lease, action.action_id, outputs, self.now);
+            self.plane.reconcile(false, self.now).unwrap();
         }
     }
 
@@ -276,6 +279,7 @@ impl Cluster {
         if complete(&self.plane, &lease, action.action_id, done, self.now).is_err() {
             return;
         }
+        self.plane.reconcile(false, self.now).unwrap();
         let names = [&outputs[0].shard_id, &outputs[1].shard_id];
         let told = format!("{} splits {} into {names:?},", lease.node_id, held.shard_id);
         self.tell(told);
@@ -429,6 +433,23 @@ impl Cluster {
         }
     }
 
+    /// No shard has two primaries.
+    fn assert_one_primary(&self) {
+        let plan = self.plan();
+        let is_primary = |one: &&ShardReplicaState| one.role() == ShardReplicaRole::Primary;
+        let mut primaries = BTreeMap::new();
+        for copy in plan.replicas.iter().filter(is_primary) {
+            let other = primaries.insert(&copy.shard_id, &copy.node_id);
+            assert!(
+                other.is_none(),
+                "{} has the primaries {other:?} and {}\n{}",
+                copy.shard_id,
+                copy.node_id,
+                self.told
+            );
+        }
+    }
+
     /// Searches go to a primary that has its rows, wherever an active node has
     /// them.
     fn assert_served(&self) {
@@ -489,6 +510,7 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
         let mut cluster = cluster_of(seed, &mut dice);
         for _ in 0..EVENTS {
             cluster.something_happens(&mut dice);
+            cluster.assert_one_primary();
         }
         cluster.settle(&mut dice);
         cluster.assert_served();

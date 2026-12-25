@@ -203,3 +203,42 @@ fn the_plan_says_that_a_removal_waits() {
                   stays is on a node that is there";
     assert_eq!(refusals_at(&plane, lost), vec![(removal, reason.into())]);
 }
+
+/// The copies of `s0` as the plane has them: the node, its role, and whether
+/// it is ready.
+fn copies_at(plane: &DurableControlPlane, now: u64) -> Vec<(String, ShardReplicaRole, bool)> {
+    let (plan, _) = plane.reconcile(false, now).unwrap();
+    let copies = plan.replicas.iter().filter(|one| one.shard_id == "s0");
+    let shown = copies.map(|one| (one.node_id.clone(), one.role(), one.ready));
+    shown.collect()
+}
+
+/// A node takes its role from a plan, and another copy can have become the
+/// primary before the report is in. The report does not take that back: a
+/// second primary would be the one that writes go to, or that copies follow.
+#[test]
+fn a_report_with_an_old_role_makes_no_second_primary() {
+    use ShardReplicaRole::{Primary, Replica};
+    for ready in [true, false] {
+        let (plane, [a, b]) = planning(ControlPolicy {
+            replication_factor: 2,
+            ..Default::default()
+        });
+        report(&plane, &a, "s0", Primary, 10, 1, 5);
+        copy_to(&plane, &b, 5);
+        let first = vec![("a".into(), Primary, true), ("b".into(), Replica, true)];
+        assert_eq!(copies_at(&plane, 5), first);
+
+        let late = a.expires_unix_ms;
+        register(&plane, "b", "http://b", "b", late - 1);
+        let promoted = vec![("a".into(), Replica, true), ("b".into(), Primary, true)];
+        assert_eq!(copies_at(&plane, late), promoted);
+
+        let a = register(&plane, "a", "http://a", "a", late);
+        let mut old = replica_state("s0", Primary, 10, 1, 0..=u64::MAX);
+        old.ready = ready;
+        report_replica(&plane, &a, old, late);
+        let kept = vec![("a".into(), Replica, ready), ("b".into(), Primary, true)];
+        assert_eq!(copies_at(&plane, late), kept);
+    }
+}
