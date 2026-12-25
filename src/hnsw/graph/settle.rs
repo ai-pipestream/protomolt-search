@@ -25,7 +25,7 @@ pub(super) struct Found {
     /// The scored rows the full beam turned away, neither results nor
     /// candidates.
     turned_away: Vec<Scored>,
-    /// Rows turned away that a wider beam has taken back since.
+    /// Rows turned away that became candidates since.
     taken_back: Vec<Key>,
 }
 
@@ -45,6 +45,12 @@ impl Found {
     #[inline]
     pub(super) fn enter(&mut self, row: Scored) {
         self.entered.push(Key::of(row));
+    }
+
+    /// A row the full beam turned away that is a candidate all the same.
+    #[inline]
+    pub(super) fn take_back(&mut self, row: Scored) {
+        self.taken_back.push(Key::of(row));
     }
 
     #[inline]

@@ -45,6 +45,8 @@ pub struct Scratch {
     /// ranks its results in.
     pub(super) found: Found,
     pub(super) ranks: Vec<Key>,
+    /// The best rows met on the way back from the entry (`Beam::climb`).
+    pub(super) climbed: Results,
     /// The allowed rows an opportunistic walk scored past its deterministic
     /// end, which leaves the results as they were there; `None` when the
     /// walk never went past it.
@@ -69,6 +71,7 @@ impl Scratch {
         self.patience_added.clear();
         self.patience_top.clear();
         self.found.clear();
+        self.climbed.clear();
         if let Some(late) = self.late.take() {
             self.late_buffer = late;
         }
