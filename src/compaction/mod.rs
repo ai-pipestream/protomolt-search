@@ -54,6 +54,9 @@ const CUTOVER_RETRIES: usize = 16;
 /// makes no progress and no later pass will: the refusal names it at
 /// once instead of after the pass cap.
 const STALLED_TAIL_PASSES: u64 = 8;
+/// Passes between two lines in the node's log, for an operator who sees a
+/// compaction take long because it gains only slowly on the writes.
+const REPORT_TAIL_PASSES: u64 = 4;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.

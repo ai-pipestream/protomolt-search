@@ -91,6 +91,12 @@ impl TailPosition {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The most bytes of records that one read on this thread returned.
+    pub(crate) static LARGEST_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Incremental reader over one generation in clock order, for a tail loop
 /// that must not re-read the whole log on every pass (mutation
 /// tailing, compaction). Each read scans only the frames appended
@@ -196,6 +202,8 @@ impl ClockedTail {
                 next.insert(record.clock, file);
             }
         }
+        #[cfg(test)]
+        LARGEST_READ.with(|largest| largest.set(largest.get().max(taken)));
         Ok(out)
     }
 }

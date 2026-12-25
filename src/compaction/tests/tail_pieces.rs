@@ -9,11 +9,13 @@ use super::walless_fixture::{served_texts, unpublished_outputs};
 use super::*;
 use crate::node::WriteMemory;
 use crate::segments::write_steps::{watched, Step};
+use crate::wal::LARGEST_READ;
 use segment_staging_hook::{install_at, Point};
 
 /// One row, so that the build writes one output and the others are pieces.
 const BEFORE: u64 = 1;
-const LATE: u64 = 240;
+/// Not whole blocks, so that some of the last piece is still in memory.
+const LATE: u64 = 250;
 
 /// The rows of [`append_rows`] as a loader sends them: a block of documents,
 /// then their vectors. A block takes more of the log than a replay reads at a
@@ -126,13 +128,22 @@ fn with_the_tail() -> Vec<String> {
 }
 
 /// The copy is in several outputs before the cutover, and what is left of it
-/// in memory counts and is smaller than one piece.
+/// in memory counts and is smaller than one piece. The log came in smaller
+/// pieces still.
 fn check_the_copy(node: &NodeServiceImpl) {
     let memory = &node.config.write_memory;
     let live = crate::node::read_shard(&node.state).unsealed_bytes();
     let copy = memory.usage().unsealed_bytes - live;
     let limit = memory.limit_bytes().unwrap();
-    assert!(copy < limit / 4, "{copy} bytes held under {limit}");
+    assert!(
+        0 < copy && copy < limit / 4,
+        "{copy} bytes held under {limit}"
+    );
+    let read = LARGEST_READ.with(std::cell::Cell::get);
+    assert!(
+        0 < read && read < limit / 16,
+        "{read} bytes read at once under {limit}"
+    );
     let written = outputs(node.config.index_path.as_ref().unwrap());
     assert!(written >= 4, "{written} outputs");
 }

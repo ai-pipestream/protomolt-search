@@ -10,7 +10,10 @@ use crate::wal::ClockedTail;
 
 use super::shadow::compacted_wal;
 use super::staged_commit::StagedCommit;
-use super::{Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, STALLED_TAIL_PASSES};
+use super::{
+    Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, REPORT_TAIL_PASSES,
+    STALLED_TAIL_PASSES,
+};
 
 #[path = "cutover_install.rs"]
 mod install;
@@ -121,6 +124,14 @@ impl NodeServiceImpl {
                          raise tail_bound"
                     )));
                 }
+            }
+            if passes.is_multiple_of(REPORT_TAIL_PASSES) {
+                eprintln!(
+                    "compaction of {}: still catching up with the writes after {passes} passes \
+                     over the log. The last one applied {count} records, the smallest \
+                     {smallest}, and one under {tail_bound} ends this",
+                    pre.index_path.display()
+                );
             }
         }
 
