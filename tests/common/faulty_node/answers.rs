@@ -3,8 +3,9 @@
 
 use http_body_util::BodyExt;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, stream_search_response, SearchShardResponse,
-    StreamSearchRequest, StreamSearchResponse,
+    bm25_query_stream_response, search_shard_response, stream_search_request,
+    stream_search_response, Bm25QueryStreamResponse, SearchShardResponse, StreamSearchRequest,
+    StreamSearchResponse,
 };
 use prost::Message;
 use tonic::body::Body;
@@ -33,22 +34,38 @@ pub(super) fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::R
     })
 }
 
-/// A `StreamSearch` answer cut before its first summary and failed there
-/// with `code`.
-pub(super) fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+/// Whether `message`, of an answer to the RPC named `rpc`, certifies the scan
+/// its rows came from: a `StreamSearch` summary or a BM25 completion.
+fn certifies(rpc: &str, message: &[u8]) -> bool {
+    if rpc == "Bm25QueryStream" {
+        return Bm25QueryStreamResponse::decode(message).is_ok_and(|answer| {
+            matches!(
+                answer.payload,
+                Some(bm25_query_stream_response::Payload::Completion(_))
+            )
+        });
+    }
+    StreamSearchResponse::decode(message).is_ok_and(|answer| {
+        matches!(
+            answer.payload,
+            Some(stream_search_response::Payload::Summary(_))
+        )
+    })
+}
+
+/// A streamed answer to the RPC named `rpc`, cut before the first message
+/// that certifies its rows and failed there with `code`.
+pub(super) fn rows_then_failed(
+    rpc: String,
+    answer: http::Response<Body>,
+    code: Code,
+) -> http::Response<Body> {
     answer.map(|mut body| {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
             while let Some(Ok(frame)) = body.frame().await {
                 let Ok(data) = frame.into_data() else { break };
-                let rows = leading_messages(&data, |message| {
-                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
-                        !matches!(
-                            answer.payload,
-                            Some(stream_search_response::Payload::Summary(_))
-                        )
-                    })
-                });
+                let rows = leading_messages(&data, |message| !certifies(&rpc, message));
                 let cut = rows < data.len();
                 let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
                 if tx.send(sent).await.is_err() {
