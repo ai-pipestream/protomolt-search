@@ -52,7 +52,7 @@ async fn compact(shard: &mut Client, column: &str, tail_bound: u32) -> Result<()
 /// and then where it has none.
 #[tokio::test]
 async fn a_compaction_keeps_every_kind_of_row() {
-    for (column, wal) in [("", true), ("year", true), ("year", false)] {
+    for (column, wal) in [("year", true), ("year", false), ("", true)] {
         for bound in [1, 256] {
             let case = format!("{column:?}, log {wal}, bound {bound}");
             let directory = directory("mixed-compacted");
@@ -77,7 +77,8 @@ async fn a_compaction_keeps_every_kind_of_row() {
                     assert_eq!(found, kept, "{case}, {run}");
                 }
                 shard = serve_config(keeps_layers(&directory, wal)).await.1;
-                assert_eq!(rows(&mut shard).await, (5, 3), "{case}, {run}");
+                // The index counts every row, also one without a vector.
+                assert_eq!(rows(&mut shard).await, (5, 5), "{case}, {run}");
                 let found = hits(&mut shard, "body", "document", &body_spec()).await;
                 assert_eq!(found.unwrap().len(), 4, "{case}, {run}");
             }

@@ -341,7 +341,7 @@ fn run_keep_refused() {
         .is_none());
 
     std::fs::remove_dir(&live).unwrap();
-    std::fs::remove_dir_all(crate::compaction::default_work_dir(&index_path)).unwrap();
+    assert!(!crate::compaction::default_work_dir(&index_path).exists());
     fixture
         .node
         .compact_shard(&CompactShardRequest::default())
