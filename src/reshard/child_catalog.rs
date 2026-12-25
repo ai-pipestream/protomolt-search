@@ -273,6 +273,7 @@ impl StagedFiles {
     }
 }
 
+#[cfg(feature = "net")]
 impl ChildImage {
     /// Remove the image that a child without vectors has at its index path. A
     /// node that opens the child finds no calibration then.
