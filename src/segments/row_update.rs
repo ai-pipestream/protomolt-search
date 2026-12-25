@@ -116,7 +116,7 @@ impl SegmentCatalog {
             let opened = Arc::new(OpenedSegmentSet::open_manifest_reusing(
                 self.root.clone(),
                 manifest,
-                self.load,
+                self.load.clone(),
                 Some(&current),
             )?);
             let context = prepare(&opened)?;

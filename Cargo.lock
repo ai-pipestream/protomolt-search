@@ -3498,7 +3498,7 @@ source = "git+https://github.com/ai-pipestream/turboembed.git?rev=ff9c2d2821039e
 [[package]]
 name = "turbovec"
 version = "1.1.2"
-source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#51837e251166b79aece7a453c8cb854e21d3b2c8"
+source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#a53b814d20b019ebae102f74aa1bc911e25060a3"
 dependencies = [
  "memmap2",
  "ordered-float 4.6.0",
