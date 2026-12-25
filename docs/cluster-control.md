@@ -294,9 +294,11 @@ them a loud refusal, not a corruption).
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies
-after a promotion. A drop is refused, and the action stays pending,
-when the plane still lists this node's copy as the shard's primary, or
-when the shard is configured statically on the node (remove it from the
+after a promotion, and for the copies that other nodes hold of a shard
+that a split or a merge has replaced, once the published routes no longer
+lead to them. A drop is refused, and the action stays pending, when the
+plane still lists this node's copy as the shard's primary, or when the
+shard is configured statically on the node (remove it from the
 configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
 unhandled by name and stay pending; `SPLIT_SHARD` runs the sequence
 below.
@@ -352,11 +354,16 @@ the same split:
    `ReportShard` also fails a report whose range overlaps another
    shard's recorded range or a queued split's reservation (copies of one
    shard share theirs), and a report of a shard that a split or a merge
-   has replaced: one that is not on record, while shards of a newer
-   generation hold its hash range. A coordinator refuses a shard map whose
-   entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
-   snapshot install fails, and the old image keeps serving, when the
-   image holds ids past the target's limit.
+   has replaced. The plane keeps the latest 1,024 of those in its state,
+   each with its name, generation, hash range and first id. So a
+   report that was on its way does not bring one back, not even when an
+   output has its name. A shard that was lost and is built again is not
+   one of them; one that was split and is then built again from its source
+   needs another name or other ids. A control plane from before this
+   record cannot read a state file that has one. A coordinator refuses a
+   shard map whose entries' stated ranges (`slot_offset` up to
+   `slot_limit`) overlap. A snapshot install fails, and the old image
+   keeps serving, when the image holds ids past the target's limit.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

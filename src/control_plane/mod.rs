@@ -16,6 +16,7 @@ mod ownership_tests;
 mod persistence_tests;
 mod plan;
 mod reconcile;
+mod replaced;
 mod service;
 mod state;
 #[cfg(test)]

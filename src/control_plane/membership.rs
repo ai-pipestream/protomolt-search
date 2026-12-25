@@ -227,30 +227,6 @@ impl DurableControlPlane {
         Ok(())
     }
 
-    /// Fail a report of a shard that is not on record and whose hash range
-    /// shards of a newer generation hold: a split or a merge has replaced
-    /// it. The report was on its way at that moment, or its node still holds
-    /// a copy. Taken, it would route a part of the hash space twice.
-    fn check_not_replaced(state: &StoredState, report: &ShardReplicaState) -> Result<(), Status> {
-        let mut held = state.replicas.values();
-        if held.any(|held| held.shard_id == report.shard_id) {
-            return Ok(());
-        }
-        let successor = state.replicas.values().find(|held| {
-            held.generation > report.generation
-                && held.hash_lo <= report.hash_hi
-                && report.hash_lo <= held.hash_hi
-        });
-        match successor {
-            Some(held) => Err(Status::failed_precondition(format!(
-                "shard {:?} was replaced: shard {:?} of generation {} holds its hash range, or a \
-                 part of it, so a copy of generation {} is not taken back",
-                report.shard_id, held.shard_id, held.generation, report.generation
-            ))),
-            None => Ok(()),
-        }
-    }
-
     /// Fail a report whose range overlaps another shard's recorded range
     /// or a range a queued split holds. Copies of the reported shard share
     /// its range and are not compared.
