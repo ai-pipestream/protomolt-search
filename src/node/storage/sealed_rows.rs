@@ -44,7 +44,7 @@ impl SealedRows {
         let durable = durable_live_docs(guard, slot_offset);
         let live_docs = durable.as_ref().unwrap_or(&guard.live_docs);
         // Without a log, those of the other rows are still among them.
-        let others = physical_rows(guard).saturating_sub(rows);
+        let others = guard.rows_with_the_log().saturating_sub(rows);
         let deleted_others = live_docs.slice(rows as usize, others as usize);
         let deleted = live_docs.deleted_count() - deleted_others.deleted_count();
         Self {

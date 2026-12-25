@@ -1,7 +1,6 @@
 //! Startup attachment of preloaded stores and sidecars.
 
 use crate::node::*;
-use crate::wal::KeptRows;
 
 impl NodeServiceImpl {
     /// Attach a preloaded BM25 shard. The store's persisted mapped-plan
@@ -129,8 +128,9 @@ impl NodeServiceImpl {
     /// point. A seal publishes its rows without rewriting the overlay, so
     /// the overlay on disk can miss a delete the log holds below that
     /// point; the log is the record of it. The rows that a stop kept in the
-    /// log can come with deletes too. A row that one of them replaces is
-    /// served until they are back.
+    /// log can come with deletes too. A sealed row that one of them replaces
+    /// is served until they are back. One of their own that was deleted or
+    /// replaced is never served, not even while the others come back.
     fn retire_logged_rows(
         &self,
         guard: &mut ShardState,
@@ -154,11 +154,17 @@ impl NodeServiceImpl {
                 })?;
             live_docs.delete(slot as usize);
         }
-        let kept = wal.kept_rows().map_or(&[][..], KeptRows::deleted);
-        let slots = kept
-            .iter()
-            .map(|id| id.wrapping_sub(self.config.slot_offset));
-        for slot in slots.filter(|slot| *slot < rows) {
+        let Some(kept) = wal.kept_rows() else {
+            return Ok(());
+        };
+        let end = rows + kept.rows();
+        let slot_of = |id: u64| id.wrapping_sub(self.config.slot_offset);
+        let deleted = kept.deleted().iter().map(|id| slot_of(*id));
+        let not_there_yet = wal
+            .retired_after(wal.durable_clock())
+            .map(|(_, id)| slot_of(id))
+            .filter(|slot| *slot >= rows);
+        for slot in deleted.chain(not_there_yet).filter(|slot| *slot < end) {
             live_docs.delete(slot as usize);
         }
         Ok(())

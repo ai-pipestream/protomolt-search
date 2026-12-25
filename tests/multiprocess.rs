@@ -23,8 +23,8 @@ use pipestream_search::node_agent::PlacedShard;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
-    AddDocumentsRequest, AddVectorsRequest, FlushRequest, GetDocumentsRequest, HealthRequest,
-    SearchRequest,
+    AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest, GetDocumentsRequest,
+    HealthRequest, SearchRequest,
 };
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -374,7 +374,55 @@ async fn a_row_finds_its_vector_in_the_next_process() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The same for a shard that the node agent placed.
+/// The caller of a compaction can go away while it runs. A stop does not wait
+/// for it then, and the next process has every row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_beside_a_compaction_ends() {
+    const ROWS: usize = 6_000;
+    let dir = test_dir("compaction");
+    let port = free_port();
+    let mut args = node_args(port, &dir.join("shard.tv"), 0);
+    args.push("--analysis-addr=native".into());
+    let addr = format!("127.0.0.1:{port}");
+    let node = format!("http://{addr}");
+    let reports = dir.join("reports.txt");
+    let first = Proc::spawn_reporting(&args, std::fs::File::create(&reports).unwrap());
+    wait_ready(&addr).await;
+    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    let vectors = unit_vectors(ROWS, DIM, 0x9C33_3000);
+    let (shift, scale) = common::fit_calibration(DIM, BIT_WIDTH, &vectors[..2_000 * DIM]);
+    let calibration =
+        pipestream_search::harness::embedded_backend_request(DIM, BIT_WIDTH, &shift, &scale);
+    client.configure_vector_backend(calibration).await.unwrap();
+    add_vectors(&node, vectors).await;
+    client.flush(FlushRequest {}).await.unwrap();
+
+    let compaction = tokio::spawn(async move {
+        let request = CompactShardRequest::default();
+        client.compact_shard(request).await
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // What it reads from the log is written then, and the cutover is next.
+    while !std::fs::read_to_string(&reports)
+        .unwrap()
+        .contains("child 63:")
+    {
+        assert!(!compaction.is_finished(), "{:?}", compaction.await);
+        assert!(Instant::now() < deadline, "the compaction is not that far");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    compaction.abort();
+    first.terminate();
+
+    let _second = Proc::spawn(&args);
+    wait_ready(&addr).await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
+    let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!(health.num_vectors, ROWS as u64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A row of a shard that the node agent placed, over a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
     let dir = test_dir("placed_row");

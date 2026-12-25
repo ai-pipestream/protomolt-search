@@ -92,7 +92,10 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     // No agent places or removes a shard any more.
     node_services.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
     flush_on_shutdown(&cfg, &node_services).await;
-    Ok(())
+    // The last flush holds every write off for good. A compaction that is
+    // still running would wait at its cutover, and the runtime for it. The
+    // next start finds it as after a crash.
+    std::process::exit(0)
 }
 
 /// The phrase vocabulary of `--phrase-glossary`, announced on stderr.

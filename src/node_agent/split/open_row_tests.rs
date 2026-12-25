@@ -148,6 +148,10 @@ async fn a_split_names_what_the_open_row_waits_for() {
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     add_document(&mut client, ROWS).await.unwrap();
+    // The tail before the fence meets it first, and an operator reads that.
+    let behind = agent.tail_children(&mut split).await.unwrap_err();
+    assert!(behind.contains("still 1 clocks behind"), "{behind}");
+    assert!(behind.contains("has no vector yet"), "{behind}");
     let no_vector = agent.fence_and_drain(&mut split).await.unwrap_err();
     for row in [ROWS, ROWS + 1] {
         add_vector(&mut client, row).await.unwrap();

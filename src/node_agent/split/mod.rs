@@ -258,10 +258,25 @@ impl NodeAgent {
                 return Ok(());
             }
         }
+        let waits = Self::open_row_of(split).map(|open| format!(" ({open})"));
         Err(format!(
             "split children of {:?} are still {lag} clocks behind after {CATCH_UP_ROUNDS} \
-             rounds; continuing next tick",
-            split.action.shard_id
+             rounds{}; continuing next tick",
+            split.action.shard_id,
+            waits.unwrap_or_default()
+        ))
+    }
+
+    /// What the last row of the source waits for, if it is not whole. No child
+    /// gets the rows from there on before it is.
+    fn open_row_of(split: &Split<'_>) -> Option<String> {
+        let (there, awaited) = match split.source.node.awaited_part()? {
+            RowPart::Vector => ("document", "vector"),
+            RowPart::Document => ("vector", "document"),
+        };
+        let shard = &split.action.shard_id;
+        Some(format!(
+            "a {there} of the source {shard:?} has no {awaited} yet"
         ))
     }
 
@@ -326,15 +341,8 @@ impl NodeAgent {
         }
         let source = node_health(&split.source.addr).await?;
         let live = split.state.live.as_ref();
-        let refusal = if let Some(awaited) = split.source.node.awaited_part() {
-            let (there, awaited) = match awaited {
-                RowPart::Vector => ("document", "vector"),
-                RowPart::Document => ("vector", "document"),
-            };
-            format!(
-                "a {there} of the source {shard:?} has no {awaited} yet, so its ingest stays \
-                 open; continuing next tick"
-            )
+        let refusal = if let Some(open) = Self::open_row_of(split) {
+            format!("{open}, so its ingest stays open; continuing next tick")
         } else if source.deleted_docs != 0 {
             format!(
                 "rows of the source {shard:?} were deleted since its split began, and the live \

@@ -3,6 +3,7 @@
 
 use super::keyed_request;
 use super::live_fixture::{document, health, key, Shard};
+use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::node::{read_shard, write_shard, Bm25Shard, NodeConfig, NodeServiceImpl};
 use crate::pb::{
     CommitReplacementsRequest, DeleteDocumentsRequest, DocLineage, FlushRequest,
@@ -168,6 +169,44 @@ async fn deletes_and_replacements_beside_an_open_row_survive_a_restart() {
     assert_eq!(shard.restart().await, 0);
     assert_eq!(shard.rows_read().await, [2, 4]);
     assert_eq!(shard.counts().await, (5, 5, 2, 3));
+}
+
+/// Rows that were deleted or replaced before the stop are among the ones that
+/// come back, and no search finds them on the way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deleted_row_is_not_served_while_the_others_come_back() {
+    let mut shard = Shard::start("restart-delete-between").await;
+    shard.whole_row(0).await;
+    shard.flush().await;
+    for row in 1..4 {
+        shard.whole_row(row).await;
+    }
+    shard.open_row(4).await;
+    assert_eq!(shard.delete(&[1]).await.unwrap(), 1);
+    let request = CommitReplacementsRequest {
+        replacements: vec![Replacement {
+            old_doc_id: 2,
+            new_doc_id: 3,
+        }],
+        expected_wal_generation: None,
+    };
+    shard.client.commit_replacements(request).await.unwrap();
+    assert_eq!(shard.counts().await, (4, 5, 3, 2));
+    assert_eq!(shard.restart().await, 4);
+    assert_eq!(shard.counts().await, (4, 5, 3, 2));
+    let (_, exported) = shard.export("between").await;
+    assert_eq!((exported.live_rows, exported.unsealed_rows), (1, 4));
+    let half_back = |_: &NodeServiceImpl| Err("away".into());
+    install_at(Point::DocumentsBack, shard.index_path.clone(), half_back);
+    shard.delete(&[]).await.unwrap_err();
+    assert_eq!(shard.rows_read().await, [0, 3, 4]);
+    shard.settle().await;
+    assert_eq!(shard.rows_read().await, [0, 3, 4]);
+    assert_eq!(shard.counts().await, (4, 5, 3, 2));
+    shard.add_vector(4).await;
+    assert_eq!(shard.restart().await, 0);
+    assert_eq!(shard.rows_read().await, [0, 3, 4]);
+    assert_eq!(shard.counts().await, (5, 5, 3, 2));
 }
 
 /// A chunk that came under a routing key is in the shard of its parent. A
