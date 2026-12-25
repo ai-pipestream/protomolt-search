@@ -14,7 +14,7 @@
 //! `cargo test --release --test hnsw stream_profile -- --ignored --nocapture --test-threads=1`
 
 use super::*;
-use pipestream_search::coordinator::RequestFilters;
+use pipestream_search::coordinator::{RequestFilters, StreamFanoutResult};
 use pipestream_search::pb::FloorPruneMode;
 use pipestream_search::vector::{
     FloorPruneSpec, VectorSearchOptions, VectorStreamBatch, VectorStreamControl,
@@ -169,23 +169,12 @@ impl RouteCase {
 #[ignore = "a measurement, run by hand"]
 async fn stream_profile_fleet() {
     let rows = env_usize("PROFILE_ROWS", 125_000);
-    let dim = env_usize("PROFILE_DIM", 32);
     let queries_n = env_usize("PROFILE_QUERIES", 30);
     let shards = env_usize("PROFILE_SHARDS", 8);
     let route = route();
     let data = super::profile_data::ProfileData::load(shards, rows, queries_n, 0x5EED_0003);
-    let dim = data.dim;
     let built = Instant::now();
-    let mut addrs = Vec::new();
-    for shard in 0..shards {
-        let index = data.shard_index(shard);
-        let config = NodeConfig {
-            vector_embedding: pipestream_search::harness::test_embedding(dim),
-            slot_offset: data.starts[shard] as u64,
-            ..Default::default()
-        };
-        addrs.push(start_node(index, config).await.0);
-    }
+    let addrs = start_fleet(&data).await;
     let sizes: Vec<usize> = data.starts.windows(2).map(|w| w[1] - w[0]).collect();
     println!(
         "{shards} shards {sizes:?}, {}, ready in {:.1} s, route {route}",
@@ -195,103 +184,149 @@ async fn stream_profile_fleet() {
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_stream_search(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
-    let queries = data.queries.clone();
     for k in env_ks() {
-        let filters = RequestFilters {
-            floor_prune: Some(true),
-            floor_k: Some(k as u32),
-            floor_prune_mode: FloorPruneMode::LocalOnly,
-            floor_clamp_min: std::env::var("PROFILE_CLAMP_MIN")
-                .ok()
-                .and_then(|v| v.parse().ok()),
+        profile_k(&coordinator, &data, &route, k).await;
+    }
+}
+
+/// One node per shard of `data` on loopback; their addresses.
+async fn start_fleet(data: &super::profile_data::ProfileData) -> Vec<String> {
+    let mut addrs = Vec::new();
+    for shard in 0..data.starts.len() - 1 {
+        let index = data.shard_index(shard);
+        let config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(data.dim),
+            slot_offset: data.starts[shard] as u64,
             ..Default::default()
         };
-        let mut unary = RouteCase::default();
-        let mut streamed = RouteCase::default();
-        let mut same = 0;
-        let mut first: Vec<Vec<u64>> = Vec::new();
-        let (mut varied, mut rows_changed, mut floors_sent, mut max_shard) =
-            (0usize, 0usize, 0u64, 0u64);
-        for pass in 0..2 {
-            for (qi, q) in queries.chunks_exact(dim).enumerate() {
-                let exact: HashSet<u64> = if pass == 1 {
-                    data.exact_top(q, k).into_iter().map(|(id, _)| id).collect()
-                } else {
-                    HashSet::new()
-                };
-                let mut u_ids = Vec::new();
-                if route != "stream" {
-                    let started = Instant::now();
-                    let r = coordinator
-                        .fanout_search(&format!("u-{k}-{qi}"), q, k as u32, false, &filters)
-                        .await
-                        .unwrap();
-                    let ms = started.elapsed().as_secs_f64() * 1e3;
-                    if pass == 1 {
-                        unary.millis.push(ms);
-                        unary.recall += r
-                            .hits
-                            .iter()
-                            .filter(|h| exact.contains(&h.vector_id))
-                            .count() as f64
-                            / k as f64;
-                        u_ids = r.hits.iter().map(|h| h.vector_id).collect();
-                    }
+        addrs.push(start_node(index, config).await.0);
+    }
+    addrs
+}
+
+/// The share of `k` of `ids` that are in `exact`.
+fn recall_of(ids: &[u64], exact: &HashSet<u64>, k: usize) -> f64 {
+    ids.iter().filter(|id| exact.contains(id)).count() as f64 / k as f64
+}
+
+/// How the streamed answers of the second pass differ from the first's.
+#[derive(Default)]
+struct RunToRun {
+    first: Vec<Vec<u64>>,
+    varied: usize,
+    rows_changed: usize,
+    floors_sent: u64,
+    max_shard: u64,
+}
+
+impl RunToRun {
+    fn note(&mut self, pass: usize, qi: usize, ids: &[u64], r: &StreamFanoutResult) {
+        if pass == 0 {
+            self.first.push(ids.to_vec());
+            return;
+        }
+        let before: HashSet<u64> = self.first[qi].iter().copied().collect();
+        self.rows_changed += ids.iter().filter(|id| !before.contains(id)).count();
+        self.varied += usize::from(ids != self.first[qi].as_slice());
+        self.floors_sent += r.floors_sent;
+        self.max_shard += r
+            .summaries
+            .iter()
+            .map(|s| s.blocks_scanned)
+            .max()
+            .unwrap_or(0);
+    }
+}
+
+/// Every query twice at `k`, unary and streamed as `route` asks; the
+/// second pass is measured.
+async fn profile_k(
+    coordinator: &CoordinatorServiceImpl,
+    data: &super::profile_data::ProfileData,
+    route: &str,
+    k: usize,
+) {
+    let filters = RequestFilters {
+        floor_prune: Some(true),
+        floor_k: Some(k as u32),
+        floor_prune_mode: FloorPruneMode::LocalOnly,
+        floor_clamp_min: std::env::var("PROFILE_CLAMP_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok()),
+        ..Default::default()
+    };
+    let (mut unary, mut streamed) = (RouteCase::default(), RouteCase::default());
+    let (mut same, mut runs) = (0, RunToRun::default());
+    for pass in 0..2 {
+        for (qi, q) in data.queries.chunks_exact(data.dim).enumerate() {
+            let exact: HashSet<u64> = if pass == 1 {
+                data.exact_top(q, k).into_iter().map(|(id, _)| id).collect()
+            } else {
+                HashSet::new()
+            };
+            let mut u_ids = Vec::new();
+            if route != "stream" {
+                let started = Instant::now();
+                let r = coordinator
+                    .fanout_search(&format!("u-{k}-{qi}"), q, k as u32, false, &filters)
+                    .await
+                    .unwrap();
+                if pass == 1 {
+                    unary.millis.push(started.elapsed().as_secs_f64() * 1e3);
+                    u_ids = r.hits.iter().map(|h| h.vector_id).collect();
+                    unary.recall += recall_of(&u_ids, &exact, k);
                 }
-                if route != "unary" {
-                    let started = Instant::now();
-                    let r = coordinator
-                        .fanout_stream_search(&format!("s-{k}-{qi}"), q, k as u32, None, &filters)
-                        .await
-                        .unwrap();
-                    let ms = started.elapsed().as_secs_f64() * 1e3;
-                    let s_ids: Vec<u64> = r.hits.iter().map(|h| h.vector_id).collect();
-                    if pass == 0 {
-                        first.push(s_ids.clone());
-                    } else {
-                        let before: HashSet<u64> = first[qi].iter().copied().collect();
-                        let changed = s_ids.iter().filter(|id| !before.contains(id)).count();
-                        varied += usize::from(s_ids != first[qi]);
-                        rows_changed += changed;
-                        floors_sent += r.floors_sent;
-                        max_shard += r
-                            .summaries
-                            .iter()
-                            .map(|s| s.blocks_scanned)
-                            .max()
-                            .unwrap_or(0);
-                    }
-                    if pass == 1 {
-                        streamed.millis.push(ms);
-                        streamed.recall += r
-                            .hits
-                            .iter()
-                            .filter(|h| exact.contains(&h.vector_id))
-                            .count() as f64
-                            / k as f64;
-                        streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
-                        streamed.scanned +=
-                            r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
-                        same += usize::from(!u_ids.is_empty() && s_ids == u_ids);
-                    }
+            }
+            if route != "unary" {
+                let started = Instant::now();
+                let r = coordinator
+                    .fanout_stream_search(&format!("s-{k}-{qi}"), q, k as u32, None, &filters)
+                    .await
+                    .unwrap();
+                let ms = started.elapsed().as_secs_f64() * 1e3;
+                let s_ids: Vec<u64> = r.hits.iter().map(|h| h.vector_id).collect();
+                runs.note(pass, qi, &s_ids, &r);
+                if pass == 1 {
+                    streamed.millis.push(ms);
+                    streamed.recall += recall_of(&s_ids, &exact, k);
+                    streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
+                    streamed.scanned += r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
+                    same += usize::from(!u_ids.is_empty() && s_ids == u_ids);
                 }
             }
         }
-        println!("-- k {k}");
-        if route != "stream" {
-            println!("{}", unary.line("unary", queries_n));
-        }
-        if route != "unary" {
-            println!("{}", streamed.line("streamed", queries_n));
-            println!(
-                "streamed run to run: {varied}/{queries_n} queries differ, {:.1} rows/query changed; floors sent/query {:.1}; busiest shard scanned/query {:.0}",
-                rows_changed as f64 / queries_n as f64,
-                floors_sent as f64 / queries_n as f64,
-                max_shard as f64 / queries_n as f64,
-            );
-        }
-        if route == "both" {
-            println!("same rows in the same order: {same}/{queries_n}");
-        }
+    }
+    print_k(
+        k,
+        route,
+        data.queries.len() / data.dim,
+        (unary, streamed),
+        (same, runs),
+    );
+}
+
+fn print_k(
+    k: usize,
+    route: &str,
+    queries_n: usize,
+    (mut unary, mut streamed): (RouteCase, RouteCase),
+    (same, runs): (usize, RunToRun),
+) {
+    println!("-- k {k}");
+    if route != "stream" {
+        println!("{}", unary.line("unary", queries_n));
+    }
+    if route != "unary" {
+        println!("{}", streamed.line("streamed", queries_n));
+        println!(
+            "streamed run to run: {}/{queries_n} queries differ, {:.1} rows/query changed; floors sent/query {:.1}; busiest shard scanned/query {:.0}",
+            runs.varied,
+            runs.rows_changed as f64 / queries_n as f64,
+            runs.floors_sent as f64 / queries_n as f64,
+            runs.max_shard as f64 / queries_n as f64,
+        );
+    }
+    if route == "both" {
+        println!("same rows in the same order: {same}/{queries_n}");
     }
 }

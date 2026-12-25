@@ -115,29 +115,134 @@ impl Tally {
     }
 }
 
+/// Rows and work of one walk per shard.
+type Walked = (Vec<Vec<(u64, f32)>>, Vec<(usize, f64)>);
+
+/// The shards of a [`ProfileData`] fleet, each walked in this process.
+struct Fleet {
+    data: ProfileData,
+    indexes: Vec<VectorIndex>,
+    sizes: Vec<usize>,
+    /// Per shard, the extra spare `c*sqrt(shard rows)` (`PROFILE_EXTRA_SPARE`).
+    spare: Vec<usize>,
+}
+
+impl Fleet {
+    fn shards(&self) -> usize {
+        self.indexes.len()
+    }
+
+    /// Every shard walked at the beam `depth` gives it, with no floor.
+    fn run_all(&self, q: &[f32], depth: &dyn Fn(usize) -> usize) -> Walked {
+        (0..self.shards())
+            .map(|s| {
+                let base = self.data.starts[s];
+                walk(
+                    &self.indexes[s],
+                    base,
+                    q,
+                    depth(s),
+                    VectorSearchOptions::new(),
+                )
+            })
+            .unzip()
+    }
+
+    /// The share pass again, with every shard whose share beam came back
+    /// full of rows at or above `kth` walked again at `k`; and how many.
+    fn repeat_pass(
+        &self,
+        q: &[f32],
+        (k, share, kth): (usize, usize, f32),
+        first: &Walked,
+    ) -> (Walked, usize) {
+        let (mut rows, mut scored) = first.clone();
+        let mut again = 0usize;
+        for s in 0..self.shards() {
+            let full = first.0[s].len() >= (share + self.spare[s]).min(self.sizes[s]);
+            let worst = first.0[s].last().map_or(f32::NEG_INFINITY, |r| r.1);
+            if full && worst >= kth && share < k {
+                let base = self.data.starts[s];
+                let (r, sc) = walk(
+                    &self.indexes[s],
+                    base,
+                    q,
+                    k + self.spare[s],
+                    VectorSearchOptions::new(),
+                );
+                rows[s] = r;
+                scored[s].0 += sc.0;
+                scored[s].1 += sc.1;
+                again += 1;
+            }
+        }
+        ((rows, scored), again)
+    }
+
+    /// Every shard's full walk under the cutoff `kth`: the trial's
+    /// share-first walk, whose first phase is the share beam itself, run
+    /// with the cutoff held back and sending every row it scores.
+    fn cutoff_pass(&self, q: &[f32], k: usize, kth: f32) -> Walked {
+        let share_ppm = (1e6 / self.shards() as f64) as u32;
+        (0..self.shards())
+            .map(|s| {
+                let mut options = VectorSearchOptions::new().with_floor_prune(FloorPruneSpec {
+                    enabled: true,
+                    floor_k: k,
+                    share_ppm,
+                    greediness_ppm: 0,
+                    clamp_min: env_usize("PROFILE_CLAMP_MIN", 16),
+                });
+                if kth.is_finite() {
+                    options = options.with_initial_threshold(kth.next_down());
+                }
+                walk(
+                    &self.indexes[s],
+                    self.data.starts[s],
+                    q,
+                    k + self.spare[s],
+                    options,
+                )
+            })
+            .unzip()
+    }
+}
+
+/// The floor the cutoff walks start from: the merged k-th of the share
+/// pass, or with `PROFILE_FLOOR_EXACT` the exact k-th score, the highest
+/// floor a coordinator can ever hold, as when every other shard finished
+/// long before this one.
+fn cutoff_floor(exact: &[(u64, f32)], share_answer: &[(u64, f32)], k: usize) -> f32 {
+    if std::env::var("PROFILE_FLOOR_EXACT").is_ok() {
+        exact.last().map_or(f32::NEG_INFINITY, |r| r.1)
+    } else if share_answer.len() >= k {
+        share_answer[k - 1].1
+    } else {
+        f32::NEG_INFINITY
+    }
+}
+
+fn env_f64(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn stream_profile_fleet_oracle() {
     let rows = env_usize("PROFILE_ROWS", 125_000);
     let shards = env_usize("PROFILE_SHARDS", 8);
     let queries_n = env_usize("PROFILE_QUERIES", 200);
-    let lambda: f64 = std::env::var("PROFILE_LAMBDA")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(3.0);
+    let lambda = env_f64("PROFILE_LAMBDA", 3.0);
     let ks = env_list::<usize>("PROFILE_KS").unwrap_or_else(|| vec![100, 1_000, 10_000]);
     let beams = env_list::<f64>("PROFILE_BEAMS").unwrap_or_default();
-    let cutoff_on = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA").is_ok();
-    // The spare a walk needs for what the graph misses: c*sqrt(shard rows),
-    // with c from PROTOMOLT_TRIAL_SHARE_FIRST_SPARE (the walk reads it too).
+    // The spare a walk needs for what the graph misses: c*sqrt(shard rows).
     // Every walk already keeps the index's own spare (k + 0.4*sqrt(rows));
     // this is extra on top of it, zero unless asked for.
-    let spare_c: f64 = std::env::var("PROFILE_EXTRA_SPARE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0);
+    let spare_c = env_f64("PROFILE_EXTRA_SPARE", 0.0);
     let data = ProfileData::load(shards, rows, queries_n, 0x5EED_0031);
-    let dim = data.dim;
     let indexes: Vec<VectorIndex> = (0..shards).map(|s| data.shard_index(s)).collect();
     let sizes: Vec<usize> = (0..shards)
         .map(|s| data.starts[s + 1] - data.starts[s])
@@ -150,149 +255,100 @@ fn stream_profile_fleet_oracle() {
         "{shards} shards, sizes {sizes:?}, {queries_n} queries, lambda {lambda}, spare {spare_c}*sqrt(rows) = {spare:?}, {}",
         data.label
     );
-    let p = 1.0 / shards as f64;
+    let fleet = Fleet {
+        data,
+        indexes,
+        sizes,
+        spare,
+    };
     for &k in &ks {
-        let kp = k as f64 * p;
-        let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k.max(16));
-        let mut names: Vec<String> = vec![
-            "plain (k + index spare)".into(),
-            "plain + extra spare".into(),
-        ];
-        names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
-        names.push(format!("share ({share}) + spare"));
-        names.push("share + spare, repeat pass".into());
-        if cutoff_on {
-            names.push("share + spare, then cutoff".into());
-        }
-        let mut tallies = vec![Tally::default(); names.len()];
-        let mut share_of_answer = vec![0f64; shards];
-        for q in data.queries.chunks_exact(dim) {
-            let exact = data.exact_top(q, k);
-            let truth: HashSet<u64> = exact.iter().map(|r| r.0).collect();
-            for (id, _) in &exact {
-                let s = data.starts.partition_point(|&st| st <= *id as usize) - 1;
-                share_of_answer[s] += 1.0 / k as f64;
-            }
-            let run_all =
-                |depth: &dyn Fn(usize) -> usize| -> (Vec<Vec<(u64, f32)>>, Vec<(usize, f64)>) {
-                    (0..shards)
-                        .map(|s| {
-                            walk(
-                                &indexes[s],
-                                data.starts[s],
-                                q,
-                                depth(s),
-                                VectorSearchOptions::new(),
-                            )
-                        })
-                        .unzip()
-                };
-            let mut t = 0;
-            let (r, sc) = run_all(&|_| k);
-            tallies[t].add(&sc, &merged(&r, k), &truth);
-            t += 1;
-            let (r, sc) = run_all(&|s| k + spare[s]);
-            tallies[t].add(&sc, &merged(&r, k), &truth);
-            t += 1;
-            for &f in &beams {
-                let (r, sc) = run_all(&|s| ((k as f64 * f).ceil() as usize).max(16) + spare[s]);
-                tallies[t].add(&sc, &merged(&r, k), &truth);
-                t += 1;
-            }
-            let (share_rows, share_scored) = run_all(&|s| share + spare[s]);
-            let share_answer = merged(&share_rows, k);
-            tallies[t].add(&share_scored, &share_answer, &truth);
-            t += 1;
-            // PROFILE_FLOOR_EXACT: the exact k-th score, the highest floor a
-            // coordinator can ever hold, as when every other shard finished
-            // long before this one.
-            let kth = if std::env::var("PROFILE_FLOOR_EXACT").is_ok() {
-                exact.last().map_or(f32::NEG_INFINITY, |r| r.1)
-            } else if share_answer.len() >= k {
-                share_answer[k - 1].1
-            } else {
-                f32::NEG_INFINITY
-            };
-            // Second pass: shards whose share beam is full of competitive rows.
-            let mut rows2 = share_rows.clone();
-            let mut scored2 = share_scored.clone();
-            let mut again = 0usize;
-            for s in 0..shards {
-                let full = share_rows[s].len() >= (share + spare[s]).min(sizes[s]);
-                let worst = share_rows[s].last().map_or(f32::NEG_INFINITY, |r| r.1);
-                if full && worst >= kth && share < k {
-                    let (r, sc) = walk(
-                        &indexes[s],
-                        data.starts[s],
-                        q,
-                        k + spare[s],
-                        VectorSearchOptions::new(),
-                    );
-                    rows2[s] = r;
-                    scored2[s].0 += sc.0;
-                    scored2[s].1 += sc.1;
-                    again += 1;
-                }
-            }
-            tallies[t].add(&scored2, &merged(&rows2, k), &truth);
-            tallies[t].second_shards += again as f64;
-            t += 1;
-            if cutoff_on {
-                let (r, sc): (Vec<_>, Vec<_>) = (0..shards)
-                    .map(|s| {
-                        let mut options =
-                            VectorSearchOptions::new().with_floor_prune(FloorPruneSpec {
-                                enabled: true,
-                                floor_k: k,
-                                share_ppm: (p * 1e6) as u32,
-                                greediness_ppm: 0,
-                                clamp_min: env_usize("PROFILE_CLAMP_MIN", 16),
-                            });
-                        if kth.is_finite() {
-                            options = options.with_initial_threshold(kth.next_down());
-                        }
-                        walk(&indexes[s], data.starts[s], q, k + spare[s], options)
-                    })
-                    .unzip();
-                if std::env::var("PROFILE_DEBUG").is_ok() {
-                    let alone = merged(&r, k);
-                    let found = alone.iter().filter(|(id, _)| truth.contains(id)).count();
-                    eprintln!(
-                        "debug k {k} kth {kth} share scored {share_scored:?} cutoff scored {sc:?} \
-                         sent {:?} recall alone {found}/{}",
-                        r.iter().map(Vec::len).collect::<Vec<_>>(),
-                        truth.len()
-                    );
-                }
-                // With the floor held back, each walk's first phase is the
-                // share beam itself and sends every row it scores, so its
-                // rows and cost are already in `r` and `sc`.
-                tallies[t].add(&sc, &merged(&r, k), &truth);
-            }
-        }
+        oracle_k(&fleet, k, lambda, &beams);
+    }
+}
 
-        let n = queries_n as f64;
-        let spread: Vec<String> = share_of_answer
-            .iter()
-            .map(|v| format!("{:.2}", v / n))
-            .collect();
-        println!(
-            "-- k {k}: mean share of the exact answer per shard [{}]",
-            spread.join(" ")
-        );
-        println!(
-            "strategy | rows scored, all shards | busiest shard | recall@k | worst 10% | lowest | busiest shard ms | shards walking again"
-        );
-        for (name, tally) in names.iter().zip(&tallies) {
-            let (worst, lowest) = tally.worst_tenth();
-            println!(
-                "{name} | {:.0} | {:.0} | {:.4} | {worst:.4} | {lowest:.4} | {:.2} | {:.2}",
-                tally.rows / n,
-                tally.busiest / n,
-                tally.recall / n,
-                tally.busiest_ms / n,
-                tally.second_shards / n
-            );
+/// Every strategy at `k` over every query, then its line.
+fn oracle_k(fleet: &Fleet, k: usize, lambda: f64, beams: &[f64]) {
+    let (data, spare) = (&fleet.data, &fleet.spare);
+    let p = 1.0 / fleet.shards() as f64;
+    let kp = k as f64 * p;
+    let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k.max(16));
+    let cutoff_on = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA").is_ok();
+    let mut names: Vec<String> = vec![
+        "plain (k + index spare)".into(),
+        "plain + extra spare".into(),
+    ];
+    names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
+    names.push(format!("share ({share}) + spare"));
+    names.push("share + spare, repeat pass".into());
+    if cutoff_on {
+        names.push("share + spare, then cutoff".into());
+    }
+    let mut tallies = vec![Tally::default(); names.len()];
+    let mut share_of_answer = vec![0f64; fleet.shards()];
+    for q in data.queries.chunks_exact(data.dim) {
+        let exact = data.exact_top(q, k);
+        let truth: HashSet<u64> = exact.iter().map(|r| r.0).collect();
+        for (id, _) in &exact {
+            let s = data.starts.partition_point(|&st| st <= *id as usize) - 1;
+            share_of_answer[s] += 1.0 / k as f64;
         }
+        let mut runs: Vec<Walked> = vec![
+            fleet.run_all(q, &|_| k),
+            fleet.run_all(q, &|s| k + spare[s]),
+        ];
+        for &f in beams {
+            runs.push(fleet.run_all(q, &|s| ((k as f64 * f).ceil() as usize).max(16) + spare[s]));
+        }
+        let first = fleet.run_all(q, &|s| share + spare[s]);
+        let kth = cutoff_floor(&exact, &merged(&first.0, k), k);
+        let (second, again) = fleet.repeat_pass(q, (k, share, kth), &first);
+        runs.push(first);
+        runs.push(second);
+        if cutoff_on {
+            runs.push(fleet.cutoff_pass(q, k, kth));
+        }
+        for (tally, (r, sc)) in tallies.iter_mut().zip(&runs) {
+            tally.add(sc, &merged(r, k), &truth);
+        }
+        tallies[beams.len() + 3].second_shards += again as f64;
+    }
+    print_oracle_k(
+        k,
+        data.queries.len() / data.dim,
+        &share_of_answer,
+        &names,
+        &tallies,
+    );
+}
+
+fn print_oracle_k(
+    k: usize,
+    queries_n: usize,
+    share_of_answer: &[f64],
+    names: &[String],
+    tallies: &[Tally],
+) {
+    let n = queries_n as f64;
+    let spread: Vec<String> = share_of_answer
+        .iter()
+        .map(|v| format!("{:.2}", v / n))
+        .collect();
+    println!(
+        "-- k {k}: mean share of the exact answer per shard [{}]",
+        spread.join(" ")
+    );
+    println!(
+        "strategy | rows scored, all shards | busiest shard | recall@k | worst 10% | lowest | busiest shard ms | shards walking again"
+    );
+    for (name, tally) in names.iter().zip(tallies) {
+        let (worst, lowest) = tally.worst_tenth();
+        println!(
+            "{name} | {:.0} | {:.0} | {:.4} | {worst:.4} | {lowest:.4} | {:.2} | {:.2}",
+            tally.rows / n,
+            tally.busiest / n,
+            tally.recall / n,
+            tally.busiest_ms / n,
+            tally.second_shards / n
+        );
     }
 }

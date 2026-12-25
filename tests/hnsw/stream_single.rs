@@ -73,67 +73,9 @@ fn stream_profile_single() {
             ways[0].recall += recall(&plain_ids);
             plain_ids.sort_unstable();
             for (w, cutoff) in [(1usize, false), (2, true)] {
-                let mut options = VectorSearchOptions::new().with_candidate_depth(k);
-                if cutoff {
-                    options = options.with_floor_prune(FloorPruneSpec {
-                        enabled: true,
-                        floor_k: k,
-                        share_ppm: 1_000_000,
-                        greediness_ppm: 0,
-                        clamp_min: 16,
-                    });
-                }
-                let mut got: Vec<(u64, f32)> = Vec::new();
-                let mut top: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
-                let mut floor = f32::NEG_INFINITY;
-                let started = Instant::now();
-                let summary = index
-                    .try_search_streaming_controlled(
-                        q,
-                        options,
-                        |b: &VectorStreamBatch<'_>| {
-                            for (&slot, &score) in b.slots.iter().zip(b.scores) {
-                                if slot < 0 {
-                                    continue;
-                                }
-                                got.push((slot as u64, score));
-                                // Order-preserving bits of a non-negative-first
-                                // f32, for a min-heap of the k best scores.
-                                let bits = score.to_bits();
-                                let key = if bits >> 31 == 0 {
-                                    bits | 1 << 31
-                                } else {
-                                    !bits
-                                };
-                                top.push(Reverse(key));
-                                if top.len() > k {
-                                    top.pop();
-                                }
-                            }
-                            if cutoff && top.len() == k {
-                                let key = top.peek().unwrap().0;
-                                let bits = if key >> 31 == 1 {
-                                    key & !(1 << 31)
-                                } else {
-                                    !key
-                                };
-                                let kth = f32::from_bits(bits).next_down();
-                                if kth > floor {
-                                    floor = kth;
-                                    return VectorStreamControl::RaiseFloor(kth);
-                                }
-                            }
-                            VectorStreamControl::Continue
-                        },
-                        || VectorStreamControl::Continue,
-                    )
-                    .unwrap();
-                ways[w].ms += started.elapsed().as_secs_f64() * 1e3;
-                got.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                got.dedup_by_key(|r| r.0);
-                got.truncate(k);
-                let mut ids: Vec<u64> = got.iter().map(|r| r.0).collect();
-                ways[w].rows += summary.units_scanned as f64;
+                let (mut ids, units, ms) = streamed_top(&index, q, k, cutoff);
+                ways[w].ms += ms;
+                ways[w].rows += units as f64;
                 ways[w].recall += recall(&ids);
                 ids.sort_unstable();
                 if ids != plain_ids {
@@ -152,4 +94,74 @@ fn stream_profile_single() {
             );
         }
     }
+}
+
+/// The streamed walk's best `k` row ids, raising the floor to the running
+/// k-th score when `cutoff`; with its work units and milliseconds.
+fn streamed_top(
+    index: &pipestream_search::vector::VectorIndex,
+    q: &[f32],
+    k: usize,
+    cutoff: bool,
+) -> (Vec<u64>, usize, f64) {
+    let mut options = VectorSearchOptions::new().with_candidate_depth(k);
+    if cutoff {
+        options = options.with_floor_prune(FloorPruneSpec {
+            enabled: true,
+            floor_k: k,
+            share_ppm: 1_000_000,
+            greediness_ppm: 0,
+            clamp_min: 16,
+        });
+    }
+    let mut got: Vec<(u64, f32)> = Vec::new();
+    let mut top: BinaryHeap<Reverse<u32>> = BinaryHeap::new();
+    let mut floor = f32::NEG_INFINITY;
+    let started = Instant::now();
+    let summary = index
+        .try_search_streaming_controlled(
+            q,
+            options,
+            |b: &VectorStreamBatch<'_>| {
+                for (&slot, &score) in b.slots.iter().zip(b.scores) {
+                    if slot < 0 {
+                        continue;
+                    }
+                    got.push((slot as u64, score));
+                    // Order-preserving bits of a non-negative-first
+                    // f32, for a min-heap of the k best scores.
+                    let bits = score.to_bits();
+                    let key = if bits >> 31 == 0 {
+                        bits | 1 << 31
+                    } else {
+                        !bits
+                    };
+                    top.push(Reverse(key));
+                    if top.len() > k {
+                        top.pop();
+                    }
+                }
+                if cutoff && top.len() == k {
+                    let key = top.peek().unwrap().0;
+                    let bits = if key >> 31 == 1 {
+                        key & !(1 << 31)
+                    } else {
+                        !key
+                    };
+                    let kth = f32::from_bits(bits).next_down();
+                    if kth > floor {
+                        floor = kth;
+                        return VectorStreamControl::RaiseFloor(kth);
+                    }
+                }
+                VectorStreamControl::Continue
+            },
+            || VectorStreamControl::Continue,
+        )
+        .unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1e3;
+    got.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    got.dedup_by_key(|r| r.0);
+    got.truncate(k);
+    (got.iter().map(|r| r.0).collect(), summary.units_scanned, ms)
 }

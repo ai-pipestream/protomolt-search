@@ -87,7 +87,6 @@ fn stream_profile_share() {
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn stream_profile_oracle() {
-    use pipestream_search::vector::{FloorPruneSpec, VectorStreamBatch, VectorStreamControl};
     let rows = env_usize("PROFILE_ROWS", 125_000);
     let shards = env_usize("PROFILE_SHARDS", 8);
     let queries_n = env_usize("PROFILE_QUERIES", 20);
@@ -131,34 +130,11 @@ fn stream_profile_oracle() {
                     .map(|(i, _)| *i as i64)
                     .collect();
                 let depth = beam.map_or(k, |b| ((k as f64 * b).ceil() as usize).max(16));
-                let mut options = VectorSearchOptions::new()
-                    .with_candidate_depth(depth)
-                    .with_floor_prune(FloorPruneSpec {
-                        enabled: true,
-                        floor_k: k,
-                        share_ppm: 1_000_000 / shards as u32,
-                        greediness_ppm: 0,
-                        clamp_min: env_usize("PROFILE_CLAMP_MIN", 16),
-                    });
-                if oracle {
-                    options = options.with_initial_threshold(kth.next_down());
-                }
-                let mut got = HashSet::new();
-                let started = Instant::now();
-                let summary = index
-                    .try_search_streaming_controlled(
-                        q,
-                        options,
-                        |b: &VectorStreamBatch<'_>| {
-                            got.extend(b.slots.iter().copied());
-                            VectorStreamControl::Continue
-                        },
-                        || VectorStreamControl::Continue,
-                    )
-                    .unwrap();
-                ms += started.elapsed().as_secs_f64() * 1e3;
-                scored += summary.units_scanned;
-                sent += summary.emitted;
+                let floor = oracle.then_some(kth);
+                let (got, units, emitted, took) = shard_walk(&index, q, depth, (k, shards), floor);
+                ms += took;
+                scored += units;
+                sent += emitted;
                 let found = share.iter().filter(|s| got.contains(s)).count();
                 recall += found as f64 / share.len().max(1) as f64;
             }
@@ -177,4 +153,43 @@ fn stream_profile_oracle() {
             );
         }
     }
+}
+
+/// One pruning walk of shard 0 at `depth`, its floor preset to `floor`
+/// when given: the rows it sent, its work units, rows emitted and ms.
+fn shard_walk(
+    index: &pipestream_search::vector::VectorIndex,
+    q: &[f32],
+    depth: usize,
+    (k, shards): (usize, usize),
+    floor: Option<f32>,
+) -> (HashSet<i64>, usize, usize, f64) {
+    use pipestream_search::vector::{FloorPruneSpec, VectorStreamBatch, VectorStreamControl};
+    let mut options = VectorSearchOptions::new()
+        .with_candidate_depth(depth)
+        .with_floor_prune(FloorPruneSpec {
+            enabled: true,
+            floor_k: k,
+            share_ppm: 1_000_000 / shards as u32,
+            greediness_ppm: 0,
+            clamp_min: env_usize("PROFILE_CLAMP_MIN", 16),
+        });
+    if let Some(kth) = floor {
+        options = options.with_initial_threshold(kth.next_down());
+    }
+    let mut got = HashSet::new();
+    let started = Instant::now();
+    let summary = index
+        .try_search_streaming_controlled(
+            q,
+            options,
+            |b: &VectorStreamBatch<'_>| {
+                got.extend(b.slots.iter().copied());
+                VectorStreamControl::Continue
+            },
+            || VectorStreamControl::Continue,
+        )
+        .unwrap();
+    let ms = started.elapsed().as_secs_f64() * 1e3;
+    (got, summary.units_scanned, summary.emitted, ms)
 }

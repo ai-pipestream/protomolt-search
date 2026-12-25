@@ -19,7 +19,6 @@ fn env_usize(name: &str, default: usize) -> usize {
 #[test]
 #[ignore = "a tool, run by hand"]
 fn stream_profile_exact_answers() {
-    use rayon::prelude::*;
     let dim = env_usize("PROFILE_DIM", 256);
     let shards = env_usize("PROFILE_SHARDS", 8);
     let rows = env_usize("PROFILE_ROWS", 1_000_000);
@@ -67,31 +66,7 @@ fn stream_profile_exact_answers() {
                     .map(move |(r, &i)| (s as u32, r as u32, i as u32))
             })
             .collect();
-        let tops: Vec<Vec<(usize, f32)>> = queries
-            .chunks_exact(dim)
-            .map(|q| {
-                let mut scored: Vec<(usize, f32)> = members
-                    .par_iter()
-                    .enumerate()
-                    .map(|(m, &(_, _, i))| {
-                        let i = i as usize;
-                        (
-                            m,
-                            pipestream_search::exact_vectors::dot(
-                                &corpus[i * dim..(i + 1) * dim],
-                                q,
-                            ),
-                        )
-                    })
-                    .collect();
-                let kk = k.min(scored.len());
-                scored
-                    .select_nth_unstable_by(kk - 1, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                scored.truncate(kk);
-                scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                scored
-            })
-            .collect();
+        let tops = exact_tops(&queries, &corpus, &members, dim, k);
         let mut f = std::io::BufWriter::new(
             std::fs::File::create(out.join(format!("answers-{count}.tsv"))).unwrap(),
         );
@@ -113,4 +88,36 @@ fn stream_profile_exact_answers() {
             out.display()
         );
     }
+}
+
+/// Per query, the exact best `k` of `members` as (member, score), best first.
+fn exact_tops(
+    queries: &[f32],
+    corpus: &[f32],
+    members: &[(u32, u32, u32)],
+    dim: usize,
+    k: usize,
+) -> Vec<Vec<(usize, f32)>> {
+    use rayon::prelude::*;
+    queries
+        .chunks_exact(dim)
+        .map(|q| {
+            let mut scored: Vec<(usize, f32)> = members
+                .par_iter()
+                .enumerate()
+                .map(|(m, &(_, _, i))| {
+                    let i = i as usize;
+                    (
+                        m,
+                        pipestream_search::exact_vectors::dot(&corpus[i * dim..(i + 1) * dim], q),
+                    )
+                })
+                .collect();
+            let kk = k.min(scored.len());
+            scored.select_nth_unstable_by(kk - 1, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            scored.truncate(kk);
+            scored.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            scored
+        })
+        .collect()
 }

@@ -20,7 +20,6 @@ fn env_list<T: std::str::FromStr>(name: &str) -> Option<Vec<T>> {
 #[test]
 #[ignore = "a measurement, run by hand"]
 fn stream_profile_graph() {
-    use rayon::prelude::*;
     let rows = env_list::<usize>("PROFILE_ROWS").map_or(125_000, |v| v[0]);
     let shards = env_list::<usize>("PROFILE_SHARDS").map_or(8, |v| v[0]);
     let queries_n = env_list::<usize>("PROFILE_QUERIES").map_or(200, |v| v[0]);
@@ -51,23 +50,7 @@ fn stream_profile_graph() {
                 .unwrap_or("?"),
             data.shard_image_bytes(shard) as f64 / 1e6
         );
-        let kmax = *ks.iter().max().unwrap();
-        // The shard's exact top kmax for every query, row ids local.
-        let exact: Vec<Vec<u64>> = data
-            .queries
-            .par_chunks_exact(dim)
-            .map(|q| {
-                let mut s: Vec<(u64, f32)> = shard_rows
-                    .chunks_exact(dim)
-                    .enumerate()
-                    .map(|(i, r)| (i as u64, pipestream_search::exact_vectors::dot(r, q)))
-                    .collect();
-                s.select_nth_unstable_by(kmax - 1, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                s.truncate(kmax);
-                s.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-                s.into_iter().map(|r| r.0).collect()
-            })
-            .collect();
+        let exact = shard_exact(&data, shard, *ks.iter().max().unwrap());
         println!("k | beam | rows scored | recall@k");
         for &k in &ks {
             for &f in &beams {
@@ -99,4 +82,24 @@ fn stream_profile_graph() {
             }
         }
     }
+}
+
+/// The shard's exact top `kmax` for every query, row ids local.
+fn shard_exact(data: &ProfileData, shard: usize, kmax: usize) -> Vec<Vec<u64>> {
+    use rayon::prelude::*;
+    let (dim, shard_rows) = (data.dim, data.shard_rows(shard));
+    data.queries
+        .par_chunks_exact(dim)
+        .map(|q| {
+            let mut s: Vec<(u64, f32)> = shard_rows
+                .chunks_exact(dim)
+                .enumerate()
+                .map(|(i, r)| (i as u64, pipestream_search::exact_vectors::dot(r, q)))
+                .collect();
+            s.select_nth_unstable_by(kmax - 1, |a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            s.truncate(kmax);
+            s.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            s.into_iter().map(|r| r.0).collect()
+        })
+        .collect()
 }
