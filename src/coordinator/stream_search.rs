@@ -55,6 +55,7 @@ impl Ranked for HeldRow {
 }
 
 pub(super) struct RowCollector {
+    k: usize,
     best: BestRows<HeldRow>,
     /// The rows that were ever held.
     seen: RowSet,
@@ -66,6 +67,7 @@ pub(super) struct RowCollector {
 impl RowCollector {
     pub(super) fn new(k: u32, inline_identities: bool) -> Self {
         Self {
+            k: k as usize,
             best: BestRows::new(k as usize),
             seen: RowSet::with_capacity_and_hasher(k as usize * 2, Default::default()),
             inline_identities,
@@ -73,10 +75,15 @@ impl RowCollector {
         }
     }
 
-    pub(super) fn snapshot(&mut self) -> Vec<(u64, f32)> {
-        self.settle();
-        let rows = self.best.rows().iter();
-        rows.map(|row| (row.hit.vector_id, row.hit.score)).collect()
+    /// The best `k` rows held so far, in no order. No row is dropped for it.
+    pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
+        let mut hits: Vec<&MergedHit> = self.best.rows().iter().map(|row| &row.hit).collect();
+        if hits.len() > self.k {
+            hits.select_nth_unstable_by(self.k, |a, b| cmp_hits(a, b));
+            hits.truncate(self.k);
+        }
+        let rows = hits.into_iter().map(|hit| (hit.vector_id, hit.score));
+        rows.collect()
     }
 
     pub(super) fn batch(
@@ -162,10 +169,11 @@ impl RowCollector {
 
     /// Take every row of `shard` out of the collection, each with the
     /// identity it arrived with, and forget which of its rows were seen:
-    /// another copy of the shard numbers its rows on its own.
+    /// another copy of the shard numbers its rows on its own. No other row is
+    /// dropped: one past the best `k` may take a place the shard's rows leave,
+    /// and no floor shared so far accounts for it.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
-        self.settle();
         let (taken, kept): (Vec<_>, Vec<_>) =
             (self.best.take().into_iter()).partition(|row| row.hit.shard == shard);
         for row in kept {
@@ -179,13 +187,6 @@ impl RowCollector {
         taken
     }
 
-    /// Leave only the best `k` rows.
-    fn settle(&mut self) {
-        let dropped = self.best.settle();
-        let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
-        self.identity_bytes -= bytes.sum::<usize>();
-    }
-
     /// How many held rows score at least `floor`.
     pub(super) fn hits_from(&self, floor: f32) -> usize {
         let from = (self.best.rows().iter()).filter(|row| row.hit.score >= floor);
@@ -197,7 +198,6 @@ impl RowCollector {
         for row in rows {
             self.offer(row.hit, row.identity.map(|identity| *identity))?;
         }
-        self.settle();
         Ok(())
     }
 
@@ -214,6 +214,15 @@ fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    impl RowCollector {
+        /// Leave only the best `k` rows.
+        fn settle(&mut self) {
+            let dropped = self.best.settle();
+            let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
+            self.identity_bytes -= bytes.sum::<usize>();
+        }
+    }
 
     /// However rows arrive, and with one shard's rows taken out for its
     /// other copy and put back or left out on the way, the collector holds
@@ -265,10 +274,12 @@ mod tests {
                 assert!(update.kth <= kth, "a floor above the k-th row");
                 match next(8) {
                     0 => {
+                        rows.settle();
                         let taken = rows.take_shard(shard as usize);
                         rows.restore(taken).unwrap();
                     }
                     1 => {
+                        rows.settle();
                         let taken = rows.take_shard(shard as usize);
                         let held = want.iter().filter(|hit| hit.shard == shard);
                         assert_eq!(taken.len(), held.count(), "round {round}");
@@ -277,10 +288,18 @@ mod tests {
                     _ => {}
                 }
             }
-            rows.settle();
-            let bytes = want.iter().map(|hit| identity(hit.vector_id));
-            let bytes = bytes.map(|identity| identity_bytes(Some(&identity)));
-            assert_eq!(rows.identity_bytes, bytes.sum::<usize>(), "round {round}");
+            // The other rounds end with rows no selection has weighed yet.
+            if round % 2 == 0 {
+                rows.settle();
+                let bytes = want.iter().map(|hit| identity(hit.vector_id));
+                let bytes = bytes.map(|identity| identity_bytes(Some(&identity)));
+                assert_eq!(rows.identity_bytes, bytes.sum::<usize>(), "round {round}");
+            }
+            let mut shown = rows.snapshot();
+            shown.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+            assert_eq!(shown.len(), want.len(), "round {round}, k {k}");
+            let scores = want.iter().map(|hit| hit.score);
+            assert!(shown.iter().map(|row| row.1).eq(scores), "round {round}");
             let got = rows.finish();
             assert_eq!(got.len(), want.len(), "round {round}, k {k}");
             for (got, want) in got.iter().zip(&want) {
