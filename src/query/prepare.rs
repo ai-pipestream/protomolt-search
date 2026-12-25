@@ -95,7 +95,8 @@ fn bind_filter(
     let Some(q_text) = raw_q.filter(|s| !s.trim().is_empty()) else {
         return Ok((filter, None));
     };
-    let q_plan = reader.read(q_text, *moment)?;
+    let moment = moment.ok_or_else(|| Status::internal("no moment to read the query's text at"))?;
+    let q_plan = reader.read(q_text, moment)?;
     let bound = crate::turbo_bridge::query_plan::bind_one_pass_query(
         &q_plan,
         &reader.columns,

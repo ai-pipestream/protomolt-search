@@ -124,16 +124,16 @@ pub(crate) struct CursorBinding {
     digest: Vec<u8>,
     expected_read_digest: Option<Vec<u8>>,
     read_digest: Option<Vec<u8>>,
-    moment: QueryMoment,
+    moment: Option<QueryMoment>,
 }
 impl CursorBinding {
-    /// `now` is when this request came; a cursor in it brings the moment its
-    /// first page ran at instead.
+    /// `now` is when this request came, if its text is read for filters; a
+    /// cursor in it brings the moment its first page ran at instead.
     pub(crate) fn prepare(
         signer: Arc<CursorSigner>,
         request: &mut QueryRequest,
         mut context: QueryCursorContext,
-        now: QueryMoment,
+        now: Option<QueryMoment>,
     ) -> Result<Self, Status> {
         // CollectionSet already resolved defaults. Direct library hosts use the
         // coordinator's own collection, never a second namespace from the token.
@@ -156,7 +156,13 @@ impl CursorBinding {
             }
             request.cursor = envelope.boundary;
             expected_read_digest = Some(envelope.read_versions_sha256);
-            moment = QueryMoment(envelope.moment_seconds);
+            moment = envelope.moment_seconds.map(QueryMoment);
+            if moment.is_some() != now.is_some() {
+                return Err(Status::failed_precondition(
+                    "the coordinator reads filters from the text for only one of this page and \
+                     the first; restart from the first page",
+                ));
+            }
         }
         Ok(Self {
             signer,
@@ -166,8 +172,9 @@ impl CursorBinding {
             moment,
         })
     }
-    /// The moment every page of the query runs at.
-    pub(crate) fn moment(&self) -> QueryMoment {
+    /// The moment every page of the query runs at, if its text is read for
+    /// filters.
+    pub(crate) fn moment(&self) -> Option<QueryMoment> {
         self.moment
     }
     pub(crate) fn bind_read_versions(
@@ -214,7 +221,7 @@ impl CursorBinding {
                     .ok_or_else(|| Status::internal("cursor data versions were not bound"))?,
                 context_sha256: self.digest.clone(),
                 boundary: response.next_cursor.clone(),
-                moment_seconds: self.moment.0,
+                moment_seconds: self.moment.map(|moment| moment.0),
             })?;
         }
         Ok(())

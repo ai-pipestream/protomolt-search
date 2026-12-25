@@ -40,11 +40,16 @@ impl Clock {
         self.0.store(seconds, Ordering::SeqCst);
     }
 
-    /// `coordinator` reading filters from the text of a query by this clock.
-    fn read_by(&self, coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+    /// `coordinator` with this clock.
+    fn of(&self, coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
         let seconds = Arc::clone(&self.0);
         let now = move || UNIX_EPOCH + Duration::from_secs(seconds.load(Ordering::SeqCst));
-        reading_filters(coordinator.with_query_clock(now))
+        coordinator.with_query_clock(now)
+    }
+
+    /// `coordinator` reading filters from the text of a query by this clock.
+    fn read_by(&self, coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+        reading_filters(self.of(coordinator))
     }
 }
 
@@ -175,6 +180,41 @@ async fn pages_after_midnight_keep_the_dates_of_the_first() {
             request.cursor = page.next_cursor;
         }
         assert_eq!(seen, expected, "{text}");
+    }
+}
+
+/// Where nothing reads the text, no answer depends on the time: the same query
+/// has the same cursor whenever it runs. Where the text is read, the cursor has
+/// the time of the first page, and the next page uses it.
+#[tokio::test]
+async fn a_cursor_has_the_time_only_where_the_text_is_read() {
+    let clock = Clock::at(JAN_1 - 1);
+    let nodes = vec![Arc::new(dated_node().await)];
+    let local = || CoordinatorServiceImpl::with_local_nodes(nodes.clone());
+    let words = Some(TURBO_ANALYSIS_BACKEND.to_string());
+    let plain = clock.of(local().with_bm25(words, Default::default()));
+    let reading = clock.read_by(local());
+    for (coordinator, reads) in [(plain, false), (reading, true)] {
+        clock.set(JAN_1 - 1);
+        let request = lexical("recalls today", 1);
+        let first = answer(&coordinator, request.clone()).await;
+        clock.set(JAN_1);
+        let later = answer(&coordinator, request.clone()).await;
+        assert_ne!(first.next_cursor, "", "the text read: {reads}");
+        let same = later.next_cursor == first.next_cursor;
+        assert_eq!(same, !reads, "the text read: {reads}");
+        let next = QueryRequest {
+            cursor: first.next_cursor.clone(),
+            ..request
+        };
+        let second = answer(&coordinator, next).await;
+        // Document 3 is the first of December 31, document 5 of January 1.
+        let expected = if reads { [3, 4, 5] } else { [0, 1, 0] };
+        assert_eq!(
+            [ids(&first), ids(&second), ids(&later)].concat(),
+            expected,
+            "the text read: {reads}"
+        );
     }
 }
 

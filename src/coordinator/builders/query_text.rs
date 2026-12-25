@@ -17,7 +17,7 @@ impl CoordinatorServiceImpl {
         new_builder: impl Fn() -> turbo_client::OnePassQueryBuilder + Send + Sync + 'static,
         columns: NlpColumnSpec,
     ) -> Result<Self, Status> {
-        let reader = QueryReader::new(new_builder, columns, self.query_moment())?;
+        let reader = QueryReader::new(new_builder, columns, (self.query_clock)().into())?;
         self.one_pass_query = Some(Arc::new(reader));
         Ok(self)
     }
@@ -35,8 +35,11 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// The moment of a query that starts now.
-    pub(crate) fn query_moment(&self) -> QueryMoment {
-        (self.query_clock)().into()
+    /// The moment of a query that starts now, if its text is read for filters.
+    /// Nothing else depends on the time.
+    pub(crate) fn query_moment(&self) -> Option<QueryMoment> {
+        self.one_pass_query
+            .is_some()
+            .then(|| (self.query_clock)().into())
     }
 }

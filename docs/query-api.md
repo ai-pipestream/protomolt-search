@@ -915,7 +915,10 @@ the public token, not the shard incarnations or private policy details.
 
 Format 3 adds the moment the first page's query ran, which relative dates in the
 query's text count from ([filters read from the query
-text](#filters-read-from-the-query-text)).
+text](#filters-read-from-the-query-text)). A coordinator that reads no filters
+from the text leaves it out, so there the same query over the same data has the
+same cursor whenever it runs. A page is refused with FAILED_PRECONDITION when
+only one of it and the first has its text read.
 
 Repeat the query, page size, candidate depth, filters, projections, boosts,
 sorting, collapse and aggregation on each page. Only the cursor itself, trace

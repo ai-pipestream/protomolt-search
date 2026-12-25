@@ -80,6 +80,9 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("not later than 2024-03-01", 0..6),
         ("before March 2024", 0..3),
         ("until March 2024", 0..8),
+        ("til March 2024", 0..8),
+        ("until the end of March 2024", 0..8),
+        ("til the end of March 2024", 0..8),
         ("before 2024", 0..1),
         ("before 3pm on 2024-03-01", 0..4),
         ("2024-03-01T15:00:00Z or earlier", 0..5),
@@ -92,6 +95,14 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("on 2024-03-01", 3..6),
         ("in March 2024", 3..8),
         ("in 2024", 1..9),
+        ("from 2024-03-01 to 1.5 days after 2024-03-01", 3..7),
+        ("2024-03-01 through 1.5 days after 2024-03-01", 3..7),
+        ("de 2024-03-01 a 1,5 días después de 2024-03-01", 3..7),
+        ("from 0.5 days after 2024-02-29 to 2024-03-02", 2..7),
+        (
+            "from 0.5 days after 2024-02-29 to the start of 2024-03-02",
+            2..6,
+        ),
     ] {
         let mut ids = found(&coordinator, &format!("recalls {phrase}")).await;
         ids.sort_unstable();

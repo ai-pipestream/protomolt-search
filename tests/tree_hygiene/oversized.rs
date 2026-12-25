@@ -14,7 +14,6 @@ pub(crate) const OVERSIZED: &[(&str, usize)] = &[
     ("benchmarks/ivf-eval/src/main.rs", 1060),
     ("examples/ab.rs", 785),
     ("examples/cluster_sweep.rs", 750),
-    ("examples/console_demo.rs", 774),
     ("examples/exact_rerank_scale.rs", 940),
     ("examples/hnsw_fleet_bench.rs", 824),
     ("examples/opensearch_challenge.rs", 1495),

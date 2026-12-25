@@ -22,7 +22,7 @@ pub(super) struct Base<'a> {
     pub(super) coordinator: &'a CoordinatorServiceImpl,
     pub(super) req: &'a QueryRequest,
     pub(super) plan: &'a Plan<'a>,
-    pub(super) moment: QueryMoment,
+    pub(super) moment: Option<QueryMoment>,
     pub(super) t_total: Instant,
 }
 
