@@ -318,9 +318,11 @@ async fn a_report_while_a_split_completes_does_not_bring_the_source_back() {
     assert_eq!(served, ["s0-0", "s0-1"]);
 }
 
-/// The vector stream has the same rule as the document stream.
+/// The vector stream has the same rule as the document stream: a stream
+/// open when the source closes is turned down, or its row is acknowledged
+/// and is in the log, where the split's tail takes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_open_vector_stream_is_refused_at_its_next_row() {
+async fn an_open_vector_stream_is_turned_down_or_logs_its_row() {
     let dir = tempdir("open-vectors");
     let node = NodeServiceImpl::open(shard_config(dir.join("shard")), None).unwrap();
     let (addr, _handle) = serve_node(node.clone()).await;
@@ -341,20 +343,30 @@ async fn an_open_vector_stream_is_refused_at_its_next_row() {
     {
         tokio::task::yield_now().await;
     }
+    let before = health.health(HealthRequest {}).await.unwrap().into_inner();
     node.fence_ingest("the shard has moved".to_string());
     let row =
         pipestream_search::pb::AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 1), DIM as u32);
     rows.send(row).await.unwrap();
     drop(rows);
-    let refusal = call
-        .await
-        .unwrap()
-        .expect_err("a row after the fence is refused");
-    assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
-    assert!(
-        refusal.message().contains("the shard has moved"),
-        "{refusal}"
-    );
+    let answer = call.await.unwrap();
     let after = health.health(HealthRequest {}).await.unwrap().into_inner();
-    assert_eq!(after.num_vectors, 0, "{after:?}");
+    match answer {
+        Err(refusal) => {
+            assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
+            assert!(
+                refusal.message().contains("the shard has moved"),
+                "{refusal}"
+            );
+            assert_eq!(after.num_vectors, 0, "{after:?}");
+        }
+        Ok(added) => {
+            assert_eq!(added.into_inner().added, 1);
+            assert_eq!(after.num_vectors, 1, "{after:?}");
+            assert!(
+                after.wal_high_watermark > before.wal_high_watermark,
+                "the acknowledged row is in the log: {before:?} {after:?}"
+            );
+        }
+    }
 }
