@@ -54,6 +54,8 @@ fn stream_profile_single() {
         "one shard of {rows} rows, {queries_n} queries, {}",
         data.label
     );
+    // The beam every walk keeps: k and 0.4 * sqrt(rows) beside it.
+    let spare = ((rows as f64).sqrt() * 0.4) as usize;
     println!("k | way | rows scored | recall@k | ms | queries differing from plain");
     for &k in &ks {
         let mut ways: [Way; 3] = Default::default();
@@ -63,7 +65,7 @@ fn stream_profile_single() {
                 |ids: &[u64]| ids.iter().filter(|id| truth.contains(id)).count() as f64 / k as f64;
             let started = Instant::now();
             let (hits, answer) = plain
-                .search_with_stats(q, k, k, VectorSearchOptions::new())
+                .search_with_stats(q, k, k + spare, VectorSearchOptions::new())
                 .unwrap();
             ways[0].ms += started.elapsed().as_secs_f64() * 1e3;
             let mut plain_ids: Vec<u64> = hits.iter().map(|h| u64::from(h.0)).collect();

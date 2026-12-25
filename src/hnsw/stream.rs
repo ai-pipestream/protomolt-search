@@ -438,11 +438,24 @@ impl HnswIndex {
                     sink,
                     control,
                 );
-                let mut hook = match live_clamp(&effective_options, self.len()) {
+                let share_first = share_first_ef(&effective_options, ef, self.len());
+                // A share-first walk's live floor never cuts tighter than its
+                // own share beam: the floor is the lower of the shared one and
+                // the share beam's last row. Where the share beam is no
+                // narrower than the walk (one shard, or a small k), the walk
+                // keeps its whole beam and the live floor does not cut.
+                let clamp = match share_first {
+                    Some(ef1) => Some(ef1),
+                    None if effective_options.share_first.or_else(env_share_first).is_some() => {
+                        None
+                    }
+                    None => live_clamp(&effective_options, self.len()),
+                };
+                let mut hook = match clamp {
                     Some(clamp) => hook.with_live_clamp(clamp),
                     None => hook,
                 };
-                hook.share_first_ef = share_first_ef(&effective_options, ef, self.len());
+                hook.share_first_ef = share_first;
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();
