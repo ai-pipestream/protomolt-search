@@ -1,6 +1,7 @@
 //! One layer's beam: the request, the floor gate, and the patience window
 //! the plain and the filter-aware layer searches share.
 
+use crate::hnsw::counters;
 use crate::vector::Mask;
 
 use super::ranked::{Kept, Results};
@@ -552,11 +553,14 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let worst = scratch.res.worst().map_or(f32::NEG_INFINITY, |w| w.score);
         if !full || scored.score > worst {
             if self.floor_prunes(beam, scored, hook) {
+                counters::count(counters::OFFER_PRUNES, 1);
                 self.prune(beam, scored, hook);
                 return;
             }
+            counters::count(counters::PUSHES, 1);
             scratch.cand.push(scored);
             if allowed {
+                counters::count(counters::ADMITS, 1);
                 if beam.remember {
                     scratch.found.enter(scored);
                 }
