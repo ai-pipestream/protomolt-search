@@ -6,7 +6,9 @@ use prost::Message;
 use super::live_fixture::{document, health, key, vector, Shard};
 use super::sync::{sync_within, ReplicaWriter};
 use super::{client, health_of, sync_once, ReplicaCursor};
-use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, WalRecord};
+use crate::pb::wal::{
+    wal_record, FlushMarker, LoggedAddDocuments, LoggedAddVectors, LoggedDeleteDocument, WalRecord,
+};
 use crate::pb::{FlushRequest, ReadWalResponse};
 
 async fn pair(name: &str) -> (Shard, Shard, ReplicaCursor) {
@@ -142,5 +144,37 @@ async fn the_end_of_the_log_does_not_lock_a_vector_out() {
         for row in 0..2 {
             assert_eq!(replica.slot_of_vector(row).await, Some(row));
         }
+    }
+}
+
+/// The first attempt got the document of row 1 to the replica past the
+/// limit. The second finds it there and still knows nothing of its vector.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_document_found_on_the_replica_waits_for_its_vector_too() {
+    for alone in [false, true] {
+        let mut replica = Shard::start(&format!("undecided-found-{alone}")).await;
+        let mut log = vec![
+            document_record(0),
+            vector_record(0),
+            document_record(1),
+            wal_record::Op::DeleteDocument(LoggedDeleteDocument { doc_id: 0 }),
+        ];
+        for max in [0, usize::MAX, 0] {
+            let refused = attempt(&replica, log.clone(), max).await.unwrap_err();
+            assert!(refused.contains("vector may still come"), "{refused}");
+        }
+        if alone {
+            log.push(wal_record::Op::Flush(FlushMarker { sealed_rows: 2 }));
+            log.push(document_record(2));
+            // Repeated, as after a stop before the replica was recorded.
+            attempt(&replica, log.clone(), 0).await.unwrap();
+        } else {
+            log.push(vector_record(1));
+        }
+        attempt(&replica, log, usize::MAX).await.unwrap();
+        let documents = if alone { 3 } else { 2 };
+        assert_eq!(rows(&replica).await, (documents, documents));
+        let vector = replica.slot_of_vector(1).await;
+        assert_eq!(vector, (!alone).then_some(1));
     }
 }

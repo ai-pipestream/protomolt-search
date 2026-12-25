@@ -26,8 +26,8 @@ pub(super) struct Undecided {
     records: Vec<WalRecord>,
     bytes: usize,
     max_bytes: usize,
-    /// Whether documents went on to the replica past `max_bytes`, and the
-    /// record that decides them has not come yet.
+    /// Whether the replica has documents that are not decided yet: they went
+    /// on past `max_bytes`, in this attempt or in an earlier one.
     passed_on: bool,
 }
 
@@ -62,7 +62,10 @@ impl ReplicaWriter {
             }
             Some(wal_record::Op::Flush(_)) => {
                 self.seal_before_undecided().await?;
-                self.undecided.passed_on = false;
+                if std::mem::take(&mut self.undecided.passed_on) {
+                    // The rows before them were sealed when they went on.
+                    self.unsealed_vectors = false;
+                }
             }
             _ if !self.undecided.records.is_empty() || self.may_be_alone(&record) => {
                 self.undecided.push(record);
@@ -72,20 +75,30 @@ impl ReplicaWriter {
                 }
                 return Ok(());
             }
+            _ if self.was_passed_on(&record) => self.undecided.passed_on = true,
             _ => {}
         }
         self.apply(record).await
     }
 
-    /// Whether `record` opens a row that the replica lacks, right behind
-    /// rows with vectors that are not in a segment yet.
-    fn may_be_alone(&self, record: &WalRecord) -> bool {
+    /// Whether `record` opens the row right behind rows with vectors that
+    /// may not be in a segment yet.
+    fn follows_vectors(&self, record: &WalRecord) -> bool {
         let Some(wal_record::Op::AddDocuments(add)) = &record.op else {
             return false;
         };
         (self.unsealed_vectors || matches!(self.held, Held::Vectors(_)))
             && add.first_id == self.vector_tip()
-            && add.first_id >= self.document_tip()
+    }
+
+    /// Whether the replica lacks that row.
+    fn may_be_alone(&self, record: &WalRecord) -> bool {
+        self.follows_vectors(record) && self.vector_tip() >= self.document_tip()
+    }
+
+    /// Whether an earlier attempt brought the document of that row.
+    fn was_passed_on(&self, record: &WalRecord) -> bool {
+        self.follows_vectors(record) && self.vector_tip() < self.document_tip()
     }
 
     /// Seal the rows before the documents that wait, and apply those.
