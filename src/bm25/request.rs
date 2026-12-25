@@ -1,15 +1,15 @@
 //! The top-k request and the four public scoring entry points.
 
 use super::{
-    exhaustive, pruned, Bm25Params, CandidateHook, ChainCtx, CorpusStats, FieldQuery, FilterCtx,
-    FusedDoc, LiveFloorHook, PruneStats, ScoredDoc,
+    exhaustive, pruned, Bm25Params, CandidateHook, CandidateSink, ChainCtx, CorpusStats,
+    FieldQuery, FilterCtx, FusedDoc, LiveFloorHook, PruneStats, ScoredDoc,
 };
 use crate::postings::Bm25Index;
 
 /// A live-floor exchange callable that may outlive the request.
 type LiveFloorFn<'h> = dyn FnMut(Option<f32>) -> Option<f32> + 'h;
-/// A candidate sink callable that may outlive the request.
-type CandidateFn<'h> = dyn FnMut(u32, f32) + 'h;
+/// A candidate sink that may outlive the request.
+type CandidateFn<'h> = dyn CandidateSink + 'h;
 
 /// One top-k scoring request.
 ///
@@ -19,9 +19,10 @@ type CandidateFn<'h> = dyn FnMut(u32, f32) + 'h;
 ///
 /// A finite `floor` keeps hits with `score >= floor`, so ties at a seeded
 /// floor survive. The `live` hook is polled once per block-max iteration
-/// and may raise the floor; `candidate` receives every admitted hit. With
-/// `block_max` off the exhaustive scorer runs instead and the hooks only
-/// see its final top-k.
+/// and may raise the floor; `candidate` receives every hit that enters the
+/// top-k. With `block_max` off the exhaustive scorer runs instead and
+/// `candidate` sees its final top-k. The answer is then put together best
+/// first, and ends at the first hit under the floor `live` answers by then.
 pub struct TopK<'a> {
     /// Ranking depth.
     pub k: usize,
@@ -167,14 +168,64 @@ pub(super) struct Hooks<'a> {
     pub candidate: Option<CandidateHook<'a>>,
 }
 
+/// Ranked rows handled between two readings of the live floor.
+const FLOOR_CHUNK: usize = 64;
+
 impl Hooks<'_> {
-    /// Publish a finished exhaustive top-k as candidates.
-    pub fn emit_all(&mut self, docs: impl Iterator<Item = (u32, f64)>) {
-        if let Some(sink) = self.candidate.as_mut() {
-            for (doc, score) in docs {
-                sink(doc, score as f32);
-            }
+    pub fn none() -> Self {
+        Self {
+            live: None,
+            candidate: None,
         }
+    }
+
+    /// The floor the other shards have reached, never under `floor`.
+    fn raised(&mut self, floor: f64) -> f64 {
+        let live = self.live.as_mut().and_then(|live| live(None));
+        live.map_or(floor, |live| floor.max(f64::from(live)))
+    }
+
+    /// Offer a finished exhaustive top-k as candidates, best first, and stop
+    /// at the first one under the live floor.
+    pub fn offer_all(&mut self, docs: impl Iterator<Item = (u32, f64)>) {
+        let mut floor = f64::NEG_INFINITY;
+        for (at, (doc, score)) in docs.enumerate() {
+            if at.is_multiple_of(FLOOR_CHUNK) {
+                floor = self.raised(floor);
+            }
+            let Some(sink) = self.candidate.as_mut().filter(|_| score >= floor) else {
+                break;
+            };
+            sink.offer(doc, score as f32);
+        }
+    }
+
+    /// Put the answer together from the `ranked` rows, best first. Looking
+    /// up a hit's offsets costs more than scoring it, and the other shards
+    /// go on raising the floor meanwhile, so the floor is read again as this
+    /// goes on: at the first hit under it, no later one can be in the
+    /// answer either. Nothing here waits for a floor.
+    pub fn render<T, D>(
+        &mut self,
+        ranked: impl ExactSizeIterator<Item = T>,
+        score: impl Fn(&T) -> f64,
+        mut hit: impl FnMut(T) -> D,
+    ) -> Vec<D> {
+        if let Some(sink) = self.candidate.as_mut() {
+            sink.finish();
+        }
+        let mut floor = f64::NEG_INFINITY;
+        let mut hits = Vec::with_capacity(ranked.len());
+        for (at, row) in ranked.enumerate() {
+            if at.is_multiple_of(FLOOR_CHUNK) {
+                floor = self.raised(floor);
+            }
+            if score(&row) < floor {
+                break;
+            }
+            hits.push(hit(row));
+        }
+        hits
     }
 }
 
@@ -235,7 +286,7 @@ pub fn top_k_exhaustive<'a>(
         params,
     };
     let (controls, _, _) = request.into().split();
-    exhaustive::flat(&query, &controls)
+    exhaustive::flat(&query, &controls, &mut Hooks::none())
 }
 
 /// The fused exhaustive scorer and oracle: weighted per-field sum, each
@@ -247,7 +298,7 @@ pub fn top_k_fused_exhaustive<'a>(
     request: impl Into<TopK<'a>>,
     phrase: Option<Phrase<'_>>,
 ) -> Vec<FusedDoc> {
-    let (controls, _, _) = request.into().split();
+    let (controls, mut hooks, _) = request.into().split();
     assert!(controls.chain.is_none(), "fused scoring takes no chain");
     if let Some(phrase) = phrase {
         assert!(
@@ -260,5 +311,5 @@ pub fn top_k_fused_exhaustive<'a>(
             "phrase weights must be parallel to phrase terms"
         );
     }
-    exhaustive::fused(fields, &controls, phrase)
+    exhaustive::fused(fields, &controls, phrase, &mut hooks)
 }

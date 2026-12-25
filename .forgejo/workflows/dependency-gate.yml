@@ -5,6 +5,9 @@ name: dependency-gate
 # the newest action majors and the RustSec database. Those change without
 # a commit here, so the gate runs daily and on changes to what it checks,
 # instead of failing unrelated pushes the morning after a crate release.
+# Main has to hold the newest of everything. A pull request answers for what
+# it changes: what was as stale where it starts is listed and left to main,
+# where Renovate's lockfile pull request brings the update.
 on:
   schedule:
     - cron: "17 7 * * *"
@@ -40,6 +43,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The commit a pull request starts from is found in the history.
+          fetch-depth: 0
 
       - name: Install prerequisites
         run: |
@@ -67,4 +73,13 @@ jobs:
           rm -rf /tmp/$audit /tmp/$audit.tgz
 
       - name: Dependency and provenance gate
-        run: scripts/check-dependencies.sh
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [[ $GITHUB_EVENT_NAME == pull_request ]]; then
+            git fetch origin "+refs/heads/$BASE_REF:refs/remotes/origin/$BASE_REF"
+            scripts/check-dependencies.sh --against "origin/$BASE_REF"
+          else
+            scripts/check-dependencies.sh
+          fi
