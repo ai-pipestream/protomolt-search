@@ -144,11 +144,7 @@ impl VectorProvider for HnswIndex {
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
         let query_count = self.check_queries(queries)?;
-        let ef = self.query_beam(
-            options
-                .beam
-                .unwrap_or_else(|| k.max(options.candidate_depth.unwrap_or(0))),
-        );
+        let ef = self.search_beam(k, &options);
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -264,5 +260,17 @@ impl VectorProvider for HnswIndex {
             sink(row, &out);
         }
         Ok(())
+    }
+}
+
+impl HnswIndex {
+    /// The beam of a one-reply search: the request's named beam, else the
+    /// larger of `k` and its candidate depth, plus the graph's spare.
+    fn search_beam(&self, k: usize, options: &VectorSearchOptions<'_>) -> usize {
+        self.query_beam(
+            options
+                .beam
+                .unwrap_or_else(|| k.max(options.candidate_depth.unwrap_or(0))),
+        )
     }
 }

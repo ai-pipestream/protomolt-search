@@ -17,6 +17,13 @@ struct AwareFilter<'a> {
     budget: Option<u64>,
 }
 
+/// Where a narrower unfiltered walk stopped: its `results` (best first) and
+/// its work, which a widened walk carries on.
+pub(in crate::hnsw) struct Frontier<'a> {
+    pub(in crate::hnsw) results: &'a [Scored],
+    pub(in crate::hnsw) stats: &'a mut SearchStats,
+}
+
 impl<L: LinkCells + ?Sized> View<'_, L> {
     /// Paper Algorithm 5: descend greedily from the entry to layer 1, then
     /// a beam of `ef` at layer 0, steered by `filter`, `patience`, and
@@ -75,17 +82,17 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     }
 
     /// Widen the last unfiltered walk on `scratch` to a beam of `ef`, from
-    /// its `results` (best first). `stats` carries on from that walk.
+    /// where it stopped (`from`).
     pub(in crate::hnsw) fn widen_walk<H: Hook>(
         &self,
         q: &[f32],
         ef: usize,
         steering: Steering<'_>,
-        results: &[Scored],
+        from: Frontier<'_>,
         scratch: &mut Scratch,
         hook: &mut H,
-        stats: &mut SearchStats,
     ) -> (Vec<Scored>, Walk) {
+        let Frontier { results, stats } = from;
         let search = LayerSearch {
             q,
             ef,

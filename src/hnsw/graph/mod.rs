@@ -57,6 +57,7 @@ pub(in crate::hnsw) use scratch::Suspended;
 pub use scratch::{with_scratch, Scratch};
 pub use store::{level_for, GraphLinks, Store};
 pub use view::{Locks, View};
+pub(in crate::hnsw) use walk::Frontier;
 
 /// The absent node: an empty graph's entry, a level-0 node's upper slot.
 pub const NO_NODE: u32 = u32::MAX;

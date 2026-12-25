@@ -375,6 +375,43 @@ fn emit_own_top(
     )
 }
 
+/// When a scan's floor rose: how often, the first raise's time and value,
+/// and the last raise's time, in microseconds since the request arrived.
+#[derive(Default)]
+struct FloorTimes {
+    raises: u64,
+    first: Option<(u64, f32)>,
+    last_micros: u64,
+}
+
+impl FloorTimes {
+    /// Poll the scan's control, noting when the floor `floor_now` rose.
+    fn poll(&mut self, ctx: &StreamScanCtx, floor_now: &mut f32) -> VectorStreamControl {
+        let before = self.raises;
+        let control = poll_stream_control(
+            &ctx.scan_signals,
+            ctx.stream_poll_delay,
+            ctx.share_floors,
+            floor_now,
+            &mut self.raises,
+        );
+        if self.raises > before {
+            let at = ctx.received.elapsed().as_micros() as u64;
+            self.first.get_or_insert((at, *floor_now));
+            self.last_micros = at;
+        }
+        control
+    }
+
+    fn stamp(&self, terminal: &mut StreamSearchSummary) {
+        if let Some((at, floor)) = self.first {
+            terminal.first_floor_micros = at;
+            terminal.first_floor = floor;
+            terminal.last_floor_micros = self.last_micros;
+        }
+    }
+}
+
 fn execute_stream_scan(
     ctx: &StreamScanCtx,
     guard: &ShardState,
@@ -391,9 +428,7 @@ fn execute_stream_scan(
     );
     let (options, mut floor_now) =
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
-    let mut raises = 0u64;
-    let mut first_floor: Option<(u64, f32)> = None;
-    let mut last_floor_micros = 0u64;
+    let mut times = FloorTimes::default();
     let mut emitted_slots = Vec::new();
     let inline_identities = ctx
         .start
@@ -412,24 +447,7 @@ fn execute_stream_scan(
             &ctx.start.vector,
             options,
             |batch| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted_slots),
-            || {
-                let before = raises;
-                let control = poll_stream_control(
-                    &ctx.scan_signals,
-                    ctx.stream_poll_delay,
-                    ctx.share_floors,
-                    &mut floor_now,
-                    &mut raises,
-                );
-                if raises > before {
-                    let at = ctx.received.elapsed().as_micros() as u64;
-                    if first_floor.is_none() {
-                        first_floor = Some((at, floor_now));
-                    }
-                    last_floor_micros = at;
-                }
-                control
-            },
+            || times.poll(ctx, &mut floor_now),
         )
         .map_err(|e| Status::invalid_argument(e.to_string()))?;
     let identities = ctx
@@ -449,7 +467,7 @@ fn execute_stream_scan(
     let mut terminal = build_stream_summary(
         summary,
         cancelled,
-        raises,
+        times.raises,
         geo_columns_known,
         filter_columns_known,
         scoring_fingerprint,
@@ -458,11 +476,7 @@ fn execute_stream_scan(
     if let Some(own) = &own {
         terminal.emitted = own.kept();
     }
-    if let Some((at, floor)) = first_floor {
-        terminal.first_floor_micros = at;
-        terminal.first_floor = floor;
-        terminal.last_floor_micros = last_floor_micros;
-    }
+    times.stamp(&mut terminal);
     terminal.scan_end_micros = ctx.received.elapsed().as_micros() as u64;
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();

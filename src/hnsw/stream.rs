@@ -14,6 +14,9 @@ use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
 use super::stream_hook::{LiveClamp, StreamHook};
 use super::{HnswIndex, HNSW};
+use share_first::{share_first_ef, share_first_margin};
+
+mod share_first;
 
 /// Rows the enumerate regime streams between polls of the control.
 const STREAM_POLL_ROWS: usize = 16;
@@ -234,70 +237,23 @@ impl HnswIndex {
         }
         let patience = plan.patience(ef);
         let (_, stats, walk) = match hook.share_first_ef.filter(|_| plan.allow.is_none()) {
-            Some(ef1) => {
-                let p1 = plan.patience(ef1);
-                // Trial measurement: hold a preset floor back until the
-                // share beam is out, as if the cutoff arrived only then.
-                let held = hold_floor().then(|| std::mem::replace(hook.floor, f32::NEG_INFINITY));
-                // The share beam runs to its end before the live floor may
-                // prune the walk; the clamp then takes up what it scored.
-                let clamp = hook.live_clamp.take();
-                let query = hook.query;
-                let mut recording = Recording {
-                    inner: &mut *hook,
-                    rows: Vec::new(),
-                };
-                let (_, mut stats, walk) =
-                    self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
-                // Every row the share beam scored, best first, up to the
-                // full beam: the widened walk starts from all of them.
-                let mut res = recording.rows;
-                hook.live_clamp = clamp.map(|mut clamp| {
-                    for r in &res {
-                        clamp.offer(r.score);
-                    }
-                    clamp
-                });
-                res.sort_unstable_by(|a, b| b.score.total_cmp(&a.score).then(a.node.cmp(&b.node)));
-                res.truncate(ef);
-                if let Some(held) = held {
-                    *hook.floor = hook.floor.max(held);
-                }
-                hook.clamp_floor_changed();
-                if walk != Walk::Completed && walk != Walk::FloorPruned {
-                    (res, stats, walk)
-                } else {
-                    // Publish the share at once and take up any cutoff the
-                    // coordinator has sent before widening.
-                    hook.flush();
-                    if tag_late() {
-                        hook.opportunistic();
-                    }
-                    if !hook.hop() {
-                        (res, stats, Walk::Stopped)
-                    } else {
-                        let before = stats.scored;
-                        let (res, walk) =
-                            self.widen_plan(hook.query, ef, plan, &res, scratch, hook, &mut stats);
-                        if std::env::var("PROTOMOLT_TRIAL_DEBUG").is_ok() {
-                            if let Some(c) = hook.live_clamp.as_ref() {
-                                eprintln!(
-                                    "widen: ef1 {ef1} ef {ef} scored {} then {} walk {walk:?} clamp {:?} floor {} current {}",
-                                    before,
-                                    stats.scored - before,
-                                    c.state(),
-                                    *hook.floor,
-                                    graph::Hook::current_floor(&*hook)
-                                );
-                            }
-                        }
-                        (res, stats, walk)
-                    }
-                }
-            }
+            Some(ef1) => self.share_first_walk((ef1, ef), plan, hook, scratch),
             None => self.walk_plan(hook.query, ef, patience, plan, scratch, hook),
         };
-        let walked = stats.scored as usize;
+        self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+    }
+
+    /// How a query whose walk ended as `walk` after scoring `walked` rows
+    /// was answered: a filtered walk that came out far, short or over
+    /// budget hands its rows to the enumerate regime.
+    fn walk_outcome(
+        &self,
+        (walk, walked): (Walk, usize),
+        plan: &Plan<'_>,
+        hook: &mut StreamHook<'_>,
+        scratch: &mut graph::Scratch,
+        totals: &mut StreamTotals,
+    ) -> QueryOutcome {
         match (walk, plan.allow) {
             (Walk::Far, Some(allow)) => {
                 let (rows, done) = self.stream_rows(allow, |_| false, hook);
@@ -561,95 +517,4 @@ fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<
         .floor_prune
         .filter(|spec| spec.enabled && spec.floor_k > 0 && query_count == 1)
         .map(|spec| spec.floor_k)
-}
-
-/// Trial: the share-sized first beam, `k·p + λ·sqrt(k·p·(1−p))` with
-/// `λ` from `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA`, for an unfiltered walk
-/// whose request shares a floor; `None` when unset or not narrower.
-///
-/// `PROTOMOLT_TRIAL_SHARE_FIRST_SPARE` adds `c·sqrt(eligible)` rows for
-/// what the graph itself misses at a beam that size.
-fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize, eligible: usize) -> Option<usize> {
-    let shape = options.share_first.or_else(env_share_first)?;
-    let spec = options.floor_prune.filter(|spec| spec.enabled)?;
-    let p = (f64::from(spec.share_ppm) / 1_000_000.0).clamp(0.0, 1.0);
-    let kp = spec.floor_k as f64 * p;
-    let ef1 = (kp
-        + f64::from(shape.lambda) * (kp * (1.0 - p)).max(0.0).sqrt()
-        + f64::from(shape.spare) * (eligible as f64).sqrt())
-    .ceil() as usize;
-    let ef1 = ef1.max(super::EF_FLOOR);
-    (ef1 < ef).then_some(ef1)
-}
-
-/// Trial: what a share-first beam keeps past the share itself,
-/// `lambda * sqrt(k*p*(1-p)) + spare * sqrt(eligible)`; zero when the walk
-/// is not share-first.
-fn share_first_margin(options: &VectorSearchOptions<'_>, eligible: usize) -> usize {
-    let (Some(shape), Some(spec)) = (
-        options.share_first.or_else(env_share_first),
-        options.floor_prune.filter(|spec| spec.enabled),
-    ) else {
-        return 0;
-    };
-    let p = (f64::from(spec.share_ppm) / 1_000_000.0).clamp(0.0, 1.0);
-    let kp = spec.floor_k as f64 * p;
-    (f64::from(shape.lambda) * (kp * (1.0 - p)).max(0.0).sqrt()
-        + f64::from(shape.spare) * (eligible as f64).sqrt())
-    .ceil() as usize
-}
-
-/// Trial measurement: the share-first shape from
-/// `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA` and `..._SPARE` when the request
-/// names none.
-fn env_share_first() -> Option<crate::vector::ShareFirst> {
-    static S: std::sync::OnceLock<Option<crate::vector::ShareFirst>> = std::sync::OnceLock::new();
-    *S.get_or_init(|| {
-        let var = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f32>().ok());
-        Some(crate::vector::ShareFirst {
-            lambda: var("PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA")?,
-            spare: var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE").unwrap_or(0.0),
-        })
-    })
-}
-
-/// Trial: a hook that keeps every row it is told about, for the widened
-/// walk of a share-first search.
-struct Recording<'h, H: Hook> {
-    inner: &'h mut H,
-    rows: Vec<graph::Scored>,
-}
-
-impl<H: Hook> Hook for Recording<'_, H> {
-    fn scored(&mut self, node: u32, score: f32, row: &[f32]) {
-        self.rows.push(graph::Scored { score, node });
-        self.inner.scored(node, score, row);
-    }
-
-    fn hop(&mut self) -> bool {
-        self.inner.hop()
-    }
-
-    fn current_floor(&self) -> f32 {
-        self.inner.current_floor()
-    }
-
-    fn candidate_floor(&self) -> f32 {
-        self.inner.candidate_floor()
-    }
-
-    fn opportunistic(&mut self) {
-        self.inner.opportunistic();
-    }
-}
-
-/// Trial: rows the widened walk finds are tagged opportunistic.
-fn tag_late() -> bool {
-    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_TAG_LATE").is_ok())
-}
-
-fn hold_floor() -> bool {
-    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *H.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR").is_ok())
 }

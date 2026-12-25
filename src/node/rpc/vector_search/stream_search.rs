@@ -219,24 +219,7 @@ async fn drive_stream_search(
         identity_enabled,
         received,
     };
-    let exact_fp32 = scan_ctx.start.exact_fp32_scan;
-    let outcome = if exact_fp32 {
-        let parallel = drv.rerank_parallel;
-        match drv.rerank_slots.acquire_many_owned(parallel as u32).await {
-            Ok(permits) => {
-                tokio::task::spawn_blocking(move || {
-                    let _permits = permits;
-                    run_exact_fp32_stream_scan(scan_ctx, parallel)
-                })
-                .await
-            }
-            Err(_) => Ok(Err(Status::unavailable(
-                "exact rerank worker budget closed",
-            ))),
-        }
-    } else {
-        tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await
-    };
+    let outcome = run_scan(scan_ctx, drv.rerank_parallel, drv.rerank_slots).await;
     if let Some(token) = udp_token {
         drv.stream_signals
             .lock()
@@ -253,6 +236,30 @@ async fn drive_stream_search(
         outcome,
     )
     .await;
+}
+
+/// Run the scan on a blocking thread: an exact FP32 scan under `parallel`
+/// of the rerank worker `slots`, any other scan on its own.
+async fn run_scan(
+    scan_ctx: StreamScanCtx,
+    parallel: usize,
+    slots: Arc<tokio::sync::Semaphore>,
+) -> Result<StreamScanResult, tokio::task::JoinError> {
+    if !scan_ctx.start.exact_fp32_scan {
+        return tokio::task::spawn_blocking(move || run_stream_scan_blocking(scan_ctx)).await;
+    }
+    match slots.acquire_many_owned(parallel as u32).await {
+        Ok(permits) => {
+            tokio::task::spawn_blocking(move || {
+                let _permits = permits;
+                run_exact_fp32_stream_scan(scan_ctx, parallel)
+            })
+            .await
+        }
+        Err(_) => Ok(Err(Status::unavailable(
+            "exact rerank worker budget closed",
+        ))),
+    }
 }
 
 async fn finish_stream_outcome(
