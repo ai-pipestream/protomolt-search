@@ -85,3 +85,5 @@ mod stream_top_rows;
 mod stream_walk_cost;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/widen_together.rs"]
+mod widen_together;

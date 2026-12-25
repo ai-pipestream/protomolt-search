@@ -89,6 +89,12 @@ pub(super) fn beam_doublings(summaries: &[StreamSearchSummary]) -> u32 {
     doublings.max().unwrap_or(0)
 }
 
+/// The shards that paused to widen together and were never told to go on.
+pub(super) fn widenings_skipped(summaries: &[StreamSearchSummary]) -> u32 {
+    let widenings = summaries.iter().filter_map(|it| it.widening.as_ref());
+    widenings.map(|it| it.skipped()).sum()
+}
+
 pub(super) fn count_shards_floor_pruned(summaries: &[StreamSearchSummary]) -> u32 {
     summaries
         .iter()

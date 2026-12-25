@@ -148,7 +148,12 @@ impl Shards {
 /// State the shard's graph provider before its first row, so that its log
 /// can be compacted.
 pub(super) async fn configure(addr: &str) {
-    let config = fixtures::sparse_graph_index().backend_config().unwrap();
+    configure_as(addr, &fixtures::sparse_graph_index()).await;
+}
+
+/// [`configure`] with the provider of `like`.
+pub(super) async fn configure_as(addr: &str, like: &VectorIndex) {
+    let config = like.backend_config().unwrap();
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     client
         .configure_vector_backend(ConfigureVectorBackendRequest {
@@ -170,7 +175,7 @@ pub(super) async fn relay(leaves: Vec<String>) -> String {
     pipestream_search::harness::start_relay_over(below).await.0
 }
 
-async fn delete(addr: &str, ids: Vec<usize>) {
+pub(super) async fn delete(addr: &str, ids: Vec<usize>) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let doc_ids: Vec<u64> = ids.iter().map(|&id| id as u64).collect();
     let deleted = client.delete_documents(DeleteDocumentsRequest {

@@ -165,9 +165,37 @@ pub struct Steering<'a> {
     pub filter: Filter<'a>,
     pub patience: Patience,
     pub floor_prune: FloorPrune,
-    /// Widen a plain beam that has not settled: while many of the best this
-    /// many rows are found late. `None` keeps the width asked for.
-    pub settle: Option<usize>,
+    /// What a plain beam that has not settled does. `None` keeps the width
+    /// asked for.
+    pub settle: Option<Settle>,
+}
+
+/// Judges at its end whether a walk has settled, and what it does when not.
+#[derive(Clone, Copy, Debug)]
+pub struct Settle {
+    /// It has not while many of its best this many rows are found late.
+    pub rows: usize,
+    pub otherwise: Unsettled,
+}
+
+/// What a walk that has not settled does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsettled {
+    /// Widen and go on at once.
+    Widen,
+    /// End, and leave what a later walk needs to go on in the scratch.
+    Pause,
+    /// Widen while a row found late scores at least this much, else end.
+    WidenFrom(f32),
+}
+
+impl Settle {
+    pub(in crate::hnsw) fn widen(rows: usize) -> Self {
+        Self {
+            rows,
+            otherwise: Unsettled::Widen,
+        }
+    }
 }
 
 impl<'a> Steering<'a> {

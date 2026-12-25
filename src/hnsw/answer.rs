@@ -224,6 +224,32 @@ impl HnswIndex {
         stats
     }
 
+    /// Go on with a paused walk, reporting to `hook`.
+    pub(super) fn go_on_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        paused: graph::PausedWalk,
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+    ) -> SearchStats {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+            settle: plan.settle,
+        };
+        let (stats, _) = with_view!(self, |view| view
+            .go_on_walk(query, steering, paused, scratch, hook));
+        stats
+    }
+
     /// One query under a plan: up to `k` `(row, score)` best first, the
     /// opportunistic rows past them, and how it was answered.
     pub(super) fn answer(

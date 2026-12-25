@@ -371,6 +371,19 @@ impl<'a> StreamHook<'a> {
         local.bound()
     }
 
+    /// The best `n` scores of the whole stream, best first, once it has
+    /// ended, out of a local top of at least as many.
+    pub(super) fn local_best(&mut self, n: usize) -> Vec<f32> {
+        let Some(local) = self.local.as_mut() else {
+            return Vec::new();
+        };
+        local.settle();
+        let mut best = local.best.clone();
+        best.sort_unstable_by(|a, b| b.total_cmp(a));
+        best.truncate(n);
+        best
+    }
+
     /// The floor a row must meet to leave: the live floor or the prune
     /// floor, whichever is higher.
     pub(super) fn emit_floor(&self) -> f32 {

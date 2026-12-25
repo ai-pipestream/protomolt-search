@@ -1,0 +1,254 @@
+//! The shards of one fan-out that widen together: a shard whose graph walks
+//! were still finding good rows at the end of their beam pauses, and once
+//! every shard has come that far the pausing ones hear what a row has to
+//! score to matter to the whole answer. A coordinator works the score out;
+//! a relay asks its parent for it.
+//!
+//! The score depends on what every shard's first beam found and on nothing
+//! else, so the answer is the same in whatever order the shards finish.
+
+use super::*;
+use crate::pb::{StreamUnsettled, StreamWidenBar, StreamWidenOffer};
+
+/// For small `k` the bar is not the answer's last place but one this many
+/// times as deep, up to [`BAR_DEEPEST`]: a row found late that comes close
+/// to the answer says that better ones may still be out there.
+const BAR_DEPTH: usize = 2;
+const BAR_DEEPEST: usize = 100;
+
+/// The place of the row whose score is the bar of an answer of `k` rows.
+fn bar_place(k: usize) -> usize {
+    k.max(BAR_DEEPEST.min(BAR_DEPTH * k))
+}
+
+/// How many of its best scores a shard reports for an answer of `k` rows:
+/// none when the bar is the `k`-th row, which the rows themselves tell.
+fn reported(k: u32) -> u32 {
+    if bar_place(k as usize) > k as usize {
+        k
+    } else {
+        0
+    }
+}
+
+/// The offer of a query for `k` rows whose shards may wait `max_wait_ms`.
+pub(in crate::coordinator) fn widen_offer(k: u32, max_wait_ms: u32) -> StreamWidenOffer {
+    StreamWidenOffer {
+        max_wait_ms,
+        best_scores: reported(k),
+    }
+}
+
+/// How far each shard of a fan-out has come.
+pub(crate) struct Together {
+    offered: bool,
+    /// Per shard, its answer up to where it paused, until it has finished.
+    paused: Vec<Option<StreamSearchSummary>>,
+    /// Per shard, that answer was taken for its whole one.
+    stood: Vec<bool>,
+    /// Per shard, the best scores it reported.
+    best: Vec<Vec<f32>>,
+    told: bool,
+}
+
+impl Together {
+    pub(crate) fn new(shards: usize, offered: bool) -> Self {
+        Self {
+            offered,
+            paused: vec![None; shards],
+            stood: vec![false; shards],
+            best: vec![Vec::new(); shards],
+            told: false,
+        }
+    }
+
+    /// Whether `shard` has paused and not finished since.
+    pub(crate) fn is_paused(&self, shard: usize) -> bool {
+        self.paused[shard].is_some()
+    }
+
+    /// Whether the fan-out took `shard`'s answer up to the pause: what it
+    /// still sends counts no more.
+    pub(crate) fn stood(&self, shard: usize) -> bool {
+        self.stood[shard]
+    }
+
+    /// The paused shards' answers so far.
+    pub(crate) fn paused(&self) -> impl Iterator<Item = &StreamSearchSummary> {
+        self.paused.iter().flatten()
+    }
+
+    /// The shards that are paused.
+    pub(crate) fn shards(&self) -> Vec<usize> {
+        let paused = self.paused.iter().enumerate();
+        paused
+            .filter_map(|(shard, scan)| scan.is_some().then_some(shard))
+            .collect()
+    }
+
+    /// `shard` paused. Its certificate up to there comes back, to be checked
+    /// as its summary would be.
+    pub(crate) fn pause(
+        &mut self,
+        shard: usize,
+        unsettled: StreamUnsettled,
+    ) -> Result<&StreamSearchSummary, Status> {
+        if !self.offered || self.told || self.is_paused(shard) {
+            return Err(Status::internal(format!(
+                "shard {shard} paused its scan unasked or twice"
+            )));
+        }
+        let mut scan = unsettled
+            .scan
+            .ok_or_else(|| Status::internal("a paused scan without its certificate"))?;
+        self.best[shard] = std::mem::take(&mut scan.best_scores);
+        Ok(self.paused[shard].insert(scan))
+    }
+
+    /// Refuse rows of a shard that is paused and has not been told to go on.
+    pub(crate) fn check_rows(&self, shard: usize) -> Result<(), Status> {
+        if self.is_paused(shard) && !self.told {
+            return Err(Status::internal(format!(
+                "shard {shard} sent rows while its scan was paused"
+            )));
+        }
+        Ok(())
+    }
+
+    /// `shard` finished with `summary`: take its best scores out of it.
+    pub(crate) fn finished(&mut self, shard: usize, summary: &mut StreamSearchSummary) {
+        let best = std::mem::take(&mut summary.best_scores);
+        // A shard that paused reported the same scores then.
+        if self.paused[shard].take().is_none() && !self.stood[shard] {
+            self.best[shard] = best;
+        }
+    }
+
+    /// Take the answer of a paused `shard` up to the pause for its whole
+    /// one, because it failed or ran out of time since.
+    pub(crate) fn stand(&mut self, shard: usize) -> Option<StreamSearchSummary> {
+        let mut scan = self.paused[shard].take()?;
+        self.stood[shard] = true;
+        if let Some(widening) = &mut scan.widening {
+            // A relay may have counted some of its shards' skips already.
+            let skipped = widening.skipped_wait_ended + widening.skipped_failed;
+            widening.skipped_failed += widening.paused.saturating_sub(skipped);
+        }
+        Some(scan)
+    }
+
+    /// Whether the paused shards are all that is left of `remaining`, and
+    /// have not been told the bar yet.
+    pub(crate) fn all_paused(&self, remaining: usize) -> bool {
+        !self.told && remaining > 0 && self.paused().count() == remaining
+    }
+
+    /// The best `most` scores the shards reported, best first.
+    pub(crate) fn best_scores(&self, most: usize) -> Vec<f32> {
+        let mut all: Vec<f32> = self.best.iter().flatten().copied().collect();
+        all.sort_unstable_by(|a, b| b.total_cmp(a));
+        all.truncate(most);
+        all
+    }
+
+    /// The bar of an answer of `k` rows whose `k`-th scores `kth`: none when
+    /// the shards have fewer rows between them than it takes.
+    pub(in crate::coordinator) fn bar(&self, k: u32, kth: Option<f32>) -> StreamWidenBar {
+        let place = bar_place(k as usize);
+        let score = if reported(k) == 0 {
+            kth
+        } else {
+            self.best_scores(place).get(place - 1).copied()
+        };
+        StreamWidenBar { score }
+    }
+
+    /// The bar is going out.
+    pub(crate) fn told(&mut self) {
+        self.told = true;
+    }
+}
+
+/// How many scores a relay reports for the `each` its parent asks of every
+/// shard: as deep as any bar of theirs lies.
+pub(crate) fn relayed_scores(each: u32) -> usize {
+    BAR_DEPTH * each as usize
+}
+
+impl StreamFanout {
+    /// Tell every paused shard the bar. Returns the shards that could not be
+    /// told by `deadline`.
+    pub(crate) async fn widen(
+        &self,
+        together: &mut Together,
+        bar: StreamWidenBar,
+        deadline: tokio::time::Instant,
+    ) -> Vec<usize> {
+        together.told();
+        let mut unreached = Vec::new();
+        for shard in together.shards() {
+            let bar = StreamSearchRequest {
+                payload: Some(stream_search_request::Payload::WidenBar(bar)),
+            };
+            let told = match &self.floor_txs[shard] {
+                Some(lane) => tokio::time::timeout_at(deadline, lane.send(bar)).await,
+                None => {
+                    unreached.push(shard);
+                    continue;
+                }
+            };
+            if !matches!(told, Ok(Ok(()))) {
+                unreached.push(shard);
+            }
+        }
+        unreached
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(best: &[f32]) -> StreamSearchSummary {
+        StreamSearchSummary {
+            best_scores: best.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_small_answers_bar_lies_twice_as_deep_and_a_large_ones_at_its_end() {
+        for (k, place, asked) in [
+            (1, 2, 1),
+            (10, 20, 10),
+            (50, 100, 50),
+            (99, 100, 99),
+            (100, 100, 0),
+            (1000, 1000, 0),
+        ] {
+            assert_eq!(bar_place(k), place, "k = {k}");
+            assert_eq!(widen_offer(k as u32, 7).best_scores, asked, "k = {k}");
+        }
+        // What every child reports to a relay reaches as deep as the bar.
+        assert!((1..100).all(|k| relayed_scores(k) >= bar_place(k as usize)));
+    }
+
+    #[test]
+    fn the_bar_is_that_place_among_what_all_shards_report() {
+        let mut together = Together::new(3, true);
+        together.finished(0, &mut summary(&[0.9, 0.5]));
+        assert_eq!(together.bar(2, Some(0.5)).score, None, "two rows of four");
+        let unsettled = StreamUnsettled {
+            scan: Some(summary(&[0.8, 0.7])),
+        };
+        together.pause(1, unsettled).unwrap();
+        assert_eq!(together.bar(2, Some(0.8)).score, Some(0.5));
+        together.finished(2, &mut summary(&[0.6]));
+        assert_eq!(together.bar(2, Some(0.8)).score, Some(0.6));
+        assert_eq!(together.bar(100, Some(0.3)).score, Some(0.3));
+        // The report stays when the shard fails, or finishes without a bar.
+        together.stand(1).unwrap();
+        together.finished(1, &mut summary(&[]));
+        assert_eq!(together.bar(2, None).score, Some(0.6));
+    }
+}

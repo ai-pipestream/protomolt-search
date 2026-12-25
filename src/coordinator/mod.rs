@@ -205,11 +205,12 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
-use results::{beam_doublings, summed_patience_stopped, widest_beam};
+use results::{beam_doublings, summed_patience_stopped, widenings_skipped, widest_beam};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;
 pub(crate) use stream_transport::{closed_after_summary, Inbound};
+pub(crate) use stream_transport::{relayed_scores, Together};
 pub use suggest::DEFAULT_PREFIX_EXPANSIONS;
 pub use suggest::DEFAULT_SUGGEST_LIMIT;
 pub use suggest::DEFAULT_SUGGEST_SCAN;

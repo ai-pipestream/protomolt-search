@@ -9,7 +9,7 @@ use super::exact_scan::{
 use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    BatchPacking, StreamScanCtx, StreamScanResult,
+    stamp_rows, BatchPacking, StreamScanCtx, StreamScanResult, StreamScanned,
 };
 use super::validate_query_dim;
 
@@ -170,6 +170,8 @@ fn build_exact_stream_summary(
         patience_stopped: 0,
         widest_beam: 0,
         beam_doublings: 0,
+        widening: None,
+        best_scores: Vec::new(),
         end_reason,
         floor_pruned: 0,
         parts_total: parts.total,
@@ -283,10 +285,10 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         .transpose()?;
     let mut terminal =
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
-    // Only a collapse scan answers, and from the guard it scanned under.
-    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
-    let rows = guard.rows_read(&ctx.start.rows_since)?;
-    terminal.rows_version = rows.version;
-    terminal.rows_retired = rows.retired;
-    Ok((terminal, identities))
+    stamp_rows(&mut terminal, &guard, &ctx.start)?;
+    Ok(StreamScanned {
+        summary: terminal,
+        identities,
+        waiting: None,
+    })
 }

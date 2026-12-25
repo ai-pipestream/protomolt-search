@@ -14,11 +14,14 @@ use crate::coordinator::open_hooks;
 use crate::coordinator::{
     closed_after_summary, Inbound, RequestFilters, ShardVectorRowProbe, StreamFanout, StreamOpen,
 };
-use crate::pb::{stream_search_response, QueryStatus, StreamSearchResponse, StreamSearchSummary};
+use crate::pb::{
+    stream_search_response, QueryStatus, StreamSearchResponse, StreamSearchSummary, StreamWidenBar,
+};
 use crate::placement::ShardMask;
 
 use super::stream_search::{await_vector_rows, sync_map_changes};
 use super::stream_state::{send_summary, ForwardState, StreamArgs};
+use super::stream_widen::{stand, BarLane};
 
 enum StreamEvent {
     Child(Inbound),
@@ -28,6 +31,8 @@ enum StreamEvent {
     Deadline,
     /// The relay's own shard timeout passed with children still scanning.
     ChildTimeout,
+    /// The parent's bar for the paused children, or that none will come.
+    Bar(Option<StreamWidenBar>),
     MapMoved(u64),
 }
 
@@ -48,14 +53,11 @@ pub(super) struct Lanes {
     last_floor: f32,
     pub(super) sleep: Option<Pin<Box<Sleep>>>,
     child_timeout: Option<Pin<Box<Sleep>>>,
+    bar: BarLane,
 }
 
-/// One relayed `StreamSearch`, end to end.
-pub(super) async fn relay_stream(
-    mut args: StreamArgs,
-    probe: &mut ShardVectorRowProbe,
-) -> Result<(), Status> {
-    sync_map_changes(&mut args.map_changes, &args.pinned);
+/// How many children the stream asks, once what it asks of them is valid.
+fn children(args: &StreamArgs) -> Result<usize, Status> {
     let n = args.coordinator.node_addresses().len();
     if n == 0 {
         return Err(Status::failed_precondition(
@@ -65,6 +67,16 @@ pub(super) async fn relay_stream(
     if let Some(limits) = args.start.identity_limits.as_ref() {
         crate::query_identity::validate_limits(limits)?;
     }
+    Ok(n)
+}
+
+/// One relayed `StreamSearch`, end to end.
+pub(super) async fn relay_stream(
+    mut args: StreamArgs,
+    probe: &mut ShardVectorRowProbe,
+) -> Result<(), Status> {
+    sync_map_changes(&mut args.map_changes, &args.pinned);
+    let n = children(&args)?;
     let mut map_open = true;
     let probed = std::time::Instant::now();
     if let Some(end_reason) = await_vector_rows(
@@ -93,6 +105,7 @@ pub(super) async fn relay_stream(
     open_hooks::reach(&args.start.request_id, open_hooks::Point::AfterMask);
     let mut fanout = open_fanout(&args, mask.as_ref())?;
     let mut state = ForwardState::new(&args, mask.as_ref(), n);
+    let children_until = args.coordinator.fanout_deadline();
     let mut lanes = Lanes {
         floor_rx: args.signals.floor.subscribe(),
         floor_open: true,
@@ -101,15 +114,17 @@ pub(super) async fn relay_stream(
         sleep: args
             .deadline
             .map(|at| Box::pin(tokio::time::sleep_until(at))),
-        child_timeout: Some(Box::pin(tokio::time::sleep_until(
-            args.coordinator.fanout_deadline(),
-        ))),
+        child_timeout: Some(Box::pin(tokio::time::sleep_until(children_until))),
+        bar: BarLane::new(args.bar.take(), children_until),
     };
     while state.remaining > 0 {
         let event = next_event(&mut lanes, &mut args, &mut fanout).await;
         match on_event(event, &mut lanes, &args, &mut state, &mut fanout).await? {
             Step::Continue => {}
             Step::Stop => return Ok(()),
+        }
+        if let Err(status) = lanes.bar.ask(&args, &state).await {
+            return fanout.cancel_with(status).await;
         }
     }
     let summary = state.finished(&args.coordinator)?;
@@ -159,7 +174,8 @@ fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFano
         &args.filters,
         start.identity_limits,
     )?
-    .with_keep_rows(start.keep_rows);
+    .with_keep_rows(start.keep_rows)
+    .with_widen_together(start.widen_together);
     let open = if start.inline_identities {
         open.with_inline_identities()?
     } else {
@@ -201,6 +217,7 @@ async fn next_event(
                     continue;
                 }
             },
+            bar = lanes.bar.bar(), if lanes.bar.waits() => StreamEvent::Bar(bar),
             inbound = fanout.next_inbound() => match inbound {
                 Ok(inbound) => StreamEvent::Child(inbound),
                 Err(status) => StreamEvent::Failed(status),
@@ -255,7 +272,15 @@ async fn on_event(
             Ok(Step::Continue)
         }
         StreamEvent::Failed(status) => fanout.cancel_with(status).await,
+        StreamEvent::Bar(bar) => match lanes.bar.answer(bar, args, state, fanout).await {
+            Ok(()) => Ok(Step::Continue),
+            Err(status) => fanout.cancel_with(status).await,
+        },
         StreamEvent::ChildTimeout => {
+            let paused = state.together.shards();
+            if let Err(status) = stand(args, state, fanout, paused) {
+                return fanout.cancel_with(status).await;
+            }
             let scanning: Vec<usize> = (0..state.summaries.len())
                 .filter(|shard| state.summaries[*shard].is_none())
                 .collect();
@@ -284,9 +309,14 @@ async fn on_child(
 ) -> Result<Step, Status> {
     match inbound {
         Inbound::Message(shard, _) | Inbound::Closed(shard) | Inbound::Failed(shard, _)
-            if state.left_out[shard] =>
+            if state.left_out[shard] || state.together.stood(shard) =>
         {
             Ok(Step::Continue)
+        }
+        // A child that paused has given an answer, which stands when it
+        // cannot go on from there.
+        Inbound::Closed(shard) | Inbound::Failed(shard, _) if state.together.is_paused(shard) => {
+            stand(args, state, fanout, vec![shard]).map(|()| Step::Continue)
         }
         // A child that certified its scan and is asked nothing more has
         // given its whole answer: its stream going away after that
@@ -358,17 +388,19 @@ async fn on_child_message(
     };
     match payload {
         Some(stream_search_response::Payload::Batch(batch)) => {
+            state.together.check_rows(shard)?;
             state.forwarded[shard] += (batch.hits.len() / state.stride) as u64;
             forward_batch(args, state.stride, fanout, shard, batch).await
         }
+        Some(stream_search_response::Payload::Unsettled(unsettled)) => {
+            state.pause_child(&args.coordinator, shard, unsettled)?;
+            Ok(Step::Continue)
+        }
         Some(stream_search_response::Payload::Summary(summary)) => {
-            state.accept_summary(&args.coordinator, shard, &summary)?;
-            state.summaries[shard] = Some(summary.clone());
+            state.finish_child(&args.coordinator, shard, summary)?;
             if !state.identity {
-                state.terminal[shard] = Some(summary);
                 fanout.mark_completed(shard);
             }
-            state.remaining -= 1;
             Ok(Step::Continue)
         }
         _ => Err(Status::internal("relay: unexpected identity message")),

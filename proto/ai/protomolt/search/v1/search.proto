@@ -1875,6 +1875,10 @@ message StreamSearchRequest {
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.
     ResolveStreamIdentities resolve_identities = 4;
+    // Answers `StreamUnsettled`: whether the shard's paused walks go on.
+    // Ignored once the shard has given its Summary, which it does without
+    // this message when its wait ends first.
+    StreamWidenBar widen_bar = 6;
   }
   reserved 5;
   reserved "finish";
@@ -1993,6 +1997,11 @@ message StartStreamSearch {
   // As `SearchRequest.share_first_lambda` and `share_first_spare`.
   optional float share_first_lambda = 40;
   optional float share_first_spare = 41;
+  // Set by a caller that will answer `StreamUnsettled`. A provider that
+  // walks no graph ignores it. Not served with `collapse_parents`,
+  // `identity_limits`, `floor_prune`, `max_opportunistic_hops`,
+  // `exact_fp32_scan` or a share-first walk.
+  StreamWidenOffer widen_together = 42;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2086,7 +2095,58 @@ message StreamSearchResponse {
     StreamIdentities identities = 4;
     // Exactly once and first when the Start supplies read_context.
     VectorReadReceipt read_ready = 5;
+    // At most once, and only when the Start supplies `widen_together`:
+    // Batch* -> Unsettled -> Batch* -> Summary.
+    StreamUnsettled unsettled = 6;
   }
+}
+
+// Offers a shard to decide with the other shards of the query whether a
+// graph walk that was still finding good rows when its beam was done goes on
+// with a wider one (docs/hnsw.md, "Widening together"). Without the offer a
+// shard decides alone, by what it has found itself.
+message StreamWidenOffer {
+  // How long the shard keeps a paused walk, counted from the Start's
+  // arrival. At least 1. Its answer up to the pause stands after that.
+  uint32 max_wait_ms = 1;
+  // How many of its best scores the shard reports in its summary, whatever
+  // the floor kept it from sending. At most `candidate_depth`. Zero when the
+  // caller can tell the bar from the rows it was sent.
+  uint32 best_scores = 2;
+}
+
+// A shard's first beam is done and some of its walks have not settled. They
+// wait, holding no lock, for a `StreamWidenBar`.
+message StreamUnsettled {
+  // The scan up to here, certified as its Summary would be: the caller may
+  // take it for the shard's answer when the shard gives no other.
+  StreamSearchSummary scan = 1;
+}
+
+// What a row has to score to matter to the whole answer, once every shard of
+// the query has finished its first beam.
+message StreamWidenBar {
+  // Only a walk that found a row this good late goes on. Absent when the
+  // shards have too few rows between them: every paused walk then goes on.
+  optional float score = 1;
+}
+
+// What became of the shards that could widen together. A shard counts once,
+// whatever number of its walks paused; a relay adds up its children.
+message StreamWidening {
+  // Shards that paused and asked.
+  uint32 paused = 1;
+  // Of those, the shards that went on past the bar. A shard in none of the
+  // other counts found that its late rows could not matter.
+  uint32 went_on = 2;
+  // Of those, the shards whose wait ended without a bar.
+  uint32 skipped_wait_ended = 3;
+  // Of those, the shards that failed while they waited or went on; their
+  // answer up to the pause stands.
+  uint32 skipped_failed = 4;
+  // Shards that widened at once, on what they knew alone, because the node
+  // held as many paused walks as it may, or cannot keep this one.
+  uint32 at_once = 5;
 }
 
 // Every candidate of one calibration block scoring at or above the
@@ -2213,6 +2273,12 @@ message StreamSearchSummary {
   // As `ShardScanStats.beam_doublings`; on a relay's summary, the most of its
   // children.
   uint32 beam_doublings = 32;
+  // Set when the Start supplies `widen_together` and the scan walks graphs.
+  StreamWidening widening = 44;
+  // The scores `StreamWidenOffer.best_scores` asks for, best first: those of
+  // the rows found before any walk widened. A relay merges its children's
+  // and keeps twice as many as were asked of each.
+  repeated float best_scores = 45;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2685,6 +2751,12 @@ message SearchRequest {
   // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
   // Refused with floor_prune = true.
   optional float shard_beam_multiple = 42;
+  // Each shard decides alone whether a graph walk that is still finding good
+  // rows goes on with a wider beam, on what it has found itself. False lets
+  // the shards of a streamed search decide together (docs/hnsw.md, "Widening
+  // together"): that finds slightly less, and scores far fewer rows where
+  // the shards hold different topics.
+  bool widen_alone = 43;
 }
 
 // Client-facing search response.
@@ -2779,6 +2851,9 @@ message SearchResponse {
   // The most often a graph walk doubled its beam for the query on any shard;
   // zero when none did.
   uint32 beam_doublings = 21;
+  // Shards that would have searched further for this query but could not be
+  // told to: their first answer stands (docs/hnsw.md, "Widening together").
+  uint32 widenings_skipped = 22;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -6858,6 +6933,8 @@ message DenseExecutionOutcome {
   // The most often a graph walk doubled its beam for the query on any shard.
   // Withheld with `widest_beam`.
   uint32 beam_doublings = 32;
+  // As `SearchResponse.widenings_skipped`. Withheld with `widest_beam`.
+  uint32 widenings_skipped = 33;
 }
 
 // One measured point of a dense execution policy

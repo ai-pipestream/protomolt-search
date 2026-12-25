@@ -157,6 +157,38 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         (stats, walk)
     }
 
+    /// Go on with a walk that paused unsettled, under the `steering` it ran
+    /// with but for what `settle` says now. The statistics count the rows
+    /// scored from here on, and every doubling of the whole walk.
+    pub(in crate::hnsw) fn go_on_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        steering: Steering<'_>,
+        paused: super::PausedWalk,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (SearchStats, Walk) {
+        let mut stats = SearchStats::default();
+        let search = LayerSearch {
+            q,
+            ef: 0,
+            layer: 0,
+            // Only the plain beam pauses, a filter-aware search that was
+            // routed to it included.
+            allow: match steering.filter {
+                Filter::None => None,
+                Filter::Plain(allow) | Filter::Aware { allow, .. } => Some(allow),
+            },
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            start_over: true,
+            settle: steering.settle,
+            locks: None,
+        };
+        let walk = self.go_on(&search, paused, scratch, hook, &mut stats);
+        (stats, walk)
+    }
+
     /// Score the entry and descend greedily to its best neighbor at layer 1.
     fn descend(&self, q: &[f32], scratch: &mut Scratch, stats: &mut SearchStats) -> Scored {
         let mut ep = Scored {

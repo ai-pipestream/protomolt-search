@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 
 use super::ranked::{Frontier, Key, Results};
-use super::settle::Found;
+use super::settle::{Found, PausedWalk};
 use super::visited::{Marks, Visited};
 use super::Scored;
 
@@ -55,6 +55,8 @@ pub struct Scratch {
     pub(super) late_buffer: Vec<Scored>,
     /// The opportunistic phase a walk that defers it left for a resume.
     pub(in crate::hnsw) suspended: Option<Suspended>,
+    /// The walk that ended unsettled and was told to pause.
+    pub(in crate::hnsw) paused: Option<PausedWalk>,
     /// The candidates an opportunistic walk's deterministic walk pruned.
     pub(super) deferred: Vec<Scored>,
     /// The spare allocation of the rows a share-first walk's first stage
@@ -76,6 +78,7 @@ impl Scratch {
             self.late_buffer = late;
         }
         self.suspended = None;
+        self.paused = None;
         self.deferred.clear();
     }
 
