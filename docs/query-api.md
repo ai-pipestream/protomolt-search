@@ -728,13 +728,16 @@ A phrase that the words beside it turn into something else stays as well, since
 the filter would leave out what was asked for:
 
 - one that is excluded: "not in Berlin", "except in 2024", "no hotels from
-  Berlin". A comma, or the end of a sentence, ends the reach of the "not";
+  Berlin", "avoid Berlin", "far from Berlin". A comma, or the end of a sentence,
+  ends the reach of the "not";
 - one of several: "in Berlin or Paris", "before 2024 or after 2025";
 - an end of a range that the analyzer read as one value: "between $5000 and
-  $7000", "10-25 kg", "$5000 or less". A range it does read, such as "between
-  2023 and 2024", "over $5000" or "not before March 2024", filters;
-- a time in a zone given by name ("3pm EST"). One with its offset,
-  "2024-03-01T15:00:00+02:00", filters by the moment it names;
+  $7000", "10-25 kg", "from $5000", "$5000 or less", "starting in 2024". A range
+  it does read, such as "between 2023 and 2024", "over $5000", "from 2024" or
+  "not before March 2024", filters;
+- a time with its zone behind it ("3pm EST", "15:00 +02:00"). One written
+  together with its offset, "2024-03-01T15:00:00+02:00", filters by the moment it
+  names;
 - filters that no document can pass together: "2023, 2025".
 
 Relative dates ("today", "last week", "2 hours ago") count from the moment the

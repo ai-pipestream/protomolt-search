@@ -13,113 +13,9 @@ use turbo_client::{
 };
 use turbo_query::TimeGrain;
 
-/// Words that exclude what follows them in their clause.
-const NEGATIONS: &[&str] = &[
-    "not",
-    "no",
-    "non",
-    "never",
-    "without",
-    "except",
-    "excepting",
-    "exclude",
-    "excludes",
-    "excluding",
-    "outside",
-    "besides",
-    "minus",
-    "neither",
-    "nor",
-    "cannot",
-    "nicht",
-    "kein",
-    "keine",
-    "keinen",
-    "ohne",
-    "außer",
-    "außerhalb",
-    "pas",
-    "sans",
-    "sauf",
-    "hors",
-    "sin",
-    "excepto",
-    "salvo",
-    "fuera",
-    "niet",
-    "geen",
-    "zonder",
-    "behalve",
-    "buiten",
-    "senza",
-    "tranne",
-    "eccetto",
-    "não",
-    "sem",
-    "exceto",
-];
-/// Words that exclude or compare only what stands right behind them.
-const EXCLUDES_NEXT: &[&str] = &["but", "than", "apart", "aside", "instead", "unlike"];
-/// Words that exclude what stands right before them.
-const EXCLUDES_LAST: &[&str] = &[
-    "not",
-    "excluded",
-    "excepted",
-    "aside",
-    "ausgenommen",
-    "exclus",
-];
-/// Words between things of which one is enough.
-const ALTERNATIVES: &[&str] = &["or", "either", "oder", "entweder", "ou", "o", "oppure"];
-/// Words that join two things, or two ends of a range.
-const JOINS: &[&str] = &["and", "und", "et", "y", "en", "e"];
-/// Words between the ends of a range.
-const RANGE_JOINS: &[&str] = &[
-    "to", "through", "thru", "until", "till", "bis", "tot", "à", "a",
-];
-/// Words before the first end of a range.
-const RANGE_STARTS: &[&str] = &["between", "zwischen", "entre", "tussen", "tra", "fra"];
-/// Words that make a value a rough one.
-const ROUGHLY: &[&str] = &[
-    "about",
-    "around",
-    "approximately",
-    "approx",
-    "roughly",
-    "circa",
-    "ca",
-    "nearly",
-    "almost",
-    "etwa",
-    "ungefähr",
-    "environ",
-    "aproximadamente",
-    "ongeveer",
-];
-/// Words that open a value to one side, after it.
-const OPENS_LAST: &[&str] = &[
-    "max", "maximum", "min", "minimum", "plus", "tops", "onward", "onwards", "upward", "upwards",
-];
-/// The same after "and": "$5000 and up".
-const OPENS_LAST_JOINED: &[&str] = &[
-    "up", "above", "over", "beyond", "more", "higher", "greater", "later", "after", "newer",
-    "onward", "onwards", "upward", "upwards", "down", "below", "under", "less", "lower", "fewer",
-    "earlier", "before", "older",
-];
-/// What may be joined to the end of a filter without changing it.
-const HARMLESS_ENDINGS: &[&str] = &["'s", "’s", "-based", "-made", "-born", "-area"];
-/// Names of time zones, which the analyzer does not read. A clock in one of
-/// them is hours away from the same clock in UTC.
-const ZONES: &[&str] = &[
-    "et", "est", "edt", "ct", "cst", "cdt", "mt", "mst", "mdt", "pt", "pst", "pdt", "eastern",
-    "central", "mountain", "pacific", "bst", "wet", "west", "cet", "cest", "eet", "eest", "msk",
-    "ist", "sgt", "hkt", "jst", "kst", "awst", "acst", "aest", "aedt", "nzst", "nzdt",
-];
-/// Words that say nothing between a filter and the word that turns it.
-const SKIPPED: &[&str] = &[
-    "the", "a", "an", "of", "in", "at", "on", "from", "for", "to", "with", "any", "der", "die",
-    "das", "den", "dem", "von", "im", "le", "la", "les", "de", "en", "el", "los", "las", "het",
-];
+mod lists;
+
+use lists::*;
 
 /// Whether each filter of `plan` is turned by the words beside it. One whose
 /// span is no part of the query has no words beside it, and is left for the
@@ -181,6 +77,10 @@ fn is(word: Option<&String>, list: &[&str]) -> bool {
     word.is_some_and(|word| list.contains(&word.as_str()))
 }
 
+fn are(pair: &[String], list: &[(&str, &str)]) -> bool {
+    matches!(pair, [a, b, ..] if list.contains(&(a.as_str(), b.as_str())))
+}
+
 fn is_negation(word: &String) -> bool {
     is(Some(word), NEGATIONS) || word.ends_with("n't") || word.ends_with("n’t")
 }
@@ -192,7 +92,10 @@ fn excludes(clause: &str) -> bool {
         let joined = word.split_once('-').map(|(_, rest)| rest);
         !joined.is_some_and(|rest| rest.starts_with(char::is_alphanumeric))
     });
-    whole_words.flat_map(words).any(|word| is_negation(&word))
+    let whole_words: Vec<String> = whole_words.flat_map(words).collect();
+    let all_but = |pair: &[String]| is(pair.first(), ALL) && is(pair.last(), BUT);
+    whole_words.iter().any(is_negation)
+        || (whole_words.windows(2)).any(|pair| are(pair, NEGATING_PAIRS) || all_but(pair))
 }
 
 /// Whether the text between two filters makes them items of one list.
@@ -233,6 +136,42 @@ impl<'a> Gaps<'a> {
         self.before(at + 1)
     }
 
+    /// The last word before the filter that says something, and the ones
+    /// behind it.
+    fn lead(&self, at: usize) -> Vec<String> {
+        let mut words: Vec<String> = words(self.before(at)).collect();
+        let last = words.iter().rposition(|word| !is(Some(word), SKIPPED));
+        words.split_off(last.unwrap_or(words.len()))
+    }
+
+    /// What stands before the filter in its clause, without other filters.
+    fn clause_before(&self, at: usize) -> Vec<&'a str> {
+        let mut clause = Vec::new();
+        for at in (0..=at).rev() {
+            let gap = self.before(at);
+            let from = clause_start(gap);
+            clause.push(&gap[from..]);
+            if from > 0 {
+                break;
+            }
+        }
+        clause
+    }
+
+    /// What stands behind the filter in its clause, without other filters.
+    fn clause_after(&self, at: usize) -> Vec<&'a str> {
+        let mut clause = Vec::new();
+        for at in at..self.gaps.len() - 1 {
+            let gap = self.after(at);
+            let to = clause_end(gap);
+            clause.push(&gap[..to]);
+            if to < gap.len() {
+                break;
+            }
+        }
+        clause
+    }
+
     /// The filter is a part of something longer: "$5000-$7000",
     /// "2024-03-01..2024-03-05", "15:00:00+02:00", "~$5000", "-Berlin".
     fn cut_out_of_a_word(&self, at: usize) -> bool {
@@ -265,21 +204,16 @@ impl<'a> Gaps<'a> {
             && (gap.contains(['-', '–', '—', '~', '/', '|', '…']) || gap.contains(".."))
     }
 
-    /// A word before the filter, in the same clause and outside of the filters
-    /// that took it in, excludes what follows; or one behind it does.
+    /// A word in the filter's clause excludes it.
     fn negated(&self, at: usize) -> bool {
-        for gap in self.gaps[..=at].iter().rev() {
-            let gap = gap.unwrap_or_default();
-            let clause = clause_start(gap);
-            if excludes(&gap[clause..]) {
-                return true;
-            }
-            if clause > 0 {
-                break;
-            }
-        }
-        is(self.word_before(at).as_ref(), EXCLUDES_NEXT)
-            || is(words(self.after(at)).next().as_ref(), EXCLUDES_LAST)
+        let after = self.clause_after(at);
+        let next = after.first().and_then(|gap| words(gap).next());
+        let lead = self.lead(at);
+        self.clause_before(at).into_iter().any(excludes)
+            || is(lead.first(), EXCLUDES_NEXT)
+            || are(&lead, EXCLUDES_NEXT_PAIRS)
+            || is(next.as_ref(), EXCLUDES_LAST)
+            || (after.into_iter().flat_map(words)).any(|word| is(Some(&word), EXCLUDES_CLAUSE))
     }
 
     /// The filter names one of several things of which any will do, or stands
@@ -291,7 +225,7 @@ impl<'a> Gaps<'a> {
             is(first.as_ref(), ALTERNATIVES)
                 || (is(first.as_ref(), JOINS) && is(words.next().as_ref(), ALTERNATIVES))
         };
-        is(self.word_before(at).as_ref(), ALTERNATIVES)
+        is(self.lead(at).first(), ALTERNATIVES)
             || begins(self.after(at))
             || (at > 0 && begins(self.before(at)))
     }
@@ -299,10 +233,20 @@ impl<'a> Gaps<'a> {
     /// The value is one end of a range, or a rough one, and the filter has it
     /// as the exact value.
     fn half_a_range(&self, at: usize, comparison: Op) -> bool {
-        let before: Vec<_> = words(self.before(at)).collect();
-        let word_before = self.word_before(at);
-        let mut after = words(self.after(at));
-        let (next, second) = (after.next(), after.next());
+        let between_filters = |at: usize| {
+            let mut words = words(self.before(at));
+            at > 0 && is(words.next().as_ref(), RANGE_JOINS) && words.next().is_none()
+        };
+        between_filters(at)
+            || (at + 2 < self.gaps.len() && between_filters(at + 1))
+            || self.opened_before(at, comparison)
+            || self.opened_after(at)
+    }
+
+    /// "10 to 20 kg", "between $5000", "about $5000", "from $5000".
+    fn opened_before(&self, at: usize, comparison: Op) -> bool {
+        let before: Vec<String> = words(self.before(at)).collect();
+        let lead = self.lead(at);
         let from_a_number = match before.as_slice() {
             [.., number, join] => {
                 (is(Some(join), RANGE_JOINS) || is(Some(join), JOINS))
@@ -310,33 +254,48 @@ impl<'a> Gaps<'a> {
             }
             _ => false,
         };
-        let between_filters = |at: usize| {
-            let mut words = words(self.before(at));
-            at > 0 && is(words.next().as_ref(), RANGE_JOINS) && words.next().is_none()
-        };
+        let rough = is(lead.first(), ROUGHLY) || are(&lead, ROUGHLY_PAIRS);
+        let opened = is(lead.first(), OPENS_NEXT) || is(before.last(), OPENS_NEXT);
         from_a_number
-            || is(word_before.as_ref(), RANGE_STARTS)
-            || (comparison == Op::Eq && is(word_before.as_ref(), ROUGHLY))
-            || between_filters(at)
-            || (at + 2 < self.gaps.len() && between_filters(at + 1))
-            || is(next.as_ref(), OPENS_LAST)
-            || (is(next.as_ref(), &["at"]) && is(second.as_ref(), &["least", "most"]))
-            || (is(next.as_ref(), JOINS) && is(second.as_ref(), OPENS_LAST_JOINED))
+            || is(lead.first(), RANGE_STARTS)
+            || (rough && comparison == Op::Eq)
+            || (opened && matches!(comparison, Op::Eq | Op::Range))
+    }
+
+    /// "$5000 max", "$5000 and up", "2024 at the latest", "$5000 give or take".
+    fn opened_after(&self, at: usize) -> bool {
+        let after: Vec<String> = words(self.after(at)).collect();
+        let after: Vec<&str> = after.iter().map(String::as_str).collect();
+        match after.as_slice() {
+            ["give" | "more", "or", ..] => true,
+            ["at", "the", "very", limit, ..] | ["at", "the" | "very", limit, ..]
+                if LIMITS.contains(limit) =>
+            {
+                true
+            }
+            ["at", limit, ..] => LIMITS.contains(limit),
+            [join, open, ..] if JOINS.contains(join) => OPENS_LAST_JOINED.contains(open),
+            [open, ..] => OPENS_LAST.contains(open),
+            [] => false,
+        }
     }
 
     /// The time is that of a zone the filter leaves out: "3pm EST", "15:00
-    /// UTC+2".
+    /// UTC+2", "15:00 +02:00", "15:00 America/New_York".
     fn in_a_named_zone(&self, at: usize) -> bool {
-        let after = self.after(at).trim_start();
-        let utc = after.get(..3).is_some_and(|name| {
-            name.eq_ignore_ascii_case("utc") || name.eq_ignore_ascii_case("gmt")
-        });
-        is(words(after).next().as_ref(), ZONES) || (utc && after[3..].starts_with(['+', '-']))
-    }
-
-    /// The last word before the filter that says something.
-    fn word_before(&self, at: usize) -> Option<String> {
-        words(self.before(at)).rfind(|word| !is(Some(word), SKIPPED))
+        let after = self.after(at).trim_start().to_lowercase();
+        // The digits may be the next filter.
+        let is_offset = |text: &str| {
+            (text.trim_start().strip_prefix(['+', '-'])).is_some_and(|rest| {
+                rest.is_empty() || rest.starts_with(|c: char| c.is_ascii_digit())
+            })
+        };
+        let from_utc = ["utc", "gmt"]
+            .iter()
+            .find_map(|utc| after.strip_prefix(utc));
+        is(words(&after).next().as_ref(), ZONES)
+            || is_offset(from_utc.unwrap_or(&after))
+            || (after.split_once('/')).is_some_and(|(area, _)| ZONE_AREAS.contains(&area))
     }
 }
 
@@ -354,14 +313,21 @@ fn closes(c: char) -> bool {
     )
 }
 
-/// Where the last clause of `gap` begins: behind a comma, a line break, or
-/// punctuation that ends a sentence, 0 if there is none.
+/// Where the last clause of `gap` begins, 0 if there is no other.
 fn clause_start(gap: &str) -> usize {
-    let ends = |(at, c): (usize, char)| {
-        let behind = at + c.len_utf8();
-        let ends_clause = matches!(c, ',' | ';' | ':' | '!' | '?' | '\n')
-            || (c == '.' && gap[behind..].starts_with(char::is_whitespace));
-        ends_clause.then_some(behind)
-    };
-    gap.char_indices().rev().find_map(ends).unwrap_or(0)
+    let breaks = clause_breaks(gap);
+    breaks.last().map_or(0, |(at, c)| at + c.len_utf8())
+}
+
+/// Where the first clause of `gap` ends, its length if there is no other.
+fn clause_end(gap: &str) -> usize {
+    clause_breaks(gap).next().map_or(gap.len(), |(at, _)| at)
+}
+
+/// The commas and line breaks of `gap`, and punctuation that ends a sentence.
+fn clause_breaks(gap: &str) -> impl Iterator<Item = (usize, char)> + '_ {
+    gap.char_indices().filter(|&(at, c)| {
+        matches!(c, ',' | ';' | ':' | '!' | '?' | '\n')
+            || (c == '.' && gap[at + 1..].starts_with(char::is_whitespace))
+    })
 }
