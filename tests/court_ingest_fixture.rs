@@ -4,7 +4,8 @@
 //! the remote path (`--nodes`, against in-process nodes, with equal
 //! shards and with split points and small ingest blocks). Each run is
 //! checked for its row count, its ids, the stored text and lineage, and
-//! each stored vector, read back component by component.
+//! each stored vector, read back component by component, with the span of
+//! text each vector covers: its chunk's whole text.
 //!
 //! The tool runs as a subprocess, built by this test with the same cargo.
 //! Analysis is the in-repo mock: the local path is given a sidecar binary
@@ -16,9 +17,17 @@ use std::process::Command;
 
 use pipestream_search::demo::court::{Chunk, EmbeddingWriter};
 use pipestream_search::harness::{self, mock_analysis};
-use pipestream_search::node::NodeConfig;
+use pipestream_search::node::{segments_root, NodeConfig};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{ExactVectorRescoreRequest, GetDocumentsRequest, HealthRequest};
+use pipestream_search::postings::Bm25Index;
+use pipestream_search::segments::OpenedSegmentSet;
+
+#[path = "court_ingest_fixture/model_record.rs"]
+mod model_record;
+use model_record::write_record;
+#[path = "court_ingest_fixture/resume.rs"]
+mod resume;
 
 const DIM: usize = 8;
 const MODEL: &str = "fixture-model";
@@ -265,6 +274,27 @@ async fn check_shard(addr: &str, ids: std::ops::Range<u64>) {
     check_vectors(&mut client, ids).await;
 }
 
+/// Every row the flushed shard at `index_path` holds has the span of its
+/// whole text as its vector's span.
+fn check_spans(index_path: &Path, rows: u64) {
+    let set = OpenedSegmentSet::open(segments_root(index_path)).unwrap();
+    let mut checked = 0u64;
+    for segment in 0..set.len() {
+        let reader = set.bm25(segment);
+        for row in 0..reader.next_doc_id() {
+            let text = Bm25Index::text(reader, row).expect("every row has text");
+            assert_eq!(
+                reader.vector_span("vector", row),
+                Some((0, text.len() as u32)),
+                "{} segment {segment} row {row}",
+                index_path.display()
+            );
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, rows, "{}", index_path.display());
+}
+
 /// Read each stored vector back one component at a time: an exact rescore
 /// with the unit vector on axis `j` scores row `i` at its component `j`.
 async fn check_vectors(
@@ -300,6 +330,7 @@ async fn check_vectors(
 async fn the_local_path_persists_the_fixture_rows_with_their_text_and_vectors() {
     let dir = scratch("local");
     write_fixture(&dir);
+    write_record(&dir, MODEL);
     let shards = dir.join("shards");
     run_court_ingest(&dir, &local_args(&dir));
     let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
@@ -307,9 +338,10 @@ async fn the_local_path_persists_the_fixture_rows_with_their_text_and_vectors() 
     for (shard, ids) in [(0, 0..160u64), (1, 160..320u64)] {
         let path = shards.join(format!("shard-{shard}.tv"));
         let (addr, task) =
-            harness::start_opened_node(shard_config(&analysis, ids.start, path)).await;
-        check_shard(&addr, ids).await;
+            harness::start_opened_node(shard_config(&analysis, ids.start, path.clone())).await;
+        check_shard(&addr, ids.clone()).await;
         task.abort();
+        check_spans(&path, ids.end - ids.start);
     }
     analysis_task.abort();
     let _ = std::fs::remove_dir_all(dir);
@@ -338,11 +370,17 @@ async fn remote_run(name: &str, ids: [std::ops::Range<u64>; 2], extra: &[String]
     ];
     args.extend_from_slice(extra);
     run_court_ingest(&dir, &args);
-    for ((addr, _), range) in nodes.iter().zip(ids) {
+    for ((addr, _), range) in nodes.iter().zip(ids.clone()) {
         check_shard(addr, range).await;
     }
     for (_, task) in nodes {
         task.abort();
+    }
+    for (shard, range) in ids.iter().enumerate() {
+        check_spans(
+            &dir.join(format!("shard-{shard}.tv")),
+            range.end - range.start,
+        );
     }
     analysis_task.abort();
     let _ = std::fs::remove_dir_all(dir);

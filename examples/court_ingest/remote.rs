@@ -6,6 +6,10 @@
 
 use super::*;
 
+#[path = "blocks.rs"]
+mod blocks;
+use blocks::{check_pair, send_blocks};
+
 /// What one remote driver run needs, from its flags and the files.
 struct Plan {
     chunks_path: String,
@@ -29,6 +33,8 @@ struct Plan {
     dim: usize,
     /// Rows per ingest block (documents, then their vectors).
     block_rows: usize,
+    /// What made the embeddings file, when it records that.
+    model_record: Option<court::Provenance>,
 }
 
 /// Ingest into the nodes listed in `nodes_arg`, this driver's shard range
@@ -40,6 +46,7 @@ pub(crate) async fn run(
     let Some((plan, shift, scale)) = plan(nodes_arg, &security)? else {
         return Ok(());
     };
+    check_models(&plan, &security).await?;
     // Broadcast only to this driver's range: nodes outside it may already
     // hold vectors (another driver's shards), where provider configuration is a
     // failed_precondition rather than an idempotent retry.
@@ -60,6 +67,32 @@ pub(crate) async fn run(
         ingest_shard(&plan, &security, shard, addr).await?;
     }
     eprintln!("remote ingest complete");
+    Ok(())
+}
+
+/// Refuse to touch any node of this driver's range whose model is not the
+/// one the embeddings file records.
+async fn check_models(
+    plan: &Plan,
+    security: &ToolClient,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let range = plan.first_shard..plan.end_shard;
+    for (shard, addr) in plan
+        .node_addrs
+        .iter()
+        .enumerate()
+        .take(range.end)
+        .skip(range.start)
+    {
+        let mut client = NodeServiceClient::new(security.connect(addr).await?);
+        let health = client.health(HealthRequest {}).await?.into_inner();
+        let held = health.vector_embedding.map(|e| e.model).unwrap_or_default();
+        court::check_model(
+            plan.model_record.as_ref(),
+            &held,
+            &format!("shard {shard} at {addr}"),
+        )?;
+    }
     Ok(())
 }
 
@@ -101,6 +134,7 @@ fn plan(
     // the open block's fit and as the precondition AddVectors checks.
     let (dim, _) = court::EmbeddingReader::open(std::path::Path::new(&embeddings_path))?;
     let dim = dim as usize;
+    let model_record = checked_record(&embeddings_path, dim, m)?;
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -128,8 +162,35 @@ fn plan(
         end_shard,
         dim,
         block_rows,
+        model_record,
     };
     Ok(Some((plan, shift, scale)))
+}
+
+/// The record of what made the embeddings file, when it has one. A record of
+/// another width or of another number of rows is refused.
+fn checked_record(
+    embeddings_path: &str,
+    dim: usize,
+    rows: usize,
+) -> Result<Option<court::Provenance>, String> {
+    let Some(record) = court::Provenance::read(std::path::Path::new(embeddings_path))? else {
+        return Ok(None);
+    };
+    if record.dims as usize != dim {
+        return Err(format!(
+            "the model record says {} dims, the file has {dim}",
+            record.dims
+        ));
+    }
+    if record.records != rows as u64 {
+        return Err(format!(
+            "the model record says {} embeddings, but the run has {rows} rows: \
+             one of the files is cut short or belongs to another run",
+            record.records
+        ));
+    }
+    Ok(Some(record))
 }
 
 /// The split points (`--split-points`) and this driver's shard range
@@ -245,6 +306,13 @@ async fn ingest_shard(
     let (start, end) = plan.bounds[shard];
     let n = end - start;
     let mut client = NodeServiceClient::new(security.connect(addr).await?);
+    let health = client.health(HealthRequest {}).await?.into_inner();
+    let held = health.vector_embedding.map(|e| e.model).unwrap_or_default();
+    court::check_model(
+        plan.model_record.as_ref(),
+        &held,
+        &format!("shard {shard} at {addr}"),
+    )?;
 
     // Rows this node already holds, when resuming.
     let mut done = 0usize;
@@ -293,21 +361,14 @@ async fn resume_shard(
     if vectors < docs {
         // The last block's documents landed, its vectors did not.
         let ep = plan.embeddings_path.clone();
+        let cp = plan.chunks_path.clone();
         let from = start + vectors;
         let count = docs - vectors;
-        let vf = tokio::task::spawn_blocking(move || -> Result<Vec<f32>, String> {
-            let mut emb = EmbBlock::open(&ep, from as u64, dim).map_err(|e| e.to_string())?;
-            let mut values = Vec::with_capacity(count * dim);
-            for _ in 0..count {
-                values.extend(emb.next_vector().map_err(|e| e.to_string())?);
-            }
-            Ok(values)
+        let vf = tokio::task::spawn_blocking(move || {
+            paired_vectors(&cp, &ep, shard, from..from + count, dim)
         });
-        let values = vf.await??;
-        let batches: Vec<AddVectorsRequest> = values
-            .chunks(512 * dim)
-            .map(|batch| AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
-            .collect();
+        let (values, spans) = vf.await??;
+        let batches = court::vector_batches(&values, &spans, dim, 512)?;
         let response = client
             .add_vectors(tokio_stream::iter(batches))
             .await?
@@ -324,6 +385,36 @@ async fn resume_shard(
     let done = docs;
     eprintln!("  shard {shard}: resuming after {done}/{n} rows");
     Ok(done)
+}
+
+/// The vectors of the file rows `rows` with their spans, each one paired
+/// with its chunk by key: a vector covers its chunk's whole text.
+fn paired_vectors(
+    chunks_path: &str,
+    embeddings_path: &str,
+    shard: usize,
+    rows: std::ops::Range<usize>,
+    dim: usize,
+) -> Result<(Vec<f32>, Vec<OffsetSpan>), String> {
+    use std::io::BufRead;
+    let mut emb =
+        EmbBlock::open(embeddings_path, rows.start as u64, dim).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(chunks_path).map_err(|e| e.to_string())?;
+    let mut lines = std::io::BufReader::new(file).lines().skip(rows.start);
+    let mut values = Vec::with_capacity(rows.len() * dim);
+    let mut spans = Vec::with_capacity(rows.len());
+    for position in rows {
+        let line = lines
+            .next()
+            .ok_or_else(|| format!("the chunks file ends before row {position}"))?
+            .map_err(|e| e.to_string())?;
+        let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+        let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
+        check_pair(shard, position, &chunk, key)?;
+        spans.push(court::whole_body_span(chunk.chunk_id, &chunk.text)?);
+        values.extend(vector);
+    }
+    Ok((values, spans))
 }
 
 /// Vectors for rows the shard already holds as documents (an image
@@ -363,173 +454,5 @@ async fn send_vectors_only(
         .into_inner();
     vf.await??;
     assert_eq!(vecs.added as usize, n);
-    Ok(())
-}
-
-/// One block of documents and the same rows' vectors.
-type Block = (Vec<AddDocumentsRequest>, Vec<f32>);
-
-/// Documents and vectors in blocks: each block's documents, then the
-/// same rows' vectors, before the next block. Ids and slots align 1:1
-/// within a block, and on the segment layout a tail that holds both
-/// seals only when the two agree, so the block is the longest a seal
-/// ever waits. The reader walks the chunks file and the embeddings block
-/// in lock step, asserting key equality at every position; both files
-/// were written in the same order, so that equality IS the join.
-async fn send_blocks(
-    plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
-    shard: usize,
-    done: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let (start, end) = plan.bounds[shard];
-    let n = end - start;
-    let dim = plan.dim;
-    let (btx, mut brx) = mpsc::channel::<Block>(2);
-    let feed = Feed {
-        chunks_path: plan.chunks_path.clone(),
-        embeddings_path: plan.embeddings_path.clone(),
-        columns: plan.columns.clone(),
-        first_row: start + done,
-        end,
-        expected: n - done,
-        dim,
-        block_rows: plan.block_rows,
-        shard,
-    };
-    let feeder = tokio::task::spawn_blocking(move || feed_blocks(feed, btx));
-    let mut added_docs = done;
-    let mut added_vectors = done;
-    let mut next_report = (done / 100_000 + 1) * 100_000;
-    while let Some((docs, vectors)) = brx.recv().await {
-        let rows = docs.len();
-        send_block(client, shard, docs, vectors, dim).await?;
-        added_docs += rows;
-        added_vectors += rows;
-        if added_docs >= next_report {
-            eprintln!("  shard {shard}: {added_docs}/{n} rows ingested");
-            next_report += 100_000;
-        }
-    }
-    feeder.await??;
-    assert_eq!(added_docs, n);
-    assert_eq!(added_vectors, n);
-    Ok(())
-}
-
-/// Send one block: its documents, then its vectors in batches of 512,
-/// each checked for the count the node added.
-async fn send_block(
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
-    shard: usize,
-    docs: Vec<AddDocumentsRequest>,
-    vectors: Vec<f32>,
-    dim: usize,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let rows = docs.len();
-    let response = client
-        .add_documents(tokio_stream::iter(docs))
-        .await?
-        .into_inner();
-    if response.added as usize != rows {
-        return Err(format!(
-            "shard {shard}: a block of {rows} documents added {}",
-            response.added
-        )
-        .into());
-    }
-    let batches: Vec<AddVectorsRequest> = vectors
-        .chunks(512 * dim)
-        .map(|batch| AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32))
-        .collect();
-    let response = client
-        .add_vectors(tokio_stream::iter(batches))
-        .await?
-        .into_inner();
-    if response.added as usize != rows {
-        return Err(format!(
-            "shard {shard}: a block of {rows} vectors added {}",
-            response.added
-        )
-        .into());
-    }
-    Ok(())
-}
-
-/// What the blocking block reader needs.
-struct Feed {
-    chunks_path: String,
-    embeddings_path: String,
-    columns: Columns,
-    /// The first file row to send.
-    first_row: usize,
-    /// The file row after the shard's last.
-    end: usize,
-    /// Rows this run has to send.
-    expected: usize,
-    dim: usize,
-    block_rows: usize,
-    shard: usize,
-}
-
-/// Walk the chunks file and the embeddings file in lock step from
-/// `first_row` to `end` and send blocks of `block_rows` documents with
-/// their vectors.
-fn feed_blocks(feed: Feed, btx: mpsc::Sender<Block>) -> Result<(), String> {
-    use std::io::BufRead;
-    let Feed {
-        chunks_path,
-        embeddings_path,
-        columns,
-        first_row,
-        end,
-        expected,
-        dim,
-        block_rows,
-        shard,
-    } = feed;
-    let spec = analysis_spec();
-    let mut emb =
-        EmbBlock::open(&embeddings_path, first_row as u64, dim).map_err(|e| e.to_string())?;
-    let file = std::fs::File::open(&chunks_path).map_err(|e| e.to_string())?;
-    let mut sent = 0usize;
-    let mut docs: Vec<AddDocumentsRequest> = Vec::with_capacity(block_rows);
-    let mut vectors: Vec<f32> = Vec::with_capacity(block_rows * dim);
-    for (i, line) in std::io::BufReader::new(file).lines().enumerate() {
-        if i < first_row {
-            line.map_err(|e| e.to_string())?;
-            continue;
-        }
-        if i >= end {
-            break;
-        }
-        let line = line.map_err(|e| e.to_string())?;
-        let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-        let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
-        if key != (chunk.opinion_id, chunk.ordinal) {
-            return Err(format!(
-                "chunk/embedding order mismatch at shard {shard} position {i}: \
-                 chunk ({}, {}), embedding ({}, {})",
-                chunk.opinion_id, chunk.ordinal, key.0, key.1
-            ));
-        }
-        docs.push(document(chunk, &spec, &columns));
-        vectors.extend(vector);
-        sent += 1;
-        if docs.len() == block_rows {
-            btx.blocking_send((
-                std::mem::replace(&mut docs, Vec::with_capacity(block_rows)),
-                std::mem::replace(&mut vectors, Vec::with_capacity(block_rows * dim)),
-            ))
-            .map_err(|e| e.to_string())?;
-        }
-    }
-    if !docs.is_empty() {
-        btx.blocking_send((docs, vectors))
-            .map_err(|e| e.to_string())?;
-    }
-    if sent != expected {
-        return Err(format!("shard {shard}: sent {sent} of {expected} rows"));
-    }
     Ok(())
 }

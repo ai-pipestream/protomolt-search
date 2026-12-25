@@ -38,7 +38,7 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, AnalysisSpec, BroadcastVectorBackendRequest,
     DocLineage, DocumentField, FacetValue, FlushRequest, GetDocumentsRequest, HealthRequest,
-    HybridSearchRequest, IntegerValue, TimestampValue,
+    HybridSearchRequest, IntegerValue, OffsetSpan, TimestampValue,
 };
 use pipestream_search::security::ToolClient;
 use tokio::sync::mpsc;
