@@ -289,6 +289,14 @@ impl NodeServiceImpl {
         read_shard(&self.state).rows_in_the_log().is_none()
     }
 
+    /// What an answer that starts now has to say of rows it may lack. It does
+    /// not wait for the shard: a write that holds it would hold off every
+    /// search before its stream is open.
+    pub(in crate::node) fn rows_coming_back(&self) -> Option<crate::pb::RowsComingBack> {
+        let rows = *self.kept_rows.upgrade()?;
+        Some(crate::pb::RowsComingBack { rows, shards: 1 })
+    }
+
     /// Bring the rows back without a write that asks for them. `None` when
     /// the log keeps none.
     pub fn spawn_row_restoration(&self) -> Option<tokio::task::JoinHandle<()>> {

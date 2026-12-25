@@ -56,6 +56,7 @@ BM25 rounds fail.
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
+| `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
 | `UNAUTHORIZED` | no | A shard or stage refused the caller. |
@@ -90,7 +91,8 @@ refused for `INADEQUATE_SECURITY` gives `PERMISSION_DENIED`, which reads as
 a refusal.
 
 A replica answers for its primary unless the primary refused the request:
-an `INVALID_REQUEST` or `UNAUTHORIZED` reason, or `FAILED_PRECONDITION`.
+an `INVALID_REQUEST` or `UNAUTHORIZED` reason, or `FAILED_PRECONDITION`. Nor
+does it for one that is [bringing back rows](#rows-that-are-coming-back).
 Such a refusal fails the query without the replica being asked, so a refusal
 of the caller or of the request never becomes a WARN. Every other failure is
 that copy's own: it is away, slow, out of capacity, broke off in the middle
@@ -495,6 +497,43 @@ measured query with `allow_partial_results` off, and a measured query that a
 replica answered for its primary ends the sweep with `ABORTED`, so no point
 is fitted to a fleet that changed under it.
 
+## Rows that are coming back
+
+A shard whose last stop kept rows in the log starts without them and adds
+them again in the background ([mutations](mutations.md#rows-that-wait-over-a-stop)).
+Until it holds all of them it says so beside every answer that selects or
+counts rows: a `RowsComingBack` message in the response metadata
+`psearch-rows-coming-back-bin`, with how many rows its last stop kept. The
+shard reads that before it answers, and rows only come back, so an answer
+without the message lacks none.
+
+- A request that accepts a partial answer gets the rows that are there, with
+  WARN and one `ROWS_COMING_BACK` issue for each such shard. The issue names
+  the shard and says how many rows it is bringing back. It has no stage, since
+  every part of the query goes without them. The shard counts as partial, a
+  dense receipt certifies no exhaustive coverage, a document group is not
+  `complete`, and no cursor is minted.
+- A request that refuses a partial answer, one that carries a cursor
+  included, fails with `UNAVAILABLE` and the same words.
+- So does a route that needs every shard ([next section](#routes-that-need-every-shard)),
+  whatever the request accepts.
+- `Aggregate`, `Suggest` and `TermSuggest` run outside a request and carry no
+  status, so they fail with `UNAVAILABLE` too.
+
+A shard the filter rules out says it as well, when a version read or a
+statistics round asks it. The query then reports it, as it does a shard that
+is down there.
+
+The shard's replica is not asked in its place, whatever the request accepts. A
+replica gets rows from the log up to the last sealed one, so it lacks the same
+rows and does not know it. When it answers for a reason of its own, because the
+primary is slower than the hedge delay, the answer says nothing of them, as it
+says nothing of other rows that a replica is behind with. The health summary
+has no mark for a shard that is bringing back rows. A read of rows by their ids, as the
+stages after a selection make, says nothing, since the ids come from an
+answer that did. `PreviewDocuments`, which takes ids from its caller, leaves
+out a row that is not back.
+
 ## Routes that need every shard
 
 A missing shard fails these routes whatever the request accepts, because
@@ -604,7 +643,8 @@ What a mark does not say:
   leaves no mark.
 
 The suggest routes and the `Aggregate` RPC run outside a request: they
-report no status and leave no mark.
+report no status and leave no mark. They fail while a shard is bringing back
+rows.
 
 ## Relays
 
@@ -613,6 +653,13 @@ parent merges them: the coverage counts the leaf shards below the relay, and
 each forwarded issue names the relay's shard index and the address of the
 child that failed. The parent's `allow_partial_results` travels down with the
 call.
+
+What its children say of rows they are bringing back a relay passes on with
+every route: its scan (`SearchShard` and `StreamSearch`) has an issue for each
+such child, its `Bm25QueryStream` completion and the metadata of every other
+answer have the sum of the rows and of the shards they are of. The relay
+itself refuses only a scan whose parent refuses a partial answer. For every
+other route the parent decides.
 
 A relay sends its coverage only with a vector search (`SearchShard` and
 `StreamSearch`), which a cascade hybrid query's vector leg also is. A relay

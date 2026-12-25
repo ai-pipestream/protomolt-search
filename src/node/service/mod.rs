@@ -72,6 +72,8 @@ pub struct NodeServiceImpl {
     /// Set on the clone that brings the rows back which the last stop kept in
     /// the log. The shard takes no write from any other until they are.
     pub(in crate::node) restores_rows: bool,
+    /// How many rows the last stop kept in the log, until they are back.
+    pub(in crate::node) kept_rows: std::sync::Weak<u64>,
 }
 
 /// Open the shard's vocabulary listener at `<index path>.vocab/`,
@@ -140,6 +142,10 @@ impl NodeServiceImpl {
             crate::reshard::read_generation_binding(wal.dir())
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
         });
+        let kept_rows = wal
+            .as_ref()
+            .and_then(|wal| wal.kept_rows())
+            .map_or_else(Default::default, |kept| kept.watch());
         let vocab = open_vocab(&config);
         let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
         let knobs = Arc::new(node_knobs(&config));
@@ -184,6 +190,7 @@ impl NodeServiceImpl {
             turbo_handshake: configured_handshake,
             auto_turbo_handshake: Arc::new(std::sync::Mutex::new(None)),
             restores_rows: false,
+            kept_rows,
         })
     }
 

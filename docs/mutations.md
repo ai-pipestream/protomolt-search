@@ -265,7 +265,9 @@ on. The node then adds the rows again in the background, in the order of the
 log and under their old ids. Their documents go through the analyzer again.
 Until all are back,
 
-- a search does not find those that are still missing;
+- a search does not find those that are still missing, and says so: its answer
+  is partial and names the shard, or the search fails where a partial answer is
+  not allowed ([query status](query-status.md#rows-that-are-coming-back));
 - a write waits for them, so a vector sent at once still finds its document;
 - a compaction and a snapshot install wait too, and `ReadWal` and an export
   hand out the sealed rows.

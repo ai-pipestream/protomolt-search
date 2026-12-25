@@ -264,6 +264,7 @@ async fn scan_and_certify(
                         response: completed.then_some(response),
                         scoring_fingerprint,
                         candidates_emitted,
+                        rows_coming_back: None,
                     },
                 )),
             }))

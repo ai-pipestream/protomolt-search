@@ -13,6 +13,7 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use serde::{Deserialize, Serialize};
 
@@ -102,6 +103,8 @@ pub(crate) struct KeptRows {
     ledger: FenceLedger,
     /// The process ends: they stay what they are until the next one.
     stay: bool,
+    /// How many rows they are, for [`KeptRows::watch`].
+    count: Arc<u64>,
 }
 
 impl KeptRows {
@@ -132,6 +135,7 @@ impl KeptRows {
             deleted: Vec::new(),
             ledger: FenceLedger::reopened(after, sealed_rows),
             stay: false,
+            count: Arc::default(),
         };
         while let Some(record) = merge.next_through(note.clock)? {
             kept.track(record);
@@ -145,6 +149,7 @@ impl KeptRows {
             return Ok(None);
         }
         kept.ledger.synced_through(note.clock);
+        kept.count = Arc::new(kept.rows());
         Ok(Some((kept, merge.positions())))
     }
 
@@ -181,6 +186,12 @@ impl KeptRows {
     pub(crate) fn rows(&self) -> u64 {
         let (vectors, documents) = self.slots();
         vectors.max(documents).saturating_sub(self.sealed_rows)
+    }
+
+    /// How many rows they are, for a reader without the shard's lock: it is
+    /// there for as long as the log keeps them for the shard.
+    pub(crate) fn watch(&self) -> Weak<u64> {
+        Arc::downgrade(&self.count)
     }
 
     /// The rows that the kept records delete, without those they replace.

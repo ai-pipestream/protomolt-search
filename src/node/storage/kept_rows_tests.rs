@@ -102,6 +102,29 @@ async fn no_write_goes_before_the_rows() {
     remove_shard(&config);
 }
 
+/// A search reads what the shard lacks before it opens its stream, so a write
+/// that holds the shard must not hold that up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_the_shard_lacks_is_read_beside_a_write() {
+    let (config, node) = shard_with_kept_rows("kept-beside-a-write").await;
+    let read_beside_a_write = || {
+        let (tell, told) = std::sync::mpsc::channel();
+        let write = write_shard(&node.state);
+        let reader = node.clone();
+        std::thread::spawn(move || tell.send(reader.rows_coming_back()));
+        let read = told.recv_timeout(std::time::Duration::from_secs(20));
+        drop(write);
+        read.expect("the read waited for the write")
+    };
+    let lacking = crate::pb::RowsComingBack { rows: 2, shards: 1 };
+    assert_eq!(read_beside_a_write(), Some(lacking));
+
+    node.rows_restored().await.unwrap();
+    assert_eq!(read_beside_a_write(), None);
+    drop(node);
+    remove_shard(&config);
+}
+
 /// The rows come back in steps, and between two of them the tail has a vector
 /// for each document. A seal there would end the log at a part of its rows.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

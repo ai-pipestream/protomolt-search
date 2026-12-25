@@ -29,14 +29,16 @@ impl NodeService for RelayService {
         &self,
         request: Request<Streaming<StreamSearchRequest>>,
     ) -> Result<Response<Self::StreamSearchStream>, Status> {
-        self.handle_stream_search(request).await
+        self.telling(|relay| async move { relay.handle_stream_search(request).await })
+            .await
     }
 
     async fn term_stats(
         &self,
         request: Request<TermStatsRequest>,
     ) -> Result<Response<TermStatsResponse>, Status> {
-        self.handle_term_stats(request).await
+        self.telling(|relay| async move { relay.handle_term_stats(request).await })
+            .await
     }
 
     async fn health(
@@ -50,7 +52,8 @@ impl NodeService for RelayService {
         &self,
         request: Request<Streaming<SearchShardRequest>>,
     ) -> Result<Response<Self::SearchShardStream>, Status> {
-        self.handle_search_shard(request).await
+        self.telling(|relay| async move { relay.handle_search_shard(request).await })
+            .await
     }
 
     async fn add_vectors(
@@ -92,7 +95,8 @@ impl NodeService for RelayService {
         &self,
         request: Request<Streaming<Bm25QueryStreamRequest>>,
     ) -> Result<Response<Self::Bm25QueryStreamStream>, Status> {
-        self.handle_bm25_query_stream(request).await
+        self.telling(|relay| async move { relay.handle_bm25_query_stream(request).await })
+            .await
     }
 
     async fn read_wal(
@@ -155,28 +159,32 @@ impl NodeService for RelayService {
         &self,
         request: Request<crate::pb::ExpandTermPrefixRequest>,
     ) -> Result<Response<crate::pb::ExpandTermPrefixResponse>, Status> {
-        self.handle_expand_term_prefix(request).await
+        self.telling(|relay| async move { relay.handle_expand_term_prefix(request).await })
+            .await
     }
 
     async fn suggest_terms(
         &self,
         request: Request<crate::pb::SuggestTermsRequest>,
     ) -> Result<Response<crate::pb::SuggestTermsResponse>, Status> {
-        self.handle_suggest_terms(request).await
+        self.telling(|relay| async move { relay.handle_suggest_terms(request).await })
+            .await
     }
 
     async fn bm25_query(
         &self,
         request: Request<Bm25QueryRequest>,
     ) -> Result<Response<Bm25QueryResponse>, Status> {
-        self.handle_bm25_query(request).await
+        self.telling(|relay| async move { relay.handle_bm25_query(request).await })
+            .await
     }
 
     async fn bm25_phrase_query(
         &self,
         request: Request<Bm25PhraseQueryRequest>,
     ) -> Result<Response<Bm25QueryResponse>, Status> {
-        self.handle_bm25_phrase_query(request).await
+        self.telling(|relay| async move { relay.handle_bm25_phrase_query(request).await })
+            .await
     }
 
     async fn get_documents(
@@ -197,7 +205,8 @@ impl NodeService for RelayService {
         &self,
         request: Request<crate::pb::ExpandParentsRequest>,
     ) -> Result<Response<crate::pb::ExpandParentsResponse>, Status> {
-        self.handle_expand_parents(request).await
+        self.telling(|relay| async move { relay.handle_expand_parents(request).await })
+            .await
     }
 
     async fn bm25_rescore(
@@ -218,14 +227,16 @@ impl NodeService for RelayService {
         &self,
         request: Request<crate::pb::AggregateShardRequest>,
     ) -> Result<Response<crate::pb::AggregateShardResponse>, Status> {
-        self.handle_aggregate_shard(request).await
+        self.telling(|relay| async move { relay.handle_aggregate_shard(request).await })
+            .await
     }
 
     async fn quantile_counts(
         &self,
         request: Request<crate::pb::QuantileCountsRequest>,
     ) -> Result<Response<crate::pb::QuantileCountsResponse>, Status> {
-        self.handle_quantile_counts(request).await
+        self.telling(|relay| async move { relay.handle_quantile_counts(request).await })
+            .await
     }
 
     async fn vector_rescore(
@@ -253,42 +264,48 @@ impl NodeService for RelayService {
         &self,
         request: Request<ShardLegsRequest>,
     ) -> Result<Response<ShardLegsResponse>, Status> {
-        self.handle_shard_legs(request).await
+        self.telling(|relay| async move { relay.handle_shard_legs(request).await })
+            .await
     }
 
     async fn browse_shard(
         &self,
         request: Request<crate::pb::BrowseShardRequest>,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
-        self.handle_browse_shard(request).await
+        self.telling(|relay| async move { relay.handle_browse_shard(request).await })
+            .await
     }
 
     async fn resolve_filter_bitmap(
         &self,
         request: Request<crate::pb::FilterBitmapRequest>,
     ) -> Result<Response<crate::pb::FilterBitmapResponse>, Status> {
-        self.handle_resolve_filter_bitmap(request).await
+        self.telling(|relay| async move { relay.handle_resolve_filter_bitmap(request).await })
+            .await
     }
 
     async fn resolve_lexical_bitmap(
         &self,
         request: Request<crate::pb::LexicalBitmapRequest>,
     ) -> Result<Response<crate::pb::MembershipBitmapResponse>, Status> {
-        self.handle_resolve_lexical_bitmap(request).await
+        self.telling(|relay| async move { relay.handle_resolve_lexical_bitmap(request).await })
+            .await
     }
 
     async fn resolve_vector_bitmap(
         &self,
         request: Request<crate::pb::VectorBitmapRequest>,
     ) -> Result<Response<crate::pb::MembershipBitmapResponse>, Status> {
-        self.handle_resolve_vector_bitmap(request).await
+        self.telling(|relay| async move { relay.handle_resolve_vector_bitmap(request).await })
+            .await
     }
 
     async fn evaluate_boolean(
         &self,
         request: Request<crate::pb::BooleanShardRequest>,
     ) -> Result<Response<crate::pb::BooleanShardResponse>, Status> {
-        self.handle_evaluate_boolean(request).await
+        self.telling(|relay| async move { relay.handle_evaluate_boolean(request).await })
+            .await
     }
 
     async fn apply_wal_binding(

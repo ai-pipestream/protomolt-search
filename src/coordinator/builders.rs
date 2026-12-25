@@ -37,6 +37,7 @@ impl CoordinatorServiceImpl {
             limits: FanoutLimits::default(),
             allow_partial_results: false,
             request_scope: None,
+            outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
             bm25_stream: false,

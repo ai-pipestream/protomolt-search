@@ -31,6 +31,8 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use common::{monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 
+#[path = "multiprocess/rows_coming_back.rs"]
+mod rows_coming_back;
 #[path = "multiprocess/split_fence.rs"]
 mod split_fence;
 

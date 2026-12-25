@@ -4205,6 +4205,9 @@ message Bm25StreamCompletion {
   string scoring_fingerprint = 3;
   // Number of packed candidate records emitted on this stream.
   uint64 candidates_emitted = 4;
+  // From a relay, what its children said during this call of rows they are
+  // still bringing back. A node says it in the response metadata.
+  RowsComingBack rows_coming_back = 6;
 }
 
 // One message on the shard-to-client leg of `Bm25QueryStream`.

@@ -39,12 +39,14 @@ impl RequestScope {
     /// is not asked again, and is missing from the answer, since the rows
     /// kept from it went with the run. What the shards still asked
     /// reported (their statistics, and what a relay said of the shards
-    /// below it) goes too: the next run asks them again.
+    /// below it) goes too: the next run asks them again. That a shard lacks
+    /// rows stays: what this run read of it may outlive the run.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;
         state.issues.retain(|issue| issue.shard.is_some());
         state.shards_held = false;
+        state.every_row_needed = false;
         state.lexical_basis = None;
         state.retained.clear();
         for issue in &mut state.issues {

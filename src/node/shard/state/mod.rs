@@ -224,10 +224,12 @@ impl ShardState {
     /// names no lineage parent or arrived with a routing key): a persisted
     /// shard whose sealed segments, frozen part and tail all carry it. A
     /// shard without a segment catalog proves nothing. A scan reads it under
-    /// its own guard, so the answer covers every row it could score.
+    /// its own guard, so the answer covers every row it could score. Nor does
+    /// one that lacks rows it is bringing back: their parents are unknown.
     pub(crate) fn parents_colocated(&self) -> bool {
-        matches!(self.bm25.as_ref(),
-            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
+        self.rows_in_the_log().is_none()
+            && matches!(self.bm25.as_ref(),
+                Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
     }
 
     pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {

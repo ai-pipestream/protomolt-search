@@ -63,7 +63,7 @@ pub(super) async fn stream_bm25_shard(
         floor_tx,
         global_heap,
     };
-    let result = state.receive(&mut inbound).await;
+    let result = state.receive(&client, &mut inbound).await;
     if result.is_err() {
         let _ = out_tx
             .send(Bm25QueryStreamRequest {
@@ -109,6 +109,7 @@ struct LexicalStream {
 impl LexicalStream {
     async fn receive(
         &mut self,
+        link: &crate::link::NodeLink,
         inbound: &mut crate::link::LinkStream<Bm25QueryStreamResponse>,
     ) -> Result<Bm25StreamShardResult, Status> {
         use bm25_query_stream_response::Payload;
@@ -122,7 +123,10 @@ impl LexicalStream {
             match message.payload {
                 Some(Payload::FloorUpdate(update)) => self.raise(update.floor),
                 Some(Payload::CandidateBatch(batch)) => self.candidates(&batch.candidates)?,
-                Some(Payload::Completion(completion)) => return self.complete(completion),
+                Some(Payload::Completion(completion)) => {
+                    link.hear(completion.rows_coming_back)?;
+                    return self.complete(completion);
+                }
                 None => {}
             }
         }
