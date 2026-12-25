@@ -34,6 +34,103 @@ fn the_drop(plane: &DurableControlPlane, shard: &str, node: &NodeLease) -> Place
     drop.clone()
 }
 
+/// The other node has done the copies that the plane lists of `outputs`.
+fn copy_again(plane: &DurableControlPlane, node: &NodeLease, outputs: &[ShardReplicaState]) {
+    let (plan, _) = plane.reconcile(false, 100).unwrap();
+    for output in outputs {
+        let kind = PlacementActionKind::CopyReplica as i32;
+        let mut copies = plan.actions.iter().filter(|action| action.kind == kind);
+        let copy = copies.find(|action| action.shard_id == output.shard_id);
+        let copied = ShardReplicaState {
+            role: ShardReplicaRole::Replica as i32,
+            ..output.clone()
+        };
+        let action = copy.expect("the plane lists the copy").action_id;
+        complete(plane, node, action, vec![copied], 100).unwrap();
+    }
+}
+
+/// The outputs of a split are on one node at first, and the copy that the
+/// source has left is the only other one of their rows.
+#[test]
+fn the_copy_of_a_split_shard_stays_until_its_rows_are_copied_again() {
+    let (plane, [a, b]) = planning(splitting());
+    report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
+    report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
+    let split = action_of(&plane, PlacementActionKind::SplitShard);
+    let [left, right] = children(["left", "right"]);
+    let outputs = vec![left.clone(), right.clone()];
+    complete(&plane, &a, split, outputs, 100).unwrap();
+    assert!(drops_of(&plane, "parent").is_empty());
+    copy_again(&plane, &b, &[left]);
+    assert!(drops_of(&plane, "parent").is_empty(), "half of the rows");
+    copy_again(&plane, &b, std::slice::from_ref(&right));
+    // A copy counts while it is ready, and its node is there.
+    let behind = ShardReplicaState {
+        role: ShardReplicaRole::Replica as i32,
+        ready: false,
+        ..right
+    };
+    report_replica(&plane, &b, behind.clone(), 100);
+    assert!(
+        drops_of(&plane, "parent").is_empty(),
+        "a copy that is behind"
+    );
+    let caught_up = ShardReplicaState {
+        ready: true,
+        ..behind
+    };
+    report_replica(&plane, &b, caught_up, 100);
+    the_drop(&plane, "parent", &b);
+}
+
+/// The node of the outputs is lost before another one has copied them.
+#[test]
+fn the_copy_of_a_split_shard_outlives_the_node_of_its_outputs() {
+    let (plane, [a, b]) = planning(splitting());
+    report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
+    report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
+    let split = action_of(&plane, PlacementActionKind::SplitShard);
+    let outputs = children(["left", "right"]).to_vec();
+    complete(&plane, &a, split, outputs, 100).unwrap();
+    let expired = b.expires_unix_ms;
+    register(&plane, "b", "http://b", "b", expired);
+    let (plan, _) = plane.reconcile(false, expired).unwrap();
+    let kind = PlacementActionKind::DropReplica as i32;
+    assert!(plan.actions.iter().all(|action| action.kind != kind));
+}
+
+/// The node of the outputs is lost while another one copies them: that copy
+/// is the only one there is now, next to what the source has left.
+#[test]
+fn the_copy_of_a_split_shard_is_not_replaced_by_one_on_a_lost_node() {
+    let (plane, [a, b]) = planning(splitting());
+    report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
+    report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
+    let split = action_of(&plane, PlacementActionKind::SplitShard);
+    let third = register(&plane, "a third", "http://third", "third", 100);
+    let outputs = children(["left", "right"]);
+    complete(&plane, &a, split, outputs.to_vec(), 100).unwrap();
+    let (plan, _) = plane.reconcile(false, 100).unwrap();
+    let lost = third.expires_unix_ms;
+    register(&plane, "b", "http://b", "b", lost - 1);
+    let third = register(&plane, "a third", "http://third", "third", lost - 1);
+    for output in outputs {
+        let mut copies = plan.actions.iter();
+        let copy = copies.find(|action| action.shard_id == output.shard_id);
+        let copy = copy.expect("the plane lists the copy");
+        assert_eq!(copy.target_node_id, third.node_id);
+        let copied = ShardReplicaState {
+            role: ShardReplicaRole::Replica as i32,
+            ..output
+        };
+        complete(&plane, &third, copy.action_id, vec![copied], lost).unwrap();
+    }
+    let (plan, _) = plane.reconcile(false, lost).unwrap();
+    let kind = PlacementActionKind::DropReplica as i32;
+    assert!(plan.actions.iter().all(|action| action.kind != kind));
+}
+
 #[test]
 fn the_copy_of_a_split_shard_is_dropped() {
     let (plane, [a, b]) = planning(splitting());
@@ -42,7 +139,8 @@ fn the_copy_of_a_split_shard_is_dropped() {
     let split = action_of(&plane, PlacementActionKind::SplitShard);
     assert!(drops_of(&plane, "parent").is_empty());
     let outputs = children(["left", "right"]).to_vec();
-    complete(&plane, &a, split, outputs, 100).unwrap();
+    complete(&plane, &a, split, outputs.clone(), 100).unwrap();
+    copy_again(&plane, &b, &outputs);
     let drop = the_drop(&plane, "parent", &b);
     // Until its next tick the node goes on to report the copy.
     assert_refused(&plane, &b, parent(ShardReplicaRole::Replica));
@@ -69,7 +167,9 @@ fn a_copy_that_was_on_its_way_is_dropped() {
     report_replica(&plane, &b, behind, 100);
     let copy = action_of(&plane, PlacementActionKind::CopyReplica);
     let outputs = children(["left", "right"]).to_vec();
-    complete(&plane, &a, split, outputs, 100).unwrap();
+    complete(&plane, &a, split, outputs.clone(), 100).unwrap();
+    assert!(drops_of(&plane, "parent").is_empty());
+    copy_again(&plane, &third, &outputs);
     let drops = drops_of(&plane, "parent");
     let nodes: Vec<_> = drops.iter().map(|drop| &drop.target_node_id).collect();
     assert_eq!(nodes, [&third.node_id, &b.node_id]);
@@ -77,7 +177,8 @@ fn a_copy_that_was_on_its_way_is_dropped() {
     let copied = vec![parent(ShardReplicaRole::Replica)];
     let late = complete(&plane, &third, copy, copied, 100).unwrap_err();
     assert_eq!(late.code(), tonic::Code::NotFound);
-    assert_eq!(shards_and_routes(&plane).0, ["left", "right"]);
+    let shards = shards_and_routes(&plane).0;
+    assert_eq!(shards, ["left", "left", "right", "right"]);
 }
 
 /// The merge runs on the node of the lower shard. The other source is on
@@ -107,7 +208,8 @@ fn a_copy_whose_name_lives_on_is_not_dropped() {
     report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
     let split = action_of(&plane, PlacementActionKind::SplitShard);
     let outputs = children(["parent", "right"]).to_vec();
-    complete(&plane, &a, split, outputs, 100).unwrap();
+    complete(&plane, &a, split, outputs.clone(), 100).unwrap();
+    copy_again(&plane, &b, &outputs);
     assert!(drops_of(&plane, "parent").is_empty());
 }
 
@@ -148,10 +250,12 @@ fn a_plane_that_starts_again_after_a_split_goes_on_from_it() {
     report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
     let split = action_of(&plane, PlacementActionKind::SplitShard);
     let outputs = children(["left", "right"]).to_vec();
-    complete(&plane, &a, split, outputs, 100).unwrap();
+    complete(&plane, &a, split, outputs.clone(), 100).unwrap();
     drop(plane);
     let plane = open();
     assert_refused(&plane, &a, parent(ShardReplicaRole::Primary));
+    assert!(drops_of(&plane, "parent").is_empty());
+    copy_again(&plane, &b, &outputs);
     the_drop(&plane, "parent", &b);
     assert_eq!(shards_and_routes(&plane).1, 2);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -209,7 +313,8 @@ fn a_replica_that_is_still_routed_to_is_not_dropped() {
 
     report_upper_half(&plane, &c, false);
     let outputs = quarters(["left", "right"]).to_vec();
-    complete(&plane, &a, split.action_id, outputs, 100).unwrap();
+    complete(&plane, &a, split.action_id, outputs.clone(), 100).unwrap();
+    copy_again(&plane, &b, &outputs);
     assert!(drops_of(&plane, "parent").is_empty());
     report_upper_half(&plane, &c, true);
     the_drop(&plane, "parent", &b);

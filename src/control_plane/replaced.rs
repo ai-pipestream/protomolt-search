@@ -13,8 +13,8 @@ use super::state::{
 };
 use super::DurableControlPlane;
 
-/// How many replaced shards the plane keeps in mind, the latest ones. A report
-/// is late by moments, and a copy goes at the next tick of its node.
+/// How many replaced shards the plane keeps in mind, the latest ones and any
+/// that still has a copy to remove. A report is late by moments.
 const REMEMBERED: usize = 1_024;
 
 const COPY: i32 = PlacementActionKind::CopyReplica as i32;
@@ -69,8 +69,12 @@ impl DurableControlPlane {
         let drops_an_output =
             |action: &StoredAction| action.kind == DROP && is_output(&action.shard_id);
         state.actions.retain(|action| !drops_an_output(action));
-        let forgotten = state.replaced.len().saturating_sub(REMEMBERED);
-        state.replaced.drain(..forgotten);
+        let mut too_many = state.replaced.len().saturating_sub(REMEMBERED);
+        state.replaced.retain(|replaced| {
+            let is_forgotten = too_many > 0 && replaced.copies.is_empty();
+            too_many -= usize::from(is_forgotten);
+            !is_forgotten
+        });
     }
 
     /// Fail a report of a shard that a split or a merge has replaced. The
@@ -103,16 +107,23 @@ impl DurableControlPlane {
     }
 
     /// Queue the removal of each copy that a replaced shard has left, once the
-    /// published routes no longer lead to it.
-    pub(super) fn queue_leftover_drops(state: &mut StoredState) -> Result<(), Status> {
+    /// published routes no longer lead to it and the rows are on as many nodes
+    /// without it. The outputs start with one copy each, on the node that
+    /// built them, and until they have more, a leftover is the only other one.
+    pub(super) fn queue_leftover_drops(&self, state: &mut StoredState) -> Result<(), Status> {
         let mut unused = Vec::new();
-        for replaced in &mut state.replaced {
+        let mut records = std::mem::take(&mut state.replaced);
+        for replaced in &mut records {
+            if !self.is_copied_again(state, replaced) {
+                continue;
+            }
             let (routed, left) = std::mem::take(&mut replaced.copies)
                 .into_iter()
-                .partition(|copy| state.topology.leads_to(&copy.addr));
+                .partition(|copy| state.topology.leads_to(copy));
             replaced.copies = routed;
             unused.extend::<Vec<StoredReplica>>(left);
         }
+        state.replaced = records;
         for copy in unused {
             let spec = ActionSpec {
                 kind: PlacementActionKind::DropReplica,
@@ -126,6 +137,22 @@ impl DurableControlPlane {
             Self::push_action(state, &copy, spec)?;
         }
         Ok(())
+    }
+
+    /// Whether each shard that has taken over a part of `replaced` has as many
+    /// ready copies as the policy asks for, or as `replaced` had if that is
+    /// fewer. A copy that had fallen behind counts too: it has most rows.
+    fn is_copied_again(&self, state: &StoredState, replaced: &StoredReplaced) -> bool {
+        let had = 1 + replaced.copies.len();
+        let wanted = self.policy.replication_factor.min(had);
+        let mut ready: BTreeMap<&str, usize> = BTreeMap::new();
+        for held in state.replicas.values() {
+            if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
+                let is_ready = held.ready && Self::active_node(state, &held.node_id);
+                *ready.entry(&held.shard_id).or_default() += usize::from(is_ready);
+            }
+        }
+        !ready.is_empty() && ready.values().all(|copies| *copies >= wanted)
     }
 
     /// Whether `action` removes a copy that is on no record: one of a shard

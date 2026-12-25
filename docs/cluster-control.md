@@ -361,7 +361,9 @@ them a loud refusal, not a corruption).
 completes with no output; the plane lists drops for retired copies
 after a promotion, and for the copies that other nodes hold of a shard
 that a split or a merge has replaced, once the published routes no longer
-lead to them. A drop is refused, and the action stays pending, when the
+lead to them and each output has as many ready copies as the replication
+factor asks for, or as the shard had if that is fewer. Until then the
+node needs the space for both. A drop is refused, and the action stays pending, when the
 plane still lists this node's copy as the shard's primary, or when the
 shard is configured statically on the node (remove it from the
 configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
