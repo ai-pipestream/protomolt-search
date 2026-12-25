@@ -70,6 +70,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             ..search.floor_prune
         };
         let mut beam = Beam::new(ef, search.patience, prune, false, scratch);
+        if search.settle.is_some() {
+            beam = beam.remember();
+        }
         self.seed_beam(&mut beam, entries, search.allow, scratch, hook);
         self.run_layer(search, beam, scratch, hook, stats)
     }
@@ -133,6 +136,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         loop {
             let Some(c) = scratch.cand.pop() else {
                 if self.start_over(&mut beam, search, scratch, hook, stats)
+                    || self.widen(&mut beam, search, None, scratch, stats)
                     || beam.switch(scratch, hook)
                 {
                     continue;
@@ -151,7 +155,12 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                     counters::count(counters::GATE_SKIPS, 1);
                     continue;
                 }
-                Gate::End(Walk::Completed) if beam.switch(scratch, hook) => continue,
+                Gate::End(Walk::Completed)
+                    if self.widen(&mut beam, search, Some(c), scratch, stats)
+                        || beam.switch(scratch, hook) =>
+                {
+                    continue
+                }
                 Gate::End(walk) => {
                     // Keep the stopping candidate on the frontier so a
                     // widened beam can go on from here.

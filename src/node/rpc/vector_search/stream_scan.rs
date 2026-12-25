@@ -304,6 +304,7 @@ fn build_stream_summary(
         tail_enumerated_rows: summary.tail_enumerated_rows,
         patience_stopped: summary.patience_stopped,
         widest_beam: summary.parts.widest_beam,
+        beam_doublings: summary.parts.beam_doublings,
         end_reason,
         floor_pruned: summary.floor_pruned,
         parts_total: summary.parts.total,

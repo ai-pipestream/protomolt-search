@@ -34,8 +34,14 @@ impl HnswIndex {
             inner: &mut *hook,
             rows,
         };
+        // The share beam is narrow on purpose, so what it still finds late
+        // is no sign that the search needs more than the full beam.
+        let share = Plan {
+            settle: None,
+            ..*plan
+        };
         let timer = counters::Timer::start();
-        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, plan, scratch, &mut recording);
+        let (_, mut stats, walk) = self.walk_plan(query, ef1, p1, &share, scratch, &mut recording);
         timer.stop(counters::SHARE_WALK_NS);
         let timer = counters::Timer::start();
         // The best of every row the share beam scored, up to the full beam

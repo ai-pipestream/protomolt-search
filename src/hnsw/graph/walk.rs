@@ -40,6 +40,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             filter,
             patience,
             floor_prune,
+            settle,
         } = steering;
         let mut stats = SearchStats::default();
         if self.entry == NO_NODE {
@@ -55,6 +56,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             patience,
             floor_prune,
             start_over: true,
+            settle,
             locks: None,
         };
         let walk = match filter {
@@ -101,6 +103,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             patience: steering.patience,
             floor_prune: steering.floor_prune,
             start_over: true,
+            settle: None,
             locks: None,
         };
         let walk = self.widen_layer(&search, results, scratch, hook, stats);
@@ -128,6 +131,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             patience: steering.patience,
             floor_prune: steering.floor_prune,
             start_over: true,
+            settle: None,
             locks: None,
         };
         let walk = match steering.filter {

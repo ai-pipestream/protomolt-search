@@ -20,6 +20,7 @@ mod regimes;
 mod repair;
 mod row_norm;
 mod search_identity;
+mod settle;
 mod streaming;
 mod top_rows;
 mod unlinked;

@@ -12,7 +12,7 @@ const SPARE: usize = 40;
 /// A spare that grows with the index is kept beside the rows asked for,
 /// whether they are asked for as `k` or as a depth, unary or streamed; the
 /// summary names the beam, and a few rows are never searched for with fewer
-/// than `EF_FLOOR` candidates.
+/// than `EF_FLOOR` candidates. A walk that did not settle has doubled that.
 #[test]
 fn a_query_keeps_spare_candidates_that_grow_with_the_index() {
     let (vectors, queries) = corpus_with_queries(ROWS, 1, DIM, 0x0562);
@@ -20,8 +20,8 @@ fn a_query_keeps_spare_candidates_that_grow_with_the_index() {
     let small = built(&vectors[..400 * DIM], DIM, BuildMode::FixedOrder);
     let new = VectorSearchOptions::new;
     let unary = |index: &HnswIndex, k, options| {
-        let results = index.search(&queries, k, options).unwrap();
-        results.parts.widest_beam as usize
+        let parts = index.search(&queries, k, options).unwrap().parts;
+        (parts.widest_beam >> parts.beam_doublings) as usize
     };
     assert_eq!(unary(&index, 10, new()), 10 + SPARE);
     assert_eq!(unary(&index, 1_000, new()), 1_000 + SPARE);

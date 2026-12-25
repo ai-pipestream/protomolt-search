@@ -31,6 +31,8 @@ struct QueryOutcome {
     answered: Option<FilterRegime>,
     budget_handoff: bool,
     enumerated_part: bool,
+    /// How often the walk doubled its beam.
+    doublings: u32,
 }
 
 impl QueryOutcome {
@@ -44,6 +46,7 @@ impl QueryOutcome {
             answered,
             budget_handoff: false,
             enumerated_part: true,
+            doublings: 0,
         }
     }
 }
@@ -58,12 +61,14 @@ struct StreamTotals {
     patience_stopped: u32,
     floor_pruned: u32,
     enumerated_part: bool,
+    doublings: u32,
 }
 
 impl StreamTotals {
     /// Count one query's outcome and the rows its hook emitted.
     fn absorb(&mut self, outcome: &QueryOutcome, emitted: usize) {
         self.enumerated_part |= outcome.enumerated_part;
+        self.doublings = self.doublings.max(outcome.doublings);
         if outcome.budget_handoff {
             self.regimes.count_budget_handoff();
         } else if let Some(regime) = outcome.answered {
@@ -258,7 +263,10 @@ impl HnswIndex {
             Some(ef1) => self.share_first_walk((ef1, ef), plan, hook, scratch),
             None => self.walk_plan(hook.query, ef, patience, plan, scratch, hook),
         };
-        self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+        QueryOutcome {
+            doublings: stats.doublings,
+            ..self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+        }
     }
 
     /// How a query whose walk ended as `walk` after scoring `walked` rows
@@ -307,6 +315,7 @@ impl HnswIndex {
                     },
                     budget_handoff: false,
                     enumerated_part: false,
+                    doublings: 0,
                 }
             }
         }
@@ -316,7 +325,7 @@ impl HnswIndex {
         &self,
         query_count: usize,
         completed: bool,
-        (plan, ef): (&Plan<'_>, usize),
+        (plan, ef, doublings): (&Plan<'_>, usize, u32),
         enumerated_part: bool,
     ) -> PartCounts {
         if self.is_empty() || query_count == 0 {
@@ -335,12 +344,17 @@ impl HnswIndex {
                 ..Default::default()
             };
         }
-        let widest_beam = if enumerated_part { 0 } else { ef };
+        let (widest_beam, beam_doublings) = if enumerated_part {
+            (0, 0)
+        } else {
+            (ef.saturating_mul(1 << doublings), doublings)
+        };
         PartCounts {
             total: 1,
             enumerated: u32::from(enumerated_part),
             walked: u32::from(!enumerated_part),
             widest_beam: u32::try_from(widest_beam).unwrap_or(u32::MAX),
+            beam_doublings,
             ..Default::default()
         }
     }
@@ -404,6 +418,7 @@ impl HnswIndex {
         };
         let plan = Plan {
             defer_opportunistic: true,
+            settle: options.candidate_depth.map(Self::settle_rows),
             ..self.plan(ef, &effective_options)?
         };
         let n2r = self.node_to_row_slice();
@@ -455,7 +470,12 @@ impl HnswIndex {
         if !stopped && end_reason == VectorStreamEndReason::Unspecified {
             end_reason = VectorStreamEndReason::Exhausted;
         }
-        let parts = self.part_summary(query_count, !stopped, (&plan, ef), totals.enumerated_part);
+        let parts = self.part_summary(
+            query_count,
+            !stopped,
+            (&plan, ef, totals.doublings),
+            totals.enumerated_part,
+        );
         let summary = totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth);
         Ok((summary, deferred))
     }

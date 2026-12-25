@@ -205,7 +205,7 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
-use results::{summed_patience_stopped, widest_beam};
+use results::{beam_doublings, summed_patience_stopped, widest_beam};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;

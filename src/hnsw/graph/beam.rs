@@ -20,6 +20,10 @@ pub(in crate::hnsw) struct LayerSearch<'a> {
     /// Go on from the graph's entry when the links run out before the walk
     /// has reached it.
     pub(in crate::hnsw) start_over: bool,
+    /// Widen the beam while many of the best this many rows are found late;
+    /// `None` keeps it as wide as `ef` says. Not with patience, which ends
+    /// a walk early instead.
+    pub(in crate::hnsw) settle: Option<usize>,
     /// The per-node locks while a parallel build writes the links.
     pub(in crate::hnsw) locks: Option<&'a Locks>,
 }
@@ -162,6 +166,8 @@ pub(super) struct Beam {
     /// Set out again from the entry, with no row expanded since that meets
     /// the floor.
     climbing: bool,
+    /// Remember what a wider beam would need ([`Scratch::found`]).
+    remember: bool,
     saturation: Saturation,
     opportunistic: Option<Opportunistic>,
 }
@@ -194,6 +200,7 @@ impl Beam {
             allowed_scored: 0,
             pruned_by_floor: false,
             climbing: false,
+            remember: false,
             saturation: Saturation::new(patience, ef, scratch),
             opportunistic,
         }
@@ -263,6 +270,20 @@ impl Beam {
         true
     }
 
+    /// Remember what a wider beam would need.
+    pub(super) fn remember(mut self) -> Self {
+        self.remember = true;
+        self
+    }
+
+    pub(super) fn width(&self) -> usize {
+        self.ef
+    }
+
+    pub(super) fn double(&mut self) {
+        self.ef *= 2;
+    }
+
     pub(super) fn is_full(&self, scratch: &Scratch) -> bool {
         scratch.res.len() >= self.ef
     }
@@ -282,9 +303,12 @@ impl Beam {
 
     /// Open the expansion of a candidate [`View::gate`] let through.
     #[inline]
-    pub(super) fn begin_hop(&mut self, scratch: &Scratch) {
+    pub(super) fn begin_hop(&mut self, scratch: &mut Scratch) {
         let beam_full = scratch.res.len() >= self.ef;
         self.saturation.begin_hop(beam_full, self.allowed_scored);
+        if self.remember {
+            scratch.found.begin_hop();
+        }
     }
 
     #[inline]
@@ -336,6 +360,9 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
                 hook.scored(e.node, e.score, self.row(e.node));
                 if beam.record {
                     scratch.scored_allowed.push(e);
+                }
+                if beam.remember {
+                    scratch.found.enter(e);
                 }
                 scratch.res.keep(beam.ef, e);
                 beam.saturation.seed(e);
@@ -481,8 +508,13 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             scratch.cand.push(scored);
             if allowed {
                 counters::count(counters::ADMITS, 1);
+                if beam.remember {
+                    scratch.found.enter(scored);
+                }
                 beam.saturation.admit(&mut scratch.res, beam.ef, scored);
             }
+        } else if beam.remember {
+            scratch.found.turn_away(scored);
         }
     }
 }

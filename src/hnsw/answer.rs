@@ -166,6 +166,7 @@ impl HnswIndex {
             filter: plan.filter(),
             patience,
             floor_prune,
+            settle: plan.settle.filter(|_| !patience.enabled()),
         };
         with_view!(self, |view| view.walk(query, ef, steering, scratch, hook))
     }
@@ -190,6 +191,7 @@ impl HnswIndex {
             filter: plan.filter(),
             patience: plan.patience(ef),
             floor_prune,
+            settle: None,
         };
         with_view!(self, |view| view
             .widen_walk(query, ef, steering, from, scratch, hook))
@@ -215,6 +217,7 @@ impl HnswIndex {
             filter: plan.filter(),
             patience: plan.patience(ef),
             floor_prune,
+            settle: None,
         };
         let (stats, _) = with_view!(self, |view| view
             .resume_walk(query, ef, steering, suspended, scratch, hook));

@@ -124,10 +124,22 @@ consider.
   rows to hand on, not a beam, and gets the spare too. Only
   `search_with_stats`, the harness's entry, takes a beam, and walks at exactly
   that.
+- **A walk that has not settled widens.** A query unlike the indexed rows has
+  its best rows far from each other, and a beam that is wide enough for other
+  queries finds few of them. The walk can tell: it is still finding many of its
+  best rows when it stops. So at its end, when more than 8% of its best rows
+  (as many as the depth, at least 100) were found in the second half of its
+  expansions, it doubles the beam and goes on from where it is, at most four
+  times. It ends with the rows a walk with the wider beam from the start would
+  have found, and scores none twice. A walk that patience or the floor ended
+  does not widen, nor does a filter-aware one; a plain walk under a filter
+  does.
 - The widest beam any shard walked with is reported:
   `ShardScanStats.widest_beam`, `StreamSearchSummary.widest_beam`,
   `SearchResponse.widest_beam` and `DenseExecutionOutcome.widest_beam`
   (withheld on document-scoped responses). It is 0 when no graph was walked.
+  `beam_doublings` beside it is how often that walk doubled its beam: the most
+  over the shards, 0 when none widened.
 - Streaming (`search_streaming_controlled`) has no `k`, so the depth must
   arrive in `VectorSearchOptions::candidate_depth`. The coordinator sends
   the request's depth in `StartStreamSearch.candidate_depth`, the node
