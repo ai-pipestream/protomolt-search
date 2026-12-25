@@ -210,6 +210,12 @@ impl ShardState {
     /// `ids` out and left every other row live and under its id.
     pub(crate) fn advance_stats_epoch_retiring(&mut self, ids: impl IntoIterator<Item = u64>) {
         self.advance_stats_epoch_keeping_rows();
+        self.advance_rows_revision_retiring(ids);
+    }
+
+    /// As [`Self::advance_rows_revision`], for a change that took the rows
+    /// `ids` out and left every other row live and under its id.
+    pub(crate) fn advance_rows_revision_retiring(&mut self, ids: impl IntoIterator<Item = u64>) {
         if !self.rows_history.retire(ids) {
             self.start_rows_history_anew();
         }
