@@ -80,10 +80,21 @@ impl ProfileData {
             ),
         };
         let placement = std::env::var("PROFILE_PLACEMENT").unwrap_or_else(|_| "even".into());
-        let (corpus, starts) = if placement == "clustered" {
-            clustered(&corpus, dim, shards)
-        } else {
-            round_robin(&corpus, dim, shards)
+        let (corpus, starts) = match placement.as_str() {
+            "clustered" => clustered(&corpus, dim, shards),
+            "balanced" => {
+                let groups = placement_rows(&corpus, dim, shards, "balanced");
+                let mut out = Vec::with_capacity(corpus.len());
+                let mut starts = vec![0];
+                for group in groups {
+                    for i in group {
+                        out.extend_from_slice(&corpus[i * dim..(i + 1) * dim]);
+                    }
+                    starts.push(out.len() / dim);
+                }
+                (out, starts)
+            }
+            _ => round_robin(&corpus, dim, shards),
         };
         let label = format!("{source}, {placement} placement, {dim} dims");
         Self {
@@ -205,7 +216,7 @@ pub(crate) fn placement_rows(
     placement: &str,
 ) -> Vec<Vec<usize>> {
     let n = corpus.len() / dim;
-    if placement != "clustered" {
+    if placement != "clustered" && placement != "balanced" {
         return (0..shards)
             .map(|s| (s..n).step_by(shards).collect())
             .collect();
@@ -213,6 +224,9 @@ pub(crate) fn placement_rows(
     let seeds: Vec<&[f32]> = (0..shards)
         .map(|s| &corpus[(s * n / shards) * dim..(s * n / shards + 1) * dim])
         .collect();
+    if placement == "balanced" {
+        return balanced(corpus, dim, &seeds, n.div_ceil(shards));
+    }
     let mut groups: Vec<Vec<usize>> = vec![Vec::new(); shards];
     for (i, row) in corpus.chunks_exact(dim).enumerate() {
         let best = (0..shards)
@@ -223,6 +237,44 @@ pub(crate) fn placement_rows(
             })
             .unwrap();
         groups[best].push(i);
+    }
+    groups
+}
+
+/// Grouped by topic with equal sizes: rows are taken most confident first
+/// (highest similarity to their nearest seed), and each goes to the most
+/// similar seed's shard that still has room under `cap`. Within a shard
+/// rows keep corpus order.
+fn balanced(corpus: &[f32], dim: usize, seeds: &[&[f32]], cap: usize) -> Vec<Vec<usize>> {
+    use rayon::prelude::*;
+    let shards = seeds.len();
+    let sims: Vec<Vec<f32>> = corpus
+        .par_chunks_exact(dim)
+        .map(|row| {
+            seeds
+                .iter()
+                .map(|seed| pipestream_search::exact_vectors::dot(row, seed))
+                .collect()
+        })
+        .collect();
+    let best: Vec<f32> = sims
+        .iter()
+        .map(|s| s.iter().copied().fold(f32::NEG_INFINITY, f32::max))
+        .collect();
+    let mut order: Vec<usize> = (0..sims.len()).collect();
+    order.par_sort_unstable_by(|&a, &b| best[b].total_cmp(&best[a]).then(a.cmp(&b)));
+    let mut groups: Vec<Vec<usize>> = vec![Vec::new(); shards];
+    for i in order {
+        let mut ranked: Vec<usize> = (0..shards).collect();
+        ranked.sort_unstable_by(|&a, &b| sims[i][b].total_cmp(&sims[i][a]).then(a.cmp(&b)));
+        let s = ranked
+            .into_iter()
+            .find(|&s| groups[s].len() < cap)
+            .expect("the shards hold every row");
+        groups[s].push(i);
+    }
+    for group in &mut groups {
+        group.sort_unstable();
     }
     groups
 }
