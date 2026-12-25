@@ -148,7 +148,7 @@ impl Shards {
 /// State the shard's graph provider before its first row, so that its log
 /// can be compacted.
 pub(super) async fn configure(addr: &str) {
-    let config = graph_index().backend_config().unwrap();
+    let config = fixtures::sparse_graph_index().backend_config().unwrap();
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     client
         .configure_vector_backend(ConfigureVectorBackendRequest {

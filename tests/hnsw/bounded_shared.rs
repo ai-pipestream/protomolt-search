@@ -3,7 +3,9 @@
 //! adds are tagged and would have had a place in the top k; and a request
 //! that cannot carry the tag is refused.
 
-use super::seeded_cap::{apply, coordinator, fleet, query_vector, seeded_request, timings, K};
+use super::seeded_cap::{
+    apply, coordinator, query_vector, seeded_request, sparse_fleet, timings, K,
+};
 use super::*;
 use common::faulty_node::Faults;
 use pipestream_search::harness::start_relay;
@@ -96,7 +98,7 @@ fn check(name: &str, bounded: &[ScoredHit], seeded: &[ScoredHit]) -> usize {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_untagged_rows_are_the_seeded_cap_answer_under_every_timing() {
     let faults = Faults::default();
-    let (addrs, _handles) = fleet(&faults).await;
+    let (addrs, _handles) = sparse_fleet(&faults).await;
     for stream in [false, true] {
         let coordinator = coordinator(&addrs).with_stream_search(stream);
         let mut added = 0;
@@ -117,7 +119,7 @@ async fn the_untagged_rows_are_the_seeded_cap_answer_under_every_timing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn relays_carry_the_tag_and_the_same_untagged_rows() {
     let faults = Faults::default();
-    let (addrs, _handles) = fleet(&faults).await;
+    let (addrs, _handles) = sparse_fleet(&faults).await;
     let (a, _relay_a, _task_a) = start_relay(addrs[..2].to_vec()).await;
     let (b, _relay_b, _task_b) = start_relay(addrs[2..].to_vec()).await;
     let (top, _relay_top, _task_top) = start_relay(vec![a.clone(), b.clone()]).await;
@@ -144,7 +146,7 @@ async fn relays_carry_the_tag_and_the_same_untagged_rows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_request_that_cannot_bound_or_carry_tagged_rows_is_refused() {
     let faults = Faults::default();
-    let (addrs, _handles) = fleet(&faults).await;
+    let (addrs, _handles) = sparse_fleet(&faults).await;
     let coordinator = coordinator(&addrs);
     let base = || bounded(eager(&query_vector(2)));
     let mode = |mode: FloorPruneMode| mode as i32;
@@ -215,7 +217,7 @@ async fn a_request_that_cannot_bound_or_carry_tagged_rows_is_refused() {
 /// with its tag, and with them the answer holds the best rows there are.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_tagged_rows_are_the_ones_the_pruned_walks_missed() {
-    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let (addrs, _handles) = sparse_fleet(&Faults::default()).await;
     let coordinator = coordinator(&addrs);
     let mut missed = 0;
     for q in 0..16 {
@@ -247,7 +249,7 @@ async fn the_tagged_rows_are_the_ones_the_pruned_walks_missed() {
 /// list, best first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_hands_on_the_tagged_rows_of_every_child_in_one_order() {
-    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let (addrs, _handles) = sparse_fleet(&Faults::default()).await;
     // A little under the last row of the answer, as a seed's cap is.
     let answer = hits(&coordinator(&addrs), eager(&query_vector(0))).await;
     let cap = answer.last().unwrap().score.next_down();
@@ -288,7 +290,7 @@ async fn a_relay_hands_on_the_tagged_rows_of_every_child_in_one_order() {
 /// coordinator.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_node_refuses_a_bound_its_scan_cannot_keep() {
-    let (addrs, _handles) = fleet(&Faults::default()).await;
+    let (addrs, _handles) = sparse_fleet(&Faults::default()).await;
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     for (hops, floor_prune, include_rerank_candidate) in [
         (0, Some(true), false),
