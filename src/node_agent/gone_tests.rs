@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::lifecycle_tests::{agent_over, channel_to, run_loops, ScriptedPlane};
-use super::ServedShard;
+use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::cluster_control_client::ClusterControlClient;
@@ -48,6 +48,21 @@ fn two_copies() -> ClusterPlan {
         ],
         ..Default::default()
     }
+}
+
+/// [`two_copies`] of each of `shard_ids`.
+fn two_copies_of(shard_ids: &[&str]) -> ClusterPlan {
+    let mut plan = two_copies();
+    let copies = std::mem::take(&mut plan.replicas);
+    for shard_id in shard_ids {
+        for copy in &copies {
+            plan.replicas.push(ShardReplicaState {
+                shard_id: shard_id.to_string(),
+                ..copy.clone()
+            });
+        }
+    }
+    plan
 }
 
 /// What node `a`, which serves nothing, reports when it reads `plan`.
@@ -98,14 +113,7 @@ async fn a_node_reports_what_is_gone_as_soon_as_it_starts() {
 async fn a_refused_report_of_a_copy_that_is_gone_is_named() {
     let mut plane = ScriptedPlane::new(0, &[15_000]);
     plane.refused = &["s0"];
-    let mut plan = two_copies();
-    for shard_id in ["s1", "s2"] {
-        let another = two_copies().replicas.into_iter();
-        plan.replicas.extend(another.map(|copy| ShardReplicaState {
-            shard_id: shard_id.into(),
-            ..copy
-        }));
-    }
+    let plan = two_copies_of(&["s0", "s1", "s2"]);
     plane.plans.lock().unwrap().push_back(plan);
     let agent = agent_over(
         channel_to(ClusterControlServer::new(plane.clone())),
@@ -220,8 +228,43 @@ async fn a_copy_that_is_on_the_disk_is_not_gone() {
     assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
     assert_eq!(count(), 0, "its files are there");
     std::fs::remove_dir(&dir).unwrap();
+    let above = dir.parent().unwrap();
+    std::fs::remove_dir(above).unwrap();
+    std::fs::write(above, "").unwrap();
+    assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+    assert_eq!(count(), 0, "the node can't tell");
+    std::fs::remove_file(above).unwrap();
     assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
     assert_eq!(count(), 1, "they are not");
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
+}
+
+/// The node starts while something else has the port of its first shard, here
+/// the node before it. No shard is opened then, and each is on the disk.
+#[tokio::test]
+async fn shards_that_do_not_open_are_not_gone() {
+    let plane = ScriptedPlane::new(0, &[15_000]);
+    let channel = channel_to(ClusterControlServer::new(plane.clone()));
+    let before = agent_over(channel.clone(), "not-open");
+    for shard_id in ["s0", "s1"] {
+        let shard = PlacedShard {
+            shard_id: shard_id.into(),
+            hash_hi: u64::MAX,
+            ..Default::default()
+        };
+        before.serve_placed(shard).await.unwrap();
+    }
+    let agent = NodeAgent::new(before.inner.config.clone(), Vec::new());
+    *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(channel));
+    agent.register().await.unwrap();
+    agent.open_placed().await.unwrap_err();
+    assert!(agent.shard_ids().is_empty());
+    let plan = two_copies_of(&["s0", "s1"]);
+    plane.plans.lock().unwrap().push_back(plan);
+    assert_eq!(agent.report_all().await, Ok(0));
+    assert_eq!(*plane.reported.lock().unwrap(), []);
+    before.stop();
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
 
 /// Node `a` has come back with an empty disk. Searches go to it until it says

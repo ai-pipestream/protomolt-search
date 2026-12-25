@@ -189,6 +189,7 @@ impl Cluster {
                 self.tally.missed += 1;
                 replicas.push(ShardReplicaState {
                     ready: false,
+                    role: ShardReplicaRole::Replica as i32,
                     ..copy.clone()
                 });
             }
