@@ -188,6 +188,9 @@ struct StreamCompletion {
     asked: Vec<bool>,
     remaining: usize,
     last_floor: f32,
+    /// The highest floor the shards have not been told, and how many batches
+    /// have raised it since they last were.
+    unshared: Option<(f32, usize)>,
     floors_sent: u64,
     colocation: crate::colocation::FleetColocation,
     skipped: Option<Vec<bool>>,
@@ -224,6 +227,7 @@ impl StreamCompletion {
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
+            unshared: None,
             floors_sent: 0,
             colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
             skipped: None,
@@ -268,6 +272,29 @@ impl StreamCompletion {
         self.last_floor = floor;
         self.floors_sent += 1;
         Some(floor)
+    }
+
+    /// Hold `floor` back while more batches wait to be read, which may raise
+    /// it again: telling every shard costs more than reading a batch. After
+    /// as many raises as there are shards it goes out regardless. The floor
+    /// to broadcast now, if any.
+    fn hold(&mut self, floor: Option<f32>, more_wait: bool) -> Option<f32> {
+        if let Some(floor) = floor {
+            let raises = self.unshared.map_or(0, |(_, raises)| raises);
+            // The floor held so far goes out only as part of this one.
+            self.floors_sent -= u64::from(raises > 0);
+            self.unshared = Some((floor, raises + 1));
+        }
+        let (_, raises) = self.unshared?;
+        if more_wait && raises < self.summaries.len() {
+            return None;
+        }
+        self.release()
+    }
+
+    /// The floor held back, which is broadcast now.
+    fn release(&mut self) -> Option<f32> {
+        self.unshared.take().map(|(floor, _)| floor)
     }
 
     fn completed(&mut self, shard: usize, summary: StreamSearchSummary) {
