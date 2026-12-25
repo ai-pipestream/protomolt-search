@@ -163,10 +163,11 @@ impl NodeAgent {
         source: &SplitSource,
         dir: &Path,
     ) -> Result<SplitState, String> {
+        let placed = self.placed(&action.shard_id);
         match SplitState::load(dir)? {
             Some(state) if state.action_id == action.action_id => return Ok(state),
             // The shard that was split is gone, and this one has its name.
-            Some(state) if state.completed => {}
+            Some(state) if !state.is_open_for(placed.as_ref()) => {}
             Some(state) => {
                 return Err(format!(
                     "shard {:?} has split state for action {} on disk; action {} cannot start \
