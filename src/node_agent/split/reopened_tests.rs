@@ -2,7 +2,10 @@
 //! again, and only then.
 
 use super::super::unfinished_tests::Plane;
-use super::open_row::{add_vector, delete_both_ways, tailed, OpenStream};
+use super::fence::assert_fenced;
+use super::open_row::{
+    add_document, add_vector, assert_drains, delete_both_ways, tailed, OpenStream,
+};
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
 use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
@@ -34,6 +37,41 @@ async fn a_source_opens_again_for_the_vector_of_an_older_stream() {
     assert!(!fence_on_record(&agent));
     add_vector(&mut client, ROWS).await.unwrap();
     agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The document got in before the fence, and an orderly stop kept it in the
+/// log. The split and the vector both wait until it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_source_takes_the_vector_of_a_row_that_a_stop_kept() {
+    let dir = directory("kept-open-row");
+    stored_source(&dir, Home::Configuration).await;
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&running.agent, &planned).await;
+    split.state.fenced = true;
+    split.save().unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    let last = split.source.node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (1, Ok(())));
+    drop(split);
+    running.stop().await;
+
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let agent = &running.agent;
+    let (action, plan) = &planned;
+    let stopped = agent.execute_split(action, plan).await.unwrap_err();
+    assert!(stopped.contains("on their way back"), "{stopped}");
+    assert!(fence_on_record(agent));
+    let mut client = running.client().await;
+    let next = add_document(&mut client, ROWS + 1).await;
+    assert_fenced(next, "the next row");
+    add_vector(&mut client, ROWS).await.unwrap();
+    let mut split = opened(agent, &planned).await.unwrap();
+    agent.refresh_addresses(&mut split);
+    assert_drains(agent, &mut split, ROWS + 1).await;
+    drop(split);
+    running.stop().await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
