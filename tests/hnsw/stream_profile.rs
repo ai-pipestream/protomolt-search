@@ -10,7 +10,8 @@
 //! Sizes come from the environment: `PROFILE_ROWS` (rows per shard),
 //! `PROFILE_DIM`, `PROFILE_QUERIES`, `PROFILE_SHARDS`, `PROFILE_KS`
 //! (comma separated), `PROFILE_ROUTE` (`both`, `unary`, `stream`),
-//! `PROFILE_CLAMP_MIN` (the request's `floor_clamp_min`).
+//! `PROFILE_CLAMP_MIN` (the request's `floor_clamp_min`), `PROFILE_FLOOR_PRUNE`
+//! (`0` asks without floor pruning, as a request that names none does).
 //! `cargo test --release --test hnsw stream_profile -- --ignored --nocapture --test-threads=1`
 
 use super::*;
@@ -143,6 +144,8 @@ fn stream_profile_provider() {
 struct RouteCase {
     millis: Vec<f64>,
     recall: f64,
+    /// Recall of each query, for the worst tenth.
+    per_query: Vec<f64>,
     emitted: u64,
     scanned: u64,
 }
@@ -156,9 +159,19 @@ impl RouteCase {
             .get(self.millis.len() / 2)
             .copied()
             .unwrap_or(0.0);
+        let p95 = self
+            .millis
+            .get(self.millis.len() * 95 / 100)
+            .copied()
+            .unwrap_or(0.0);
+        let mut recalls = self.per_query.clone();
+        recalls.sort_by(f64::total_cmp);
+        let tenth = (recalls.len() / 10).max(1).min(recalls.len());
+        let worst = recalls[..tenth].iter().sum::<f64>() / tenth.max(1) as f64;
         format!(
-            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  recall {:.4}  rows scanned/query {:>9.0}  rows emitted/query {:>9.0}",
+            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  p95 {p95:>8.2} ms  recall {:.4}  worst 10% {worst:.4}  lowest {:.4}  rows scanned/query {:>9.0}  rows emitted/query {:>9.0}",
             self.recall / n as f64,
+            recalls.first().copied().unwrap_or(0.0),
             self.scanned as f64 / n as f64,
             self.emitted as f64 / n as f64,
         )
@@ -246,10 +259,16 @@ async fn profile_k(
     route: &str,
     k: usize,
 ) {
+    // PROFILE_FLOOR_PRUNE=0 asks as a request that names no pruning does.
+    let prune = std::env::var("PROFILE_FLOOR_PRUNE").as_deref() != Ok("0");
     let filters = RequestFilters {
-        floor_prune: Some(true),
-        floor_k: Some(k as u32),
-        floor_prune_mode: FloorPruneMode::LocalOnly,
+        floor_prune: prune.then_some(true),
+        floor_k: prune.then_some(k as u32),
+        floor_prune_mode: if prune {
+            FloorPruneMode::LocalOnly
+        } else {
+            FloorPruneMode::Unspecified
+        },
         floor_clamp_min: std::env::var("PROFILE_CLAMP_MIN")
             .ok()
             .and_then(|v| v.parse().ok()),
@@ -274,7 +293,9 @@ async fn profile_k(
                 if pass == 1 {
                     unary.millis.push(started.elapsed().as_secs_f64() * 1e3);
                     u_ids = r.hits.iter().map(|h| h.vector_id).collect();
-                    unary.recall += recall_of(&u_ids, &exact, k);
+                    let recall = recall_of(&u_ids, &exact, k);
+                    unary.recall += recall;
+                    unary.per_query.push(recall);
                 }
             }
             if route != "unary" {
@@ -288,7 +309,9 @@ async fn profile_k(
                 runs.note(pass, qi, &s_ids, &r);
                 if pass == 1 {
                     streamed.millis.push(ms);
-                    streamed.recall += recall_of(&s_ids, &exact, k);
+                    let recall = recall_of(&s_ids, &exact, k);
+                    streamed.recall += recall;
+                    streamed.per_query.push(recall);
                     streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
                     streamed.scanned += r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
                     same += usize::from(!u_ids.is_empty() && s_ids == u_ids);
