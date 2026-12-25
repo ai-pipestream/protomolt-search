@@ -12,16 +12,21 @@ pub(super) fn health_span(report: &HealthResponse) -> u64 {
     report.num_vectors.max(report.bm25_docs)
 }
 
-/// The children in slot order, refused by name when a child's range
-/// overlaps the next or leaves a gap before it.
-fn contiguous_order(children: &[String], reports: &[HealthResponse]) -> Result<Vec<usize>, Status> {
-    let mut order: Vec<usize> = (0..reports.len()).collect();
-    order.sort_by_key(|&i| reports[i].slot_offset);
+/// The children in slot order, given each one's `(offset, span)`, refused by
+/// name when a child's range overlaps the next or leaves a gap before it.
+pub(super) fn contiguous_order(
+    children: &[String],
+    ranges: &[(u64, u64)],
+) -> Result<Vec<usize>, Status> {
+    let mut order: Vec<usize> = (0..ranges.len()).collect();
+    order.sort_by_key(|&i| ranges[i].0);
     for pair in order.windows(2) {
         let (a, b) = (pair[0], pair[1]);
-        let end = reports[a].slot_offset + health_span(&reports[a]);
-        if end != reports[b].slot_offset {
-            let relation = if end > reports[b].slot_offset {
+        let end = ranges[a].0.checked_add(ranges[a].1).ok_or_else(|| {
+            Status::failed_precondition(format!("relay: child {a}'s slot range overflows"))
+        })?;
+        if end != ranges[b].0 {
+            let relation = if end > ranges[b].0 {
                 "overlaps"
             } else {
                 "leaves a gap before"
@@ -31,9 +36,9 @@ fn contiguous_order(children: &[String], reports: &[HealthResponse]) -> Result<V
                  slot {}; a relay serves contiguous children only, so the range the parent \
                  derives from one health report is real",
                 children.get(a).map_or("", String::as_str),
-                reports[a].slot_offset,
+                ranges[a].0,
                 children.get(b).map_or("", String::as_str),
-                reports[b].slot_offset
+                ranges[b].0
             )));
         }
     }
@@ -83,7 +88,11 @@ pub fn merge_health(
             "relay: a relay coordinator has no children",
         ));
     }
-    let order = contiguous_order(children, reports)?;
+    let ranges: Vec<(u64, u64)> = reports
+        .iter()
+        .map(|report| (report.slot_offset, health_span(report)))
+        .collect();
+    let order = contiguous_order(children, &ranges)?;
     let first = &reports[order[0]];
     let last = &reports[*order.last().expect("non-empty")];
     let mut merged = HealthResponse {
