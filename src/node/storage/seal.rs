@@ -260,6 +260,14 @@ impl TailSealer {
             && sealable_rows(&guard).is_none()
     }
 
+    /// The rows the shard still takes back from its log, and the bytes of the
+    /// rows it holds unsealed until then; `None` when all are back.
+    pub(in crate::node) fn coming_back(&self) -> Option<(u64, u64)> {
+        let guard = read_shard(&self.state);
+        let kept = guard.rows_in_the_log()?;
+        Some((kept.rows(), guard.unsealed_bytes()))
+    }
+
     /// What a seal would take off the count now; `None` when it would free
     /// no heap.
     pub(in crate::node) fn sealable_bytes(&self) -> Option<u64> {
