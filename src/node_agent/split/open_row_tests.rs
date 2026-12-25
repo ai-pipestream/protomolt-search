@@ -4,6 +4,7 @@
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::pb::{CommitReplacementsRequest, DeleteDocumentsRequest, Replacement};
+use crate::replication::LiveChild;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
@@ -99,6 +100,29 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     assert_drains(&agent, &mut split, ROWS + 1).await;
     let refused = add_vector(&mut client, ROWS + 1).await.unwrap_err();
     assert!(refused.message().contains("fenced"), "{refused}");
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The client says with a `Flush` call that no vector comes. The document goes
+/// to the children alone, and nothing waits for its vector any more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_flush_call_ends_the_waiting_of_a_split() {
+    let dir = directory("open-row-flushed");
+    let agent = agent_over(&dir, source(&dir).await);
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&agent, &planned).await;
+    add_document(&mut client, ROWS).await.unwrap();
+    let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
+    assert_open(&refused, &split);
+    client.flush(FlushRequest {}).await.unwrap();
+    let source = agent.fence_and_drain(&mut split).await.unwrap();
+    assert_eq!(source.document_slots, ROWS + 1);
+    let live = split.state.live.as_ref().unwrap().children.iter();
+    let documents = |child: &LiveChild| child.base_document_slots + child.applied_documents;
+    assert_eq!(live.map(documents).sum::<u64>(), ROWS + 1);
+    let late = add_vector(&mut client, ROWS).await.unwrap_err();
+    assert!(late.message().contains("fenced"), "{late}");
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

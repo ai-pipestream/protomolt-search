@@ -319,9 +319,8 @@ impl NodeServiceImpl {
                     add.first_id
                 )));
             }
-            let key = add.stable_routing_keys.into_iter().next();
-            let batch = add.batch.unwrap_or_default();
-            self.apply_batch_locked(&mut guard, batch, key.filter(|key| !key.is_empty()))?;
+            // A vector's routing key is for the log, which has it.
+            self.apply_batch_locked(&mut guard, add.batch.unwrap_or_default(), None)?;
         }
         Ok(())
     }

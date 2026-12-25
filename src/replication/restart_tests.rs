@@ -1,11 +1,12 @@
 //! A shard whose process ends in order while a document waits for its
 //! vector, and starts again over the same files.
 
-use super::live_fixture::{health, Shard};
-use crate::node::{write_shard, NodeConfig, NodeServiceImpl};
+use super::keyed_request;
+use super::live_fixture::{document, health, key, Shard};
+use crate::node::{read_shard, write_shard, Bm25Shard, NodeConfig, NodeServiceImpl};
 use crate::pb::{
-    CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, GetDocumentsRequest,
-    Replacement,
+    CommitReplacementsRequest, DeleteDocumentsRequest, DocLineage, FlushRequest,
+    GetDocumentsRequest, Replacement,
 };
 use crate::wal;
 
@@ -166,6 +167,37 @@ async fn deletes_and_replacements_beside_an_open_row_survive_a_restart() {
     assert_eq!(shard.restart().await, 0);
     assert_eq!(shard.rows_read().await, [2, 4]);
     assert_eq!(shard.counts().await, (5, 5, 2, 3));
+}
+
+/// A chunk that came under a routing key is in the shard of its parent. A
+/// start that forgot the key would take that from every later answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chunk_that_comes_back_still_has_its_routing_key() {
+    for keyed in [true, false] {
+        let mut shard = Shard::start(&format!("restart-key-{keyed}")).await;
+        let mut chunk = document(text(0));
+        chunk.lineage = Some(DocLineage {
+            parent_id: 7,
+            ..Default::default()
+        });
+        let chunk = match keyed {
+            true => keyed_request(chunk, &key(0)).unwrap(),
+            false => tonic::Request::new(tokio_stream::iter([chunk])),
+        };
+        shard.client.add_documents(chunk).await.unwrap();
+        assert_eq!(shard.restart().await, 1);
+        shard.add_vector(0).await;
+        for sealed in [false, true] {
+            if sealed {
+                shard.flush().await;
+            }
+            let guard = read_shard(&shard.node.state);
+            let Some(Bm25Shard::Segmented(rows)) = guard.bm25.as_ref() else {
+                panic!("a segmented shard");
+            };
+            assert_eq!(rows.parents_colocated(), keyed, "sealed: {sealed}");
+        }
+    }
 }
 
 /// Vectors can come without documents. The next document opens the row

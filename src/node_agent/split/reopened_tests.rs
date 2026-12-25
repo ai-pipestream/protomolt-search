@@ -76,6 +76,51 @@ async fn a_closed_source_takes_the_vector_of_a_row_that_a_stop_kept() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The document got in before the fence, a stop kept it, and another node is
+/// the primary since. Its vector comes from there, and not from the client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_gets_the_vector_of_a_row_that_a_stop_kept_from_its_primary() {
+    let dir = directory("kept-open-copy");
+    stored_source(&dir, Home::Configuration).await;
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&running.agent, &planned).await;
+    split.state.fenced = true;
+    split.save().unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    let last = split.source.node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (1, Ok(())));
+    drop(split);
+    running.stop().await;
+
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let (_, mut plan) = planned.clone();
+    plan.replicas[0].role = ShardReplicaRole::Replica as i32;
+    running.agent.settle_splits(&plan).await.unwrap();
+    let mut client = running.client().await;
+    assert_fenced(add_vector(&mut client, ROWS).await, "the client's vector");
+    let primary = source(&dir.join("b")).await;
+    let mut there = NodeServiceClient::connect(primary.addr.clone())
+        .await
+        .unwrap();
+    add_document(&mut there, ROWS).await.unwrap();
+    add_vector(&mut there, ROWS).await.unwrap();
+    let cursor = ReplicaCursor {
+        primary: primary.addr.clone(),
+        replica: running.agent.shard_addr("s0").unwrap(),
+        ..Default::default()
+    };
+    crate::replication::sync_once(&cursor).await.unwrap();
+    let copy = node_health(&cursor.replica).await.unwrap();
+    assert_eq!(
+        (copy.num_vectors, copy.document_slots),
+        (ROWS + 1, ROWS + 1)
+    );
+    running.assert_source_is_closed("as a copy").await;
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Neither got past a fence, and a node that stopped between the fence's
 /// record and the check behind it does not know. No child can follow them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
