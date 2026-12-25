@@ -348,7 +348,8 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
-        /// In a write outside a stream: before it waits for the shard's lock.
+        /// In a write of a row, a delete, a replacement or a mapping: before
+        /// it waits for the shard's lock.
         ShardAwaited,
         /// In a stream that writes: once the shard's fence allows it, before
         /// it takes the shard's one place for such a stream.

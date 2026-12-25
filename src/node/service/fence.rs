@@ -1,5 +1,7 @@
 //! The ingest fence: which writes a shard refuses, and until when.
 
+use std::sync::RwLockWriteGuard;
+
 use crate::node::*;
 use crate::replication_wire::REPLICA_WRITE_METADATA;
 
@@ -136,15 +138,26 @@ impl NodeServiceImpl {
     pub(in crate::node) fn write_unfenced(
         &self,
         brings: Brings,
-    ) -> Result<std::sync::RwLockWriteGuard<'_, ShardState>, Status> {
+    ) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
+        let guard = self.write_awaited()?;
+        self.check_fence_for(brings)?;
+        Ok(guard)
+    }
+
+    /// The shard for the next row of a stream.
+    pub(in crate::node) fn write_in_stream(
+        &self,
+    ) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
+        self.write_awaited()
+    }
+
+    fn write_awaited(&self) -> Result<RwLockWriteGuard<'_, ShardState>, Status> {
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_deref() {
             use crate::compaction::segment_staging_hook::{run_in_call, Point};
             run_in_call(Point::ShardAwaited, self, path)?;
         }
-        let guard = write_shard(&self.state);
-        self.check_fence_for(brings)?;
-        Ok(guard)
+        Ok(write_shard(&self.state))
     }
 
     /// Claim the single-writer ingest gate, or refuse the stream.

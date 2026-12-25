@@ -194,7 +194,7 @@ impl NodeServiceImpl {
         batch: AddVectorsRequest,
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_in_stream()?;
         self.check_unmapped_vectors(&guard, &batch)?;
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }

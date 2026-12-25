@@ -13,12 +13,16 @@ fn key_of(row: u64) -> Vec<u8> {
     format!("{row} of the cases").into_bytes()
 }
 
-fn document(row: u64) -> AddDocumentsRequest {
+pub(super) fn document(row: u64) -> AddDocumentsRequest {
     AddDocumentsRequest {
         text: format!("document {row}"),
         analysis: Some(body_spec()),
         ..Default::default()
     }
+}
+
+pub(super) fn vector(row: u64) -> AddVectorsRequest {
+    AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32)
 }
 
 pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
@@ -27,8 +31,7 @@ pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), to
 }
 
 pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
-    let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row), DIM as u32);
-    let request = keyed(vec![vector], &[key_of(row)]);
+    let request = keyed(vec![vector(row)], &[key_of(row)]);
     client.add_vectors(request).await.map(|_| ())
 }
 
