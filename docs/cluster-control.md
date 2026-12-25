@@ -355,10 +355,11 @@ policy contracts; an older receiver that omits one refuses by name.
 
 A document behind vectors that the replica has not sealed waits for the next
 record that decides it. A vector says that the rows are whole. A flush marker
-or the end of the log says that the documents are alone, and the replica seals
-the rows before them first, because no segment takes both. At most 64 MiB of
-records wait. Past that the replica seals without an answer, which costs one
-segment more if vectors do follow.
+says that the documents are alone, and the replica seals the rows before them
+first, because no segment takes both. At most 64 MiB of records wait. Past
+that the replica seals without an answer, which costs one segment more if
+vectors do follow. A log that ends without an answer, as one of a primary of
+an older version can, refuses the catch-up until the vector or a `Flush` comes.
 
 After completion the worker keeps a placed replica following its
 primary every reconcile interval (the coordinator's `--replica-sync-ms`

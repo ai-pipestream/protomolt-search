@@ -3,13 +3,11 @@
 //!
 //! One segment takes rows with vectors, or documents alone, and a flush
 //! refuses a tail that ends with documents alone behind rows with vectors.
-//! The source sealed the rows before such documents, but its log need not
-//! say so: a compaction writes the log anew. A document behind unsealed
-//! vectors therefore waits here, with every record that follows it. The next
-//! vector says that the rows are whole, and they go on into the same
-//! segment. A flush marker or the end of the log says that the documents are
-//! alone, since the source keeps an open row back from every reader of its
-//! log. The replica then seals the rows before them first.
+//! A document behind unsealed vectors therefore waits here, with every record
+//! that follows it. The next vector says that the rows are whole, and they go
+//! on into the same segment. A flush marker says that the source sealed the
+//! documents without a vector, and the replica seals the rows before them
+//! first. The end of the log says neither: the vector may still come.
 
 use prost::Message;
 
@@ -28,6 +26,9 @@ pub(super) struct Undecided {
     records: Vec<WalRecord>,
     bytes: usize,
     max_bytes: usize,
+    /// Whether documents went on to the replica past `max_bytes`, and the
+    /// record that decides them has not come yet.
+    passed_on: bool,
 }
 
 impl Undecided {
@@ -36,6 +37,7 @@ impl Undecided {
             records: Vec::new(),
             bytes: 0,
             max_bytes,
+            passed_on: false,
         }
     }
 
@@ -54,12 +56,19 @@ impl ReplicaWriter {
     /// Take the next record of the log.
     pub(super) async fn take(&mut self, record: WalRecord) -> Result<(), String> {
         match &record.op {
-            Some(wal_record::Op::AddVectors(_)) => self.apply_undecided().await?,
-            Some(wal_record::Op::Flush(_)) => self.documents_are_alone().await?,
+            Some(wal_record::Op::AddVectors(_)) => {
+                self.apply_undecided().await?;
+                self.undecided.passed_on = false;
+            }
+            Some(wal_record::Op::Flush(_)) => {
+                self.seal_before_undecided().await?;
+                self.undecided.passed_on = false;
+            }
             _ if !self.undecided.records.is_empty() || self.may_be_alone(&record) => {
                 self.undecided.push(record);
                 if self.undecided.bytes > self.undecided.max_bytes {
-                    self.documents_are_alone().await?;
+                    self.seal_before_undecided().await?;
+                    self.undecided.passed_on = true;
                 }
                 return Ok(());
             }
@@ -80,13 +89,26 @@ impl ReplicaWriter {
     }
 
     /// Seal the rows before the documents that wait, and apply those.
-    pub(super) async fn documents_are_alone(&mut self) -> Result<(), String> {
+    async fn seal_before_undecided(&mut self) -> Result<(), String> {
         if self.undecided.records.is_empty() {
             return Ok(());
         }
         self.send_held().await?;
         self.flush().await?;
         self.apply_undecided().await
+    }
+
+    /// The log has no more records. A source of an older version ends it
+    /// behind an open row, whose vector a seal here would lock out for good.
+    pub(super) fn require_decided(&self) -> Result<(), String> {
+        if self.undecided.records.is_empty() && !self.undecided.passed_on {
+            return Ok(());
+        }
+        Err(
+            "the primary's WAL ends with a document whose vector may still come; retry once it \
+             has come, or after a Flush on the primary"
+                .to_string(),
+        )
     }
 
     async fn apply_undecided(&mut self) -> Result<(), String> {

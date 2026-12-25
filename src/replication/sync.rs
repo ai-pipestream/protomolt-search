@@ -1,7 +1,9 @@
 //! One replica brought to its primary's durable WAL high watermark.
 
 use prost::Message;
+use tokio_stream::{Stream, StreamExt};
 use tonic::transport::Channel;
+use tonic::Status;
 
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::{wal_record, WalRecord};
@@ -16,7 +18,7 @@ use super::undecided::{Undecided, MAX_BYTES};
 use super::{client, to_replica, ReplicaCursor};
 
 /// The primary's counts at the end of the exported prefix.
-struct PrefixHealth {
+pub(super) struct PrefixHealth {
     vectors: u64,
     documents: u64,
     live: u64,
@@ -111,15 +113,7 @@ pub(super) async fn sync_within(
         .await
         .map_err(|error| format!("read primary WAL: {error}"))?
         .into_inner();
-    let mut writer = ReplicaWriter {
-        client: replica,
-        target,
-        requires_flush: false,
-        held: Held::Nothing,
-        unsealed_documents: false,
-        unsealed_vectors: false,
-        undecided: Undecided::within(undecided),
-    };
+    let mut writer = ReplicaWriter::new(replica, target, undecided);
     let (high_watermark, prefix) = writer
         .apply_stream(stream, generation, cursor.clock)
         .await?;
@@ -136,20 +130,35 @@ pub(super) async fn sync_within(
 }
 
 impl ReplicaWriter {
+    /// A catch-up of the replica at `client`, which reports `target`. At
+    /// most `undecided` bytes of records wait.
+    pub(super) fn new(
+        client: NodeServiceClient<Channel>,
+        target: HealthResponse,
+        undecided: usize,
+    ) -> Self {
+        Self {
+            client,
+            target,
+            requires_flush: false,
+            held: Held::Nothing,
+            unsealed_documents: false,
+            unsealed_vectors: false,
+            undecided: Undecided::within(undecided),
+        }
+    }
+
     /// Apply every record of the stream; returns the high watermark and
     /// the prefix health the completion frame carried.
-    async fn apply_stream(
+    pub(super) async fn apply_stream(
         &mut self,
-        mut stream: tonic::Streaming<ReadWalResponse>,
+        mut stream: impl Stream<Item = Result<ReadWalResponse, Status>> + Unpin,
         generation: u64,
         mut high_watermark: u64,
     ) -> Result<(u64, PrefixHealth), String> {
         let mut prefix = None;
-        while let Some(frame) = stream
-            .message()
-            .await
-            .map_err(|error| format!("stream primary WAL: {error}"))?
-        {
+        while let Some(frame) = stream.next().await {
+            let frame = frame.map_err(|error| format!("stream primary WAL: {error}"))?;
             if frame.generation != generation {
                 return Err("primary changed WAL generation inside one catch-up stream".to_string());
             }
@@ -171,7 +180,7 @@ impl ReplicaWriter {
         let Some(prefix) = prefix else {
             return Err("primary WAL stream ended without completion".to_string());
         };
-        self.documents_are_alone().await?;
+        self.require_decided()?;
         self.send_held().await?;
         Ok((high_watermark, prefix))
     }

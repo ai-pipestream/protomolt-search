@@ -1,10 +1,13 @@
 //! Documents behind rows with vectors, of which the log says only later
 //! whether a vector follows.
 
-use super::live_fixture::Shard;
-use super::sync::sync_within;
-use super::{health_of, sync_once, ReplicaCursor};
-use crate::pb::FlushRequest;
+use prost::Message;
+
+use super::live_fixture::{document, health, key, vector, Shard};
+use super::sync::{sync_within, ReplicaWriter};
+use super::{client, health_of, sync_once, ReplicaCursor};
+use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, WalRecord};
+use crate::pb::{FlushRequest, ReadWalResponse};
 
 async fn pair(name: &str) -> (Shard, Shard, ReplicaCursor) {
     let primary = Shard::start(&format!("{name}-primary")).await;
@@ -80,5 +83,64 @@ async fn a_replica_goes_on_behind_a_document_of_an_earlier_attempt() {
         synced.unwrap_or_else(|refused| panic!("sealed before: {sealed_before}: {refused}"));
         assert_eq!(rows(&replica).await, rows(&primary).await);
         assert_eq!(rows(&replica).await.1, 4);
+    }
+}
+
+fn document_record(row: u64) -> wal_record::Op {
+    wal_record::Op::AddDocuments(LoggedAddDocuments {
+        first_id: row,
+        documents: vec![document(format!("text of row {row}"))],
+        stable_routing_keys: vec![key(row)],
+        ..Default::default()
+    })
+}
+
+fn vector_record(row: u64) -> wal_record::Op {
+    wal_record::Op::AddVectors(LoggedAddVectors {
+        first_id: row,
+        batch: Some(vector(row)),
+        stable_routing_keys: vec![key(row)],
+    })
+}
+
+/// One attempt over a log with `records`, up to the seal of the replica.
+async fn attempt(shard: &Shard, records: Vec<wal_record::Op>, max: usize) -> Result<(), String> {
+    let record = |op| WalRecord {
+        op: Some(op),
+        ..Default::default()
+    };
+    let mut frames: Vec<_> = records
+        .into_iter()
+        .map(|op| ReadWalResponse {
+            record: record(op).encode_to_vec(),
+            ..Default::default()
+        })
+        .collect();
+    frames.push(ReadWalResponse {
+        completed: true,
+        ..Default::default()
+    });
+    let target = health(shard).await;
+    let mut writer = ReplicaWriter::new(client(&shard.addr).unwrap(), target, max);
+    let stream = tokio_stream::iter(frames.into_iter().map(Ok));
+    writer.apply_stream(stream, 0, 0).await?;
+    writer.flush().await
+}
+
+/// A primary of an older version hands out a document before its vector.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_the_log_does_not_lock_a_vector_out() {
+    for max in [usize::MAX, 0] {
+        let mut replica = Shard::start(&format!("undecided-older-{}", max == 0)).await;
+        let whole = || vec![document_record(0), vector_record(0), document_record(1)];
+        let refused = attempt(&replica, whole(), max).await.unwrap_err();
+        assert!(refused.contains("vector may still come"), "{refused}");
+        let mut later = whole();
+        later.push(vector_record(1));
+        attempt(&replica, later, max).await.unwrap();
+        assert_eq!(rows(&replica).await, (2, 2));
+        for row in 0..2 {
+            assert_eq!(replica.slot_of_vector(row).await, Some(row));
+        }
     }
 }
