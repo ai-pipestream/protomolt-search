@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use crate::pb::{AddDocumentsRequest, MappedAnalysisContract};
 
 use super::columns::ColumnSlots;
-use super::{ChildSchema, ColumnTables};
+use super::{ChildSchema, ColumnTables, FieldLayers};
 
 /// Every table one child's BM25 store is built with.
 pub(super) struct ChildTables {
@@ -37,18 +37,23 @@ impl ChildTables {
             Some(columns) => columns.clone(),
             None => derive_columns(rows),
         };
-        let positions = layer_table(rows, &fields, "keeps positions on", |doc| {
-            &doc.position_fields
-        })?;
-        let sentences = layer_table(rows, &fields, "keeps sentence spans on", |doc| {
-            &doc.sentence_fields
-        })?;
+        let layers = match schema.layers {
+            Some(layers) if rows.is_empty() => layers.clone(),
+            _ => FieldLayers {
+                positions: layer_table(rows, &fields, "keeps positions on", |doc| {
+                    &doc.position_fields
+                })?,
+                sentences: layer_table(rows, &fields, "keeps sentence spans on", |doc| {
+                    &doc.sentence_fields
+                })?,
+            },
+        };
         Ok(Self {
             fields,
             slots: ColumnSlots::new(&columns)?,
             columns,
-            positions,
-            sentences,
+            positions: layers.positions,
+            sentences: layers.sentences,
         })
     }
 }

@@ -244,6 +244,7 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         self.check_no_stranded_marker(&guard)?;
+        seal_flush::check_vectors_can_seal(&guard)?;
         seal_fence::publish_binding(&mut guard)?;
         let ShardState {
             bm25,

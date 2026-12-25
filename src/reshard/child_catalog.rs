@@ -6,6 +6,7 @@ use crate::live_docs::LiveDocs;
 use crate::postings::{Bm25Reader, Bm25Store, ColumnKind, StoredBinding};
 use crate::segments::{SegmentCatalog, SegmentSource};
 
+use super::child_build::FieldLayers;
 use super::{ChildImage, ReshardOutput};
 
 /// Seal every child of a split or merge into the catalog its shard serves
@@ -37,11 +38,6 @@ pub(super) fn sealed(
 /// child that carries documents: every child declares the same field
 /// table, so a vector-only child's empty store must declare the same
 /// layers or the catalog and the node tail disagree on reopen.
-struct FieldLayers {
-    positions: Vec<String>,
-    sentences: Vec<String>,
-}
-
 fn sibling_layers(children: &[ChildImage]) -> Result<FieldLayers, String> {
     for image in children {
         let Some(path) = image.bm25_path.as_deref() else {
@@ -60,10 +56,7 @@ fn sibling_layers(children: &[ChildImage]) -> Result<FieldLayers, String> {
             sentences: names(&|f| reader.field_has_sentences(f)),
         });
     }
-    Ok(FieldLayers {
-        positions: Vec::new(),
-        sentences: Vec::new(),
-    })
+    Ok(FieldLayers::default())
 }
 
 fn seal_child_catalog(

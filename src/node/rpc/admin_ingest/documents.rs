@@ -31,16 +31,16 @@ impl NodeServiceImpl {
             .map(Some)
     }
 
-    /// Refuse a WAL replay stream that does not start at this shard's
-    /// document tip. The caller holds the single-writer ingest slot, so the
-    /// tip cannot move before the stream's first row applies.
+    /// Refuse a WAL replay stream that does not start at the row this shard
+    /// gives its next document: the one behind every row it holds, also
+    /// behind one that is a vector alone. The caller holds the single-writer
+    /// ingest slot, so that row cannot move before the stream's first one
+    /// applies.
     fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
         let guard = read_shard(&self.state);
-        let tip = self.config.slot_offset
-            + guard
-                .bm25
-                .as_ref()
-                .map_or(0, |shard| u64::from(shard.next_doc_id()));
+        let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
+        let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
+        let tip = self.config.slot_offset + u64::from(documents).max(vectors as u64);
         if claimed != tip {
             return Err(Status::failed_precondition(format!(
                 "WAL replay starts at document {claimed}, but this shard's next document is {tip}"
