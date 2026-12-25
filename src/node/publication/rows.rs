@@ -221,9 +221,7 @@ impl NodeServiceImpl {
                 return Err("publication changes the current mapped binding".into());
             }
             let guard = self
-                .write_in_stream()
-                .map_err(|status| status.to_string())?;
-            self.check_segment_publication(&guard, expected, catalog_epoch)
+                .write_for_publication(expected, catalog_epoch)
                 .map_err(|status| status.to_string())?;
             prepared_commit = true;
             let intent = projection
@@ -266,6 +264,18 @@ impl NodeServiceImpl {
             self.verify_projection_decision(source, &catalog, intent.as_ref())?;
         }
         Ok((next_claim, intent))
+    }
+
+    /// The shard for a publication that was prepared over `expected`, or why
+    /// it cannot take it any more.
+    fn write_for_publication(
+        &self,
+        expected: StatsClaim,
+        catalog_epoch: u64,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, ShardState>, Status> {
+        let guard = self.write_in_stream()?;
+        self.check_segment_publication(&guard, expected, catalog_epoch)?;
+        Ok(guard)
     }
 
     pub(super) fn check_segment_publication(
