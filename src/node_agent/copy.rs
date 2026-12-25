@@ -130,6 +130,9 @@ impl NodeAgent {
             return Ok(node);
         }
         if placed.installed {
+            if placed.ready && !self.withdraw(&action.shard_id).await? {
+                return Ok(node);
+            }
             // A stop before the end of this can leave either image.
             self.update_placed(&action.shard_id, |placed| placed.installed = false)?;
         }
@@ -174,6 +177,30 @@ impl NodeAgent {
                 && &record.node_id == node_id
                 && record.role == ShardReplicaRole::Primary as i32
         })
+    }
+
+    /// Report the ready copy here as not ready, because another image is to go
+    /// over it. Otherwise the plane could make it the primary in the middle of
+    /// that. `false` when it is the primary by now, and it stays ready then.
+    async fn withdraw(&self, shard_id: &str) -> Result<bool, String> {
+        let plan = self.plan().await?;
+        if self.is_primary_of(shard_id, &plan) {
+            return Ok(false);
+        }
+        self.update_placed(shard_id, |placed| placed.ready = false)?;
+        if let Err(error) = self.report_shard_with(shard_id, &plan).await {
+            // The plane still counts on the copy.
+            self.update_placed(shard_id, |placed| placed.ready = true)?;
+            return Err(error);
+        }
+        // It can have become the primary before the report arrived.
+        let plan = self.plan().await?;
+        if !self.is_primary_of(shard_id, &plan) {
+            return Ok(true);
+        }
+        self.update_placed(shard_id, |placed| placed.ready = true)?;
+        self.report_shard_with(shard_id, &plan).await?;
+        Ok(false)
     }
 
     /// One completion round: sync once more, and complete when the copy's

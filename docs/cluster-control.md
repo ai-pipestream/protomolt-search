@@ -342,7 +342,10 @@ which the plane acknowledges):
 2. Install: `InstallSnapshotFrom{peer_addr}` against the source's
    listener (`docs/snapshots.md`): the source exports under its read
    lock, the copy stages, verifies, and installs the image, and learns
-   the WAL cutoff it contains.
+   the WAL cutoff it contains. No image goes over a copy that the plan
+   has as the primary: it has writes of its own. A ready copy that needs
+   another image is reported as not ready first, so that the plane does
+   not make it the primary meanwhile.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under

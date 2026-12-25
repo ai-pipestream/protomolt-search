@@ -1,7 +1,10 @@
 //! A copy that is begun from one primary and goes on with the next.
 
 use super::*;
+use crate::node_agent::lifecycle_tests::{channel_to, ScriptedPlane};
 use crate::node_agent::split::retry_tests::{agent_with, directory, filled, keyed, ROWS};
+use crate::pb::cluster_control_client::ClusterControlClient;
+use crate::pb::cluster_control_server::ClusterControlServer;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{AddDocumentsRequest, GetDocumentsRequest, StoredDocument};
 
@@ -113,6 +116,67 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
     };
     let node = agent.install_copy(&action, &source, &plan).await.unwrap();
     assert_eq!(documents_of(&node).await, rows);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Another image is to go over the ready copy of `c`. The plane could make it
+/// the primary meanwhile, or has done so since the round began.
+#[tokio::test]
+async fn a_ready_copy_is_withdrawn_before_another_image_goes_over_it() {
+    use ShardReplicaRole::{Primary, Replica};
+    let dir = directory("withdrawn");
+    let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
+    let plane = ScriptedPlane::new(0, &[60_000]);
+    let agent = agent_with(&dir, "c", "http://plane.invalid", Vec::new());
+    let ask = |plane: &ScriptedPlane| {
+        let channel = channel_to(ClusterControlServer::new(plane.clone()));
+        *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(channel));
+    };
+    ask(&plane);
+    agent.register().await.unwrap();
+    let (action, source) = copy_from("a", &a_addr);
+    let old_plan = ClusterPlan::default();
+    let copied = agent.install_copy(&action, &source, &old_plan).await;
+    copied.unwrap();
+    let is_ready = |placed: &mut PlacedShard| placed.ready = true;
+    agent.update_placed("s0", is_ready).unwrap();
+
+    let cases = [
+        (vec![Primary], vec![]),
+        (vec![Replica, Primary], vec![false, true]),
+        (vec![Replica, Replica], vec![false]),
+    ];
+    let (action, source) = copy_from("b", "http://127.0.0.1:1");
+    let mut deaf = plane.clone();
+    deaf.refused = &["s0"];
+    ask(&deaf);
+    let refused = agent.install_copy(&action, &source, &old_plan).await;
+    assert!(refused.err().unwrap().contains("scripted"));
+    let placed = agent.placed("s0").unwrap();
+    assert!(placed.installed && placed.ready);
+    ask(&plane);
+    for (roles, expected) in cases {
+        let as_planned = |role: &ShardReplicaRole| ClusterPlan {
+            replicas: vec![ShardReplicaState {
+                node_id: "c".into(),
+                role: *role as i32,
+                ..source.clone()
+            }],
+            ..Default::default()
+        };
+        *plane.plans.lock().unwrap() = roles.iter().map(as_planned).collect();
+        plane.reported.lock().unwrap().clear();
+        let installed = agent.install_copy(&action, &source, &old_plan).await;
+        let reported = plane.reported.lock().unwrap().clone();
+        let reported: Vec<bool> = reported.iter().map(|copy| copy.ready).collect();
+        assert_eq!(reported, expected, "{roles:?}");
+        let is_primary = roles.last() == Some(&Primary);
+        assert_eq!(installed.is_ok(), is_primary, "{roles:?}");
+        let placed = agent.placed("s0").unwrap();
+        assert_eq!((placed.installed, placed.ready), (is_primary, is_primary));
+        assert_eq!(placed.image_of, "a");
+    }
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
