@@ -13,7 +13,7 @@ const LIST: &str = "50 garbled text\n51 garbled text\n";
 
 /// The fixture without the embeddings of the listed rows, the skip list,
 /// and a record that names the list (or `recorded` instead of it).
-fn write_skipping(dir: &Path, recorded: Option<&str>) {
+pub(super) fn write_skipping(dir: &Path, recorded: Option<&str>) {
     write_fixture(dir);
     let file = std::fs::File::create(dir.join("embeddings.bin")).unwrap();
     let mut writer = EmbeddingWriter::create(file, DIM as u32).unwrap();
@@ -37,17 +37,17 @@ fn write_skipping(dir: &Path, recorded: Option<&str>) {
 }
 
 /// The fixture rows the index holds, in order.
-fn kept() -> Vec<usize> {
+pub(super) fn kept() -> Vec<usize> {
     (0..ROWS).filter(|i| !LEFT_OUT.contains(i)).collect()
 }
 
-fn skip_arg(dir: &Path) -> String {
+pub(super) fn skip_arg(dir: &Path) -> String {
     format!("--skip-list={}", dir.join("skip.txt").display())
 }
 
 /// The shard at `addr` holds the kept rows `rows` at ids `first..`: each
 /// document is its chunk's text, and each vector its chunk's.
-async fn check_kept(addr: &str, first: u64, rows: &[usize]) {
+pub(super) async fn check_kept(addr: &str, first: u64, rows: &[usize]) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let health = client.health(HealthRequest {}).await.unwrap().into_inner();
     let n = rows.len() as u64;

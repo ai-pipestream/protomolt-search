@@ -10,6 +10,8 @@ use super::*;
 #[path = "blocks.rs"]
 mod blocks;
 use blocks::{check_pair, send_blocks};
+#[path = "held.rs"]
+mod held;
 
 /// What one remote driver run needs, from its flags and the files.
 struct Plan {
@@ -328,6 +330,10 @@ async fn ingest_shard(
     }
 
     if plan.vectors_only {
+        if health.bm25_docs > 0 {
+            // Row by row, the vectors go to the text already there.
+            held::check_held(plan, &mut client, shard, n).await?;
+        }
         send_vectors_only(plan, &mut client, start, n).await?;
     } else {
         send_blocks(plan, &mut client, shard, done).await?;
@@ -368,6 +374,9 @@ async fn resume_shard(
              expected at most {n} documents and no more vectors than documents"
         )
         .into());
+    }
+    if docs > 0 {
+        held::check_held(plan, client, shard, docs).await?;
     }
     if vectors < docs {
         // The last block's documents landed, its vectors did not.

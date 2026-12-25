@@ -28,6 +28,8 @@ mod model_record;
 use model_record::write_record;
 #[path = "court_ingest_fixture/resume.rs"]
 mod resume;
+#[path = "court_ingest_fixture/resume_skip.rs"]
+mod resume_skip;
 #[path = "court_ingest_fixture/skip.rs"]
 mod skip;
 
