@@ -122,13 +122,17 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
+        let is_of_source = placed.image_of == source.node_id;
         if placed.installed
             && placed.source_generation == action.target_generation
-            && placed.image_of == source.node_id
+            && (is_of_source || self.is_primary_of(&action.shard_id, plan))
         {
             return Ok(node);
         }
         if placed.installed {
+            if placed.ready && !self.withdraw(&action.shard_id).await? {
+                return Ok(node);
+            }
             // A stop before the end of this can leave either image.
             self.update_placed(&action.shard_id, |placed| placed.installed = false)?;
         }
@@ -162,6 +166,41 @@ impl NodeAgent {
             placed.ready = false;
         })?;
         Ok(node)
+    }
+
+    /// Whether the plan has the copy of `shard_id` here as the primary. It takes
+    /// writes then that no other copy has, so no image goes over it.
+    fn is_primary_of(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let node_id = &self.inner.config.node_id;
+        plan.replicas.iter().any(|record| {
+            record.shard_id == shard_id
+                && &record.node_id == node_id
+                && record.role == ShardReplicaRole::Primary as i32
+        })
+    }
+
+    /// Report the ready copy here as not ready, because another image is to go
+    /// over it. Otherwise the plane could make it the primary in the middle of
+    /// that. `false` when it is the primary by now, and it stays ready then.
+    async fn withdraw(&self, shard_id: &str) -> Result<bool, String> {
+        let plan = self.plan().await?;
+        if self.is_primary_of(shard_id, &plan) {
+            return Ok(false);
+        }
+        self.update_placed(shard_id, |placed| placed.ready = false)?;
+        if let Err(error) = self.report_shard_with(shard_id, &plan).await {
+            // The plane still counts on the copy.
+            self.update_placed(shard_id, |placed| placed.ready = true)?;
+            return Err(error);
+        }
+        // It can have become the primary before the report arrived.
+        let plan = self.plan().await?;
+        if !self.is_primary_of(shard_id, &plan) {
+            return Ok(true);
+        }
+        self.update_placed(shard_id, |placed| placed.ready = true)?;
+        self.report_shard_with(shard_id, &plan).await?;
+        Ok(false)
     }
 
     /// One completion round: sync once more, and complete when the copy's
