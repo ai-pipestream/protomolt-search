@@ -73,6 +73,7 @@ impl OpenedSegmentSet {
         reuse: Option<&OpenedSegmentSet>,
     ) -> Result<Self, String> {
         validate_manifest(&manifest)?;
+        let load = load.with_memory();
         let mut segments = Vec::with_capacity(manifest.segments.len());
         let mut fingerprints = SetFingerprints::default();
         for metadata in &manifest.segments {
@@ -89,7 +90,7 @@ impl OpenedSegmentSet {
                 segments.push(reuse_segment(&root, metadata, held)?);
                 continue;
             }
-            let opened = open_segment(&root, metadata, load)?;
+            let opened = open_segment(&root, metadata, &load)?;
             if opened.vector.is_some() {
                 fingerprints.admit_scoring(metadata)?;
             }
@@ -192,7 +193,7 @@ fn reuse_segment(
 fn open_segment(
     root: &Path,
     metadata: &SegmentMetadata,
-    load: VectorLoad,
+    load: &VectorLoad,
 ) -> Result<OpenedSegment, String> {
     let directory = root.join("segments").join(&metadata.segment_id);
     let has_vectors = verify_images(&directory, metadata)?;
@@ -250,7 +251,7 @@ fn verify_images(directory: &Path, metadata: &SegmentMetadata) -> Result<bool, S
 fn open_vector(
     directory: &Path,
     metadata: &SegmentMetadata,
-    load: VectorLoad,
+    load: &VectorLoad,
     has_vectors: bool,
 ) -> Result<Option<VectorIndex>, String> {
     if !has_vectors {
@@ -258,7 +259,13 @@ fn open_vector(
     }
     let image = directory.join(&metadata.vector.file);
     let mut vector = match load {
-        VectorLoad::Mapped => VectorIndex::load_mapped(&metadata.backend_kind, &image),
+        VectorLoad::MappedWithin(memory) => {
+            VectorIndex::load_mapped(&metadata.backend_kind, &image, memory)
+        }
+        VectorLoad::Mapped => {
+            let memory = ScanMemory::default();
+            VectorIndex::load_mapped(&metadata.backend_kind, &image, &memory)
+        }
         VectorLoad::Heap => VectorIndex::load(&metadata.backend_kind, &image),
     }
     .map_err(|error| format!("open vector segment {:?}: {error}", metadata.segment_id))?;

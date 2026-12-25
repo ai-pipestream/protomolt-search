@@ -19,7 +19,9 @@ use crate::bm25::{self, Bm25Params, CorpusStats};
 use crate::exact_vectors::ExactVectorStore;
 use crate::live_docs::LiveDocs;
 use crate::postings::{Bm25Index, Bm25Reader, StoredBinding};
-use crate::vector::{QualityContract, ScoreDirection, VectorIndex, VectorSearchOptions};
+use crate::vector::{
+    QualityContract, ScanMemory, ScoreDirection, VectorIndex, VectorSearchOptions,
+};
 use prost::Message;
 
 mod artifact;
@@ -178,11 +180,26 @@ impl std::fmt::Debug for OpenedSegmentSet {
 
 /// How a sealed segment's vector image is served: mapped from its file
 /// (the default), or loaded into memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum VectorLoad {
+    /// Mapped, with a [`ScanMemory`] of its own for each set or catalog
+    /// opened.
     #[default]
     Mapped,
+    /// Mapped, with the vectors scans arrange kept in this memory.
+    MappedWithin(ScanMemory),
     Heap,
+}
+
+impl VectorLoad {
+    /// [`Self::Mapped`] with the memory it stands for, so that every
+    /// snapshot a catalog opens after this one shares it.
+    fn with_memory(self) -> Self {
+        match self {
+            Self::Mapped => Self::MappedWithin(ScanMemory::default()),
+            load => load,
+        }
+    }
 }
 
 #[derive(Clone)]
