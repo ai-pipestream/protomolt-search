@@ -110,17 +110,21 @@ fn a_new_primary_is_routed_to_while_another_shard_is_lost() {
     assert_eq!(cluster.routes(LONG), both);
 }
 
-/// Neither a search nor a write goes to a copy that says it has a fault.
+/// Neither a search nor a write goes to a copy that says it has a fault, or
+/// that has another generation of the shard than its primary.
 #[test]
-fn a_replica_that_is_not_ready_is_not_routed_to() {
-    let cluster = Cluster::new();
-    let broken = ShardReplicaState {
-        ready: false,
-        ..copy_on(&cluster.b, "left", ShardReplicaRole::Replica)
-    };
-    report_replica(&cluster.plane, &cluster.b, broken, 1);
-    let routes = [route(("a", "left"), ""), route(("a", "right"), "")];
-    assert_eq!(cluster.routes(1), routes);
+fn a_replica_that_cannot_stand_in_for_its_primary_is_not_routed_to() {
+    for (ready, generation) in [(false, 7), (true, 6)] {
+        let cluster = Cluster::new();
+        let copy = ShardReplicaState {
+            ready,
+            generation,
+            ..copy_on(&cluster.b, "left", ShardReplicaRole::Replica)
+        };
+        report_replica(&cluster.plane, &cluster.b, copy, 1);
+        let routes = [route(("a", "left"), ""), route(("a", "right"), "")];
+        assert_eq!(cluster.routes(1), routes, "{ready} {generation}");
+    }
 }
 
 /// Its node is there, and the only copy has a fault.
