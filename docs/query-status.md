@@ -538,12 +538,20 @@ out a row that is not back.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
+decomposed hybrid, cascade, the boolean fan-out, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking,
 membership reads, the clustered vector backend, the quality-profile
 preflight of a dense query, and each arm of a `VariantSearch`. An arm is
 held to every shard whatever it asks: the comparison carries no status, and
 a ranking over part of the fleet would read as a difference between arms.
+
+A browse is no such route: it lists rows, and the rows of the shards that
+answered stand in their order without the rest. It goes on without a shard
+like a scored search, whether it serves filters alone, a sorted lexical leaf
+or the unscored rows of a text that [filters stand
+for](query-api.md#filters-read-from-the-query-text). An aggregation over a
+browse is a count, so the query fails and names the shard the browse went on
+without.
 
 A lineage read, as a collapse by `parent_id` or `group_id` makes, does not
 ask a shard the request already went on without: the rows left to collapse
@@ -552,7 +560,7 @@ from such a shard fails the read, since only that shard knows its lineage,
 and so does a shard that fails the read itself. Document expansion has its
 own [rule](query-api.md#document-mode).
 
-Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
+The boolean fan-out, decomposed hybrid and cascade hold the whole
 request to this from their first step. A shard that fails any call of
 theirs, the statistics round included, fails the query with its own error.
 A request that already went on without a shard, one that was unreachable
@@ -560,7 +568,7 @@ when the query pinned its read versions, fails with that shard's error under
 `UNAVAILABLE`, `DEADLINE_EXCEEDED` for a shard that timed out, or
 `RESOURCE_EXHAUSTED` for one that was out of capacity.
 
-An answer of browse, the boolean fan-out or decomposed hybrid counts every
+An answer of the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
 The clustered vector backend is one index over the whole fleet, so its
 answer counts every shard the request's filter did not rule out, and a
@@ -726,13 +734,19 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 ## Evidence
 
 - `tests/query_api/shard_loss.rs`: an unreachable shard on the dense,
-  lexical and FP32 routes under each value of `allow_partial_results`,
+  lexical, FP32 and browse routes under each value of `allow_partial_results`,
   unary and streamed; zero shards answering; shard statistics; shards that
   score in different spaces; the dense receipt of an answer that went on
-  without a shard; browse, boolean and decomposed hybrid counting every
-  shard and failing without one; a membership read waiting no longer than
+  without a shard; boolean and decomposed hybrid counting every shard and
+  failing without one; a membership read waiting no longer than
   the shard timeout; a variant comparison failing without a shard whatever
   its arms accept.
+- `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
+  shard minting no cursor, the page after a cursor failing, an aggregation
+  naming the shard, and shard statistics.
+  `tests/turboembed_query/listing_loss.rs`: the same loss at admission, in the
+  scoring round and in the browse, over shards and over a relay, for every
+  kind of browse.
 - `tests/clustered_turbovec.rs`: the clustered backend and the shard
   fan-out report the same coverage.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
