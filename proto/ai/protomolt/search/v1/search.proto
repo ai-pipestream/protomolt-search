@@ -255,13 +255,15 @@ service NodeService {
   // twin of StreamSearch (docs/block-max.md).
   // The first client message must be `start`; later messages raise the
   // shard's score floor, applied at the scorer's next loop iteration;
-  // Stop requests cancellation. The block-max scorer emits every fully
-  // evaluated candidate at or above the floor in compact batches; an
-  // exhaustive compatibility scorer may emit its complete local top-k
-  // frontier after scoring, which is sufficient for exact global top-k.
+  // Stop requests cancellation. The block-max scorer emits, in compact
+  // batches, every candidate that enters its own running top-k at or above
+  // the floor; an exhaustive scorer emits its local top-k after scoring,
+  // best first down to the floor. Either is sufficient for exact global
+  // top-k.
   // The coordinator owns the authoritative global heap and relays its
-  // emission-safe k-th floor back to every shard. The terminal completion carries the same
-  // local top-k detail response as unary Bm25Query, which supplies offsets,
+  // emission-safe k-th floor back to every shard. The terminal completion carries the
+  // local top-k detail response of unary Bm25Query, without the hits that are
+  // under the floor by the time it is put together. It supplies offsets,
   // projections, facets, and column handshakes without attaching those
   // large values to every transient candidate. A result is exact only when
   // every shard returns `status = QUERY_STATUS_SUCCESS` with the same
