@@ -784,17 +784,14 @@ async fn walless_compaction_refusals_name_the_cause() {
     assert!(err.contains("build threads"), "{err}");
     assert!(err.contains("MiB"), "{err}");
     let _ = std::fs::remove_dir_all(&work);
-    // A leftover of an interrupted build is refused by name, and the
-    // serving catalog is untouched by it.
+    // What an interrupted build left in the catalog refuses nothing: the
+    // next run clears it.
     let junk = root.join("segments").join("cmp-000099-0000");
     std::fs::create_dir_all(&junk).unwrap();
     std::fs::write(junk.join("junk"), b"torn").unwrap();
-    let status = compact(&addr, partition_request()).await.unwrap_err();
-    assert!(
-        status.message().contains("staged segment directory"),
-        "{}",
-        status.message()
-    );
+    let response = compact(&addr, partition_request()).await.unwrap();
+    assert_eq!(response.rows_after, 200);
+    assert!(!junk.exists());
     let health = client(&addr)
         .await
         .health(HealthRequest {})
@@ -802,7 +799,6 @@ async fn walless_compaction_refusals_name_the_cause() {
         .unwrap()
         .into_inner();
     assert_eq!(health.bm25_docs, 200);
-    std::fs::remove_dir_all(&junk).unwrap();
     bare_handle.abort();
     unbound_handle.abort();
     handle.abort();
