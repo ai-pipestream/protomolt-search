@@ -1,5 +1,6 @@
 use super::*;
 
+mod analysis_tests;
 mod compaction_proof_tests;
 mod leftover_tests;
 mod lost_manifest_tests;

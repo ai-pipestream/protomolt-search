@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod copy_fence_tests;
 mod filter_domain_tests;
 mod floor_lane_tests;
 #[cfg(all(unix, feature = "net"))]

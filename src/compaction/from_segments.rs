@@ -308,6 +308,7 @@ impl NodeServiceImpl {
                 }
                 continue;
             }
+            self.check_ingest_fence()?;
             let carried_rows = prepared.carried_rows;
             let previous =
                 self.install_segments(pre, prepared, commit, &mut guard, marker_written)?;
