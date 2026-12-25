@@ -1,9 +1,8 @@
 //! Keep WAL-less publication, serving adoption, and rollback under one fence.
 
-use super::super::recovery::{
-    keep_live_docs, keep_manifest, write_marker_or_roll_back, CommitMarker, PendingCommit,
-};
+use super::super::recovery::{CommitMarker, PendingCommit};
 use super::super::rollback::roll_back_own_cutover;
+use super::super::staged_commit::{KeptInputs, StagedCommit};
 use super::super::MARKER_FORMAT;
 use super::*;
 use crate::segments::CatalogCutover;
@@ -12,14 +11,16 @@ impl NodeServiceImpl {
     /// Publish the prepared cutover and swap the serving state behind the
     /// commit marker; sets `marker_written` once a marker has reached disk,
     /// after which a failure is rolled back. A refusal before that point has
-    /// published nothing.
+    /// published nothing. Returns the replaced state, for the caller to drop
+    /// once it has let go of the write lock.
     pub(super) fn install_segments(
         &self,
         pre: &SegmentPreflight,
         prepared: PreparedSegmentCutover,
+        commit: StagedCommit,
         guard: &mut ShardState,
         marker_written: &mut bool,
-    ) -> Result<(), Status> {
+    ) -> Result<ShardState, Status> {
         let Some(Bm25Shard::Segmented(serving)) = guard.bm25.as_ref() else {
             return Err(Status::aborted(
                 "serving shard changed layout before compaction cutover",
@@ -30,7 +31,7 @@ impl NodeServiceImpl {
         let shadow_catalog = prepared.catalog.clone();
         shadow_catalog
             .with_caught_up_shadow(&serving_catalog, &serving_snapshot, |cutover| {
-                install_fenced(pre, prepared, guard, cutover, marker_written)
+                install_fenced(pre, prepared, commit, guard, cutover, marker_written)
             })
             .map_err(Status::aborted)?
     }
@@ -39,15 +40,15 @@ impl NodeServiceImpl {
 fn install_fenced(
     pre: &SegmentPreflight,
     mut prepared: PreparedSegmentCutover,
+    commit: StagedCommit,
     guard: &mut ShardState,
     cutover: &CatalogCutover<'_>,
     marker_written: &mut bool,
-) -> Result<(), Status> {
-    let marker = prepare_marker(pre, &prepared)?;
-    if let Err(failed) = write_marker_or_roll_back(&pre.index_path, &marker) {
+) -> Result<ShardState, Status> {
+    let marker = commit.land().map_err(|failed| {
         *marker_written = failed.landed;
-        return Err(failed.status);
-    }
+        failed.status
+    })?;
     *marker_written = true;
     if let Err(status) = publish_prepared(&mut prepared, cutover) {
         roll_back_own_cutover(&pre.index_path);
@@ -77,21 +78,17 @@ fn install_fenced(
         }),
     };
     state.advance_stats_epoch();
-    let previous = std::mem::replace(guard, state);
-    drop(previous);
-    Ok(())
+    Ok(std::mem::replace(guard, state))
 }
 
-fn prepare_marker(
+/// Copy what a rollback restores and stage the marker that names it, before
+/// the cutover takes the write lock.
+pub(super) fn stage_commit(
     pre: &SegmentPreflight,
     prepared: &PreparedSegmentCutover,
-) -> Result<CommitMarker, Status> {
-    let live_docs_kept = keep_live_docs(&pre.index_path)
-        .map_err(|e| Status::internal(format!("keep the live-docs sidecar: {e}")))?;
-    let manifest_kept = keep_manifest(&crate::node::segments_root(&pre.index_path))
-        .map_err(Status::internal)?
-        .is_some();
-    Ok(CommitMarker {
+) -> Result<StagedCommit, Status> {
+    let kept = KeptInputs::copy(&pre.index_path)?;
+    let marker = CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: 0,
         new_wal_generation: 0,
@@ -99,9 +96,10 @@ fn prepare_marker(
         work_dir: pre.work_dir.clone(),
         staged_segments: prepared.staged_ids.clone(),
         replaced_segments: prepared.replaced_ids.clone(),
-        live_docs_kept,
-        manifest_kept,
-    })
+        live_docs_kept: kept.live_docs(),
+        manifest_kept: kept.manifest().is_some(),
+    };
+    StagedCommit::new(kept, marker)
 }
 
 fn publish_prepared(

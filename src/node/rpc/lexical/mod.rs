@@ -3,6 +3,7 @@
 mod query_stream;
 mod term_stats;
 
+use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
 impl NodeServiceImpl {
@@ -144,7 +145,7 @@ impl NodeServiceImpl {
                     global_total_doc_length: req.global_total_doc_length,
                     global_doc_frequencies: &req.global_doc_frequencies,
                     params: params_from(req.k1, req.b)?,
-                    k: req.k as usize,
+                    cut: LegCut::raw(req.k as usize, req.tie_complete),
                     expected_stats_epoch: req.expected_stats_epoch,
                     expected_stats_incarnation: &req.expected_stats_incarnation,
                     filters: &LegFilters {
@@ -154,6 +155,7 @@ impl NodeServiceImpl {
                     },
                     vector_read: VectorRead::of_legs(&req),
                     include_rerank_candidate: req.include_rerank_candidate,
+                    max_answer_bytes: LegBudget::MESSAGE,
                     vector_controls: VectorLegControls {
                         enumerate_max_rows: req.enumerate_max_rows,
                         filter_strategy: req.filter_strategy,
