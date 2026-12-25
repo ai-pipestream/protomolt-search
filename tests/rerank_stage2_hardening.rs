@@ -343,10 +343,7 @@ async fn stage2_rerank_enforces_field_grants_visibility_and_lost_shard_skip() {
     assert!(vresp.hits.len() == 3 && vresp.hits.iter().all(|h| h.doc_id % 2 == 1));
 
     let (addr0, srv0) = serve_node((*c.nodes[0]).clone()).await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
-    let base_p = CoordinatorServiceImpl::new(vec![addr0, dead_addr])
+    let base_p = CoordinatorServiceImpl::new(vec![addr0, "http://127.0.0.1:1".into()])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default());
     let mut preq = q_req(3, 3, lexical_sel("zebra appellate"));
     preq.allow_partial_results = Some(true);
