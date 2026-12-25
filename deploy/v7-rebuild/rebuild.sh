@@ -457,16 +457,29 @@ stage_calibrate() {
     return
   fi
   say "fitting the seed calibration (streams $EMB once)"
+  model_args
   "$INGEST" --nodes="$NODE_LIST" --embeddings="$EMB" --chunks="$CHUNKS" \
     --chunk-count="$M" --calibration="$OUT/calibration.json" --fit-only \
-    "${CLIENT_ARG_LIST[@]}" 2>&1 |
+    "${MODEL_ARG_LIST[@]}" "${CLIENT_ARG_LIST[@]}" 2>&1 |
     tee -a "$LOGS/calibrate.log"
+}
+
+# The model court_ingest names on each vector batch: the record beside
+# $EMB names it when there is one ($EMB.model), and then nothing is
+# passed; otherwise EMBED_MODEL is required and passed as the flag.
+model_args() {
+  MODEL_ARG_LIST=()
+  if [[ ! -f $EMB.model ]]; then
+    : "${EMBED_MODEL:?$EMB has no $EMB.model record: set EMBED_MODEL to the model that produced it}"
+    MODEL_ARG_LIST=(--embedding-model="$EMBED_MODEL")
+  fi
 }
 
 stage_ingest() {
   mkdir -p "$LOGS" "$RUN"
   [[ -f $OUT/calibration.json ]] || die "run the calibrate stage first"
   [[ -f $CASE_NAMES ]] || die "no case-name table at $CASE_NAMES"
+  model_args
   say "projected peak $(peak_gb) GB with WAVE=$WAVE, $(free_gb) GB free"
   local first n=${#INGEST_LIST[@]}
   for ((first = 0; first < n; first += WAVE)); do
@@ -501,7 +514,7 @@ stage_ingest() {
         --analysis-addr="$SIDECAR_ADDR" \
         ${INGEST_BLOCK:+--ingest-block="$INGEST_BLOCK"} \
         ${INGEST_RESUME:+--resume} \
-        "${CLIENT_ARG_LIST[@]}" \
+        "${MODEL_ARG_LIST[@]}" "${CLIENT_ARG_LIST[@]}" \
         >>"$LOGS/ingest-$i.log" 2>&1 &
       pids+=($!)
       echo $! >"$RUN/ingest-$i.pid"

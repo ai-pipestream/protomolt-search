@@ -66,6 +66,37 @@ async fn the_remote_path_refuses_a_node_of_another_model() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A record and an `--embedding-model` flag that name different models:
+/// the remote path refuses, naming both, and sends the node nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_remote_path_refuses_a_flag_that_differs_from_the_record() {
+    let dir = scratch("remote-flag-differs");
+    write_fixture(&dir);
+    write_record(&dir, MODEL);
+    let (analysis, analysis_task) = mock_analysis::start_mock_analysis().await;
+    let path = dir.join("shard-0.tv");
+    let (addr, task) = harness::start_empty_node(shard_config(&analysis, 0, path)).await;
+    let node = addr.trim_start_matches("http://").to_string();
+    let args = [
+        format!("--nodes={node}"),
+        format!("--analysis-addr={analysis}"),
+        "--embedding-model=flag-model".to_string(),
+    ];
+    let stderr = court_ingest_failure(&dir, &args);
+    assert!(
+        stderr.contains("flag-model")
+            && stderr.contains("but the embeddings file's record says")
+            && stderr.contains(MODEL),
+        "stderr:\n{stderr}"
+    );
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!((health.bm25_docs, health.num_vectors), (0, 0));
+    task.abort();
+    analysis_task.abort();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The chunks file lost its last lines, and the record still says how many
 /// chunks were embedded. The remote path refuses to build a short index.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

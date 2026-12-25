@@ -185,10 +185,7 @@ fn plan(
     let dim = dim as usize;
     let model_record = checked_record(&embeddings_path, dim, m)?;
     court::check_skips(model_record.as_ref(), skip.as_ref())?;
-    let model = match &model_record {
-        Some(record) => record.model.clone(),
-        None => pipestream_search::security::embedding_model_flag()?,
-    };
+    let model = batch_model(model_record.as_ref())?;
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -222,6 +219,23 @@ fn plan(
         corpus,
     };
     Ok(Some((plan, shift, scale)))
+}
+
+/// The model each vector batch names: the record's, else the
+/// `--embedding-model` flag's. A flag that names another model than the
+/// record is refused, naming both.
+fn batch_model(record: Option<&court::Provenance>) -> Result<String, String> {
+    let flag =
+        std::env::args().find_map(|arg| arg.strip_prefix("--embedding-model=").map(str::to_string));
+    match (record, flag) {
+        (Some(record), Some(flag)) if flag != record.model => Err(format!(
+            "--embedding-model={flag:?}, but the embeddings file's record says {:?}; \
+             pass the record's model or no flag",
+            record.model
+        )),
+        (Some(record), _) => Ok(record.model.clone()),
+        (None, _) => pipestream_search::security::embedding_model_flag(),
+    }
 }
 
 /// The record of what made the embeddings file, when it has one. A record of
