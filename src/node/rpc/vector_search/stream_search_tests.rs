@@ -31,7 +31,8 @@ async fn stop_raises_the_cancel_flag_and_ends_the_pump() {
     let signals = Arc::new(StreamSignals::new(f32::NEG_INFINITY));
     let frames = tokio_stream::iter(vec![raise(0.5), raise(0.25), stop(), raise(9.0)]);
     let ready = Arc::new(AtomicBool::new(false));
-    let answer = spawn_stream_pump(frames, Arc::clone(&signals), ready, false).await;
+    let (bar, _) = BarSlot::of(&StartStreamSearch::default());
+    let answer = spawn_stream_pump(frames, Arc::clone(&signals), ready, false, bar).await;
     assert!(matches!(answer, Ok(Ok(None))), "{answer:?}");
     assert!(signals.cancelled.load(AtomicOrdering::Acquire));
     let floor = f32::from_bits(signals.floor.load(AtomicOrdering::Acquire));

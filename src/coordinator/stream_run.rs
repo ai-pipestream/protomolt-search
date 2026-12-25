@@ -3,9 +3,11 @@
 mod collect;
 mod finish;
 mod seeded;
+mod widen;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
+use super::stream_transport::{widen_offer, Together};
 use super::*;
 use crate::pb::QueryStatus;
 
@@ -344,6 +346,7 @@ struct StreamRun<'a> {
     fanout: StreamFanout,
     collector: StreamCollector,
     completion: StreamCompletion,
+    together: Together,
     known: FilterKnown,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     scoring_fingerprint: Option<String>,
@@ -444,12 +447,16 @@ impl CoordinatorServiceImpl {
         )
         .on_replicas_of(on_replica)
         .opened_by(mask.as_ref());
+        let widens = query.widens_together(completion.remaining);
+        let offer = widens.then(|| widen_offer(query.k, timeout_ms));
+        let open = open.with_widen_together(offer);
         let fanout = self.open_stream_context(open, mask.as_ref())?;
         Ok(StreamRun {
             query,
             fanout,
             collector: StreamCollector::new(query.k, query.collapse),
             completion,
+            together: Together::new(self.node_addrs.len(), widens),
             known,
             identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,

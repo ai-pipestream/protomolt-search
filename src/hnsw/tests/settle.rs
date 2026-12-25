@@ -5,22 +5,22 @@ use super::live_floor::stream;
 use super::*;
 use crate::vector::{FloorPruneSpec, PatienceSpec, PatienceWindow};
 
-const DIM: usize = 32;
-const ROWS: usize = 12_000;
-const K: usize = 100;
+pub(super) const DIM: usize = 32;
+pub(super) const ROWS: usize = 12_000;
+pub(super) const K: usize = 100;
 /// `K` and the spare of `ROWS` rows.
 const BEAM: u32 = 143;
 
 /// Rows on one side of the space, queries among them, and queries that lie
 /// at a right angle to that side: their best rows are far from each other.
-struct OneSided {
-    index: HnswIndex,
-    vectors: Vec<f32>,
-    near: Vec<f32>,
-    far: Vec<f32>,
+pub(super) struct OneSided {
+    pub(super) index: HnswIndex,
+    pub(super) vectors: Vec<f32>,
+    pub(super) near: Vec<f32>,
+    pub(super) far: Vec<f32>,
 }
 
-fn one_sided() -> OneSided {
+pub(super) fn one_sided() -> OneSided {
     let mut rng = Rng(0x005E_771E);
     let mut draw = |count: usize, side: f32| {
         let mut out = Vec::with_capacity(count * DIM);

@@ -266,9 +266,10 @@ impl VectorProvider for HnswIndex {
 impl HnswIndex {
     /// The rows a one-reply walk is judged settled by; none when the request
     /// names its beam, which is then the one it gets.
-    fn settle_unless_named(k: usize, options: &VectorSearchOptions<'_>) -> Option<usize> {
+    fn settle_unless_named(k: usize, options: &VectorSearchOptions<'_>) -> Option<graph::Settle> {
         let depth = k.max(options.candidate_depth.unwrap_or(0));
-        options.beam.is_none().then(|| Self::settle_rows(depth))
+        let rows = Self::settle_rows(depth);
+        options.beam.is_none().then(|| graph::Settle::widen(rows))
     }
 
     /// The beam of a one-reply search: the request's named beam, else the

@@ -37,6 +37,7 @@ mod stream_forward;
 mod stream_identity;
 mod stream_search;
 mod stream_state;
+mod stream_widen;
 #[cfg(test)]
 mod tests;
 mod values;

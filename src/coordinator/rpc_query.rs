@@ -302,6 +302,7 @@ fn stream_search_response(
         patience_stopped: summed_patience_stopped(summaries),
         widest_beam: widest_beam(summaries),
         beam_doublings: beam_doublings(summaries),
+        widenings_skipped: widenings_skipped(summaries),
         request_id,
         hits,
         ..Default::default()

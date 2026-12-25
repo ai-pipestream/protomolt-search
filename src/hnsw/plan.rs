@@ -9,7 +9,7 @@ use crate::vector::{
     VectorProvider, VectorSearchOptions,
 };
 
-use super::graph::{Filter, FloorPrune, Patience, Route};
+use super::graph::{Filter, FloorPrune, Patience, Route, Settle};
 use super::{
     HnswIndex, EF_FLOOR, ENUMERATE_ROWS_PER_PLAIN_ROW, ENUMERATE_ROWS_PER_WALK_ROW, HNSW,
     MIN_SETTLE_ROWS, PLAIN_LOCAL_SHARE, SPARE_CANDIDATES_PER_SQRT_ROW, WALK_WORK_ENUMERATE_ROWS,
@@ -37,9 +37,9 @@ pub(super) struct Plan<'a> {
     /// Suspend the opportunistic phase at the deterministic end instead of
     /// running it (`FloorPrune::defer_opportunistic`).
     pub(super) defer_opportunistic: bool,
-    /// Widen a walk while many of its best this many rows are found late
-    /// (`Steering::settle`); set where the width is this provider's choice.
-    pub(super) settle: Option<usize>,
+    /// What a walk that has not settled does (`Steering::settle`); set where
+    /// the width is this provider's choice.
+    pub(super) settle: Option<Settle>,
 }
 
 impl Plan<'_> {

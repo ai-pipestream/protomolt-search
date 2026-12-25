@@ -23,6 +23,8 @@ mod failover_tests;
 mod late_delivery_tests;
 #[path = "tagged_row_tests.rs"]
 mod tagged_row_tests;
+#[path = "widen_tests.rs"]
+mod widen_tests;
 
 const SHARD_A: &str = "http://shard-a";
 const SHARD_B: &str = "http://shard-b";
@@ -71,6 +73,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         fanout,
         collector: StreamCollector::new(query.k, query.collapse),
         completion: StreamCompletion::new(2, |_| None, None),
+        together: Together::new(2, query.widens_together(2)),
         known: CoordinatorServiceImpl::filter_known(query.filters, None),
         identity_limits: None,
         scoring_fingerprint: None,

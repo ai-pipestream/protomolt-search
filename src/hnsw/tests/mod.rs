@@ -13,6 +13,7 @@ mod masks;
 mod merge;
 mod opportunistic;
 mod patience;
+mod pausing;
 mod pocket;
 mod provider;
 mod query_beam;

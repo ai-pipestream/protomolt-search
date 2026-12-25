@@ -6,9 +6,12 @@ mod own_top;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
+mod stream_widen;
 
 pub(crate) use own_top::check_keep_rows;
 pub(crate) use search_shard::collapse_conflict;
+pub(in crate::node) use stream_widen::PausedWalks;
+pub(crate) use stream_widen::{check_widen_offer, BarSlot};
 
 use crate::node::*;
 

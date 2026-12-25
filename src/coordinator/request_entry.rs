@@ -374,6 +374,13 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// `shard` gave an answer that may stand, though it can go on to more.
+    pub(crate) fn shard_gave_an_answer(&self, shard: usize) {
+        if let Some(scope) = &self.request_scope {
+            scope.gave_an_answer(shard);
+        }
+    }
+
     /// Report a shard that answered a stage, as `ShardAnswer` takes it.
     pub(crate) fn shard_answered(&self, report: ShardReport) {
         let Some(scope) = &self.request_scope else {

@@ -14,6 +14,8 @@ pub(crate) struct StreamOpen<'a> {
     candidate_depth: Option<u32>,
     /// The most rows the caller keeps of all the shards send.
     keep_rows: Option<u32>,
+    /// What the shards are offered when the caller tells paused ones a bar.
+    widen_together: Option<crate::pb::StreamWidenOffer>,
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
@@ -51,6 +53,7 @@ impl<'a> StreamOpen<'a> {
             initial_floor,
             candidate_depth,
             keep_rows: None,
+            widen_together: None,
             collapse_parents,
             filters,
             identity_limits,
@@ -76,6 +79,16 @@ impl<'a> StreamOpen<'a> {
     /// those that tie the last of them. A collapse keeps parents, not rows.
     pub(crate) fn with_keep_rows(mut self, rows: Option<u32>) -> Self {
         self.keep_rows = rows;
+        self
+    }
+
+    /// Offer every shard to pause a walk that has not settled until the
+    /// caller tells it a bar (`together.rs`).
+    pub(crate) fn with_widen_together(
+        mut self,
+        offer: Option<crate::pb::StreamWidenOffer>,
+    ) -> Self {
+        self.widen_together = offer;
         self
     }
 
@@ -113,6 +126,7 @@ impl<'a> StreamOpen<'a> {
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
                 keep_rows: self.keep_rows,
+                widen_together: self.widen_together,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,

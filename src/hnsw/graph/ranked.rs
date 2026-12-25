@@ -61,7 +61,7 @@ impl Kept {
 /// The best entries a search has kept: a min-heap bounded at the beam, so
 /// the worst is on top, an entry that cannot beat it is turned away on one
 /// comparison, and one that does takes its place with a single sift.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::hnsw) struct Results(BinaryHeap<Reverse<Key>>);
 
 impl Results {
@@ -117,6 +117,11 @@ impl Results {
         Some(*buffer.select_nth_unstable_by(place, |a, b| b.cmp(a)).1)
     }
 
+    /// The memory it holds.
+    pub(in crate::hnsw) fn bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<Key>()
+    }
+
     /// Move every entry onto the end of `out`, best first.
     pub(in crate::hnsw) fn drain_into(&mut self, out: &mut Vec<Scored>) {
         let start = out.len();
@@ -126,10 +131,15 @@ impl Results {
 }
 
 /// The candidates a search has yet to expand, taken best first.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(in crate::hnsw) struct Frontier(BinaryHeap<Key>);
 
 impl Frontier {
+    /// The memory it holds.
+    pub(in crate::hnsw) fn bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<Key>()
+    }
+
     pub(in crate::hnsw) fn clear(&mut self) {
         self.0.clear();
     }

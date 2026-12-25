@@ -122,7 +122,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
     }
 
     /// The loop of the plain beam, from a seeded or resumed `beam`.
-    fn run_layer<H: Hook>(
+    pub(super) fn run_layer<H: Hook>(
         &self,
         search: &LayerSearch<'_>,
         mut beam: Beam,

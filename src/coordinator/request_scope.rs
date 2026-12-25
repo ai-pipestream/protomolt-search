@@ -346,6 +346,15 @@ impl RequestScope {
         }
     }
 
+    /// `shard` has given an answer the request may stand on already, though
+    /// it goes on to give more: [`Self::answered`] follows.
+    pub(crate) fn gave_an_answer(&self, shard: usize) {
+        let mut state = self.state();
+        if state.shards[shard] == Coverage::Unplanned {
+            state.shards[shard] = Coverage::Complete;
+        }
+    }
+
     /// Count each shard no fan-out reported, except those `skipped`, as
     /// standing behind the answer in full. Nothing is recorded about any
     /// shard's health or statistics.

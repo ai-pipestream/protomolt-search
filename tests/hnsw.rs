@@ -83,3 +83,5 @@ mod stream_single;
 mod stream_top_rows;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/widen_together.rs"]
+mod widen_together;

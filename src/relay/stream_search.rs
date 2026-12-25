@@ -9,6 +9,7 @@ use tonic::{Request, Response, Status, Streaming};
 
 use crate::coordinator::{RequestFilters, ShardVectorRowProbe};
 use crate::metrics::Route;
+use crate::node::BarSlot;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{stream_search_request, StreamSearchRequest, StreamSearchResponse};
 use crate::read_to_end::ReadToEnd;
@@ -108,6 +109,7 @@ async fn read_start(
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
     crate::node::check_keep_rows(&start)?;
+    crate::node::check_widen_offer(&start)?;
     crate::node::validate_geo_filters(&start.geo_filters)?;
     if let Some(f) = start.filter.as_ref() {
         crate::filter::validate_filter(f)?;
@@ -152,6 +154,7 @@ fn spawn_parent_leg(
     pump: Arc<RelaySignals>,
     identity_enabled: bool,
     ready: Arc<AtomicBool>,
+    mut bar: BarSlot,
 ) -> SelectionTask {
     tokio::spawn(async move {
         loop {
@@ -167,6 +170,12 @@ fn spawn_parent_leg(
             };
             match payload {
                 stream_search_request::Payload::FloorUpdate(u) => pump.raise(u.floor),
+                stream_search_request::Payload::WidenBar(told) => {
+                    if let Err(refused) = bar.put(told) {
+                        pump.cancel();
+                        return Err(refused);
+                    }
+                }
                 stream_search_request::Payload::Stop(_) => {
                     pump.cancel();
                     return Ok(None);
@@ -209,11 +218,13 @@ impl RelayService {
                     .insert(token, Arc::clone(&signals));
             }
             let identity_ready = Arc::new(AtomicBool::new(false));
+            let (bar_slot, bar) = BarSlot::of(&start);
             let input = spawn_parent_leg(
                 inbound,
                 Arc::clone(&signals),
                 start.identity_limits.is_some(),
                 Arc::clone(&identity_ready),
+                bar_slot,
             );
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
@@ -234,6 +245,7 @@ impl RelayService {
                 deadline,
                 input,
                 identity_ready,
+                bar: Some(bar),
             };
             tokio::spawn(run_stream(args, Arc::clone(&self.signals), token));
             Ok(Response::new(ReceiverStream::new(rx)))
