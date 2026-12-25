@@ -239,12 +239,15 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
         keep_ties: exec.start.tie_complete,
         allow: filters.allow.as_ref().map(crate::vector::Mask::Bits),
         enumerate_max_rows: exec.start.enumerate_max_rows.map(|r| r as usize),
-        controls: selection_controls(
-            index,
-            exec.start.filter_strategy,
-            exec.start.enumerate_all,
-            exec.start.staged_selection,
-        )?,
+        controls: crate::vector::SelectionControls {
+            beam: exec.start.shard_beam.map(|b| b as usize),
+            ..selection_controls(
+                index,
+                exec.start.filter_strategy,
+                exec.start.enumerate_all,
+                exec.start.staged_selection,
+            )?
+        },
         patience,
         floor_prune,
         prune_floor: exec.start.prune_floor,
@@ -325,6 +328,7 @@ async fn enqueue_coalesced_scan(
         prune_floor: exec.start.prune_floor,
         rows_since: exec.start.rows_since,
         max_opportunistic_hops: exec.start.max_opportunistic_hops,
+        shard_beam: exec.start.shard_beam,
         external: exec.external,
         publish: exec.publish,
         done: done_tx,

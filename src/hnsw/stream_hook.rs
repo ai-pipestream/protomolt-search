@@ -47,7 +47,7 @@ impl LocalTop {
 
     /// Take a score, and say whether the bound may have changed for it.
     #[inline]
-    fn offer(&mut self, score: f32) -> bool {
+    pub(super) fn offer(&mut self, score: f32) -> bool {
         if self.k == 0 || self.bound.is_some_and(|bound| score <= bound) {
             return false;
         }
@@ -80,6 +80,105 @@ impl LocalTop {
     fn bound(&self) -> Option<f32> {
         self.bound
     }
+}
+
+/// Trial: how far the shared floor may prune a share-first walk once its
+/// share beam has ended. The walk keeps its `r` best scores, where `r` is
+/// the rows it has found at or above the shared floor plus the margin its
+/// share beam had over its share (`lambda * sigma` and the spare), never
+/// fewer than the share beam and never more than the full beam. A shard
+/// that holds no more than its share stops where its share beam stopped;
+/// one that keeps finding rows above the shared floor widens with them, and
+/// keeps the margin for the graph to route through.
+pub(super) struct LiveClamp {
+    min_r: usize,
+    max_r: usize,
+    margin: usize,
+    r: usize,
+    /// Every score the walk has seen, to choose the best `r` again.
+    scores: Vec<f32>,
+    /// Scores at or above `at`, the shared floor they were counted under.
+    above: usize,
+    at: f32,
+    top: LocalTop,
+}
+
+impl LiveClamp {
+    pub(super) fn new(share_beam: usize, full_beam: usize, margin: usize) -> Self {
+        let min_r = share_beam.max(1);
+        Self {
+            min_r,
+            max_r: full_beam.max(min_r),
+            margin,
+            r: min_r,
+            scores: Vec::with_capacity(min_r),
+            above: 0,
+            at: f32::INFINITY,
+            top: LocalTop::new(min_r),
+        }
+    }
+
+    pub(super) fn offer(&mut self, score: f32) {
+        self.scores.push(score);
+        if score >= self.at {
+            self.above += 1;
+        }
+        self.top.offer(score);
+        self.grow();
+    }
+
+    /// Count again under a new shared floor.
+    pub(super) fn floor_is(&mut self, floor: f32) {
+        if floor == self.at || !floor.is_finite() {
+            return;
+        }
+        self.at = floor;
+        self.above = self.scores.iter().filter(|&&s| s >= floor).count();
+        self.grow();
+    }
+
+    /// Widen `r` to the rows found above the shared floor plus the margin,
+    /// an eighth at a time so the best `r` are chosen again only rarely.
+    fn grow(&mut self) {
+        if self.r >= self.max_r {
+            return;
+        }
+        let room = self.margin.max((self.above as f64 * grow_ratio()) as usize);
+        let want = (self.above + room).clamp(self.min_r, self.max_r);
+        if want <= self.r {
+            return;
+        }
+        self.r = (want + want / 8).min(self.max_r);
+        if self.r >= self.max_r {
+            return;
+        }
+        let mut top = LocalTop::new(self.r);
+        for &score in &self.scores {
+            top.offer(score);
+        }
+        top.settle();
+        self.top = top;
+    }
+
+    /// A score the walk's `r`-th best is at or above; `None` once the walk
+    /// may use its full beam, or before `r` rows were seen.
+    fn bound(&self) -> Option<f32> {
+        (self.r < self.max_r).then(|| self.top.bound()).flatten()
+    }
+}
+
+/// The room a widening walk keeps past the rows it found above the shared
+/// floor, as a multiple of them, when that is more than its margin: 1, so
+/// a busy shard keeps a beam twice the rows it found.
+/// `PROTOMOLT_TRIAL_SHARE_FIRST_GROW` overrides it for measurement.
+fn grow_ratio() -> f64 {
+    static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *G.get_or_init(|| {
+        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_GROW")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0)
+    })
 }
 
 /// Streaming walk hook: rescores with the scalar scorer every allowed row
@@ -124,6 +223,12 @@ pub(super) struct StreamHook<'a> {
     /// The walk went past its deterministic end: every row from here on is
     /// opportunistic.
     pub(super) opportunistic: bool,
+    /// Trial: the best scores this walk has seen, which bound how far the
+    /// live floor may prune it: never past the walk's own share beam.
+    /// `None` keeps the live floor out of the walk.
+    pub(super) live_clamp: Option<LiveClamp>,
+    /// Trial: walk this narrower beam first, publish, then widen.
+    pub(super) share_first_ef: Option<usize>,
 }
 
 /// The best rows the reader of a stream can keep.
@@ -172,9 +277,26 @@ impl<'a> StreamHook<'a> {
             stopped: false,
             emitted: 0,
             opportunistic: false,
+            live_clamp: None,
+            share_first_ef: None,
         };
         hook.floors_changed();
         hook
+    }
+
+    /// Trial: let the live floor prune the walk, bounded by the `clamp`-th
+    /// best score the walk has seen.
+    pub(super) fn with_live_clamp(mut self, clamp: LiveClamp) -> Self {
+        self.live_clamp = Some(clamp);
+        self
+    }
+
+    /// Tell the clamp the shared floor now in force.
+    pub(super) fn clamp_floor_changed(&mut self) {
+        let floor = *self.floor;
+        if let Some(clamp) = self.live_clamp.as_mut() {
+            clamp.floor_is(floor);
+        }
     }
 
     /// Bring the two scores every row is held to up to date with the floors
@@ -248,6 +370,7 @@ impl<'a> StreamHook<'a> {
                 if raised > *self.floor {
                     *self.floor = raised;
                     self.floors_changed();
+                    self.clamp_floor_changed();
                 }
             }
             VectorStreamControl::Stop => self.stopped = true,
@@ -289,6 +412,9 @@ impl<'a> StreamHook<'a> {
 impl Hook for StreamHook<'_> {
     #[inline]
     fn scored(&mut self, node: u32, traversal_score: f32, row: &[f32]) {
+        if let Some(clamp) = self.live_clamp.as_mut() {
+            clamp.offer(traversal_score);
+        }
         if self.stopped || self.proven_useless(traversal_score) {
             return;
         }
@@ -335,7 +461,12 @@ impl Hook for StreamHook<'_> {
 
     #[inline]
     fn current_floor(&self) -> f32 {
-        self.prune
+        // The clamp's bound lags its true k-th from below, so the floor
+        // only ever errs toward keeping more of the walk.
+        match self.live_clamp.as_ref().and_then(LiveClamp::bound) {
+            Some(clamp) => self.prune.max(self.floor.min(clamp)),
+            None => self.prune,
+        }
     }
 
     /// An opportunistic walk keeps candidates down to the lower of the

@@ -283,6 +283,23 @@ impl RequestScope {
         });
     }
 
+    /// Record that a shard returned all `rows` of its beam of `beam`, and
+    /// that its lowest row still made the answer: the shard may hold more
+    /// of the answer than its reply carried.
+    pub(crate) fn beam_full(&self, shard: usize, stage: QueryStage, beam: u32, rows: usize) {
+        self.state().issues.push(QueryIssue {
+            reason: QueryIssueReason::ShardBeamFull as i32,
+            stage: stage as i32,
+            shard: Some(shard as u32),
+            target: self.primaries[shard].clone(),
+            detail: format!(
+                "the shard returned all {rows} rows of its beam of {beam}, and its lowest row made \
+                 the answer: rows of the answer past its beam may be missing"
+            ),
+            rows_retained: 0,
+        });
+    }
+
     /// Record that a shard's replica answered because its primary failed.
     /// The rows are complete, so this is recorded whatever the request
     /// allows.

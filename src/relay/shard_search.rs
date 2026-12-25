@@ -101,6 +101,21 @@ fn child_start(
         max_opportunistic_hops: filters.max_opportunistic_hops,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
+        shard_beam: child_beam(start.shard_beam, start.floor_share_ppm, floor_share_ppm),
+    }
+}
+
+/// A child's part of the relay's beam: the relay's beam times the child's
+/// share of the relay's rows, at least 1. Without both shares the child
+/// walks the relay's whole beam.
+fn child_beam(beam: Option<u32>, relay_ppm: Option<u32>, child_ppm: Option<u32>) -> Option<u32> {
+    let beam = beam?;
+    match (relay_ppm, child_ppm) {
+        (Some(relay), Some(child)) if relay > 0 => {
+            let part = (u64::from(beam) * u64::from(child)).div_ceil(u64::from(relay));
+            Some(u32::try_from(part).unwrap_or(u32::MAX).max(1))
+        }
+        _ => Some(beam),
     }
 }
 

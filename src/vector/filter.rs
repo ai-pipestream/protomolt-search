@@ -39,6 +39,10 @@ pub struct SelectionControls {
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; every other provider refuses it.
     pub staged: bool,
+    /// The candidates a graph walk asks for in place of the request's
+    /// depth (the graph adds its own spare); a provider without a walk
+    /// ignores it.
+    pub beam: Option<usize>,
 }
 
 /// How a provider that can steer its search by the mask answers a filtered

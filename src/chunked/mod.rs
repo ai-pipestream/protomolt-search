@@ -82,6 +82,8 @@ pub struct ScanStats {
     /// Layer-0 graph walks that pruned candidates against the active score
     /// floor; zero on a scan provider.
     pub floor_pruned: u32,
+    /// Rows the graph walks scored; zero on a scan provider.
+    pub graph_rows_scored: u64,
     /// Per-part execution counts across vector-bearing parts.
     pub parts: crate::vector::PartCounts,
     /// Shard-local FP32 sidecar scan metrics (`exact_fp32_scan`).

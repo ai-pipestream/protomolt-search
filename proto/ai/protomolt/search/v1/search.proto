@@ -1651,6 +1651,10 @@ message StartShardSearch {
   // A `SearchShardDone.rows_version` this shard gave before. The answer then
   // names the rows that have gone since (`rows_retired`). Empty asks nothing.
   bytes rows_since = 26;
+  // The candidates this shard's graph walk asks for in place of k, from
+  // SearchRequest.shard_beam_multiple. The shard returns at most the rows of
+  // its final beam, this many plus the index's spare, and never more than k.
+  optional uint32 shard_beam = 40;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1807,6 +1811,9 @@ message ShardScanStats {
   // rows it was asked for and a spare that grows with the graph
   // (docs/hnsw.md, "The beam"). Zero when no graph was walked.
   uint32 widest_beam = 22;
+  // Rows the shard's graph walks scored, summed over its parts; zero on a
+  // scan provider. Rows scored by enumeration are in tail_enumerated_rows.
+  uint64 graph_rows_scored = 23;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -1979,6 +1986,9 @@ message StartStreamSearch {
   optional uint32 keep_rows = 29;
   // As `StartShardSearch.rows_since`.
   bytes rows_since = 30;
+  // As `SearchRequest.share_first_lambda` and `share_first_spare`.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2189,6 +2199,13 @@ message StreamSearchSummary {
   // As `ShardScanStats.widest_beam`; on a relay's summary, the widest of its
   // children.
   uint32 widest_beam = 31;
+  // On the shard's own clock from when the request reached it: when the
+  // first and the last raised floor reached the scan, the first floor's
+  // value, and when the scan ended. Zero when no floor arrived.
+  uint64 first_floor_micros = 40;
+  float first_floor = 41;
+  uint64 last_floor_micros = 42;
+  uint64 scan_end_micros = 43;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2649,6 +2666,18 @@ message SearchRequest {
   optional uint32 query_timeout_ms = 23;
   // Return `shard_stats`: one entry per shard and stage.
   bool include_shard_stats = 24;
+  // Trial: a streamed HNSW walk first runs a beam sized to the shard's
+  // share, k*p + lambda*sqrt(k*p*(1-p)) + spare*sqrt(rows), sends it, then
+  // widens with the shared floor pruning the walk. Needs floor_prune.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
+  // Trial: each shard walks a beam of shard_beam_multiple * k * its share
+  // of the rows (plus the graph's own spare), with no cutoff, and returns
+  // the rows of that final beam, never more than k. Where that beam is
+  // narrower than k, a shard holding more of the best k than its beam loses
+  // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
+  // Refused with floor_prune = true.
+  optional float shard_beam_multiple = 42;
 }
 
 // Client-facing search response.

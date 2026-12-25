@@ -17,6 +17,13 @@ struct AwareFilter<'a> {
     budget: Option<u64>,
 }
 
+/// Where a narrower unfiltered walk stopped: its `results` (best first) and
+/// its work, which a widened walk carries on.
+pub(in crate::hnsw) struct Frontier<'a> {
+    pub(in crate::hnsw) results: &'a [Scored],
+    pub(in crate::hnsw) stats: &'a mut SearchStats,
+}
+
 impl<L: LinkCells + ?Sized> View<'_, L> {
     /// Paper Algorithm 5: descend greedily from the entry to layer 1, then
     /// a beam of `ef` at layer 0, steered by `filter`, `patience`, and
@@ -72,6 +79,32 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         };
         (scratch.drain_results(), stats, walk)
+    }
+
+    /// Widen the last unfiltered walk on `scratch` to a beam of `ef`, from
+    /// where it stopped (`from`).
+    pub(in crate::hnsw) fn widen_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        ef: usize,
+        steering: Steering<'_>,
+        from: Frontier<'_>,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (Vec<Scored>, Walk) {
+        let Frontier { results, stats } = from;
+        let search = LayerSearch {
+            q,
+            ef,
+            layer: 0,
+            allow: None,
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            start_over: true,
+            locks: None,
+        };
+        let walk = self.widen_layer(&search, results, scratch, hook, stats);
+        (scratch.drain_results(), walk)
     }
 
     /// Take up the opportunistic phase of a layer-0 walk that `steering`

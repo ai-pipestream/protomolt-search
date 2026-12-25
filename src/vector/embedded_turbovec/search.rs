@@ -149,6 +149,7 @@ impl EmbeddedTurboVec {
             tail_enumerated_rows: 0,
             patience_stopped: 0,
             floor_pruned: 0,
+            graph_rows_scored: 0,
             opportunistic: vec![Vec::new(); result.nq],
         })
     }
@@ -234,6 +235,7 @@ fn empty_results(query_count: usize, parts: PartCounts) -> VectorSearchResults {
         tail_enumerated_rows: 0,
         patience_stopped: 0,
         floor_pruned: 0,
+        graph_rows_scored: 0,
         opportunistic: vec![Vec::new(); query_count],
     }
 }

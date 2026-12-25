@@ -12,8 +12,11 @@ use crate::vector::{
 use super::distance::prefetch;
 use super::graph::{self, with_scratch, FirstPart, Hook, Walk};
 use super::plan::Plan;
-use super::stream_hook::StreamHook;
+use super::stream_hook::{LiveClamp, StreamHook};
 use super::{HnswIndex, HNSW};
+use share_first::{share_first_ef, share_first_margin};
+
+mod share_first;
 
 /// Rows the enumerate regime streams between polls of the control.
 const STREAM_POLL_ROWS: usize = 16;
@@ -251,8 +254,24 @@ impl HnswIndex {
             return QueryOutcome::enumerated(plan.regime, rows, done);
         }
         let patience = plan.patience(ef);
-        let (_, stats, walk) = self.walk_plan(hook.query, ef, patience, plan, scratch, hook);
-        let walked = stats.scored as usize;
+        let (_, stats, walk) = match hook.share_first_ef.filter(|_| plan.allow.is_none()) {
+            Some(ef1) => self.share_first_walk((ef1, ef), plan, hook, scratch),
+            None => self.walk_plan(hook.query, ef, patience, plan, scratch, hook),
+        };
+        self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
+    }
+
+    /// How a query whose walk ended as `walk` after scoring `walked` rows
+    /// was answered: a filtered walk that came out far, short or over
+    /// budget hands its rows to the enumerate regime.
+    fn walk_outcome(
+        &self,
+        (walk, walked): (Walk, usize),
+        plan: &Plan<'_>,
+        hook: &mut StreamHook<'_>,
+        scratch: &mut graph::Scratch,
+        totals: &mut StreamTotals,
+    ) -> QueryOutcome {
         match (walk, plan.allow) {
             (Walk::Far, Some(allow)) => {
                 let (rows, done) = self.stream_rows(allow, |_| false, hook);
@@ -398,7 +417,7 @@ impl HnswIndex {
         with_scratch(|scratch| {
             for (index, query) in queries.chunks_exact(self.dim).enumerate() {
                 let local_k = local_top_k(&effective_options, query_count);
-                let mut hook = StreamHook::new(
+                let hook = StreamHook::new(
                     (index, query),
                     n2r,
                     (prune, &mut floor),
@@ -407,6 +426,19 @@ impl HnswIndex {
                     sink,
                     control,
                 );
+                let share_first = share_first_ef(&effective_options, ef, self.len());
+                let margin = share_first_margin(&effective_options, self.len());
+                // A share-first walk's live floor never cuts tighter than its
+                // own share beam: the floor is the lower of the shared one and
+                // the share beam's last row. Where the share beam is no
+                // narrower than the walk (one shard, or a small k), the walk
+                // keeps its whole beam and the live floor does not cut.
+                let clamp = share_first.map(|ef1| LiveClamp::new(ef1, ef, margin));
+                let mut hook = match clamp {
+                    Some(clamp) => hook.with_live_clamp(clamp),
+                    None => hook,
+                };
+                hook.share_first_ef = share_first;
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();

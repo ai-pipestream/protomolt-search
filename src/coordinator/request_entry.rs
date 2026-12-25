@@ -405,6 +405,20 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Report that a shard returned a full reply of a beam narrower than
+    /// the answer, whose lowest row still made the answer.
+    pub(in crate::coordinator) fn shard_beam_full(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+        beam: u32,
+        rows: usize,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.beam_full(shard, stage, beam, rows);
+        }
+    }
+
     /// Report that a shard's replica answered because its primary failed.
     pub(in crate::coordinator) fn shard_failed_over(
         &self,

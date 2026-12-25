@@ -45,6 +45,8 @@ mod hedge_floor_cost;
 mod multi_shard_floor_pruning;
 #[path = "hnsw/opportunistic_cost.rs"]
 mod opportunistic_cost;
+#[path = "hnsw/profile_data.rs"]
+mod profile_data;
 #[path = "hnsw/seeded_cap.rs"]
 mod seeded_cap;
 #[path = "hnsw/seeded_cap_cost.rs"]
@@ -59,8 +61,24 @@ mod seeded_failover;
 mod seeded_pass;
 #[path = "hnsw/seeded_update_cost.rs"]
 mod seeded_update_cost;
+#[path = "hnsw/shard_beam_full.rs"]
+mod shard_beam_full;
+#[path = "hnsw/stream_answers_out.rs"]
+mod stream_answers_out;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
+#[path = "hnsw/stream_fleet_oracle.rs"]
+mod stream_fleet_oracle;
+#[path = "hnsw/stream_graph.rs"]
+mod stream_graph;
+#[path = "hnsw/stream_profile.rs"]
+mod stream_profile;
+#[path = "hnsw/stream_rows_out.rs"]
+mod stream_rows_out;
+#[path = "hnsw/stream_share.rs"]
+mod stream_share;
+#[path = "hnsw/stream_single.rs"]
+mod stream_single;
 #[path = "hnsw/stream_top_rows.rs"]
 mod stream_top_rows;
 #[path = "hnsw/tail_and_patience.rs"]

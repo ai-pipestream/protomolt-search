@@ -197,6 +197,9 @@ pub struct VectorSearchOptions<'a> {
     /// deterministic rows and never counted in a local floor. Requires
     /// enabled floor pruning; `Some(0)` is refused.
     pub opportunistic_hops: Option<usize>,
+    /// Trial: the candidates a graph walk asks for in place of
+    /// `max(k, candidate_depth)`; it still returns at most `k` rows.
+    pub beam: Option<usize>,
     /// How many of the best rows the reader of a stream keeps. A stream may
     /// leave out a row that scores under this many others it has scored for
     /// the same query; it sends a row that ties. A provider that does not
@@ -205,6 +208,20 @@ pub struct VectorSearchOptions<'a> {
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; ignored by every other provider.
     pub staged: bool,
+    /// Trial: a streamed graph walk under enabled floor pruning first runs
+    /// a beam sized to this shard's share of the answer, sends it, and only
+    /// then widens to `candidate_depth` with the live floor pruning the
+    /// walk. Ignored by every other search.
+    pub share_first: Option<ShareFirst>,
+}
+
+/// The share-sized first beam of a streamed walk:
+/// `k·p + lambda·sqrt(k·p·(1−p)) + spare·sqrt(rows)`, with `k` and `p` from
+/// the request's [`FloorPruneSpec`] and `rows` the rows the walk can reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareFirst {
+    pub lambda: f32,
+    pub spare: f32,
 }
 
 impl<'a> VectorSearchOptions<'a> {
@@ -277,6 +294,11 @@ impl<'a> VectorSearchOptions<'a> {
 
     pub fn with_patience(mut self, patience: PatienceSpec) -> Self {
         self.patience = Some(patience);
+        self
+    }
+
+    pub fn with_share_first(mut self, share_first: ShareFirst) -> Self {
+        self.share_first = Some(share_first);
         self
     }
 

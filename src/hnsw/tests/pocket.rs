@@ -207,3 +207,33 @@ fn walks_get_out_of_the_pockets_the_builder_makes() {
         }
     }
 }
+
+/// A share-sized first beam ends in the pocket, full or not, and the
+/// widened walk goes on from the entry.
+#[test]
+fn a_walk_that_widens_gets_out_of_a_pocket() {
+    let Pocketed {
+        index,
+        vectors,
+        query,
+    } = pocketed();
+    let truth = exact_top(&vectors, DIM, &query, K);
+    let prune = FloorPruneSpec {
+        enabled: true,
+        floor_k: K,
+        share_ppm: 100_000,
+        greediness_ppm: 1_000_000,
+        clamp_min: 1,
+    };
+    for (lambda, spare) in [(0.0, 0.0), (0.0, 0.1), (1.0, 0.4), (16.0, 0.4)] {
+        let options = VectorSearchOptions::new()
+            .with_candidate_depth(K)
+            .with_floor_prune(prune)
+            .with_share_first(crate::vector::ShareFirst { lambda, spare })
+            .with_top_rows(K);
+        let streamed = stream(&index, &query, options, None);
+        assert!(streamed.summary.completed);
+        let rows: Vec<u32> = streamed.emitted.keys().map(|row| *row as u32).collect();
+        assert_nearly_exact(&rows, &truth, &format!("lambda {lambda}, spare {spare}"));
+    }
+}

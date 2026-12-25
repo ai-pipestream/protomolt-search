@@ -69,6 +69,7 @@ pub(in crate::node) fn selection_controls(
         filter_routing,
         enumerate_all,
         staged,
+        beam: None,
     })
 }
 
