@@ -18,8 +18,9 @@ mkdir -p "$root"
 exec {turn}>>"$root/.lock"
 flock "$turn"
 
-for left in "$root"/job.*/; do
-  [[ -d $left ]] || continue
+for left in "$root"/job.*; do
+  # Not through a symlink: what it points to is not this script's to remove.
+  [[ -d $left && ! -L $left ]] || continue
   exec {held}<"$left"
   if flock -n "$held"; then
     rm -rf -- "$left"
