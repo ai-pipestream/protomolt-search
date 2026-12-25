@@ -14,7 +14,11 @@ const FLOOR: f32 = -2.0;
 const RESERVED_FIELD_FRAME: [u8; 2] = [0x2A, 0x00];
 
 fn walk_node() -> Arc<NodeServiceImpl> {
-    let mut index = crate::vector::VectorIndex::create(crate::hnsw::HNSW, DIM, 8).unwrap();
+    node_over(crate::hnsw::HNSW, 8)
+}
+
+fn node_over(backend: &str, bits: usize) -> Arc<NodeServiceImpl> {
+    let mut index = crate::vector::VectorIndex::create(backend, DIM, bits).unwrap();
     index
         .add(&crate::harness::unit_vectors(ROWS, DIM, 0x249), DIM)
         .unwrap();
@@ -81,6 +85,19 @@ async fn gated_walk(
     before_scan: Vec<StreamSearchRequest>,
     applied: fn(&StreamSignals) -> bool,
 ) -> (Vec<u64>, StreamSearchSummary) {
+    let (rows, summary) = gated_rows(node, token, before_scan, applied).await;
+    let mut ids: Vec<_> = rows.into_iter().map(|(id, _)| id).collect();
+    ids.sort_unstable();
+    (ids, summary)
+}
+
+/// [`gated_walk`] with each row's score, in the order sent.
+async fn gated_rows(
+    node: &Arc<NodeServiceImpl>,
+    token: u64,
+    before_scan: Vec<StreamSearchRequest>,
+    applied: impl Fn(&StreamSignals) -> bool,
+) -> (Vec<(u64, f32)>, StreamSearchSummary) {
     let gate = ScanGate::close(node);
     let (tx, rx) = mpsc::channel(8);
     tx.send(frame(stream_search_request::Payload::Start(
@@ -112,26 +129,21 @@ async fn gated_walk(
         tokio::task::yield_now().await;
     }
     gate.open();
-    let mut ids = Vec::new();
+    let mut rows = Vec::new();
     let mut summary = None;
     while let Some(response) = responses.message().await.unwrap() {
         match response.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
-                ids.extend(
-                    batch
-                        .hits
-                        .as_chunks::<12>()
-                        .0
-                        .iter()
-                        .map(|record| u64::from_le_bytes(record[..8].try_into().unwrap())),
-                );
+                rows.extend(batch.hits.as_chunks::<12>().0.iter().map(|record| {
+                    let id = u64::from_le_bytes(record[..8].try_into().unwrap());
+                    (id, f32::from_le_bytes(record[8..].try_into().unwrap()))
+                }));
             }
             Some(stream_search_response::Payload::Summary(terminal)) => summary = Some(terminal),
             _ => {}
         }
     }
-    ids.sort_unstable();
-    (ids, summary.expect("the stream ends with its summary"))
+    (rows, summary.expect("the stream ends with its summary"))
 }
 
 #[tokio::test]
@@ -167,4 +179,32 @@ async fn a_stop_abandons_the_walk_and_leaves_it_uncertified() {
     );
     assert_eq!(summary.emitted as usize, rows.len());
     assert!(rows.len() < ROWS, "a stopped walk did not score every row");
+}
+
+/// A minimum score is inclusive, and a shard may first hear of it as a live
+/// floor: the row that scores exactly that is still sent.
+#[tokio::test]
+async fn a_row_that_scores_exactly_the_live_floor_is_sent() {
+    for (backend, bits) in [
+        (crate::vector::EMBEDDED_TURBOVEC, 4),
+        (crate::hnsw::HNSW, 8),
+    ] {
+        let node = node_over(backend, bits);
+        let (mut all, _) = gated_rows(&node, 80, vec![raise()], raised).await;
+        all.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        assert_eq!(all.len(), ROWS, "{backend}: the floor is below every row");
+        for (at, token) in [(0usize, 81u64), (1, 82), (9, 83), (ROWS / 2, 84)] {
+            let floor = all[at].1;
+            let raise = frame(stream_search_request::Payload::FloorUpdate(FloorUpdate {
+                floor,
+            }));
+            let reached =
+                |signals: &StreamSignals| signals.floor.load(Ordering::Acquire) == floor.to_bits();
+            let (sent, summary) = gated_rows(&node, token, vec![raise], reached).await;
+            assert!(summary.certified());
+            for row in all.iter().filter(|row| row.1 >= floor) {
+                assert!(sent.contains(row), "{backend}: floor {floor} lost {row:?}");
+            }
+        }
+    }
 }

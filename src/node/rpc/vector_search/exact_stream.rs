@@ -6,6 +6,7 @@ use super::exact_scan::{
     admitted_vector_rows, collect_checked_chunk_slots, exact_part_counts, exact_row_span,
     vector_row_ranges, EXACT_SCAN_CHUNK_ROWS,
 };
+use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
     BatchPacking, StreamScanCtx, StreamScanResult,
@@ -35,6 +36,7 @@ struct ExactStreamTotals {
 }
 
 struct ChunkScratch {
+    own: Option<OwnTop>,
     slots: Vec<usize>,
     batch_slots: Vec<i64>,
     batch_scores: Vec<f32>,
@@ -61,16 +63,14 @@ fn score_and_emit_chunk(
     out.fp32_tasks = out.fp32_tasks.max(scored.tasks);
     scratch.batch_slots.clear();
     scratch.batch_scores.clear();
+    let own_floor = scratch.own.as_ref().and_then(OwnTop::floor);
+    let floor_now = own_floor.map_or(floor_now, |own| own.max(floor_now));
     for (slot, score) in scored.rows {
         if score >= floor_now {
             scratch.batch_slots.push(slot as i64);
             scratch.batch_scores.push(score);
         }
     }
-    if scratch.batch_slots.is_empty() {
-        return Ok(false);
-    }
-    out.emitted += scratch.batch_slots.len() as u64;
     let batch = crate::vector::VectorStreamBatch {
         query_index: 0,
         block_base: start,
@@ -78,6 +78,14 @@ fn score_and_emit_chunk(
         slots: &scratch.batch_slots,
         opportunistic: false,
     };
+    let batch = match &mut scratch.own {
+        Some(own) => own.cut(&batch),
+        None => batch,
+    };
+    if batch.slots.is_empty() {
+        return Ok(false);
+    }
+    out.emitted += batch.slots.len() as u64;
     Ok(
         emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)
             == VectorStreamControl::Stop,
@@ -92,6 +100,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
     };
     let mut out = ExactStreamTotals::default();
     let mut scratch = ChunkScratch {
+        own: OwnTop::of(&run.ctx.start),
         slots: Vec::new(),
         batch_slots: Vec::new(),
         batch_scores: Vec::new(),

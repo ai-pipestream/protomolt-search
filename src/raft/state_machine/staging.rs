@@ -97,11 +97,31 @@ impl SnapshotStaging {
     }
 
     /// Validate the complete image in `dir` against `meta`: the announced
-    /// bound, its length and digest, then a separate probe copy opened as a
-    /// store of this group whose applied position and membership must
-    /// equal the meta. The received bytes stay untouched and are marked
-    /// verified for this meta.
+    /// bound, its length and digest ([`Self::verify_bytes`]), then a separate
+    /// probe copy opened as a store of this group whose applied position and
+    /// membership must equal the meta. The received bytes stay untouched, are
+    /// durable, and are marked verified for this meta.
     pub(crate) fn verify(
+        &self,
+        dir: &Path,
+        meta: &SnapshotMeta<NodeId, BasicNode>,
+    ) -> Result<ImageSignature, Status> {
+        let signature = self.verify_bytes(dir, meta)?;
+        std::fs::File::open(dir.join(IMAGE))
+            .and_then(|image| image.sync_all())
+            .map_err(io)?;
+        self.probe(dir, meta)?;
+        if let Some(receive) = self.receiving.lock().unwrap().as_mut() {
+            if receive.dir == dir {
+                receive.verified = Some(meta.snapshot_id.clone());
+            }
+        }
+        Ok(signature)
+    }
+
+    /// The image in `dir` is, byte for byte, the one `meta` names by length
+    /// and digest.
+    pub(super) fn verify_bytes(
         &self,
         dir: &Path,
         meta: &SnapshotMeta<NodeId, BasicNode>,
@@ -115,12 +135,18 @@ impl SnapshotStaging {
             )));
         }
         verify_image(&image, &signature, self.max_image_bytes)?;
-        // Probe a separate copy: a redb open may rewrite recovery state, and
-        // the received bytes must stay identical to their checksum.
+        Ok(signature)
+    }
+
+    /// Open a copy of the image in `dir` as a store of this group, whose
+    /// applied position and membership must equal `meta`. A copy, because a
+    /// redb open may rewrite recovery state, and the received bytes must
+    /// stay identical to their checksum.
+    fn probe(&self, dir: &Path, meta: &SnapshotMeta<NodeId, BasicNode>) -> Result<(), Status> {
         #[cfg(any(test, feature = "fault-injection"))]
         self.gates.pause_verify();
         let probe = dir.join(PROBE);
-        std::fs::copy(&image, &probe).map_err(io)?;
+        std::fs::copy(dir.join(IMAGE), &probe).map_err(io)?;
         let checked = (|| -> Result<(), Status> {
             let opened = SourceAuthorityStore::open(&probe, &self.identity)
                 .map_err(|e| Status::data_loss(format!("snapshot image: {}", e.message())))?;
@@ -150,13 +176,7 @@ impl SnapshotStaging {
             Ok(())
         })();
         let _ = std::fs::remove_file(&probe);
-        checked?;
-        if let Some(receive) = self.receiving.lock().unwrap().as_mut() {
-            if receive.dir == dir {
-                receive.verified = Some(meta.snapshot_id.clone());
-            }
-        }
-        Ok(signature)
+        checked
     }
 
     /// Drop a receive and its bytes.
