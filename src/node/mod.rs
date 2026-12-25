@@ -48,7 +48,8 @@ pub use self::service::NodeServiceImpl;
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
-    exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, segments_root,
+    exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, refuse_unnamed_logs,
+    segments_root, unnamed_log,
 };
 pub use self::vectors::MatryoshkaRead;
 

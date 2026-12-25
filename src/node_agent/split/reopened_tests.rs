@@ -11,7 +11,7 @@ use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
 pub(super) const NOWHERE: &str = "http://127.0.0.1:1";
 
 fn fence_on_record(agent: &NodeAgent) -> bool {
-    let state = SplitState::load(&agent.split_dir("s0")).unwrap();
+    let state = SplitState::load(&agent.split_dir("s0").unwrap()).unwrap();
     state.expect("the split has a record").fenced
 }
 
@@ -146,53 +146,23 @@ async fn a_source_that_is_no_primary_any_more_opens_again() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Shards of two collections can have one name under one data directory, and
-/// each collection's plane counts its actions from one.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_split_of_another_collection_is_left_alone() {
-    let dir = directory("other-collection");
-    let agent = agent_with_a_plan(&dir).await;
-    let path = SplitState::path(&agent.split_dir("s0"));
-    let state = SplitState {
-        fenced: true,
-        ..SplitState::load(&agent.split_dir("s0")).unwrap().unwrap()
-    };
-    state.write(&agent.split_dir("s0")).unwrap();
-    let ours = std::fs::read_to_string(&path).unwrap();
-    let mut lines: Vec<&str> = ours.lines().collect();
-    lines.retain(|line| !line.starts_with("collection = "));
-    let theirs = format!("collection = \"another\"\n{}\n", lines.join("\n"));
-    std::fs::write(&path, &theirs).unwrap();
-    agent.stop();
-
-    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
-    running.write_to_source().await.unwrap();
-    let refused = tick(&running.agent).await.unwrap_err();
-    assert!(refused.contains("\"another\""), "{refused}");
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), theirs);
-    running.stop().await;
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
-/// A record that says nothing could be the one of a finished split. An earlier
-/// build wrote a line of text about it.
+/// A record that cannot be read could be the one of a finished split. A marker
+/// says so by being there, whatever is in it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_source_with_an_unreadable_or_older_record_takes_no_write() {
-    let (split, retired) = ("s0.split/split.toml", "retired/s0");
-    for (record, text, says) in [
-        (split, "half a rec", split),
-        (retired, "half a rec", retired),
-        (
-            retired,
-            "split by action 3 into \"s0-0\"",
-            "was split and is",
-        ),
-    ] {
+    let (split, retired) = ("splits/s0/split.toml", "retired/s0");
+    let records: [(&str, &[u8], &str); 4] = [
+        (split, b"half a rec", "half a rec"),
+        (retired, b"\xff", "read split marker"),
+        (retired, b"", "taken out of service"),
+        (retired, b"split by action 3\n", "split by action 3, marker"),
+    ];
+    for (record, bytes, says) in records {
         let dir = directory("record-on-disk");
         stored_source(&dir, Home::Configuration).await;
-        let path = dir.join("data").join(record);
+        let path = dir.join("data/unnamed").join(record);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, bytes).unwrap();
         let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
         let refused = running.write_to_source().await.unwrap_err();
         assert!(refused.message().contains(says), "{refused}");

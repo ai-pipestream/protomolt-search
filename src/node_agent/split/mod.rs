@@ -68,7 +68,7 @@ impl NodeAgent {
         plan: &ClusterPlan,
     ) -> Result<(), String> {
         let source = self.split_source(action, plan)?;
-        let dir = self.split_dir(&action.shard_id);
+        let dir = self.split_dir(&action.shard_id)?;
         let state = self
             .load_or_start_split(action, plan, &source, &dir)
             .await?;
@@ -163,16 +163,7 @@ impl NodeAgent {
         source: &SplitSource,
         dir: &Path,
     ) -> Result<SplitState, String> {
-        let collection = &self.inner.config.collection;
         match SplitState::load(dir)? {
-            Some(state) if !state.is_of(collection) => {
-                return Err(format!(
-                    "{} is of a split in collection {:?}, not in {collection:?}; shards of one \
-                     name need a data directory each to be split",
-                    dir.display(),
-                    state.collection.unwrap_or_default()
-                ));
-            }
             Some(state) if state.action_id == action.action_id => return Ok(state),
             // The shard that was split is gone, and this one has its name.
             Some(state) if state.completed => {}
@@ -202,7 +193,6 @@ impl NodeAgent {
         let state = SplitState {
             action_id: action.action_id,
             shard_id: action.shard_id.clone(),
-            collection: Some(collection.clone()),
             source_generation: action.source_generation,
             target_generation: action.target_generation,
             children,

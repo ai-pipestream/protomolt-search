@@ -24,8 +24,10 @@ use prost::Message;
 
 mod analysis;
 mod artifact;
+mod begin;
 mod catalog;
 mod catalog_fence;
+mod claim;
 mod compact;
 pub(crate) mod generation;
 mod maintenance;
@@ -40,12 +42,20 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod validate;
+#[cfg(test)]
+pub(crate) mod write_steps;
 
 pub(crate) use analysis::{has_text, TextAnalysis};
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
-use artifact::{copy_artifact, digest_file, verify_artifact, write_json_atomic};
+use artifact::{
+    copy_artifact, digest_file, sync_directory, verify_artifact, write_json, write_json_atomic,
+};
+pub(crate) use begin::sealed_segments;
+use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
+pub(crate) use claim::COMPACTED;
+use claim::{clear_leftovers, private_stage, StageClaim};
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
@@ -57,7 +67,7 @@ pub use rewrite_proof::{
 };
 pub use row_update::SegmentRowRetirement;
 pub(crate) use row_update::SourceGeneration;
-use stage::{cleanup_staged, stage_segment, verify_retry_source};
+use stage::{cleanup_staged, stage_over_leftovers, stage_segment, verify_retry_source};
 pub use stage::{remove_segment_dirs, stage_segments, write_manifest_file};
 pub(crate) use summary::summarize_columns;
 use validate::{probe_set_format, validate_manifest, validate_relative_file, validate_segment_id};

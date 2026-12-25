@@ -1,18 +1,18 @@
 //! Whose split a record on disk is: a shard can have the name of one that was
 //! split here before.
 
-use super::super::super::state::RetiredShard;
+use super::super::super::state::{retired_marker, split_dir, write_retired_marker};
 use super::super::restore_split_fence;
 use super::fence::assert_fenced;
 use super::open_row::add_document;
 use super::reopened::NOWHERE;
-use super::restart::{stored_source, Home, Running};
+use super::restart::{place_of, stored_source, Home, Running};
 use super::*;
 
 /// The record of a split of `s0` that stopped behind its fence.
 async fn stopped_behind_the_fence(running: &Running) -> SplitState {
     plan_the_children(&running.agent).await;
-    let dir = running.agent.split_dir("s0");
+    let dir = running.agent.split_dir("s0").unwrap();
     let state = SplitState::load(&dir).unwrap().unwrap();
     let state = SplitState {
         fenced: true,
@@ -45,7 +45,7 @@ async fn a_later_shard_of_that_name_is_neither_closed_nor_retired() {
         let running = Running::start(&dir, Home::Placed, NOWHERE).await;
         let state = stopped_behind_the_fence(&running).await;
         running.stop().await;
-        let place = dir.join("data").join("s0");
+        let place = place_of(&dir, "s0");
         let mut placed = PlacedShard::load(&place).unwrap().unwrap();
         placed.source_generation += later;
         placed.write(&place).unwrap();
@@ -146,7 +146,7 @@ async fn a_split_that_has_ended_does_not_hold_off_the_next_one() {
     let agent = agent_with_a_plan(&dir).await;
     let (mut action, plan) = planned("a", 1);
     action.action_id = 2;
-    let split_dir = agent.split_dir("s0");
+    let split_dir = agent.split_dir("s0").unwrap();
     let next = (action, plan);
     let refused = opened(&agent, &next).await.err().unwrap();
     assert!(refused.contains("action 2 cannot start"), "{refused}");
@@ -168,52 +168,67 @@ async fn a_split_that_has_ended_does_not_hold_off_the_next_one() {
 /// A copy that a later plan places here has nothing to do with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dropped_shard_takes_the_record_of_its_split_along() {
-    for (collection, stays) in [("", false), ("another", true)] {
-        let dir = directory(&format!("dropped-{stays}"));
-        stored_source(&dir, Home::Placed).await;
-        let running = Running::start(&dir, Home::Placed, NOWHERE).await;
-        let state = stopped_behind_the_fence(&running).await;
-        let state = SplitState {
-            collection: Some(collection.to_string()),
-            ..state
-        };
-        let split_dir = running.agent.split_dir("s0");
-        state.write(&split_dir).unwrap();
-        running.agent.drop_placed("s0").await.unwrap();
-        assert!(!running.agent.shard_dir("s0").exists());
-        assert_eq!(split_dir.exists(), stays, "{collection:?}");
-        running.stop().await;
-        std::fs::remove_dir_all(&dir).unwrap();
+    let dir = directory("dropped");
+    stored_source(&dir, Home::Placed).await;
+    let running = Running::start(&dir, Home::Placed, NOWHERE).await;
+    let state = stopped_behind_the_fence(&running).await;
+    let theirs = split_dir(&dir.join("data"), "another", "s0").unwrap();
+    state.write(&theirs).unwrap();
+    running.agent.drop_placed("s0").await.unwrap();
+    assert!(!place_of(&dir, "s0").exists());
+    assert!(!running.agent.split_dir("s0").unwrap().exists());
+    assert_eq!(SplitState::load(&theirs), Ok(Some(state)));
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two collections can each have a shard of this name on one node.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_records_of_another_collection_close_no_shard() {
+    for (collection, closed) in [("", true), ("another", false)] {
+        for retired in [true, false] {
+            let case = format!("{collection:?}, retired {retired}");
+            let dir = directory(&format!("records-{closed}-{retired}"));
+            stored_source(&dir, Home::Configuration).await;
+            let data = dir.join("data");
+            if retired {
+                let marker = retired_marker(&data, collection, "s0").unwrap();
+                write_retired_marker(&marker, "split by action 7\n").unwrap();
+            } else {
+                let split = SplitState {
+                    shard_id: "s0".to_string(),
+                    fenced: true,
+                    ..Default::default()
+                };
+                let place = split_dir(&data, collection, "s0").unwrap();
+                split.write(&place).unwrap();
+            }
+            let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+            let written = running.write_to_source().await;
+            assert_eq!(written.is_err(), closed, "{case}: {written:?}");
+            let served = running.agent.served("s0").is_some();
+            assert_eq!(served, !(closed && retired), "{case}");
+            running.stop().await;
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 }
 
-/// Two collections can have a shard of one name and one data directory.
+/// The configuration can name a shard as no directory can be named. It is not
+/// split, and nothing of a split is looked for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_marker_of_another_collection_closes_no_shard() {
-    for (collection, closed) in [("", true), ("another", false)] {
-        let dir = directory(&format!("marker-{closed}"));
-        stored_source(&dir, Home::Configuration).await;
-        let split = SplitState {
-            action_id: 7,
-            shard_id: "s0".to_string(),
-            collection: Some(collection.to_string()),
-            source_generation: 0,
-            target_generation: 1,
-            children: Vec::new(),
-            built: true,
-            live: None,
-            fenced: true,
-            completed: false,
-        };
-        let marker = RetiredShard::by(&split);
-        marker.write(&dir.join("data"), "s0").unwrap();
-        let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
-        let written = running.write_to_source().await;
-        assert_eq!(written.is_err(), closed, "{collection:?}: {written:?}");
-        assert_eq!(running.agent.shard_ids().is_empty(), closed);
-        running.stop().await;
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
+async fn a_shard_whose_id_names_no_directory_is_served_and_reported() {
+    let dir = directory("no-directory");
+    let node = NodeServiceImpl::open(shard_config(Some(dir.join("source"))), None).unwrap();
+    let configured = ServedShard::configured("cases/0", node.clone(), NOWHERE, None);
+    let agent = agent_over(&dir, configured);
+    assert_eq!(node.ingest_fence(), None);
+    let plan = ClusterPlan::default();
+    assert_eq!(agent.settle_splits(&plan).await, Ok(()));
+    let shard = agent.served("cases/0").unwrap();
+    assert_eq!(agent.is_replaced(&shard, &plan), Ok(false));
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// No child gets what it would take, not even the rest of a row.
@@ -226,8 +241,8 @@ async fn a_retired_shard_takes_no_rest_of_a_row() {
     let document = add_document(&mut running.client().await, ROWS + 1).await;
     document.unwrap();
     let data = dir.join("data");
-    let marker = RetiredShard::by(&SplitState::default());
-    marker.write(&data, "s0").unwrap();
+    let marker = retired_marker(&data, "", "s0").unwrap();
+    write_retired_marker(&marker, "split by action 7\n").unwrap();
     let node = running.agent.served("s0").unwrap().node;
     restore_split_fence(&data, "", "s0", &node);
     assert_fenced(running.write_to_source().await, "the vector");

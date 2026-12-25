@@ -58,6 +58,7 @@ pub(super) fn install_prepared_serving_state(
     guard.live_docs = prepared.live;
     guard.parents = None;
     guard.stats_epoch = stats_epoch;
+    guard.advance_rows_revision();
     guard.files_current = false;
 }
 

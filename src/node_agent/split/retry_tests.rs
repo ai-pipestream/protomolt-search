@@ -188,7 +188,7 @@ async fn opened<'a>(
     (action, plan): &'a (PlacementAction, ClusterPlan),
 ) -> Result<Split<'a>, String> {
     let source = agent.split_source(action, plan)?;
-    let dir = agent.split_dir("s0");
+    let dir = agent.split_dir("s0").unwrap();
     let state = agent.load_or_start_split(action, plan, &source, &dir);
     let state = state.await?;
     Ok(Split {
@@ -223,7 +223,7 @@ async fn agent_with_a_plan(dir: &Path) -> NodeAgent {
 async fn plan_the_children(agent: &NodeAgent) {
     let (action, plan) = planned(agent.node_id(), 1);
     let source = agent.split_source(&action, &plan).unwrap();
-    let split_dir = agent.split_dir("s0");
+    let split_dir = agent.split_dir("s0").unwrap();
     let started = agent.load_or_start_split(&action, &plan, &source, &split_dir);
     started.await.unwrap();
 }
@@ -241,7 +241,7 @@ pub(super) async fn place_without_a_record(agent: &NodeAgent) {
     plan_the_children(agent).await;
     // A directory in the way of the record's next version makes that write
     // fail.
-    let mut next_version = SplitState::path(&agent.split_dir("s0")).into_os_string();
+    let mut next_version = SplitState::path(&agent.split_dir("s0").unwrap()).into_os_string();
     next_version.push(".tmp");
     std::fs::create_dir(&next_version).unwrap();
     let unwritten = tick(agent).await.unwrap_err();
@@ -301,7 +301,7 @@ async fn a_split_replaces_the_children_that_an_earlier_build_placed() {
     let dir = directory("earlier-build");
     let agent = agent_with_a_lagging_record(&dir).await;
     for id in CHILDREN {
-        let path = PlacedShard::path(&agent.shard_dir(id));
+        let path = PlacedShard::path(&agent.shard_dir(id).unwrap());
         let record = std::fs::read_to_string(&path).unwrap();
         let (earlier, split) = record.split_once("split_action = ").unwrap();
         assert_eq!(split, "1\n", "the last field of the record");
@@ -351,9 +351,8 @@ async fn a_split_goes_on_after_a_restart_between_its_steps() {
     }
 }
 
-/// Another collection's agent can have a shard of the same name under the
-/// same data directory, and a directory without a record is not known at
-/// all. A split takes neither.
+/// Somebody can have put a shard of another collection there, and a directory
+/// without a record is not known at all. A split takes neither.
 #[tokio::test]
 async fn a_directory_that_is_not_of_this_split_is_left_alone() {
     let other_shard = PlacedShard {
@@ -364,7 +363,7 @@ async fn a_directory_that_is_not_of_this_split_is_left_alone() {
     for (test, record) in [("foreign", Some(other_shard)), ("unknown", None)] {
         let dir = directory(test);
         let agent = agent_over(&dir, source(&dir).await);
-        let taken = agent.shard_dir(CHILDREN[1]);
+        let taken = agent.shard_dir(CHILDREN[1]).unwrap();
         std::fs::create_dir_all(&taken).unwrap();
         std::fs::write(taken.join("shard"), "their image").unwrap();
         if let Some(record) = &record {
@@ -413,11 +412,11 @@ async fn a_configured_shard_with_the_name_of_a_child_is_left_alone() {
 async fn a_split_builds_over_half_an_image_and_an_empty_place() {
     let dir = directory("half-an-image");
     let agent = agent_over(&dir, source(&dir).await);
-    let placing = agent.split_dir("s0").join("build").join("placing");
+    let placing = agent.split_dir("s0").unwrap().join("build").join("placing");
     let half = crate::node::segments_root(&placing.join(CHILDREN[0]).join("shard"));
     std::fs::create_dir_all(&half).unwrap();
     std::fs::write(half.join("segments.json"), "half a manifest").unwrap();
-    std::fs::create_dir_all(agent.shard_dir(CHILDREN[1])).unwrap();
+    std::fs::create_dir_all(agent.shard_dir(CHILDREN[1]).unwrap()).unwrap();
     assert_goes_on(&agent, "inside a build").await;
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();

@@ -208,3 +208,22 @@ fn publication_cannot_bypass_wal_recovery() {
     drop(node);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A published change of rows ends what a coordinator read from them
+/// before: the version a scan names moves with it.
+#[test]
+fn a_publication_that_retires_rows_moves_the_rows_version() {
+    let (root, config, old) = fixture("rows-version");
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let version = || read_shard(&node.state).rows_version().unwrap();
+    let before = version();
+    let retired = SegmentRowRetirement {
+        segment_id: "old".into(),
+        rows: vec![0],
+    };
+    node.publish_segment_rows_blocking(claim(&node), old.epoch(), &[retired], vec![])
+        .unwrap();
+    assert_ne!(version(), before);
+    drop(node);
+    std::fs::remove_dir_all(root).unwrap();
+}

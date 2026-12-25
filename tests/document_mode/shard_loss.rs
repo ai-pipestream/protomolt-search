@@ -12,6 +12,10 @@ use pipestream_search::pb::{
     DocumentChunkOrder, DocumentMode, IntegerValue, LexicalQuery, QueryIssue, QueryRequest,
     QueryResponse, QueryStatus, SearchQuery, SelectionQuery,
 };
+use pipestream_search::pb::{
+    selection_score_strategy::Strategy, BlendScore, CompositeSearchStrategy, RrfScore,
+    SelectionOperator, SelectionScoreStrategy,
+};
 use tonic::{Code, Request};
 
 use crate::common::faulty_node::{serve_faulty, Faults};
@@ -52,14 +56,16 @@ fn document(row: usize) -> AddDocumentsRequest {
     }
 }
 
-struct Fleet {
-    coordinator: CoordinatorServiceImpl,
-    qvec: Vec<f32>,
-    faults: Vec<Faults>,
+pub(super) struct Fleet {
+    pub(super) coordinator: CoordinatorServiceImpl,
+    pub(super) qvec: Vec<f32>,
+    pub(super) addrs: Vec<String>,
+    pub(super) analysis: String,
+    pub(super) faults: Vec<Faults>,
     _handles: Vec<ShardGuard>,
 }
 
-async fn fleet() -> Fleet {
+pub(super) async fn fleet() -> Fleet {
     let corpus = unit_vectors(ROWS, DIM, 0xD0C5);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (analysis, mock) = start_mock_analysis().await;
@@ -90,14 +96,34 @@ async fn fleet() -> Fleet {
         faults.push(fault);
         handles.push(task.into());
     }
-    let coordinator = CoordinatorServiceImpl::new(addrs)
-        .with_bm25(Some(analysis), Default::default())
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis.clone()), Default::default())
         .with_allow_partial_results(true);
     Fleet {
         coordinator,
         qvec: corpus[5 * DIM..6 * DIM].to_vec(),
+        addrs,
+        analysis,
         faults,
         _handles: handles,
+    }
+}
+
+/// The selection named `kind`: a leaf, or both leaves fused.
+fn selection(kind: &str, qvec: &[f32]) -> SelectionQuery {
+    let strategy = match kind {
+        "rrf" => Strategy::Rrf(RrfScore::default()),
+        "blend" => Strategy::ScoreBlend(BlendScore::default()),
+        leaf_kind => return leaf(leaf_kind, qvec),
+    };
+    SelectionQuery {
+        node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
+            operator: SelectionOperator::Or as i32,
+            clauses: vec![leaf("dense", qvec), leaf("lexical", qvec)],
+            scoring: Some(SelectionScoreStrategy {
+                strategy: Some(strategy),
+            }),
+        })),
     }
 }
 
@@ -121,7 +147,7 @@ fn leaf(kind: &str, qvec: &[f32]) -> SelectionQuery {
     }
 }
 
-fn request(
+pub(super) fn request(
     kind: &str,
     qvec: &[f32],
     k: u32,
@@ -130,7 +156,12 @@ fn request(
 ) -> QueryRequest {
     QueryRequest {
         k,
-        selection: Some(leaf(kind, qvec)),
+        selection: Some(selection(kind, qvec)),
+        // A fused pool is not deepened, so it holds every row.
+        selection_k: match kind {
+            "rrf" | "blend" => ROWS as u32,
+            _ => 0,
+        },
         collapse: Some(CollapseSpec {
             column: "parent_id".into(),
             map_key: None,
@@ -281,6 +312,16 @@ async fn a_lexical_document_page_goes_on_without_a_shard_lost_at_any_phase() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fused_document_page_goes_on_without_a_shard_lost_at_any_phase() {
+    let fleet = fleet().await;
+    for kind in ["rrf", "blend"] {
+        for rpc in [None, Some("ShardLegs"), Some("ExpandParents")] {
+            lose_each_shard(&fleet, kind, rpc).await;
+        }
+    }
+}
+
 /// No group of a collapse says its list is complete while a shard is
 /// missing, whatever the inner hits and the pool.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -296,6 +337,8 @@ async fn no_collapse_group_is_complete_without_a_lost_shard() {
         ("parent_id", "lexical"),
         ("group_id", "dense"),
         ("group_id", "lexical"),
+        ("parent_id", "rrf"),
+        ("parent_id", "blend"),
         ("year", "dense"),
     ] {
         for inner_hits in [1, 2, ROWS as u32] {

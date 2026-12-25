@@ -10,7 +10,7 @@ type Change = fn(&mut PlacedShard);
 async fn a_child_that_this_split_did_not_place_stays_where_it_is() {
     let dir = directory("another-child");
     let agent = agent_with_a_lagging_record(&dir).await;
-    let place = agent.shard_dir(CHILDREN[1]);
+    let place = agent.shard_dir(CHILDREN[1]).unwrap();
     let ours = PlacedShard::load(&place).unwrap().unwrap();
     let differs: [(&str, Change); 6] = [
         ("generation", |held| held.source_generation += 1),
@@ -44,11 +44,13 @@ async fn a_child_that_this_split_did_not_place_stays_where_it_is() {
 async fn a_child_has_its_record_before_it_takes_its_place() {
     let dir = directory("record-first");
     let agent = agent_with_a_plan(&dir).await;
-    let (elsewhere, place) = (dir.join("elsewhere"), agent.shard_dir(CHILDREN[0]));
+    let elsewhere = dir.join("elsewhere");
+    let place = agent.shard_dir(CHILDREN[0]).unwrap();
     std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::create_dir_all(place.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&elsewhere, &place).unwrap();
     tick(&agent).await.unwrap_err();
-    let placing = agent.split_dir("s0").join("build").join("placing");
+    let placing = agent.split_dir("s0").unwrap().join("build").join("placing");
     let record = PlacedShard::load(&placing.join(CHILDREN[0])).unwrap();
     let record = record.expect("the child waits with its record");
     assert_eq!(record.split_action, 1);

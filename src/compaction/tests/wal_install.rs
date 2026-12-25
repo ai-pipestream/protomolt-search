@@ -133,13 +133,12 @@ async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
     .unwrap();
 }
 
-/// The same failure on a shard that has never sealed, whose catalog has no
-/// manifest yet: the rollback leaves none either, rather than publish the
-/// default copy the cutover took, which the live catalog never published
-/// and would refuse to flush past until a reopen. The tail's rows are
-/// flushed after the failed run and survive a reopen.
+/// The same failure on a shard that has never sealed: the rollback writes
+/// back the empty manifest the staging began the catalog with, which the
+/// live catalog, having published nothing, flushes past. The tail's rows
+/// are flushed after the failed run and survive a reopen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
+async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_nothing_published() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("marker-sync-fails-unsealed");
         append_rows(&node, "row", 4);
@@ -150,7 +149,8 @@ async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
         let status = compact(&node, true).unwrap_err();
         assert_marker_write_failed(&status);
         assert!(!marker_path(&index_path).exists());
-        assert!(!SegmentCatalog::manifest_path(&root).exists());
+        let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+        assert_eq!(manifest, crate::segments::SegmentSetManifest::default());
         assert!(!manifest_backup_path(&root).exists());
         assert!(default_work_dir(&index_path).exists());
         std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();

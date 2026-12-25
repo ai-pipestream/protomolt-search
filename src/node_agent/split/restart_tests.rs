@@ -82,9 +82,14 @@ impl Running {
     }
 }
 
+/// Where the agent of the unnamed collection has what it placed.
+pub(super) fn place_of(dir: &Path, shard_id: &str) -> PathBuf {
+    dir.join("data/unnamed/shards").join(shard_id)
+}
+
 /// The source with its rows on disk, and nothing that serves it.
 pub(super) async fn stored_source(dir: &Path, home: Home) {
-    let place = dir.join("data").join("s0");
+    let place = place_of(dir, "s0");
     let index = match home {
         Home::Configuration => dir.join("source"),
         Home::Placed => place.join("shard"),
@@ -126,14 +131,14 @@ pub(super) async fn before_the_split(dir: &Path, home: Home, plane: &mut Plane) 
 /// Run the split until the plane has taken the children, and no further than
 /// `missing` says. Returns what kept it from going on.
 async fn until_the_plane_took_the_children(running: &Running, missing: Missing) -> PathBuf {
-    let data = running.agent.inner.config.data_dir.clone();
+    let root = running.agent.root().unwrap();
     // A directory in the way of a file's next version, or a file in the way
     // of a directory, makes that write fail.
     let in_the_way = match missing {
-        Missing::EveryStep => data.join("s0-0").join("placed.toml.tmp"),
-        Missing::SecondChild => data.join("s0-1").join("placed.toml.tmp"),
-        Missing::Marker => data.join("retired"),
-        Missing::Record => data.join("s0.split").join("split.toml.tmp"),
+        Missing::EveryStep => root.join("shards/s0-0").join("placed.toml.tmp"),
+        Missing::SecondChild => root.join("shards/s0-1").join("placed.toml.tmp"),
+        Missing::Marker => root.join("retired"),
+        Missing::Record => root.join("splits/s0").join("split.toml.tmp"),
     };
     let (as_file, path) = (matches!(missing, Missing::Marker), in_the_way.clone());
     running.agent.set_before_complete(Some(Arc::new(move || {
@@ -175,8 +180,8 @@ async fn assert_the_split_is_over(running: &Running, plane: &mut Plane, home: Ho
     match home {
         Home::Configuration => running.assert_source_is_closed("after the split").await,
         Home::Placed => {
-            for left in ["s0", "s0.removed-by-agent"] {
-                assert!(!agent.shard_dir(left).exists(), "{left}");
+            for left in ["shards/s0", "removed-by-agent/s0"] {
+                assert!(!agent.root().unwrap().join(left).exists(), "{left}");
             }
         }
     }
@@ -260,7 +265,7 @@ async fn a_node_ends_its_split_before_the_first_report() {
 
     let mut running = Running::start(&dir, Home::Configuration, &plane.addr).await;
     let (shutdown, down) = tokio::sync::watch::channel(false);
-    let loops = running.agent.start(down);
+    let loops = running.agent.start(down).unwrap();
     let reports = &running.agent.stats().reports;
     while reports.load(std::sync::atomic::Ordering::Relaxed) < 2 {
         tokio::task::yield_now().await;
@@ -308,7 +313,7 @@ async fn a_split_that_stops_with_its_fence_up_goes_on_behind_it() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         running.stop().await;
-        give_another_port(&dir.join("data").join(CHILDREN[0]));
+        give_another_port(&place_of(&dir, CHILDREN[0]));
 
         let running = Running::start(&dir, home, &plane.addr).await;
         running.assert_source_is_closed("before the plane").await;

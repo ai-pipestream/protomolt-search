@@ -61,6 +61,14 @@ impl CoordinatorServiceImpl {
             .await
     }
 
+    /// Remember what this request's lexical selection was scored under, for
+    /// [`Self::selection_lexical_signal`].
+    pub(super) fn remember_lexical_basis(&self, basis: super::request_scope::LexicalBasis) {
+        if let Some(scope) = &self.request_scope {
+            scope.set_lexical_basis(basis);
+        }
+    }
+
     /// The distinct terms of a signal's text, in first-occurrence order.
     async fn signal_terms(
         &self,

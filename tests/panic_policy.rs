@@ -1,13 +1,19 @@
 //! The panic policy on the real serving binary: a panic ends the process
 //! by abort, after the panic report and the policy notice.
 //!
-//! The binary takes no injected fault, so the panic is one it reaches by
-//! itself: the open of a shard whose log belongs to another collection.
-//! It stands in for any panic of the process. Left to unwind, it ends the
-//! process with Rust's exit status 101 only because it is on the main
-//! thread; under the policy it is an abort like every other, which the
-//! signal tells apart from 101. Should that open come to refuse instead of
-//! panicking, this test needs another panic the binary can be led to.
+//! The binary has no input that panics it, so the test leads it to a
+//! panic through the test-only `panic-probe` feature (Cargo.toml): the
+//! test builds of this crate turn it on through the self dev-dependency,
+//! and with `PIPESTREAM_PANIC_PROBE` set the binary panics where it opens
+//! its shard, on the main thread during its start, the point where its
+//! last natural one stood (the open of a shard whose log belonged to
+//! another collection, which now fails with an error before it cuts the
+//! log). The probe only panics; the policy, the report and the abort are
+//! the binary's own. Left to unwind, the panic would end the process
+//! with Rust's exit status 101 only because it is on the main thread;
+//! under the policy it is an abort like every other, which the signal
+//! tells apart from 101. tests/test_features.rs keeps the
+//! feature out of the release builds.
 #![cfg(unix)]
 
 use std::os::unix::process::ExitStatusExt as _;
@@ -32,9 +38,11 @@ struct Node {
 
 impl Node {
     /// A node over `index` serving `collection` on a port of the system's
-    /// choosing, with its standard error in `log`.
+    /// choosing, with its standard error in `log` and the panic probe set,
+    /// so the open of its shard panics.
     fn spawn(index: &Path, collection: &str, log: PathBuf) -> Self {
         let process = without_core_files(BIN)
+            .env("PIPESTREAM_PANIC_PROBE", "1")
             .arg("--role=node")
             .arg("--node-listen=127.0.0.1:0")
             .arg(format!("--index={}", index.display()))
@@ -104,33 +112,18 @@ impl Drop for Scratch {
     }
 }
 
-/// Run a node until it listens, so its log exists under `collection`,
-/// then kill it: the log's manifest is on disk from the open.
-fn serve_once(index: &Path, collection: &str, log: PathBuf) {
-    let mut node = Node::spawn(index, collection, log);
-    if let Some(status) = node.exit_unless(|said| said.contains(LISTENING)) {
-        panic!(
-            "the node ended before it served ({status}): {}",
-            node.said()
-        );
-    }
-}
-
 #[test]
 fn a_panic_in_the_serving_binary_aborts_the_process() {
     let scratch = Scratch::new("open");
     let index = scratch.0.join("shard.tv");
-    serve_once(&index, "first", scratch.0.join("first.log"));
-
-    let mut node = Node::spawn(&index, "second", scratch.0.join("second.log"));
+    let mut node = Node::spawn(&index, "first", scratch.0.join("node.log"));
     let status = node.exit_unless(|said| said.contains(LISTENING));
     let stderr = node.said();
-    let status = status.unwrap_or_else(|| {
-        panic!("the node went on to serve a log of another collection: {stderr}")
-    });
+    let status =
+        status.unwrap_or_else(|| panic!("the node served through the panic probe: {stderr}"));
     assert!(
-        stderr.contains("panicked at") && stderr.contains("belongs to collection \"first\""),
-        "the open stops on the other collection's log by panicking: {status}: {stderr}"
+        stderr.contains("panicked at") && stderr.contains("panic probe: PIPESTREAM_PANIC_PROBE"),
+        "the open stops on the probe by panicking: {status}: {stderr}"
     );
     assert_eq!(
         status.signal(),

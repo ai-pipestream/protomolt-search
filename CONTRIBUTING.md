@@ -122,8 +122,8 @@ What CI runs on Forgejo:
 
 - `rust-ci` (`.forgejo/workflows/ci.yml`), on every pull request and push
   to main: the root package's library, binary and integration tests with
-  the default features, doc tests, examples compile, and the Android and
-  iOS compile gates.
+  the default features, doc tests, the first Clippy command above (it also
+  compiles the examples), and the Android and iOS compile gates.
 - `feature-suites` (`.forgejo/workflows/feature-suites.yml`), after each
   push to main, nightly and on request: the library tests with
   `raft,tls,fault-injection`, the nine `control_*` Raft and crash-fault

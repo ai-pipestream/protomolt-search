@@ -130,6 +130,7 @@ pub(super) struct ForwardState {
     pub(super) forwarded: Vec<u64>,
     started: std::time::Instant,
     colocation: crate::colocation::FleetColocation,
+    rows_versions: super::rows_versions::RowsVersions,
 }
 
 /// The summary that stands in for a child with no certificate of its own:
@@ -181,6 +182,7 @@ impl ForwardState {
             left_out,
             forwarded: vec![0; n],
             started: std::time::Instant::now(),
+            rows_versions: Default::default(),
             // A child the relay goes on without answers nothing, so the
             // fold stays unproven for it.
             colocation: crate::colocation::FleetColocation::new(
@@ -253,9 +255,10 @@ impl ForwardState {
             floor_raises_applied: t.floor_raises_applied,
             geo_columns_known: self.known.geo.clone(),
             filter_columns_known: self.known.tree.clone(),
-            // Every child agreed, or the loop refused; a relay over
-            // masked-out children only has no fingerprint to report and
-            // the parent refuses that, as it refuses a node without one.
+            // Every child agreed, or the loop refused. A relay that kept
+            // rows and no finished scan has none to report, and the parent
+            // takes that partial answer. It refuses one from a relay over
+            // masked-out children only, as from a node without one.
             scoring_fingerprint: self.scoring_fingerprint.clone().unwrap_or_default(),
             segments_total: t.segments_total,
             segments_skipped: t.segments_skipped,
@@ -275,6 +278,7 @@ impl ForwardState {
             fp32_pages_touched: t.fp32_pages_touched,
             fp32_tasks: t.fp32_tasks,
             parents_colocated: self.colocation.proven(),
+            rows_version: self.rows_versions.combined(&self.left_out),
         }
     }
 
@@ -330,21 +334,8 @@ impl ForwardState {
             summary.coverage,
             summary.issues.clone(),
         )?;
-        if summary.scoring_fingerprint.is_empty() {
-            return Err(Status::failed_precondition(format!(
-                "relay: child {shard} completed without a vector scoring fingerprint"
-            )));
-        }
-        match self.scoring_fingerprint.as_ref() {
-            Some(expected) if expected != &summary.scoring_fingerprint => {
-                return Err(Status::failed_precondition(format!(
-                    "relay: child {shard} vector scoring fingerprint {} differs from {expected}",
-                    summary.scoring_fingerprint
-                )));
-            }
-            None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
-            _ => {}
-        }
+        let told = format_args!("relay: child {shard}");
+        summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         self.known.merge(
             shard,
             self.mask.as_ref(),
@@ -361,6 +352,8 @@ impl ForwardState {
             elapsed: self.started.elapsed(),
         });
         self.colocation.answer(shard, summary.parents_colocated);
+        self.rows_versions
+            .answer(shard, summary.rows_version.clone());
         Ok(())
     }
 
@@ -373,7 +366,7 @@ impl ForwardState {
             || summary.emitted > 0
             || summary.blocks_scanned > 0
             || summary.fp32_rows_scored > 0;
-        if nonempty && summary.parts_total == 0 {
+        if nonempty && summary.parts_total == 0 && !summary.no_scan_finished() {
             self.totals.missing_parts = true;
         }
         if summary.parts_skipped > summary.parts_total {

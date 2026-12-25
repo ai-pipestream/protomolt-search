@@ -13,9 +13,11 @@ mod rollback;
 mod settlement;
 pub(crate) use settlement::refuse_unsettled;
 mod shadow;
+mod staged_commit;
 #[cfg(all(test, feature = "net"))]
 mod tests;
 
+pub(crate) use self::recovery::retire_staged_markers;
 pub(crate) use self::recovery::PendingCommit;
 #[cfg(test)]
 pub(crate) use self::recovery::{CommitFault, FAIL_COMMIT};
@@ -264,13 +266,7 @@ impl NodeServiceImpl {
         probe_hard_links(&preflight.index_path)?;
         // The prefix through the cutoff goes to disk before the replay
         // reads it; writes keep landing on the live shard meanwhile.
-        {
-            let mut guard = crate::node::write_shard(&self.state);
-            if let Some(wal) = guard.wal.as_mut() {
-                wal.flush()
-                    .map_err(|e| Status::internal(format!("wal fsync before compaction: {e}")))?;
-            }
-        }
+        self.sync_live_wal(&preflight)?;
         std::fs::create_dir_all(&preflight.work_dir).map_err(|e| {
             Status::internal(format!("mkdir {}: {e}", preflight.work_dir.display()))
         })?;
@@ -333,6 +329,13 @@ pub(crate) mod segment_staging_hook {
         /// From the log: once the tail has caught up, before the cutover
         /// fences writers.
         CaughtUp,
+        /// From the log: while the live WAL is synced, before the run notes
+        /// it as synced, with no shard lock held.
+        LiveWalSyncing,
+        /// Either path: once the cutover's rollback inputs and marker are on
+        /// disk, before it takes the shard's write lock. It holds the
+        /// mutation gate and the seal lock.
+        CommitStaged,
         /// From segments: in the cutover, under the mutation gate, after the check for
         /// documents awaiting vectors and before the cutover's tail seal.
         CutoverSeal,

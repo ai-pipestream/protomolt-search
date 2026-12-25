@@ -7,12 +7,12 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::files::create_dir;
+use super::files::create_dir_durably;
 
 /// The durable record of a dynamically placed shard
-/// (`<data-dir>/<shard_id>/placed.toml`): what the plan said when it was
-/// placed, the listener port it bound, and how far its bootstrap got —
-/// so a restart resumes rather than repeats.
+/// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
+/// what the plan said when it was placed, the listener port it bound, and
+/// how far its bootstrap got, so a restart resumes rather than repeats.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PlacedShard {
     pub shard_id: String,
@@ -66,16 +66,22 @@ impl PlacedShard {
 /// Give a placed shard that states no slot limit one: the explicit,
 /// offline step for shards placed before limits existed. Run it with the
 /// node agent stopped; the agent rewrites `placed.toml` while it runs.
-/// Refused, by name, when the shard has no record under `data_dir`, when
+/// Refused, by name, when the shard has no record under the collection's
+/// root of `data_dir` ([`collection_root`]), when
 /// the limit is not above its offset, or when it already states a
 /// different limit (a split is what changes a limit). The next open
 /// refuses a limit below the ids the shard holds.
 pub fn set_placed_slot_limit(
     data_dir: &Path,
+    collection: &str,
     shard_id: &str,
     slot_limit: u64,
 ) -> Result<PlacedShard, String> {
-    let dir = data_dir.join(shard_id);
+    super::check_data_dir_layout(data_dir)?;
+    check_path_component("shard id", shard_id)?;
+    let dir = collection_root(data_dir, collection)?
+        .join(SHARDS_DIR)
+        .join(shard_id);
     let mut placed = PlacedShard::load(&dir)?.ok_or_else(|| {
         format!(
             "no placed shard {shard_id:?}: {} does not exist",
@@ -123,18 +129,13 @@ pub struct SplitChild {
 }
 
 /// Durable progress of one `SPLIT_SHARD` action
-/// (`<data-dir>/<shard_id>.split/split.toml`): the children and their
+/// (`<root>/splits/<shard_id>/split.toml`): the children and their
 /// ranges are fixed when the split starts, so a retry after a crash
 /// resumes the same split rather than starting another.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SplitState {
     pub action_id: u64,
     pub shard_id: String,
-    /// The collection of the shard. Another collection's shard can have the
-    /// same name, and its plane counts its actions from one too. `None` in the
-    /// record of an earlier build.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collection: Option<String>,
     pub source_generation: u64,
     pub target_generation: u64,
     pub children: Vec<SplitChild>,
@@ -172,16 +173,11 @@ impl SplitState {
             .join(" and ")
     }
 
-    pub(super) fn is_of(&self, collection: &str) -> bool {
-        is_of(&self.collection, collection)
-    }
-
-    /// Whether this split has not ended, and is one of the shard in
-    /// `collection` that is served here now: a `placed` one can have got the
-    /// name later, from a merge, and is of another generation then.
-    pub(super) fn is_open_for(&self, collection: &str, placed: Option<&PlacedShard>) -> bool {
+    /// Whether this split has not ended, and is one of the shard that is
+    /// served here now: a `placed` one can have got the name later, from a
+    /// merge, and is of another generation then.
+    pub(super) fn is_open_for(&self, placed: Option<&PlacedShard>) -> bool {
         !self.completed
-            && self.is_of(collection)
             && placed.is_none_or(|placed| placed.source_generation == self.source_generation)
     }
 
@@ -196,13 +192,30 @@ impl SplitState {
     }
 }
 
-fn is_of(stated: &Option<String>, collection: &str) -> bool {
-    stated.as_ref().is_none_or(|stated| stated == collection)
+/// The directory of the split of `shard_id`.
+pub(super) fn split_dir(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<PathBuf, String> {
+    check_path_component("shard id", shard_id)?;
+    Ok(collection_root(data_dir, collection)?
+        .join(SPLITS_DIR)
+        .join(shard_id))
 }
 
-/// The directory of the split of `shard_id`.
-pub(super) fn split_dir(data_dir: &Path, shard_id: &str) -> PathBuf {
-    data_dir.join(format!("{shard_id}.split"))
+/// The record of the last split of `shard_id`. A configured shard can have an
+/// id that cannot name a directory. It has none then, since a split makes its
+/// directory through the same check.
+pub(super) fn last_split(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<Option<SplitState>, String> {
+    match split_dir(data_dir, collection, shard_id) {
+        Ok(dir) => SplitState::load(&dir),
+        Err(_) => Ok(None),
+    }
 }
 
 /// A TOML record at `path`; `None` when there is none.
@@ -221,10 +234,7 @@ fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
 /// sync the directory.
 fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
-    if !dir.exists() {
-        create_dir(dir)?;
-        crate::postings::fsync_parent(dir).map_err(|e| format!("fsync {}: {e}", dir.display()))?;
-    }
+    create_dir_durably(dir)?;
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".tmp");
     let tmp = PathBuf::from(tmp);
@@ -237,56 +247,124 @@ fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
     crate::postings::fsync_parent(path).map_err(|e| format!("fsync {}: {e}", path.display()))
 }
 
-/// The marker a split leaves for a configured source it retired
-/// (`<data-dir>/retired/<shard_id>`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct RetiredShard {
-    action_id: u64,
-    /// As in [`SplitState`].
-    collection: Option<String>,
-    children: String,
+/// The marker a split leaves for a configured source it retired: a line of
+/// text that names the split.
+pub(super) fn retired_marker(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<PathBuf, String> {
+    check_path_component("shard id", shard_id)?;
+    Ok(collection_root(data_dir, collection)?
+        .join(RETIRED_DIR)
+        .join(shard_id))
 }
 
-/// How the marker of an earlier build starts, which is a line of text.
-const RETIRED_TEXT: &str = "split by action ";
+pub(super) fn write_retired_marker(marker: &Path, text: &str) -> Result<(), String> {
+    let dir = marker
+        .parent()
+        .ok_or_else(|| format!("marker {} has no directory", marker.display()))?;
+    publish_toml(dir, marker, text)
+}
 
-impl RetiredShard {
-    pub(super) fn path(data_dir: &Path, shard_id: &str) -> PathBuf {
-        data_dir.join("retired").join(shard_id)
+/// Why a configured shard that a split replaced takes no writes, when it has
+/// a marker. As in [`last_split`], some ids have none.
+pub(super) fn retired_fence(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<Option<String>, String> {
+    let Ok(marker) = retired_marker(data_dir, collection, shard_id) else {
+        return Ok(None);
+    };
+    match std::fs::read_to_string(&marker) {
+        Ok(text) => Ok(Some(format!(
+            "shard {shard_id:?} was taken out of service by a split ({}, marker {}); retry \
+             against the new topology",
+            text.trim(),
+            marker.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("read split marker {}: {error}", marker.display())),
     }
+}
 
-    pub(super) fn by(split: &SplitState) -> Self {
-        Self {
-            action_id: split.action_id,
-            collection: split.collection.clone(),
-            children: split.child_names(),
+/// Where one collection's agent keeps its files under the node's data
+/// directory: `unnamed` for the unnamed collection, `collection/<name>`
+/// for a named one. A node runs one agent per collection, all under one
+/// data directory, and shard ids are chosen by each collection's own
+/// control plane, so two collections can both have a shard "s0".
+pub fn collection_root(data_dir: &Path, collection: &str) -> Result<PathBuf, String> {
+    if collection.is_empty() {
+        return Ok(data_dir.join(UNNAMED_ROOT));
+    }
+    check_path_component("collection name", collection)?;
+    Ok(data_dir.join(NAMED_ROOTS).join(collection))
+}
+
+/// Fail a new directory `name` under `parent` when another entry
+/// differs from it only by letter case. On a disk that folds case (the
+/// default on macOS and Windows) the two would be one directory, so the
+/// new shard or collection root would open the other one's files. When
+/// an entry of exactly `name` is already there, the directory is not
+/// new and passes: a node on a disk that keeps case may hold `S0` and
+/// `s0` from before this check, and each opens its own files.
+pub(super) fn refuse_case_twin(parent: &Path, name: &str, what: &str) -> Result<(), String> {
+    let entries = match std::fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read {}: {error}", parent.display())),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("read {}: {e}", parent.display()))?;
+        names.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    if names.iter().any(|other| other == name) {
+        return Ok(());
+    }
+    let folded = name.to_lowercase();
+    for other in names {
+        if other.to_lowercase() == folded {
+            return Err(format!(
+                "{what} {name:?} differs from {other:?} at {} only by letter case; on a disk \
+                 that ignores case the two would share one directory",
+                parent.display()
+            ));
         }
     }
+    Ok(())
+}
 
-    pub(super) fn load(data_dir: &Path, shard_id: &str) -> Result<Option<Self>, String> {
-        let path = Self::path(data_dir, shard_id);
-        match std::fs::read_to_string(&path) {
-            Ok(text) if text.starts_with(RETIRED_TEXT) => Ok(Some(Self::default())),
-            _ => load_toml(&path),
-        }
-    }
+/// The directory of an agent's root that holds its placed shards.
+pub(super) const SHARDS_DIR: &str = "shards";
+/// The directory of an agent's root that holds split staging.
+pub(super) const SPLITS_DIR: &str = "splits";
+/// The directory of an agent's root that holds the markers of configured
+/// shards a split took out of service.
+pub(super) const RETIRED_DIR: &str = "retired";
+/// The directory of an agent's root that a removed shard goes to, to be
+/// deleted. Nobody who moves a shard away by hand calls it that.
+pub(super) const REMOVED_DIR: &str = "removed-by-agent";
+/// The unnamed collection's root under the data directory.
+pub(super) const UNNAMED_ROOT: &str = "unnamed";
+/// The directory of the data directory that holds named collections' roots.
+pub(super) const NAMED_ROOTS: &str = "collection";
 
-    pub(super) fn write(&self, data_dir: &Path, shard_id: &str) -> Result<(), String> {
-        let text = toml::to_string(self).map_err(|e| format!("encode retired shard: {e}"))?;
-        let path = Self::path(data_dir, shard_id);
-        publish_toml(&data_dir.join("retired"), &path, &text)
+/// Fail `value` unless it is one plain path component: not empty, not
+/// `.` or `..`, and with no separator or NUL. Shard ids and collection
+/// names become directory names under the data directory.
+pub(super) fn check_path_component(what: &str, value: &str) -> Result<(), String> {
+    if value.is_empty() || value == "." || value == ".." {
+        return Err(format!(
+            "{what} {value:?} cannot name a directory: it is empty, \".\" or \"..\""
+        ));
     }
-
-    pub(super) fn is_of(&self, collection: &str) -> bool {
-        is_of(&self.collection, collection)
+    if let Some(bad) = value.chars().find(|c| matches!(c, '/' | '\\' | '\0')) {
+        return Err(format!(
+            "{what} {value:?} contains {bad:?}; it names a directory and must be one path \
+             component"
+        ));
     }
-
-    /// What the shard's fence says to a client that writes.
-    pub(super) fn fence(&self, shard_id: &str) -> String {
-        let split = match self.children.as_str() {
-            "" => "was split".to_string(),
-            children => format!("was split into {children} (action {})", self.action_id),
-        };
-        format!("shard {shard_id:?} {split} and is retired; retry against the new topology")
-    }
+    Ok(())
 }

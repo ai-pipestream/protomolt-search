@@ -9,7 +9,7 @@ use crate::node::NodeServiceImpl;
 use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
 
 use super::super::files::remove_dir;
-use super::super::state::{split_dir, RetiredShard};
+use super::super::state::{last_split, retired_fence, retired_marker, write_retired_marker};
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitState};
 
 /// Raise the ingest fence of a configured shard that a split has replaced, or
@@ -25,11 +25,9 @@ pub fn restore_split_fence(
     shard_id: &str,
     node: &NodeServiceImpl,
 ) {
-    match RetiredShard::load(data_dir, shard_id) {
-        Ok(Some(retired)) if retired.is_of(collection) => {
-            node.fence_ingest(retired.fence(shard_id));
-        }
-        Ok(_) => fence_open_split(data_dir, collection, shard_id, None, node),
+    match retired_fence(data_dir, collection, shard_id) {
+        Ok(Some(retired)) => node.fence_ingest(retired),
+        Ok(None) => fence_open_split(data_dir, collection, shard_id, None, node),
         Err(error) => fence_unread(node, shard_id, &error),
     }
 }
@@ -51,8 +49,8 @@ fn fence_open_split(
     placed: Option<&PlacedShard>,
     node: &NodeServiceImpl,
 ) {
-    match SplitState::load(&split_dir(data_dir, shard_id)) {
-        Ok(Some(state)) if state.fenced && state.is_open_for(collection, placed) => {
+    match last_split(data_dir, collection, shard_id) {
+        Ok(Some(state)) if state.fenced && state.is_open_for(placed) => {
             node.fence_new_rows(state.fence());
         }
         Ok(_) => {}
@@ -100,16 +98,16 @@ impl NodeAgent {
         if state.fenced && self.takes_writes_again(&state, plan) {
             shard.node.lift_ingest_fence(&state.fence());
             state.fenced = false;
-            state.write(&self.split_dir(shard_id))?;
+            state.write(&self.split_dir(shard_id)?)?;
         }
         Ok(())
     }
 
     /// The split of `shard` that has not ended, if there is one.
     fn open_split_of(&self, shard: &ServedShard) -> Result<Option<SplitState>, String> {
-        let state = SplitState::load(&self.split_dir(&shard.shard_id))?;
-        let collection = &self.inner.config.collection;
-        Ok(state.filter(|state| state.is_open_for(collection, shard.placed.as_ref())))
+        let config = &self.inner.config;
+        let state = last_split(&config.data_dir, &config.collection, &shard.shard_id)?;
+        Ok(state.filter(|state| state.is_open_for(shard.placed.as_ref())))
     }
 
     /// Whether children replaced `shard` in `plan`, and this node has not
@@ -172,7 +170,12 @@ impl NodeAgent {
         let config = &self.inner.config;
         let is_placed = self.placed(&state.shard_id).is_some();
         if !is_placed {
-            RetiredShard::by(state).write(&config.data_dir, &state.shard_id)?;
+            let (action, children) = (state.action_id, state.child_names());
+            let marker = retired_marker(&config.data_dir, &config.collection, &state.shard_id)?;
+            write_retired_marker(
+                &marker,
+                &format!("split by action {action} into {children}\n"),
+            )?;
         }
         let source = self.shards().remove(&state.shard_id);
         let removed = match source {
@@ -180,7 +183,7 @@ impl NodeAgent {
             _ => None,
         };
         state.completed = true;
-        state.write(&self.split_dir(&state.shard_id))?;
+        state.write(&self.split_dir(&state.shard_id)?)?;
         self.inner
             .stats
             .splits_completed

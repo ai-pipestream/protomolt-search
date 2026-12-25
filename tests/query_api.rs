@@ -39,6 +39,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_leg_ties.rs"]
+mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
 #[path = "query_api/collapse.rs"]
@@ -73,3 +75,5 @@ mod shard_faults;
 mod shard_loss;
 #[path = "query_api/stack_depth.rs"]
 mod stack_depth;
+#[path = "query_api/streamed_failover.rs"]
+mod streamed_failover;

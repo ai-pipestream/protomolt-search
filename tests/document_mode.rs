@@ -23,12 +23,18 @@ use cluster::{start_shard, ShardGuard, ShardSpec};
 
 #[path = "document_mode/hnsw.rs"]
 mod hnsw;
+#[path = "document_mode/hybrid.rs"]
+mod hybrid;
 #[path = "document_mode/refusals.rs"]
 mod refusals;
+#[path = "document_mode/relay.rs"]
+mod relay;
 #[path = "document_mode/scenarios.rs"]
 mod scenarios;
 #[path = "document_mode/shard_loss.rs"]
 mod shard_loss;
+#[path = "document_mode/stream.rs"]
+mod stream;
 
 pub(crate) const DIM: usize = 32;
 pub(crate) const SHARDS: usize = 3;
@@ -75,6 +81,7 @@ pub(crate) struct Fleet {
     pub(crate) coordinator: CoordinatorServiceImpl,
     pub(crate) qvec: Vec<f32>,
     pub(crate) addrs: Vec<String>,
+    pub(crate) analysis: String,
     _handles: Vec<ShardGuard>,
 }
 
@@ -105,12 +112,13 @@ pub(crate) async fn start_fleet() -> Fleet {
         addrs.push(addr);
         handles.push(handle);
     }
-    let coordinator =
-        CoordinatorServiceImpl::new(addrs.clone()).with_bm25(Some(analysis), Default::default());
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis.clone()), Default::default());
     Fleet {
         coordinator,
         qvec: corpus[5 * DIM..6 * DIM].to_vec(),
         addrs,
+        analysis,
         _handles: handles,
     }
 }

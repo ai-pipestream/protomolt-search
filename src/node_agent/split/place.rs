@@ -14,8 +14,9 @@ use crate::pb::PlacementAction;
 use crate::replication::LiveChild;
 use crate::reshard::ChildImage;
 
-use super::super::files::{create_dir, move_to, remove_dir};
+use super::super::files::{create_dir, create_dir_durably, move_to, remove_dir};
 use super::super::host::node_health;
+use super::super::state::SHARDS_DIR;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild};
 use super::Split;
 
@@ -63,7 +64,7 @@ impl NodeAgent {
             }
             // Out of its place in one step: a delete that stops half way
             // would leave a directory without the record that names it.
-            move_to(&self.shard_dir(shard_id), &replaced.join(shard_id))?;
+            move_to(&self.shard_dir(shard_id)?, &replaced.join(shard_id))?;
         }
         remove_dir(&replaced)
     }
@@ -83,7 +84,7 @@ impl NodeAgent {
         if self.shards().get(shard_id).is_some_and(configured) {
             return Err(taken("the configured shard of that name".to_string()));
         }
-        let dir = self.shard_dir(shard_id);
+        let dir = self.shard_dir(shard_id)?;
         if is_free(&dir)? {
             return Ok(false);
         }
@@ -124,7 +125,8 @@ impl NodeAgent {
             &crate::node::segments_root(&image.vector_path),
             &crate::node::segments_root(&target),
         )?;
-        let dir = self.shard_dir(&child.shard_id);
+        let dir = self.shard_dir(&child.shard_id)?;
+        create_dir_durably(&self.root()?.join(SHARDS_DIR))?;
         move_to(&assembled, &dir)?;
         crate::postings::fsync_parent(&dir)
             .map_err(|e| format!("fsync the place of {}: {e}", dir.display()))?;
