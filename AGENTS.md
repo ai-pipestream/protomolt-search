@@ -16,7 +16,8 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
   issue when each side has commits the other lacks. It pushes GitHub with
   the organisation's `GH_FORWARD_TOKEN` and Forgejo with the organisation's
   `LOCAL_GIT_SYNC_TOKEN`, a user token (Forgejo refuses a workflow token's
-  push to protected `main`). Nothing synchronizes other branches.
+  push to protected `main`). Nothing synchronizes other branches, so push `develop` to
+  both remotes.
 - Set author/committer per command: `Kristian Rickert <kristian@apache.org>`.
   Do not change repository/global Git configuration or add attribution trailers.
 - Do not merge, close PRs, or rewrite shared branches without explicit approval.
@@ -26,12 +27,32 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 - A `BLOCK` means a problem in the code, and the reviewer names it: the file and
   the behaviour that is wrong. CI that has not finished, a reviewer standing aside
   or recusing, and a conflict with main are not a `BLOCK`.
-- Open pull requests are brought together on the `develop` branch to integrate and
-  test them. `develop` reaches main only through the approval gate.
-- Reviews stay on each pull request, not on the `develop` branch.
-- This repository has neither a `develop` branch nor an automated approval gate yet.
-  Until both exist, pull requests reach main as before, each with the approval that
-  "Isolation and publishing" asks for. This section is not approval to merge.
+- Two ways lead to main:
+  - **Straight to main:** a pull request with green checks, two real reviews, no
+    open finding and its receipts is merged into main. It needs no second run when
+    the last one is recent and main has hardly changed since. A pull request into
+    main gets the full checks.
+  - **Through `develop`:** changes that need to be tested together, or that touch the
+    same code, are merged into `develop`. A pull request into `develop` gets a compile
+    check and, when it changes a dependency, the dependency gate. The merged state
+    gets two or three review passes, depending on how complex it is. Then one pull
+    request brings `develop` to main, and its checks are the one full run. Start
+    `feature-suites` on `develop` by hand before that merge.
+- Receipts are the tests of the change with their real counts, and the run that shows
+  them. A `PASS` says that the reviewer has checked them.
+- A draft may be opened early. It gets a compile check, and its `test` job is red.
+  Once the draft is marked as ready, push to it, or close and open it, and the tests
+  run. A reviewer may fix a draft, and says so in a comment on the pull request first.
+- When one pull request breaks `develop`, take it out with a revert and let the others
+  go on. It comes back when it is fixed. Before that, merge `develop` into its branch
+  and revert the revert there: git counts the old commits as merged, so otherwise only
+  the repair would arrive, without a red test for what is missing.
+- After every merge into main, main is merged into `develop`, so that `develop` always
+  contains main.
+- Whoever merges into `develop` closes the issues that the pull request solves, with
+  the proof. Work that belongs to the change is finished in it and is not moved to a
+  follow-up issue.
+- This section is not approval to merge.
 
 ## Builds and tests
 

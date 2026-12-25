@@ -82,9 +82,45 @@ jobs:
             echo "build=false" >> "$GITHUB_OUTPUT"
           fi
 
+  # A pull request into develop is tested with the others there, in the pull
+  # request that brings develop to main. Until then it has to compile, and so
+  # does a draft.
+  compile:
+    if: >-
+      ${{ github.server_url != 'https://github.com' && github.event_name == 'pull_request'
+      && (github.base_ref == 'develop' || github.event.pull_request.draft) }}
+    # Where the test job keeps the shared target dir warm and under its cap.
+    runs-on: avx512
+    steps:
+      - uses: https://data.forgejo.org/actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install build prerequisites
+        run: |
+          set -euo pipefail
+          if command -v sudo >/dev/null 2>&1; then SUDO=sudo; else SUDO=; fi
+          export DEBIAN_FRONTEND=noninteractive
+          $SUDO apt-get update
+          $SUDO apt-get install -y --no-install-recommends \
+            protobuf-compiler libprotobuf-dev curl ca-certificates git \
+            build-essential pkg-config cmake libssl-dev
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+              | sh -s -- -y --no-modify-path --default-toolchain none
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install 1.98.0 --profile minimal
+          rustup default 1.98.0
+          echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/rustc-slot.sh" >> "$GITHUB_ENV"
+
+      - name: Compile everything, tests and examples included
+        run: cargo check --locked --workspace --all-targets
+
   test:
     needs: current
-    if: ${{ github.server_url != 'https://github.com' && needs.current.outputs.build == 'true' }}
+    if: >-
+      ${{ github.server_url != 'https://github.com' && needs.current.outputs.build == 'true'
+      && github.base_ref != 'develop' }}
     # The dense staged tests (tests/dense_staged.rs,
     # tests/dense_optimize_turbovec_staged.rs and the bit-plane paths in
     # src/vector/embedded_turbovec) assert the AVX-512 VBMI/VNNI kernels.
@@ -93,6 +129,14 @@ jobs:
     # Zen 5); the first step refuses any other host.
     runs-on: avx512
     steps:
+      # Forgejo sends no event when a draft is marked as ready, and it counts a
+      # skipped job as green. So a draft fails here, until its tests have run.
+      - name: A draft gets no long run
+        if: github.event.pull_request.draft
+        run: |
+          echo "::error::This is a draft. When it is ready, push to it, or close and open it."
+          exit 1
+
       - name: Require AVX-512 VBMI and VNNI on this runner
         run: |
           set -euo pipefail
