@@ -242,7 +242,9 @@ no longer holds re-registers; a renewal that fails keeps the last
 granted length); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
-segments, generation, scoring and analysis fingerprints, ready; the
+segments, generation, scoring and analysis fingerprints (one per text
+field: zeros while no row uses it, and `unnamed` for text whose rows name
+no analyzer, so that text is not taken for an unused field), ready; the
 worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
@@ -357,9 +359,11 @@ them a loud refusal, not a corruption).
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies
-after a promotion. A drop is refused, and the action stays pending,
-when the plane still lists this node's copy as the shard's primary, or
-when the shard is configured statically on the node (remove it from the
+after a promotion, and for the copies that other nodes hold of a shard
+that a split or a merge has replaced, once the published routes no longer
+lead to them. A drop is refused, and the action stays pending, when the
+plane still lists this node's copy as the shard's primary, or when the
+shard is configured statically on the node (remove it from the
 configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
 unhandled by name and stay pending; `SPLIT_SHARD` runs the sequence
 below.
@@ -415,10 +419,17 @@ the same split:
    `ShardReplicaState` carry the limit, and a copy keeps its source's.
    `ReportShard` also fails a report whose range overlaps another
    shard's recorded range or a queued split's reservation (copies of one
-   shard share theirs), and a coordinator refuses a shard map whose
-   entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
-   snapshot install fails, and the old image keeps serving, when the
-   image holds ids past the target's limit.
+   shard share theirs), and a report of a shard that a split or a merge
+   has replaced. The plane keeps the latest 1,024 of those in its state,
+   each with its name, generation, hash range and first id. So a
+   report that was on its way does not bring one back, not even when an
+   output has its name. A shard that was lost and is built again is not
+   one of them; one that was split and is then built again from its source
+   needs another name or other ids. A control plane from before this
+   record cannot read a state file that has one. A coordinator refuses a
+   shard map whose entries' stated ranges (`slot_offset` up to
+   `slot_limit`) overlap. A snapshot install fails, and the old image
+   keeps serving, when the image holds ids past the target's limit.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own

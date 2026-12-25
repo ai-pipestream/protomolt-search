@@ -107,6 +107,15 @@ impl DurableControlPlane {
         Ok(())
     }
 
+    pub(super) fn require_no_outputs(kind: &str, outputs: &[StoredReplica]) -> Result<(), Status> {
+        match outputs.is_empty() {
+            true => Ok(()),
+            false => Err(Status::invalid_argument(format!(
+                "{kind} completion must not carry outputs"
+            ))),
+        }
+    }
+
     /// Forget the dropped replica.
     fn complete_drop(
         state: &mut StoredState,
@@ -114,11 +123,7 @@ impl DurableControlPlane {
         outputs: &[StoredReplica],
     ) -> Result<(), Status> {
         let source = completion.source;
-        if !outputs.is_empty() {
-            return Err(Status::invalid_argument(
-                "DROP_REPLICA completion must not carry outputs",
-            ));
-        }
+        Self::require_no_outputs("DROP_REPLICA", outputs)?;
         state
             .replicas
             .remove(&replica_key(&source.shard_id, &source.node_id));
@@ -132,11 +137,7 @@ impl DurableControlPlane {
         outputs: &[StoredReplica],
     ) -> Result<(), Status> {
         let source = completion.source;
-        if !outputs.is_empty() {
-            return Err(Status::invalid_argument(
-                "PROMOTE_REPLICA completion must not carry outputs",
-            ));
-        }
+        Self::require_no_outputs("PROMOTE_REPLICA", outputs)?;
         for held in state
             .replicas
             .values_mut()
@@ -227,9 +228,7 @@ impl DurableControlPlane {
                 "a split child shard_id already exists",
             ));
         }
-        state
-            .replicas
-            .retain(|_, held| held.shard_id != source.shard_id);
+        Self::replace_shard(state, source, completion.node_id, &outputs);
         for output in outputs {
             state
                 .replicas
@@ -338,9 +337,9 @@ impl DurableControlPlane {
                 "merged output shard_id already exists",
             ));
         }
-        state
-            .replicas
-            .retain(|_, held| held.shard_id != source.shard_id && held.shard_id != peer.shard_id);
+        for replaced in [source, &peer] {
+            Self::replace_shard(state, replaced, completion.node_id, outputs);
+        }
         state.replicas.insert(
             replica_key(&output.shard_id, &output.node_id),
             output.clone(),

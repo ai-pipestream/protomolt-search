@@ -145,17 +145,26 @@ impl DurableControlPlane {
         }
         let kind = PlacementActionKind::try_from(action.kind)
             .map_err(|_| Status::failed_precondition("placement action has unknown kind"))?;
-        let source = Self::action_source(&state, &action)?;
+        let source = match Self::drops_a_leftover(&state, &action) {
+            true => None,
+            false => Some(Self::action_source(&state, &action)?),
+        };
         let outputs = Self::checked_outputs(&state, &request.node_id, request.outputs)?;
 
         let before = state.clone();
-        let completion = Completion {
-            action: &action,
-            source: &source,
-            node_id: &request.node_id,
+        let applied = match &source {
+            None => Self::require_no_outputs("DROP_REPLICA", &outputs),
+            Some(source) => {
+                let completion = Completion {
+                    action: &action,
+                    source,
+                    node_id: &request.node_id,
+                };
+                Self::apply_completion(&mut state, kind, &completion, outputs)
+            }
         };
-        if let Err(error) = Self::apply_completion(&mut state, kind, &completion, outputs) {
-            *state = before.clone();
+        if let Err(error) = applied {
+            *state = before;
             return Err(error);
         }
         state

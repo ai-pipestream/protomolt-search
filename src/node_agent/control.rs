@@ -236,7 +236,7 @@ impl NodeAgent {
             role,
             ready: ready && !health.bm25_building,
             scoring_fingerprint: health.scoring_fingerprint.clone(),
-            analysis_fingerprint: fingerprint_string(&shard.node.analysis_fingerprints()),
+            analysis_fingerprint: fingerprint_string(&shard.node.named_analyzers()),
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
