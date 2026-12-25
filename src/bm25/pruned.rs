@@ -6,8 +6,8 @@ use super::request::{Controls, Flat, Hooks, TopK};
 use super::{exhaustive, passes, FieldQuery, FusedDoc, PruneStats, ScoredDoc};
 
 /// The most steps of the loop from one poll of the live hook to the next. A
-/// raised k-th best polls at once. A poll in every step took a third of a
-/// millisecond of a 5 ms scan; 64 steps take some 15 microseconds.
+/// raised k-th best polls at once. A poll in every step cost a streamed
+/// query over a million rows 0.15 ms of 6; 64 steps take some 15 microseconds.
 const STEPS_PER_POLL: usize = 64;
 
 /// The block-max loop over every (field, term) pair, or `None` when
