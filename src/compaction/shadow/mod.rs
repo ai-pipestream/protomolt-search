@@ -18,7 +18,7 @@ use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBin
 use crate::pb::{AddVectorsRequest, CompactShardResponse};
 use crate::wal::WalWriter;
 
-use super::{Analyze, Preflight, Shadow, ANALYSIS_STREAMS, LAYOUT};
+use super::{remove_work_dir, Analyze, Preflight, Shadow, ANALYSIS_STREAMS, LAYOUT};
 
 fn create_rewritten_wal(
     pre: &Preflight,
@@ -187,12 +187,39 @@ impl NodeServiceImpl {
         built.map_err(|e| Status::failed_precondition(format!("compaction build: {e}")))
     }
 
+    /// The run from its build to its closing flush. Whatever the work
+    /// directory held was moved or copied into place by a run that finished,
+    /// and one that stopped before its commit marker published nothing, so
+    /// both remove the directory. Once the marker is written, it stays after
+    /// a failure, for inspection.
     pub(in crate::compaction) fn build_and_cut_over_with_shadow_flush(
         &self,
         pre: &Preflight,
         tail_bound: usize,
         analyze: &mut Analyze<'_>,
         flush_shadow: &mut dyn FnMut(&mut Shadow) -> Result<(), Status>,
+    ) -> Result<CompactShardResponse, Status> {
+        let mut marker_written = false;
+        let outcome = self.build_shadow_and_cut_over(
+            pre,
+            tail_bound,
+            analyze,
+            flush_shadow,
+            &mut marker_written,
+        );
+        if outcome.is_ok() || !marker_written {
+            remove_work_dir(&pre.work_dir);
+        }
+        outcome
+    }
+
+    fn build_shadow_and_cut_over(
+        &self,
+        pre: &Preflight,
+        tail_bound: usize,
+        analyze: &mut Analyze<'_>,
+        flush_shadow: &mut dyn FnMut(&mut Shadow) -> Result<(), Status>,
+        marker_written: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         let (mut new_wal, bound_first) = create_rewritten_wal(pre)?;
         let build = self.run_wal_compaction_build(pre, tail_bound, &mut new_wal, analyze)?;
@@ -208,7 +235,9 @@ impl NodeServiceImpl {
             .map_err(|e| Status::internal(format!("fsync the rewritten WAL generation: {e}")))?;
         let mut shadow = self.open_segmented_shadow(pre, &build, new_wal)?;
         shadow.id_map = build.id_map;
-        match self.tail_and_cut_over(pre, &mut shadow, tail_bound, analyze, flush_shadow) {
+        let cut_over = self.tail_and_cut_over(pre, &mut shadow, tail_bound, analyze, flush_shadow);
+        *marker_written = shadow.marker_written;
+        match cut_over {
             Ok((write_lock_ms, tail_passes)) => {
                 let closing = Instant::now();
                 self.closing_flush()?;

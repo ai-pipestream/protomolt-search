@@ -19,7 +19,8 @@ pub(super) use install::FAIL_ADOPTION;
 
 impl NodeServiceImpl {
     /// The tail loop and the cutover. Returns `(write-lock hold in ms,
-    /// unlocked passes)`.
+    /// unlocked passes)`, and sets `shadow.marker_written` once the commit
+    /// marker has reached disk.
     pub(super) fn tail_and_cut_over(
         &self,
         pre: &Preflight,

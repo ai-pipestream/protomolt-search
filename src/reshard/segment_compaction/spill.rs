@@ -43,9 +43,42 @@ impl CatalogRows<'_> {
     }
 }
 
-/// What the key count found: the cut plan, and the rows seen.
+/// The cuts of the rows with a vector, and behind them those of the documents
+/// without one: a segment has a vector for each of its rows or for none.
+pub(super) struct CutPlans {
+    with_vector: ChildCutPlan,
+    documents_alone: ChildCutPlan,
+}
+
+impl CutPlans {
+    pub(super) fn buckets(&self) -> u32 {
+        self.with_vector.buckets + self.documents_alone.buckets
+    }
+
+    fn bucket(&mut self, has_vector: bool, key: Option<i64>, rows_per_cut: u64) -> u32 {
+        if has_vector {
+            return self.with_vector.bucket(key, rows_per_cut);
+        }
+        self.with_vector.buckets + self.documents_alone.bucket(key, rows_per_cut)
+    }
+}
+
+/// The live rows per key, and those without one.
+#[derive(Default)]
+struct Histogram {
+    keys: BTreeMap<i64, u64>,
+    unkeyed: u64,
+}
+
+impl Histogram {
+    fn plan(&self, rows_per_cut: u64) -> ChildCutPlan {
+        ChildCutPlan::plan(&self.keys, self.unkeyed, rows_per_cut)
+    }
+}
+
+/// What the key count found: the cut plans, and the rows seen.
 pub(super) struct KeyCount {
-    pub(super) plan: ChildCutPlan,
+    pub(super) plan: CutPlans,
     pub(super) rows_before: u64,
     pub(super) tombstones: u64,
 }
@@ -68,10 +101,15 @@ pub(super) fn count_keys(
                  ({integers:?})"
             )
         })?;
-    let mut histogram: BTreeMap<i64, u64> = BTreeMap::new();
-    let (mut unkeyed, mut rows_before, mut tombstones) = (0u64, 0u64, 0u64);
+    let mut with_vector = Histogram::default();
+    let mut documents_alone = Histogram::default();
+    let (mut rows_before, mut tombstones) = (0u64, 0u64);
     for i in 0..rows.set.len() {
         let bm25 = rows.set.bm25(i);
+        let histogram = match rows.set.vector(i) {
+            Some(_) => &mut with_vector,
+            None => &mut documents_alone,
+        };
         for row in 0..rows.count(i)? {
             rows_before += 1;
             if !rows.live_at(i, row) {
@@ -79,21 +117,25 @@ pub(super) fn count_keys(
                 continue;
             }
             match bm25.integer_value(column_index, row) {
-                Some(key) => *histogram.entry(key).or_insert(0) += 1,
-                None => unkeyed += 1,
+                Some(key) => *histogram.keys.entry(key).or_insert(0) += 1,
+                None => histogram.unkeyed += 1,
             }
         }
     }
-    if histogram.is_empty() {
+    if with_vector.keys.is_empty() && documents_alone.keys.is_empty() {
         return Err(format!(
             "partition column {column:?}: no live document of this catalog carries it"
         ));
     }
-    let plan = ChildCutPlan::plan(&histogram, unkeyed, spec.bound as u64);
-    if plan.buckets > 65_536 {
+    let bound = spec.bound as u64;
+    let plan = CutPlans {
+        with_vector: with_vector.plan(bound),
+        documents_alone: documents_alone.plan(bound),
+    };
+    if plan.buckets() > 65_536 {
         return Err(format!(
             "the cut needs {} partitions, above 65,536; raise the row bound",
-            plan.buckets
+            plan.buckets()
         ));
     }
     Ok(KeyCount {
@@ -179,11 +221,7 @@ impl<'a> CutSpill<'a> {
     /// Spill every live row of segment `i`, then drop its pages from the
     /// resident set and the page cache, so the run's footprint is one
     /// segment's.
-    pub(super) fn spill_segment(
-        &mut self,
-        i: usize,
-        plan: &mut ChildCutPlan,
-    ) -> Result<(), String> {
+    pub(super) fn spill_segment(&mut self, i: usize, plan: &mut CutPlans) -> Result<(), String> {
         let set = self.rows.set;
         let meta = set.metadata(i);
         let context = || format!("{} segment {}", set.root().display(), meta.segment_id);
@@ -200,8 +238,9 @@ impl<'a> CutSpill<'a> {
                 .and_then(|id| id.checked_add(u64::from(row)))
                 .ok_or_else(|| "compaction from segments: id overflow".to_string())?;
             if !bm25.has_document(row) {
-                let bucket = self.bucket_of(None, plan);
-                self.spill_vector(i, row, id, bucket, &[])?;
+                let bucket = self.bucket_of(i, None, plan);
+                self.spill_vector(i, row, id, bucket)?;
+                self.spill_fields(id, bucket, &[])?;
                 continue;
             }
             let fields = transposed_fields(&transposes, row, &context)?;
@@ -232,9 +271,10 @@ impl<'a> CutSpill<'a> {
             .collect()
     }
 
-    /// The cut that a row with `key` goes to, counted there.
-    fn bucket_of(&mut self, key: Option<i64>, plan: &mut ChildCutPlan) -> u32 {
-        let bucket = plan.bucket(key, self.spec.bound as u64);
+    /// The cut that a row of segment `i` with `key` goes to, counted there.
+    fn bucket_of(&mut self, i: usize, key: Option<i64>, plan: &mut CutPlans) -> u32 {
+        let has_vector = self.rows.set.vector(i).is_some();
+        let bucket = plan.bucket(has_vector, key, self.spec.bound as u64);
         self.bucket_rows[bucket as usize] += 1;
         bucket
     }
@@ -244,7 +284,7 @@ impl<'a> CutSpill<'a> {
         i: usize,
         row: u32,
         id: u64,
-        plan: &mut ChildCutPlan,
+        plan: &mut CutPlans,
         fields: &[crate::postings::AnalyzedField],
     ) -> Result<(), String> {
         let set = self.rows.set;
@@ -257,7 +297,7 @@ impl<'a> CutSpill<'a> {
                 )
             })?;
         let key = partition_key_of(&document, self.spec.column)?;
-        let bucket = self.bucket_of(key, plan);
+        let bucket = self.bucket_of(i, key, plan);
         self.spills[bucket as usize]
             .append(wal_record::Op::AddDocuments(LoggedAddDocuments {
                 source_references: Vec::new(),
@@ -266,25 +306,30 @@ impl<'a> CutSpill<'a> {
                 stable_routing_keys: Vec::new(),
             }))
             .map_err(|error| format!("spill document {id}: {error}"))?;
-        self.spill_vector(i, row, id, bucket, fields)
+        self.spill_vector(i, row, id, bucket)?;
+        self.spill_fields(id, bucket, fields)
     }
 
-    /// The vector of a row and its analyzed `fields`: none for a row without
-    /// a document, which still gets its entry, as the build refuses a cut
-    /// whose rows have none.
-    fn spill_vector(
+    /// The analyzed `fields` of a row: none for a row without a document,
+    /// which still gets its entry, as the build refuses a cut whose rows have
+    /// none.
+    fn spill_fields(
         &mut self,
-        i: usize,
-        row: u32,
         id: u64,
         bucket: u32,
         fields: &[crate::postings::AnalyzedField],
     ) -> Result<(), String> {
+        let dir = self.spills[bucket as usize].dir().to_path_buf();
+        self.sidecars.write(&dir, bucket, id, fields)
+    }
+
+    /// The vector of a row, if its segment has any.
+    fn spill_vector(&mut self, i: usize, row: u32, id: u64, bucket: u32) -> Result<(), String> {
         let set = self.rows.set;
+        let Some(store) = set.exact_vectors(i) else {
+            return Ok(());
+        };
         let span = self.span_of(i, row);
-        let store = set
-            .exact_vectors(i)
-            .expect("checked above: every segment has exact rows");
         let vector = store
             .row_values(row as usize, row as usize + 1)
             .map_err(|e| format!("read exact row {row}: {e}"))?;
@@ -294,8 +339,7 @@ impl<'a> CutSpill<'a> {
             .map(crate::multi_res::encode)
             .transpose()
             .map_err(|error| format!("retain segment row {row}: {error}"))?;
-        let spill = &mut self.spills[bucket as usize];
-        spill
+        self.spills[bucket as usize]
             .append(wal_record::Op::AddVectors(LoggedAddVectors {
                 first_id: id,
                 batch: Some(crate::pb::AddVectorsRequest {
@@ -306,9 +350,7 @@ impl<'a> CutSpill<'a> {
                 }),
                 stable_routing_keys: Vec::new(),
             }))
-            .map_err(|error| format!("spill vector {id}: {error}"))?;
-        let dir = spill.dir().to_path_buf();
-        self.sidecars.write(&dir, bucket, id, fields)
+            .map_err(|error| format!("spill vector {id}: {error}"))
     }
 
     /// Flush every sidecar and log; the spill directories by cut.

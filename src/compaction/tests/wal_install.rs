@@ -89,8 +89,8 @@ pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<Stri
 /// on disk, it would make every Flush and seal refuse until the next open
 /// rolled it back.
 /// The live generation and the published set stay as they were, the staged
-/// outputs are removed, and the work directory stays, as after any failed run
-/// with a WAL. Seals made after the failed run survive a reopen, and the next
+/// outputs are removed, and the work directory stays, as after any run that
+/// fails past its marker. Seals made after the failed run survive a reopen, and the next
 /// compaction runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {

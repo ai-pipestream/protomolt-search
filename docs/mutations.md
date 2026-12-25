@@ -74,7 +74,10 @@ The shape is the live reshard's, in one process:
    all-live image under the work directory (`<index>.compact/` by default;
    `work_dir` overrides it; it must be empty and on the index's filesystem).
    The output is one sealed segment per non-empty WAL bucket, so the build
-   holds one bucket's rows at a time. The replay also yields the old-to-new
+   holds one bucket's rows at a time. A bucket with documents that were sealed
+   without their vectors gives them a segment of their own, behind those of
+   the rows with vectors: a segment has a vector for each of its rows or for
+   none. The replay also yields the old-to-new
    id map (`ChildImage::row_parent_ids`) and hands every live row to a sink
    that writes the **rewritten WAL generation**: the same records with dense
    new ids, tombstoned rows gone, the binding first.
@@ -132,7 +135,9 @@ nothing.
 for the partitioned layout on the segment layout: the outputs hold the
 rows in that column's order, each covering one ascending value range at
 most `tail_bound` rows long, with the rows that lack the column in a final
-unkeyed segment (`docs/immutable-segments.md`, "Partitioned layout"). The
+unkeyed segment (`docs/immutable-segments.md`, "Partitioned layout").
+Documents that were sealed without their vectors come behind all of these,
+ordered and cut the same way. The
 tail that arrives after the cutoff is sealed unordered as usual, and the
 next partitioned compaction folds it in. An empty column keeps the bucket
 layout; a request without it on a partitioned shard returns the shard to
@@ -157,11 +162,9 @@ generation binding — `docs/replay-from-segments.md`
 has the path and its qualification); a generation that began with preexisting
 state its log does not hold (a snapshot install's; compaction would drop the
 image); a compaction already running on the shard; no analysis backend; a non-empty work directory or a leftover
-staged segment (a run without a WAL removes its own work directory and
-staged outputs when it stops before its commit marker is written, an install
-the cutover refuses included; a run with a WAL leaves the work directory after
-any failure past the preflight, and so does a run without one once its marker
-is written); a work directory on another filesystem; a compacted store
+staged segment (a run removes its own work directory and staged outputs when
+it stops before its commit marker is written, an install the cutover refuses
+included; once the marker is written, a failure leaves the work directory); a work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose

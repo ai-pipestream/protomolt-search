@@ -213,6 +213,19 @@ struct Shadow {
     /// `(source clock, shadow clock)` of each delete and replacement the
     /// tail applied, in the order logged.
     tailed_retirements: Vec<(u64, u64)>,
+    /// Whether the cutover's commit marker has reached disk.
+    marker_written: bool,
+}
+
+/// Remove what a run left in its work directory. One that stays keeps the
+/// next run out, so a failure to remove it is said.
+fn remove_work_dir(work_dir: &Path) {
+    if let Err(error) = std::fs::remove_dir_all(work_dir) {
+        eprintln!(
+            "compaction: removing the work directory {} failed: {error}",
+            work_dir.display()
+        );
+    }
 }
 
 /// The layout every compaction response reports.
@@ -273,22 +286,7 @@ impl NodeServiceImpl {
         probe_same_filesystem(&preflight.work_dir, &wal::wal_dir(&preflight.index_path))?;
 
         let mut analyze = self.analyzer(&handle);
-        let outcome = self.build_and_cut_over(&preflight, tail_bound, &mut analyze);
-        match outcome {
-            Ok(response) => {
-                // Everything the work directory held was moved or copied
-                // into place; the closing flush wrote the images it
-                // still mapped from there.
-                if let Err(error) = std::fs::remove_dir_all(&preflight.work_dir) {
-                    eprintln!(
-                        "compaction: removing the work directory {} failed: {error}",
-                        preflight.work_dir.display()
-                    );
-                }
-                Ok(response)
-            }
-            Err(status) => Err(status),
-        }
+        self.build_and_cut_over(&preflight, tail_bound, &mut analyze)
     }
 
     /// Claim the per-shard compaction gate, refusing a second concurrent run.

@@ -323,9 +323,9 @@ impl RowCounts {
 /// (the rewritten log), and the image is written under `out_dir`. Local slots start
 /// at 0; the caller owns the global offset.
 ///
-/// The bucket-bounded shape: one sealed image per non-empty WAL bucket,
-/// slots dense across them in bucket order, memory holding one bucket's
-/// replay at a time — the same shape [`split_logs_segmented_with`] gives a
+/// The bucket-bounded shape: one sealed image per WAL bucket with a vector,
+/// then one per bucket with documents that have none, slots dense across them
+/// in bucket order, memory holding one bucket's replay at a time — the same shape [`split_logs_segmented_with`] gives a
 /// catalog.
 pub fn compact_log(
     request: &CompactionRequest<'_>,
@@ -338,7 +338,11 @@ pub fn compact_log(
     Ok(source.build(counts, images))
 }
 
-/// One image per non-empty WAL bucket, slots dense across them.
+/// One image per WAL bucket with a vector, then one per bucket with documents
+/// that have none, slots dense across them. The two never share an image, as a
+/// segment has a vector for each of its rows or for none, and the rows without
+/// come last as in the shard: it takes no vector behind them. Those buckets
+/// replay again for it, so that no more than one is in memory.
 fn compact_buckets(
     source: &CompactionSource<'_>,
     counts: &mut RowCounts,
@@ -347,12 +351,9 @@ fn compact_buckets(
 ) -> Result<Vec<ChildImage>, String> {
     let mut images = Vec::new();
     let mut next_slot = 0u64;
-    for bucket in 0..source.manifest.bucket_count {
-        let mut replay = source.replay(bucket..bucket + 1)?;
-        counts.count(&replay);
-        replay.compact();
+    let mut place = |replay: Replay, counts: &mut RowCounts| -> Result<(), String> {
         if replay.vectors.is_empty() && replay.documents.is_empty() {
-            continue;
+            return Ok(());
         }
         let ordinal = images.len();
         let (image, rows) =
@@ -361,6 +362,22 @@ fn compact_buckets(
         next_slot = next_slot
             .checked_add(rows)
             .ok_or_else(|| "compaction slot overflow".to_string())?;
+        Ok(())
+    };
+    let mut with_documents_alone = Vec::new();
+    for bucket in 0..source.manifest.bucket_count {
+        let mut replay = source.replay(bucket..bucket + 1)?;
+        counts.count(&replay);
+        replay.compact();
+        if !replay.take_documents_alone().documents.is_empty() {
+            with_documents_alone.push(bucket);
+        }
+        place(replay, counts)?;
+    }
+    for bucket in with_documents_alone {
+        let mut replay = source.replay(bucket..bucket + 1)?;
+        replay.compact();
+        place(replay.take_documents_alone(), counts)?;
     }
     Ok(images)
 }

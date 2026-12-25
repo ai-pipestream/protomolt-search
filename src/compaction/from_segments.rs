@@ -74,12 +74,7 @@ impl NodeServiceImpl {
             // inspect. Once the marker is written the directory stays after
             // a failure: a failed publication rolls back and leaves it for
             // inspection, and so does a closing flush that fails.
-            if let Err(error) = std::fs::remove_dir_all(&pre.work_dir) {
-                eprintln!(
-                    "compaction: removing the work directory {} failed: {error}",
-                    pre.work_dir.display()
-                );
-            }
+            super::remove_work_dir(&pre.work_dir);
         }
         outcome
     }

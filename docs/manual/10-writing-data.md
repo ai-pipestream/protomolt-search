@@ -107,14 +107,16 @@ afterwards.
 
 - `work_dir`: empty selects `<index>.compact`. It must be empty or absent and
   on the same filesystem as the index, because the finished generation is
-  renamed and not copied. A leftover directory from a failed run rejects the
-  retry by name.
+  renamed and not copied. A run that fails before its cutover removes the
+  directory. One that a crash or a failed cutover left rejects the retry by
+  name.
 - `tail_bound`: records the final locked apply may take; 0 selects 256.
 - `dry_run`: the preflight and counts only, writing no files.
 - `partition_column`: an integer column. The rebuilt shard is ordered by that
   column's value, cut into segments of at most `tail_bound` rows with ascending,
   disjoint value ranges, and rows without the column go to a final unkeyed
-  segment. Each segment's range is recorded in its summary, so a filter on that
+  segment. Documents sealed without a vector follow in segments of their own,
+  ordered the same way. Each segment's range is recorded in its summary, so a filter on that
   column skips entire segments (chapter 3). Empty keeps the bucket layout. A
   double or facet column, or a column no document has, is rejected by name.
   Rows that arrive after the cutoff land in the new tail unordered; the next
