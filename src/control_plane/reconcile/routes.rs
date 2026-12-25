@@ -9,59 +9,88 @@ use crate::control_plane::state::{
 };
 use crate::control_plane::DurableControlPlane;
 
+/// Whether two routes share a part of the hash space or an address. A map with
+/// such routes would be refused by the coordinator.
+fn clash(one: &StoredRoute, other: &StoredRoute) -> bool {
+    let is_beside = one.hash_hi < other.hash_lo || other.hash_hi < one.hash_lo;
+    let has = |addr: &str| addr == other.addr || other.replica.as_deref() == Some(addr);
+    !is_beside || has(&one.addr) || one.replica.as_deref().is_some_and(has)
+}
+
+/// Whether `routes`, in their order, cover the hash space without a hole and
+/// without a part that two of them have.
+fn is_whole(routes: &[StoredRoute]) -> bool {
+    // The start of the next range; none behind the end of the space.
+    let mut next = Some(0);
+    for route in routes {
+        if Some(route.hash_lo) != next {
+            return false;
+        }
+        next = route.hash_hi.checked_add(1);
+    }
+    next.is_none()
+}
+
 impl DurableControlPlane {
-    fn desired_routes(state: &StoredState) -> Result<Option<Vec<StoredRoute>>, String> {
+    /// A route for each shard, or `None` when they leave out a part of the hash
+    /// space. A shard whose primary cannot be reached keeps the route it has:
+    /// searches name it as lost, and the routes of the others go on to change.
+    fn desired_routes(state: &StoredState) -> Option<Vec<StoredRoute>> {
         let mut by_shard: BTreeMap<&str, Vec<&StoredReplica>> = BTreeMap::new();
-        for replica in state.replicas.values().filter(|replica| replica.ready) {
+        for replica in state.replicas.values() {
             by_shard.entry(&replica.shard_id).or_default().push(replica);
         }
         let mut routes = Vec::new();
-        for (_shard_id, replicas) in by_shard {
-            let Some(primary) = replicas.iter().copied().find(|replica| {
-                replica.role == StoredRole::Primary && Self::active_node(state, &replica.node_id)
-            }) else {
-                continue;
-            };
-            let replica = replicas
-                .iter()
-                .copied()
-                .find(|replica| {
-                    replica.role == StoredRole::Replica
-                        && Self::active_node(state, &replica.node_id)
-                        && replica.generation == primary.generation
-                        && replica.scoring_fingerprint == primary.scoring_fingerprint
-                        && replica.analyzes_like(primary)
-                })
-                .map(|replica| replica.addr.clone());
-            routes.push(StoredRoute {
-                addr: primary.addr.clone(),
-                replica,
-                hash_lo: primary.hash_lo,
-                hash_hi: primary.hash_hi,
-            });
+        let mut lost = Vec::new();
+        for copies in by_shard.values() {
+            match Self::route_to_primary(state, copies) {
+                Some(route) => routes.push(route),
+                None => lost.push(copies),
+            }
+        }
+        for copies in lost {
+            let kept = Self::kept_route(state, copies);
+            routes.extend(kept.filter(|kept| !routes.iter().any(|route| clash(route, kept))));
         }
         routes.sort_by_key(|route| route.hash_lo);
-        if !routes.is_empty() {
-            // The start of the next range; none behind the end of the space.
-            let mut expected = Some(0u64);
-            for route in &routes {
-                if Some(route.hash_lo) != expected {
-                    return Ok(None);
-                }
-                expected = route.hash_hi.checked_add(1);
-            }
-            if routes.last().is_some_and(|route| route.hash_hi != u64::MAX) {
-                return Ok(None);
-            }
-        }
-        Ok((!routes.is_empty()).then_some(routes))
+        is_whole(&routes).then_some(routes)
+    }
+
+    /// The route to the ready primary among `copies` of one shard, if it is on
+    /// an active node.
+    fn route_to_primary(state: &StoredState, copies: &[&StoredReplica]) -> Option<StoredRoute> {
+        let is_there =
+            |copy: &&&StoredReplica| copy.ready && Self::active_node(state, &copy.node_id);
+        let mut there = copies.iter().filter(is_there);
+        let primary = there
+            .clone()
+            .find(|copy| copy.role == StoredRole::Primary)?;
+        let replica = there.find(|replica| {
+            replica.role == StoredRole::Replica
+                && replica.generation == primary.generation
+                && replica.scoring_fingerprint == primary.scoring_fingerprint
+                && replica.analyzes_like(primary)
+        });
+        Some(StoredRoute {
+            addr: primary.addr.clone(),
+            replica: replica.map(|replica| replica.addr.clone()),
+            hash_lo: primary.hash_lo,
+            hash_hi: primary.hash_hi,
+        })
+    }
+
+    /// The published route that leads to one of `copies`.
+    fn kept_route(state: &StoredState, copies: &[&StoredReplica]) -> Option<StoredRoute> {
+        let mut routes = state.topology.routes.iter();
+        let leads = |route: &&StoredRoute| copies.iter().any(|copy| route.leads_to(copy));
+        routes.find(leads).cloned()
     }
 
     /// Publish the desired routes when they are complete and differ from
     /// the current topology; the replaced topology joins the bounded
     /// history. Returns whether the topology changed.
     pub(super) fn publish_routes(&self, state: &mut StoredState) -> Result<bool, Status> {
-        let routes = Self::desired_routes(state).map_err(Status::failed_precondition)?;
+        let routes = Self::desired_routes(state);
         let topology_changed = routes
             .as_ref()
             .is_some_and(|routes| routes != &state.topology.routes);
