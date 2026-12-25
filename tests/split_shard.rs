@@ -30,6 +30,12 @@ use tonic::Request;
 #[path = "common/dir.rs"]
 mod dir;
 use dir::tempdir;
+#[path = "split_shard/fence_writes.rs"]
+mod fence_writes;
+#[path = "split_shard/lost_writes.rs"]
+mod lost_writes;
+#[path = "common/write_calls.rs"]
+mod write_calls;
 
 #[path = "split_shard/left_copy.rs"]
 mod left_copy;
