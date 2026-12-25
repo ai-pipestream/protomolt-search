@@ -31,5 +31,4 @@ pub(crate) const MODEL_FIELD_RAISES: &[(&str, usize)] = &[
     ("tests/segment_layout.rs", 1),
     ("tests/segment_pruning.rs", 1),
     ("tests/snapshot_repository.rs", 2),
-    ("tests/stats_incarnation.rs", 2),
 ];

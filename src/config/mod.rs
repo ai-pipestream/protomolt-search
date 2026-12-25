@@ -365,6 +365,10 @@ pub struct Config {
     /// Serve sealed segments' vector images through memory maps
     /// (`--vector-mmap=true|false`); on by default.
     pub vector_mmap: bool,
+    /// Memory this process may spend on keeping mapped vector images ready
+    /// to scan (`--scan-memory-bytes`), over all its shards; unset is half
+    /// of the memory the process may use.
+    pub scan_memory_bytes: Option<u64>,
     /// Documents per vocabulary window before automatic rollover (only
     /// relevant to shards with `vocab` enabled).
     pub vocab_window_docs: u64,

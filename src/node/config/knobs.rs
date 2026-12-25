@@ -7,6 +7,7 @@ pub(in crate::node) fn node_knobs(config: &NodeConfig) -> crate::diagnostics::Kn
     use crate::diagnostics::{Knobs, NodeKnobValues};
     let process = format!("node:{}", config.slot_offset);
     let mut fixed = core_fixed_knobs(config);
+    fixed.extend(shared_memory_fixed_knobs(config));
     fixed.extend(shard_and_placement_fixed_knobs(config));
     Knobs::node(
         process,
@@ -62,13 +63,6 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             description: "Exact rerank slots (--rerank-parallel).",
         },
         FixedKnob {
-            name: "stream_backlog_bytes",
-            kind: KnobKind::Int,
-            value: config.stream_backlog.limit().to_string(),
-            description: "Memory of this process for stream results that clients have not \
-                          read (--stream-backlog-mib).",
-        },
-        FixedKnob {
             name: "vector_mmap",
             kind: KnobKind::Bool,
             value: config.vector_mmap.to_string(),
@@ -91,6 +85,31 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             kind: KnobKind::String,
             value: config.vector_field.clone(),
             description: "The name every vector read of this shard must give.",
+        },
+    ]
+}
+
+/// The memory limits that the shards of a process share.
+fn shared_memory_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
+    use crate::diagnostics::FixedKnob;
+    use crate::pb::KnobKind;
+    vec![
+        FixedKnob {
+            name: "stream_backlog_bytes",
+            kind: KnobKind::Int,
+            value: config.stream_backlog.limit().to_string(),
+            description: "Memory of this process for stream results that clients have not \
+                          read (--stream-backlog-mib).",
+        },
+        FixedKnob {
+            name: "scan_memory_bytes",
+            kind: KnobKind::String,
+            value: config
+                .scan_memory
+                .limit_bytes()
+                .map_or_else(|| "unlimited".to_string(), |bytes| bytes.to_string()),
+            description: "Memory for keeping sealed vectors ready to scan, for the whole \
+                          process (--scan-memory-bytes).",
         },
     ]
 }
