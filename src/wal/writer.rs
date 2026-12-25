@@ -15,7 +15,7 @@ use super::layout::{
 };
 use super::manifest::{
     check_manifest_tables, check_version, new_log_id, read_manifest, validate_derived,
-    write_manifest, WalManifest,
+    write_manifest, EarlierLog, WalManifest,
 };
 use super::recover::cut_to_durable_point;
 use super::sources;
@@ -384,6 +384,12 @@ impl WalWriter {
     /// The log's identity ([`WalManifest::log_id`]).
     pub fn log_id(&self) -> &str {
         &self.manifest.log_id
+    }
+
+    /// The ids the log wrote under before [`Self::log_id`], oldest first
+    /// ([`WalManifest::earlier`]).
+    pub fn earlier_logs(&self) -> &[EarlierLog] {
+        &self.manifest.earlier
     }
 
     /// Put the records after a reopening under a new identity, on disk

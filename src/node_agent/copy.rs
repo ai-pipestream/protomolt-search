@@ -111,12 +111,16 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        // A copy in another log than the source's (left behind by a
-        // promotion) cannot catch up: it takes a new image.
-        let same_log = source
-            .log_position
-            .as_ref()
-            .is_none_or(|position| position.log_id == placed.cursor_log);
+        // A copy in a log the source does not hold (left behind by a
+        // promotion, or past where a restart cut the source's log) cannot
+        // catch up: it takes a new image. One in an earlier id of the
+        // source's log, within where that id ended, reads on.
+        let same_log = source.log_position.as_ref().is_none_or(|position| {
+            position.log_id == placed.cursor_log
+                || position.earlier.iter().any(|earlier| {
+                    earlier.log_id == placed.cursor_log && placed.cursor_clock <= earlier.end_clock
+                })
+        });
         if placed.installed && placed.source_generation == action.target_generation && same_log {
             return Ok(node);
         }

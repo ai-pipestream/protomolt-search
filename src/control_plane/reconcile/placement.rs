@@ -176,31 +176,32 @@ impl DurableControlPlane {
 
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired. Only copies
-    /// that follow the primary's log count: one left in an old primary's
-    /// log after a promotion can neither catch up nor take over. A new
-    /// copy goes to a node with no copy of the shard, else over such a
-    /// stale copy; once the counted copies meet the factor, the stale
-    /// copies are dropped.
+    /// that count ([`copy_counts`]) meet the factor. A new copy goes to a
+    /// node with no copy of the shard, else over a stale one; once the
+    /// counted copies meet the factor, the stale copies are dropped. A
+    /// copy whose standing is not known yet is left alone.
     fn queue_copy(
         &self,
         state: &mut StoredState,
         primary: &StoredReplica,
         primary_state: StoredNodeState,
     ) -> Result<(), Status> {
-        let (counted, stale) = Self::copies_by_log(state, primary);
-        let need_copy = counted.len() < self.policy.replication_factor
+        let copies = Copies::of(state, primary);
+        Self::list_unconfirmed(state, primary, &copies.unconfirmed);
+        let need_copy = copies.counted.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
         if !need_copy {
-            return Self::drop_stale_copies(state, primary, &stale);
+            return Self::drop_stale_copies(state, primary, &copies.stale);
         }
         let source_domain = state
             .nodes
             .get(&primary.node_id)
             .map(|node| node.capacity.failure_domain.clone())
             .unwrap_or_default();
-        let fresh_node = counted.iter().chain(&stale).cloned().collect();
-        let Some(target) = Self::choose_target(state, &fresh_node, &source_domain)
-            .or_else(|| Self::choose_target(state, &counted, &source_domain))
+        let kept: BTreeSet<String> = copies.counted.union(&copies.unconfirmed).cloned().collect();
+        let with_copy = kept.union(&copies.stale).cloned().collect();
+        let Some(target) = Self::choose_target(state, &with_copy, &source_domain)
+            .or_else(|| Self::choose_target(state, &kept, &source_domain))
         else {
             return Ok(());
         };
@@ -208,7 +209,7 @@ impl DurableControlPlane {
             "graceful drain"
         } else if primary_state == StoredNodeState::Expired {
             "replace expired primary"
-        } else if stale.contains(&target) {
+        } else if copies.stale.contains(&target) {
             "replace a copy left in another log"
         } else {
             "replication deficit"
@@ -228,31 +229,34 @@ impl DurableControlPlane {
         )
     }
 
-    /// The nodes of `primary`'s shard whose ready copy (the primary's
-    /// included) matches its contract and follows its log, and those whose
-    /// ready, matching copy stands at a position in another log.
-    fn copies_by_log(
-        state: &StoredState,
-        primary: &StoredReplica,
-    ) -> (BTreeSet<String>, BTreeSet<String>) {
-        let mut counted = BTreeSet::new();
-        let mut stale = BTreeSet::new();
-        for replica in state.replicas.values() {
-            if replica.shard_id != primary.shard_id
-                || !replica.ready
-                || replica.generation != primary.generation
-                || replica.scoring_fingerprint != primary.scoring_fingerprint
-                || replica.analysis_fingerprint != primary.analysis_fingerprint
-            {
+    /// List each unconfirmed copy in the plan's refused actions, with what
+    /// it waits for, so one that never resolves is seen.
+    fn list_unconfirmed(state: &mut StoredState, primary: &StoredReplica, nodes: &BTreeSet<String>) {
+        for node_id in nodes {
+            let key = replica_key(&primary.shard_id, node_id);
+            let Some(copy) = state.replicas.get(&key) else {
                 continue;
-            }
-            if follows_primary(primary, replica) {
-                counted.insert(replica.node_id.clone());
-            } else if replica.log_position.is_some() {
-                stale.insert(replica.node_id.clone());
-            }
+            };
+            let reason = match &copy.log_position {
+                None => format!(
+                    "shard {:?}: the copy on node {node_id:?} stated no log position, so it \
+                     neither counts toward the replication factor nor is replaced until it \
+                     reports one",
+                    primary.shard_id
+                ),
+                Some(position) => format!(
+                    "shard {:?}: the copy on node {node_id:?} is at clock {} of log {:?}, which \
+                     the primary on node {:?} has not reported since; it neither counts nor is \
+                     replaced until the primary reports again",
+                    primary.shard_id, position.clock, position.log_id, primary.node_id
+                ),
+            };
+            state.refused.push(StoredRefusal {
+                shard_id: primary.shard_id.clone(),
+                kind: PlacementActionKind::CopyReplica as i32,
+                reason,
+            });
         }
-        (counted, stale)
     }
 
     /// Drop each copy in `stale` on an active node: the shard has its
@@ -420,21 +424,87 @@ fn reserve_split_ranges(
     })
 }
 
-/// Whether `replica` follows the log `primary` last reported: the primary
-/// itself, a copy at a position in that log, or any copy while the primary
-/// reports no position to compare with. A copy with no position, or one
-/// in another log (an old primary's, after a promotion), does not.
-pub(in crate::control_plane) fn follows_primary(
+/// How a copy of a shard stands against the shard's primary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::control_plane) enum CopyStanding {
+    /// Ready, under the primary's contract, and at a position in the
+    /// primary's log: it can serve and catch up.
+    Counts,
+    /// Under the contract but in a log the primary does not hold, by a
+    /// primary report newer than the copy's: an old primary's log after a
+    /// promotion, or past where a restart cut the primary's log. It can
+    /// neither catch up nor take over.
+    Stale,
+    /// Under the contract, but no report shows yet where it stands: it
+    /// stated no position, or names a log the primary has not reported
+    /// since the copy's report (the primary renewed its id after a restart
+    /// and the copy read on before the primary reported again).
+    Unconfirmed,
+    /// Not ready, or another generation, scoring or analysis.
+    Unmatched,
+}
+
+/// Where `replica` stands against `primary`, both as last reported. The
+/// primary always counts; while the primary states no position, every
+/// matching copy does.
+pub(in crate::control_plane) fn copy_standing(
     primary: &StoredReplica,
     replica: &StoredReplica,
-) -> bool {
+) -> CopyStanding {
     if replica.node_id == primary.node_id {
-        return true;
+        return CopyStanding::Counts;
+    }
+    if replica.shard_id != primary.shard_id
+        || !replica.ready
+        || replica.generation != primary.generation
+        || replica.scoring_fingerprint != primary.scoring_fingerprint
+        || replica.analysis_fingerprint != primary.analysis_fingerprint
+    {
+        return CopyStanding::Unmatched;
     }
     match (&primary.log_position, &replica.log_position) {
-        (None, _) => true,
-        (Some(_), None) => false,
-        (Some(target), Some(position)) => position.same_log(target),
+        (None, _) => CopyStanding::Counts,
+        (Some(_), None) => CopyStanding::Unconfirmed,
+        (Some(target), Some(position)) if target.holds(position) => CopyStanding::Counts,
+        // Ids only ever join a primary's list, so a primary report written
+        // after the copy's names every id the copy can have read from it.
+        _ if primary.reported_revision > replica.reported_revision => CopyStanding::Stale,
+        _ => CopyStanding::Unconfirmed,
+    }
+}
+
+/// Whether `replica` counts as a copy of `primary`'s shard
+/// ([`CopyStanding::Counts`]).
+pub(in crate::control_plane) fn copy_counts(primary: &StoredReplica, replica: &StoredReplica) -> bool {
+    copy_standing(primary, replica) == CopyStanding::Counts
+}
+
+/// The nodes holding a copy of one shard, by standing; unmatched copies
+/// are in none of the sets.
+struct Copies {
+    counted: BTreeSet<String>,
+    stale: BTreeSet<String>,
+    unconfirmed: BTreeSet<String>,
+}
+
+impl Copies {
+    fn of(state: &StoredState, primary: &StoredReplica) -> Self {
+        let mut copies = Self {
+            counted: BTreeSet::new(),
+            stale: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
+        };
+        let shard = state.replicas.values().filter(|replica| replica.shard_id == primary.shard_id);
+        for replica in shard {
+            let set = match copy_standing(primary, replica) {
+                CopyStanding::Counts => &mut copies.counted,
+                CopyStanding::Stale => &mut copies.stale,
+                CopyStanding::Unconfirmed => &mut copies.unconfirmed,
+                CopyStanding::Unmatched => continue,
+            };
+            set.insert(replica.node_id.clone());
+        }
+        copies
     }
 }
 

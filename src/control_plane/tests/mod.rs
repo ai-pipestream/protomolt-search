@@ -1,6 +1,7 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
 mod balance;
+mod copy_standing;
 mod promotion;
 mod reconcile;
 mod slot_limits;
@@ -66,6 +67,7 @@ fn replica_state(
             wal_generation: 1,
             clock: rows,
             log_id: "log-a".into(),
+            earlier: Vec::new(),
         }),
         ..Default::default()
     }

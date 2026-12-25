@@ -70,6 +70,8 @@ impl DurableControlPlane {
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
             log_position: output.log_position.map(Into::into),
+            // The completion that writes this record bumps the revision once.
+            reported_revision: state.revision.saturating_add(1),
         })
     }
 

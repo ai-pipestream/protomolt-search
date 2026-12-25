@@ -229,6 +229,7 @@ async fn join(
                     wal_generation: 1,
                     clock: 10,
                     log_id: "silent-log".into(),
+                    earlier: Vec::new(),
                 }),
                 ..Default::default()
             }),

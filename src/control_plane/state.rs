@@ -114,6 +114,10 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// The plane revision that wrote this record: of two copies' records,
+    /// the higher one came from the later report.
+    #[serde(default)]
+    pub(super) reported_revision: u64,
 }
 
 /// A WAL position: comparable only within one log, named by its random
@@ -124,12 +128,36 @@ pub(super) struct StoredLogPosition {
     pub(super) log_id: String,
     pub(super) wal_generation: u64,
     pub(super) clock: u64,
+    /// A primary's earlier ids for the same log, oldest first
+    /// (`LogPosition.earlier`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) earlier: Vec<StoredEarlierLog>,
+}
+
+/// An id a log wrote under before a restart, with the last clock it
+/// reached.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredEarlierLog {
+    pub(super) log_id: String,
+    pub(super) end_clock: u64,
 }
 
 impl StoredLogPosition {
     /// Whether the two positions number the same log.
     pub(super) fn same_log(&self, other: &Self) -> bool {
         self.log_id == other.log_id && self.wal_generation == other.wal_generation
+    }
+
+    /// Whether `position` is in this log: in the same id, or in an
+    /// earlier id of the same generation at or before where that id ended.
+    /// A reader there goes on in this log across the restart.
+    pub(super) fn holds(&self, position: &Self) -> bool {
+        self.same_log(position)
+            || (self.wal_generation == position.wal_generation
+                && self.earlier.iter().any(|earlier| {
+                    earlier.log_id == position.log_id && position.clock <= earlier.end_clock
+                }))
     }
 }
 
@@ -139,6 +167,12 @@ impl From<crate::pb::LogPosition> for StoredLogPosition {
             log_id: position.log_id,
             wal_generation: position.wal_generation,
             clock: position.clock,
+            earlier: (position.earlier.into_iter())
+                .map(|earlier| StoredEarlierLog {
+                    log_id: earlier.log_id,
+                    end_clock: earlier.end_clock,
+                })
+                .collect(),
         }
     }
 }
@@ -149,6 +183,12 @@ impl From<StoredLogPosition> for crate::pb::LogPosition {
             log_id: position.log_id,
             wal_generation: position.wal_generation,
             clock: position.clock,
+            earlier: (position.earlier.into_iter())
+                .map(|earlier| crate::pb::EarlierLog {
+                    log_id: earlier.log_id,
+                    end_clock: earlier.end_clock,
+                })
+                .collect(),
         }
     }
 }

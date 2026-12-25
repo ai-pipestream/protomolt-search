@@ -105,6 +105,15 @@ pub struct EarlierLog {
     pub end_clock: u64,
 }
 
+impl From<&EarlierLog> for crate::pb::EarlierLog {
+    fn from(earlier: &EarlierLog) -> Self {
+        Self {
+            log_id: earlier.log_id.clone(),
+            end_clock: earlier.end_clock,
+        }
+    }
+}
+
 /// A fresh log identity: 128 random bits as 32 hex digits.
 pub fn new_log_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];

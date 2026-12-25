@@ -1435,6 +1435,19 @@ message HealthResponse {
   // still answers for the ids it had before. Empty when wal_clocked is
   // false.
   string wal_log_id = 26;
+  // The ids the live WAL generation wrote under before wal_log_id, oldest
+  // first, each with the last clock it reached. A reader at a position in
+  // one of them, at or before that clock, is at a position in this log.
+  // Empty when wal_clocked is false or the log was never reopened.
+  repeated EarlierLog wal_earlier_logs = 29;
+}
+
+// An id a WAL generation wrote under before a restart gave it a new one.
+message EarlierLog {
+  string log_id = 1;
+  // The last clock the log held under this id. Past it, the id counts
+  // records this log does not have.
+  uint64 end_clock = 2;
 }
 
 message ClusterHealthRequest {
@@ -7757,6 +7770,11 @@ message LogPosition {
   // primary names its own live log; a replica names the log it has
   // applied from.
   string log_id = 3;
+  // A primary's earlier ids for the same log (HealthResponse
+  // wal_earlier_logs). A copy at a position in one of them, at or before
+  // its end clock, still follows the primary: it reads on across the
+  // restart. Empty in a replica's report.
+  repeated EarlierLog earlier = 4;
 }
 
 message ReportShardRequest {

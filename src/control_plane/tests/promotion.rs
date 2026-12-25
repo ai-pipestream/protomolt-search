@@ -47,6 +47,7 @@ fn report_in_log_of(
         wal_generation: generation,
         clock,
         log_id: log.into(),
+        earlier: Vec::new(),
     });
     plane.report(
         ReportShardRequest {
@@ -454,7 +455,7 @@ fn a_forced_promotion_publishes_its_route_in_the_same_write() {
     assert_eq!(state.topology.routes[0].addr, "http://b");
 }
 
-/// c took over from a; b and d still stand in a's log. Neither counts
+/// c took over from a; b and d are still in a's log. Neither counts
 /// toward the factor of 2 or serves as c's search replica: a new copy goes
 /// to e, a node with no copy, and once e follows c's log, b and d are
 /// dropped.
@@ -463,7 +464,9 @@ fn copies_left_in_the_old_log_are_replaced_then_dropped() {
     let (plane, plan) = primary_lost(&[("b", 15, (1, 14)), ("c", 15, (1, 15)), ("d", 15, (1, 14))]);
     assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
     let mut leases = Vec::new();
-    for node in ["b", "c", "d"] {
+    // c reports last: a copy reported after c's last report could hold an
+    // id c drew since, so its standing waits for c's next report.
+    for node in ["b", "d", "c"] {
         let lease = register(&plane, node, &format!("http://{node}"), "az-b", 11_000);
         let (log, role) = if node == "c" {
             ("log-c", ShardReplicaRole::Primary)
@@ -490,6 +493,7 @@ fn copies_left_in_the_old_log_are_replaced_then_dropped() {
         wal_generation: 1,
         clock: 3,
         log_id: "log-c".into(),
+        earlier: Vec::new(),
     });
     plane
         .complete_action(
@@ -517,4 +521,68 @@ fn copies_left_in_the_old_log_are_replaced_then_dropped() {
         state.topology.routes[0].replica.as_deref(),
         Some("http://e")
     );
+}
+
+/// a restarted and wrote under a new id; b's copy is still at a position
+/// under a's earlier id, at its end. b keeps counting and serving: the
+/// restart queues no copy and no drop.
+#[test]
+fn a_copy_under_the_primary_earlier_id_still_counts() {
+    let plane = plane();
+    let a = register(&plane, "a", "http://a", "az-a", 100);
+    let b = register(&plane, "b", "http://b", "az-b", 100);
+    report_in_log_of("log-a", &plane, &b, ShardReplicaRole::Replica, 8, (1, 8), 100).unwrap();
+    let mut primary = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
+    primary.log_position = Some(LogPosition {
+        wal_generation: 1,
+        clock: 10,
+        log_id: "log-a2".into(),
+        earlier: vec![crate::pb::EarlierLog {
+            log_id: "log-a".into(),
+            end_clock: 8,
+        }],
+    });
+    plane
+        .report(
+            ReportShardRequest {
+                collection: String::new(),
+                node_id: a.node_id.clone(),
+                lease_token: a.lease_token,
+                replica: Some(primary),
+            },
+            101,
+        )
+        .unwrap();
+    let (plan, _) = plane.reconcile(false, 102).unwrap();
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+    let state = plane.lock_state().unwrap();
+    assert_eq!(state.topology.routes[0].replica.as_deref(), Some("http://b"));
+}
+
+/// b names a log a has not reported: the plan lists b's copy as waiting,
+/// and nothing replaces it. Once a reports again without that log, b's
+/// copy is stale and a new one goes over it.
+#[test]
+fn an_unconfirmed_copy_is_listed_until_the_primary_reports() {
+    let plane = plane();
+    let a = register(&plane, "a", "http://a", "az-a", 100);
+    let b = register(&plane, "b", "http://b", "az-b", 100);
+    report_at(&plane, &a, ShardReplicaRole::Primary, 10, (1, 10), 100).unwrap();
+    report_in_log_of("log-x", &plane, &b, ShardReplicaRole::Replica, 10, (1, 10), 100).unwrap();
+    let (plan, _) = plane.reconcile(false, 101).unwrap();
+    assert!(plan.actions.is_empty(), "{:?}", plan.actions);
+    let waiting = plan
+        .refused_actions
+        .iter()
+        .find(|refused| refused.kind == PlacementActionKind::CopyReplica as i32)
+        .expect("the unconfirmed copy is listed");
+    assert!(waiting.reason.contains("node \"b\""), "{}", waiting.reason);
+    report_at(&plane, &a, ShardReplicaRole::Primary, 10, (1, 10), 102).unwrap();
+    let (plan, _) = plane.reconcile(false, 103).unwrap();
+    let copies: Vec<(&str, &str)> = plan
+        .actions
+        .iter()
+        .map(|action| (action.target_node_id.as_str(), action.reason.as_str()))
+        .collect();
+    assert_eq!(copies, [("b", "replace a copy left in another log")]);
 }

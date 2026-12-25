@@ -223,6 +223,7 @@ impl NodeAgent {
                 wal_generation: health.wal_generation,
                 clock: health.wal_high_watermark,
                 log_id: health.wal_log_id.clone(),
+                earlier: health.wal_earlier_logs.clone(),
             })
         } else {
             let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
@@ -234,6 +235,7 @@ impl NodeAgent {
                     wal_generation: placed.cursor_generation,
                     clock: placed.cursor_clock,
                     log_id: placed.cursor_log.clone(),
+                    earlier: Vec::new(),
                 })
         };
         let index_path = shard.node.config().index_path.clone();

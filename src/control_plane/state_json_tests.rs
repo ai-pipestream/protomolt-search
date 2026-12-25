@@ -1,7 +1,8 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 
 use super::state::{
-    now_ms, StoredAction, StoredCapacity, StoredForcedPromotion, StoredLogPosition, StoredNode,
+    now_ms, StoredAction, StoredCapacity, StoredEarlierLog, StoredForcedPromotion, StoredLogPosition,
+    StoredNode,
     StoredNodeState, StoredRefusal, StoredReplica, StoredRole, StoredRoute, StoredState,
     StoredTopology,
 };
@@ -65,7 +66,12 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
             log_id: "log-a".into(),
             wal_generation: (1u64 << 53) + 7,
             clock: (1u64 << 53) + 9,
+            earlier: vec![StoredEarlierLog {
+                log_id: "log-z".into(),
+                end_clock: (1u64 << 53) + 1,
+            }],
         }),
+        reported_revision: (1u64 << 53) + 11,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -85,6 +91,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
         log_position: None,
+        reported_revision: 0,
     };
     (replica_a, replica_b)
 }
@@ -174,6 +181,7 @@ fn complete_state() -> StoredState {
                 log_id: "log-a".into(),
                 wal_generation: 3,
                 clock: (1u64 << 53) + 13,
+                earlier: Vec::new(),
             }),
             promoted_position: None,
             unix_ms: 1_700_000_000_000,

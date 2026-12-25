@@ -570,10 +570,35 @@ warning once, when it first appears or changes. Searches keep going:
 the coordinator fails over to the replica. Writes have no primary to
 go to.
 
-A copy left in an old primary's log is still counted as a copy, so no
-new one is placed for it; until an operator acts the shard has no copy
-that can take over, and searches that fail over to such a copy get its
-old contents.
+### Which copies count
+
+A copy counts toward the replication factor, and may be a shard's
+search replica, when it is ready, has the primary's generation, scoring
+and analysis, and is at a position in the primary's log: under the live
+identity, or under an earlier one at or before where it ended. The
+primary reports its earlier identities with their end clocks
+(`LogPosition.earlier`, from `HealthResponse.wal_earlier_logs`), so a
+restart of the primary costs its copies nothing.
+
+A copy in a log the primary does not hold is stale: an old primary's log
+after a promotion, or past where a restart cut the primary's log. The
+plane tells a stale copy from one that has only read ahead of the
+primary's report by the order of the reports. Identities only join a
+primary's list, so a primary report written after the copy's names every
+identity the copy can have read from it. A copy that names an identity
+the primary has not reported since stays unconfirmed until the primary
+reports again; so does a copy that states no position. An unconfirmed
+copy neither counts nor is replaced. The plan lists it in
+`refused_actions` as a `COPY_REPLICA` entry that names the copy and what
+it waits for, and the plane logs it once when it appears, so one that
+never resolves is seen.
+
+A shard short of counted copies gets a new one from its primary, on a
+node with no copy first, else over a stale copy (reason "replace a copy
+left in another log"); the node's agent takes a new image when its copy
+is in a log the source does not hold. A stale copy is kept until the
+shard has its counted copies, then dropped. A forced promotion publishes
+its route in the same durable write as the new role.
 
 The shard keeps its published route meanwhile, and the promotions of
 other shards are published without waiting for it.

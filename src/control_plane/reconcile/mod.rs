@@ -4,6 +4,9 @@ mod placement;
 mod rebalance;
 mod routes;
 
+#[cfg(test)]
+pub(in crate::control_plane) use placement::{copy_standing, CopyStanding};
+
 use std::collections::BTreeSet;
 
 use tonic::Status;
@@ -42,17 +45,20 @@ impl DurableControlPlane {
         self.queue_merges(state)?;
         Self::queue_rebalance(state)?;
 
-        Self::warn_new_promotion_refusals(&before, &state.refused);
+        Self::warn_new_refusals(&before, &state.refused);
         let topology_changed = self.publish_routes(state)?;
         state.revision = revision;
         Ok(topology_changed)
     }
 
-    /// Log a refused promotion once, when it first appears or its reason
-    /// changes, not on every reconcile it stands.
-    fn warn_new_promotion_refusals(before: &[StoredRefusal], now: &[StoredRefusal]) {
-        let promote = crate::pb::PlacementActionKind::PromoteReplica as i32;
-        for refusal in now.iter().filter(|refusal| refusal.kind == promote) {
+    /// Log a refused promotion or an unconfirmed copy once, when it first
+    /// appears or its reason changes, not on every reconcile it stands.
+    fn warn_new_refusals(before: &[StoredRefusal], now: &[StoredRefusal]) {
+        let logged = [
+            crate::pb::PlacementActionKind::PromoteReplica as i32,
+            crate::pb::PlacementActionKind::CopyReplica as i32,
+        ];
+        for refusal in now.iter().filter(|refusal| logged.contains(&refusal.kind)) {
             if !before.contains(refusal) {
                 eprintln!("warning: control plane: {}", refusal.reason);
             }

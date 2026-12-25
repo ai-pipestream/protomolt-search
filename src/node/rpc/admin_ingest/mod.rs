@@ -83,6 +83,9 @@ impl NodeServiceImpl {
             .wal
             .as_ref()
             .map_or_else(String::new, |wal| wal.log_id().to_string());
+        let wal_earlier_logs = (guard.wal.as_ref())
+            .map(|wal| wal.earlier_logs().iter().map(Into::into).collect())
+            .unwrap_or_default();
         let vector_embedding = guard.stated_embedding()?;
         Ok(Response::new(HealthResponse {
             vector_embedding,
@@ -110,6 +113,7 @@ impl NodeServiceImpl {
             wal_high_watermark,
             wal_clocked,
             wal_log_id,
+            wal_earlier_logs,
             document_slots,
         }))
     }

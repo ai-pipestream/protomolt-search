@@ -193,6 +193,7 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 log_position: replica.log_position.map(Into::into),
+                reported_revision: revision,
             },
         );
         state.revision = revision;

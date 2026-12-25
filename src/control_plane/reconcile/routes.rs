@@ -36,12 +36,8 @@ impl DurableControlPlane {
                 .copied()
                 .find(|replica| {
                     replica.role == StoredRole::Replica
-                        && replica.ready
-                        && super::placement::follows_primary(primary, replica)
+                        && super::placement::copy_counts(primary, replica)
                         && Self::active_node(state, &replica.node_id)
-                        && replica.generation == primary.generation
-                        && replica.scoring_fingerprint == primary.scoring_fingerprint
-                        && replica.analysis_fingerprint == primary.analysis_fingerprint
                 })
                 .map(|replica| replica.addr.clone());
             routes.push(StoredRoute {
