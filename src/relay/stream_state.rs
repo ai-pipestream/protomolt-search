@@ -46,6 +46,7 @@ pub(super) struct StreamTotals {
     regimes: crate::vector::FilterRegimeCounts,
     tail_enumerated_rows: u64,
     patience_stopped: u32,
+    widest_beam: u32,
     floor_pruned: u32,
     parts_total: u32,
     parts_skipped: u32,
@@ -77,6 +78,7 @@ impl StreamTotals {
         self.tail_enumerated_rows = self
             .tail_enumerated_rows
             .saturating_add(summary.tail_enumerated_rows);
+        self.widest_beam = self.widest_beam.max(summary.widest_beam);
         self.patience_stopped = self
             .patience_stopped
             .saturating_add(summary.patience_stopped);
@@ -265,6 +267,7 @@ impl ForwardState {
             filter_regimes: t.regimes.to_proto(),
             tail_enumerated_rows: t.tail_enumerated_rows,
             patience_stopped: t.patience_stopped,
+            widest_beam: t.widest_beam,
             end_reason,
             floor_pruned: t.floor_pruned,
             parts_total: if keep_parts { t.parts_total } else { 0 },

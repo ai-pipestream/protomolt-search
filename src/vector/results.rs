@@ -11,6 +11,9 @@ pub struct PartCounts {
     pub enumerated: u32,
     pub scanned: u32,
     pub staged: u32,
+    /// The most candidates a graph walk kept for one query, over the parts
+    /// walked; 0 when no graph was.
+    pub widest_beam: u32,
 }
 
 impl PartCounts {
@@ -21,6 +24,7 @@ impl PartCounts {
         self.enumerated = self.enumerated.saturating_add(other.enumerated);
         self.scanned = self.scanned.saturating_add(other.scanned);
         self.staged = self.staged.saturating_add(other.staged);
+        self.widest_beam = self.widest_beam.max(other.widest_beam);
     }
 }
 

@@ -1803,6 +1803,10 @@ message ShardScanStats {
   uint64 fp32_logical_bytes = 19;
   uint64 fp32_pages_touched = 20;
   uint32 fp32_tasks = 21;
+  // The most candidates a graph walk of this shard kept for the query: the
+  // rows it was asked for and a spare that grows with the graph
+  // (docs/hnsw.md, "The beam"). Zero when no graph was walked.
+  uint32 widest_beam = 22;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -2182,6 +2186,9 @@ message StreamSearchSummary {
   // As `SearchShardDone.rows_version` and `rows_retired`.
   bytes rows_version = 29;
   RowsRetired rows_retired = 30;
+  // As `ShardScanStats.widest_beam`; on a relay's summary, the widest of its
+  // children.
+  uint32 widest_beam = 31;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2730,6 +2737,9 @@ message SearchResponse {
   // belonged in the answer. The second cap was measured on the seed rows that
   // were left.
   bool seeded_cap_lowered = 19;
+  // The most candidates a graph walk kept for the query on any shard; zero
+  // when no graph was walked.
+  uint32 widest_beam = 20;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -6802,6 +6812,10 @@ message DenseExecutionOutcome {
   bool policy_qualified = 27;
   // Why the resolved mode differs from the requested one; empty otherwise.
   string fallback_reason = 28;
+  // The most candidates a graph walk kept for the query on any shard, at
+  // least candidate_depth; zero when no graph was walked. Withheld when
+  // physical execution details are redacted: it tells the size of a graph.
+  uint32 widest_beam = 31;
 }
 
 // One measured point of a dense execution policy
@@ -6871,8 +6885,10 @@ enum DenseExecutionShape {
 // corpus generation and shape; AUTO selects approximation only through a
 // point whose measured recall meets `target_recall_ppm`.
 message DenseExecutionPolicyDocument {
-  // Must be 3: version 2 predates max_speed_ratio_ppm and
-  // min_measured_queries and is not read.
+  // Must be 4. Version 2, which predates max_speed_ratio_ppm and
+  // min_measured_queries, is not read, nor is version 3: its points were
+  // measured with graph walks that kept no spare candidates
+  // (docs/hnsw.md, "The beam").
   uint32 format_version = 1;
   string policy_id = 2;
   string embedding_model = 3;

@@ -87,7 +87,7 @@ fn search_digest(index: &HnswIndex, tied: &Tied, options: VectorSearchOptions<'_
     digest.finish()
 }
 
-/// Digest the stream of every query at `depth` under `options`: each batch
+/// Digest the stream of every query under `options`: each batch
 /// in emission order, then the summary's counters.
 fn stream_digest(index: &HnswIndex, tied: &Tied, options: VectorSearchOptions<'_>) -> u64 {
     let mut digest = Digest::new();
@@ -158,7 +158,8 @@ fn unary_digests(index: &HnswIndex, tied: &Tied) -> Vec<(&'static str, u64)> {
 }
 
 fn stream_digests(index: &HnswIndex, tied: &Tied) -> Vec<(&'static str, u64)> {
-    let at = |depth| VectorSearchOptions::new().with_candidate_depth(depth);
+    let spare = index.query_beam(0);
+    let at = |beam: usize| VectorSearchOptions::new().with_candidate_depth(beam - spare);
     let asks = [
         ("stream-64", at(64)),
         ("stream-1000", at(1000)),

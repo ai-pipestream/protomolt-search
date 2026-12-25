@@ -14,11 +14,12 @@ use crate::vector::{FloorPruneSpec, PatienceSpec, PatienceWindow, VectorSearchRe
 const DIM: usize = 24;
 const ROWS: usize = 3_000;
 const K: usize = 10;
-/// The beam: `EF_FLOOR`, so the deterministic walk holds few rows past `K`.
-const DEPTH: usize = 16;
+/// The narrowest beam a search for `K` rows gets, 31 rows here, so the
+/// deterministic walk holds few rows past `K`.
+const DEPTH: usize = K;
 /// The rank whose score is the prune floor: well past the beam, so rows the
 /// deterministic walk pruned or never held can still meet it.
-const FLOOR_RANK: usize = 48;
+const FLOOR_RANK: usize = 60;
 const HOPS: usize = 8;
 
 const PRUNE: FloorPruneSpec = FloorPruneSpec {
@@ -32,7 +33,7 @@ const PRUNE: FloorPruneSpec = FloorPruneSpec {
 const PATIENCE: PatienceSpec = PatienceSpec {
     saturation: 0.9,
     saturation_ppm: None,
-    patience: 2,
+    patience: 20,
     ascent_gate: 0,
     window: PatienceWindow::TopK,
 };

@@ -300,6 +300,7 @@ fn stream_search_response(
         filter_regimes: summed_filter_regimes(summaries),
         tail_enumerated_rows: summed_tail_enumerated_rows(summaries),
         patience_stopped: summed_patience_stopped(summaries),
+        widest_beam: widest_beam(summaries),
         request_id,
         hits,
         ..Default::default()
@@ -411,6 +412,7 @@ fn unary_search_response(
     let mut regimes = crate::vector::FilterRegimeCounts::default();
     let mut tail_enumerated_rows = 0u64;
     let mut patience_stopped = 0u32;
+    let mut widest_beam = 0u32;
     let mut shards_floor_pruned = 0u32;
     for stats in result.shard_stats.iter().flatten() {
         regimes.add(crate::vector::FilterRegimeCounts::from_proto(
@@ -418,6 +420,7 @@ fn unary_search_response(
         ));
         tail_enumerated_rows = tail_enumerated_rows.saturating_add(stats.tail_enumerated_rows);
         patience_stopped = patience_stopped.saturating_add(stats.patience_stopped);
+        widest_beam = widest_beam.max(stats.widest_beam);
         if stats.floor_pruned > 0 {
             shards_floor_pruned = shards_floor_pruned.saturating_add(1);
         }
@@ -426,6 +429,7 @@ fn unary_search_response(
         filter_regimes: regimes.to_proto(),
         tail_enumerated_rows,
         patience_stopped,
+        widest_beam,
         shards_floor_pruned,
         segments_total,
         segments_skipped,

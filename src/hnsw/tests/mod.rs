@@ -13,6 +13,7 @@ mod merge;
 mod opportunistic;
 mod patience;
 mod provider;
+mod query_beam;
 mod regimes;
 mod repair;
 mod row_norm;
