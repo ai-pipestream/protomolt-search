@@ -112,9 +112,10 @@ async fn unsealed_tail_enumerates_until_flushed() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fast_walks_under_the_speed_preset_and_reports_patience() {
-    // FAST's beam is k; at k = 100 on these 1,100-row graphs every walk
-    // saturates for 15 hops before it converges.
+    // FAST's beam is k and the spare; at k = 100 on these 1,100-row graphs
+    // every walk saturates for 15 hops before it converges.
     const K: u32 = 100;
+    const SPARE: u32 = 13;
     let fixture = start_fixture().await;
     let queries = unit_vectors(8, DIM, 0x4A5E_00FA);
     for streaming in [false, true] {
@@ -138,6 +139,7 @@ async fn fast_walks_under_the_speed_preset_and_reports_patience() {
                 techniques_of(&outcome),
                 vec![DenseTechnique::HnswWalk as i32]
             );
+            assert_eq!(outcome.widest_beam, K + SPARE, "streaming={streaming}");
             assert_eq!(
                 outcome.patience_stopped, SHARDS as u32,
                 "streaming={streaming}: patience 0.99 over 15 hops must stop every walk"

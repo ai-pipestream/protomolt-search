@@ -13,7 +13,7 @@ use super::distance::prefetch;
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
 use super::stream_hook::{LocalTop, StreamHook};
-use super::{HnswIndex, EF_FLOOR, HNSW};
+use super::{HnswIndex, HNSW};
 
 /// Rows the enumerate regime streams between polls of the control.
 const STREAM_POLL_ROWS: usize = 16;
@@ -328,7 +328,7 @@ impl HnswIndex {
         &self,
         query_count: usize,
         completed: bool,
-        plan: &Plan<'_>,
+        (plan, ef): (&Plan<'_>, usize),
         enumerated_part: bool,
     ) -> PartCounts {
         if self.is_empty() || query_count == 0 {
@@ -347,10 +347,12 @@ impl HnswIndex {
                 ..Default::default()
             };
         }
+        let widest_beam = if enumerated_part { 0 } else { ef };
         PartCounts {
             total: 1,
             enumerated: u32::from(enumerated_part),
             walked: u32::from(!enumerated_part),
+            widest_beam: u32::try_from(widest_beam).unwrap_or(u32::MAX),
             ..Default::default()
         }
     }
@@ -377,7 +379,7 @@ impl HnswIndex {
     }
 
     /// The beam of a stream at the request's candidate depth.
-    fn stream_ef(options: &VectorSearchOptions<'_>) -> Result<usize, VectorError> {
+    fn stream_ef(&self, options: &VectorSearchOptions<'_>) -> Result<usize, VectorError> {
         let depth = options.candidate_depth.ok_or_else(|| {
             VectorError::new(format!(
                 "{HNSW} streaming search needs the request's candidate depth; the beam is not \
@@ -389,7 +391,7 @@ impl HnswIndex {
                 "{HNSW} streaming search was given candidate depth 0"
             )));
         }
-        Ok(depth.max(EF_FLOOR))
+        Ok(self.query_beam(depth))
     }
 
     /// Stream every query's deterministic walk, suspending each walk's
@@ -403,7 +405,7 @@ impl HnswIndex {
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<(VectorStreamSummary, DeferredWalks), VectorError> {
         let query_count = self.check_queries(queries)?;
-        let ef = Self::stream_ef(&options)?;
+        let ef = self.stream_ef(&options)?;
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -457,7 +459,7 @@ impl HnswIndex {
         if !stopped && end_reason == VectorStreamEndReason::Unspecified {
             end_reason = VectorStreamEndReason::Exhausted;
         }
-        let parts = self.part_summary(query_count, !stopped, &plan, totals.enumerated_part);
+        let parts = self.part_summary(query_count, !stopped, (&plan, ef), totals.enumerated_part);
         let summary = totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth);
         Ok((summary, deferred))
     }
@@ -474,7 +476,7 @@ impl HnswIndex {
         sink: &mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &mut dyn FnMut() -> VectorStreamControl,
     ) -> Result<(usize, usize), VectorError> {
-        let ef = Self::stream_ef(&options)?;
+        let ef = self.stream_ef(&options)?;
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -557,7 +559,7 @@ fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize, eligible: usize)
         + f64::from(shape.lambda) * (kp * (1.0 - p)).max(0.0).sqrt()
         + f64::from(shape.spare) * (eligible as f64).sqrt())
     .ceil() as usize;
-    let ef1 = ef1.max(EF_FLOOR);
+    let ef1 = ef1.max(super::EF_FLOOR);
     (ef1 < ef).then_some(ef1)
 }
 

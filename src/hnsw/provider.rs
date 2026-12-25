@@ -12,7 +12,7 @@ use crate::vector::{
 
 use super::answer::Floors;
 use super::graph::{self, with_scratch};
-use super::{Backing, HnswIndex, CONFIG_FORMAT, EF_FLOOR, HNSW};
+use super::{Backing, HnswIndex, CONFIG_FORMAT, HNSW};
 
 const BACKEND_VERSION: &str = "1.0.0";
 
@@ -132,7 +132,8 @@ impl VectorProvider for HnswIndex {
         self.write_image(path)
     }
 
-    /// Top `k` per query at a beam of `max(k, candidate_depth, EF_FLOOR)`.
+    /// Top `k` per query at the beam of [`HnswIndex::query_beam`] for the
+    /// larger of `k` and `candidate_depth`.
     /// Disallowed rows route but are never returned; `minimum_score` and
     /// `prune_floor` filter the results, and only `prune_floor` may prune; short results are padded with `-1` and
     /// negative infinity.
@@ -143,7 +144,7 @@ impl VectorProvider for HnswIndex {
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
         let query_count = self.check_queries(queries)?;
-        let ef = k.max(EF_FLOOR).max(options.candidate_depth.unwrap_or(0));
+        let ef = self.query_beam(k.max(options.candidate_depth.unwrap_or(0)));
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -199,7 +200,7 @@ impl VectorProvider for HnswIndex {
                 }
             }
         });
-        let parts = self.part_summary(query_count, true, &plan, enumerated_part);
+        let parts = self.part_summary(query_count, true, (&plan, ef), enumerated_part);
         Ok(VectorSearchResults {
             scores,
             slots,

@@ -198,7 +198,6 @@ use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
 use results::leg_payloads;
 use results::summed_filter_regimes;
-use results::summed_patience_stopped;
 use results::summed_tail_enumerated_rows;
 pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
@@ -206,6 +205,7 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
+use results::{summed_patience_stopped, widest_beam};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;

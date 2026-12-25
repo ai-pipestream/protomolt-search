@@ -138,7 +138,7 @@ fn stream_profile_fleet_oracle() {
     let p = 1.0 / shards as f64;
     for &k in &ks {
         let kp = k as f64 * p;
-        let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k);
+        let share = ((kp + lambda * (kp * (1.0 - p)).sqrt()).ceil() as usize).clamp(16, k.max(16));
         let mut names: Vec<String> = vec!["full (beam k)".into(), "full + spare".into()];
         names.extend(beams.iter().map(|f| format!("beam k*{f} + spare")));
         names.push(format!("share ({share}) + spare"));

@@ -119,6 +119,7 @@ impl CoordinatorServiceImpl {
                 .evidence
                 .tail_enumerated_rows
                 .saturating_add(s.tail_enumerated_rows);
+            exec.evidence.widest_beam = exec.evidence.widest_beam.max(s.widest_beam);
             exec.evidence.patience_stopped = exec
                 .evidence
                 .patience_stopped
@@ -194,6 +195,7 @@ impl CoordinatorServiceImpl {
                 .evidence
                 .tail_enumerated_rows
                 .saturating_add(s.tail_enumerated_rows);
+            exec.evidence.widest_beam = exec.evidence.widest_beam.max(s.widest_beam);
             exec.evidence.patience_stopped = exec
                 .evidence
                 .patience_stopped

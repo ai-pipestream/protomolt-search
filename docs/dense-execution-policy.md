@@ -19,14 +19,16 @@ file is a binary `DenseExecutionPolicyDocument` protobuf (`search.proto`),
 fingerprinted by SHA-256 of its bytes and persisted atomically via
 `OpenOptions::create_new` on a unique `.tmp.<pid>.<seq>` file, `sync_all`,
 `rename`, and a mandatory parent-directory `sync_all`. `format_version` is
-`3` and requires the full field set (coordinators, relays, nodes, and policy
+`4` and requires the full field set (coordinators, relays, nodes, and policy
 artifacts upgrade together). Loading
 is strict and fails startup by name. A configured path with no file there
 fails startup too: a coordinator told to serve a policy never starts without
 one.
 
-- `format_version` must be `3`. Earlier versions are refused at load: the
-  version-1 TOML schema, and version 2, which predates the speed rule below.
+- `format_version` must be `4`. Earlier versions are refused at load: the
+  version-1 TOML schema, version 2, which predates the speed rule below, and
+  version 3, whose graph walks kept no spare candidates (`docs/hnsw.md`, "The
+  beam"), so its times and recall are not those of a walk today.
   Rebuild such a file as **First policy** describes.
 - The file is exactly the bytes this version writes for the document. A file
   carrying any other field (a control an earlier build put on a point, say)

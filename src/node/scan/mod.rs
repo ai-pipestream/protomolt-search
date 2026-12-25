@@ -30,6 +30,7 @@ pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
         parts_enumerated: stats.parts.enumerated,
         parts_scanned: stats.parts.scanned,
         parts_staged: stats.parts.staged,
+        widest_beam: stats.parts.widest_beam,
         fp32_rows_scored: stats.fp32_rows_scored,
         fp32_logical_bytes: stats.fp32_logical_bytes,
         fp32_pages_touched: stats.fp32_pages_touched,

@@ -168,6 +168,7 @@ fn build_exact_stream_summary(
         filter_regimes: None,
         tail_enumerated_rows: 0,
         patience_stopped: 0,
+        widest_beam: 0,
         end_reason,
         floor_pruned: 0,
         parts_total: parts.total,

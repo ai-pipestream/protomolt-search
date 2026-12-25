@@ -87,6 +87,11 @@ pub const MAX_DIM: usize = 1 << 16;
 /// starts here, so a product query never runs a beam narrower than one the
 /// gate measured; below it the walk degenerates toward a greedy descent.
 pub const EF_FLOOR: usize = 16;
+/// The candidates a query keeps past the rows it was asked for, as a
+/// multiple of the square root of the index's rows: 126 on 100,000 rows, 400
+/// on 1,000,000. A beam only as wide as a small `k` settles on the first good
+/// rows it meets, and misses more of the best ones the larger the graph is.
+const SPARE_CANDIDATES_PER_SQRT_ROW: f64 = 0.4;
 /// Minimum row count at which `prepare` / `write` builds a graph. Below 256
 /// rows, sequential SIMD enumeration achieves 100% exact recall faster than
 /// a realistic beam walk (`ef >= 16..32` crosses `enumerate` at `256..768`
