@@ -6,8 +6,8 @@
 use super::*;
 use crate::pb::{StreamIdentities, StreamIdentity, StreamIdentityLimits, StreamIdentityReady};
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn query(filters: &RequestFilters, k: u32) -> StreamQuery<'_> {

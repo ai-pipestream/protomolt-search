@@ -19,12 +19,17 @@ use crate::bm25::{self, Bm25Params, CorpusStats};
 use crate::exact_vectors::ExactVectorStore;
 use crate::live_docs::LiveDocs;
 use crate::postings::{Bm25Index, Bm25Reader, StoredBinding};
-use crate::vector::{QualityContract, ScoreDirection, VectorIndex, VectorSearchOptions};
+use crate::vector::{
+    QualityContract, ScanMemory, ScoreDirection, VectorIndex, VectorSearchOptions,
+};
 use prost::Message;
 
+mod analysis;
 mod artifact;
+mod begin;
 mod catalog;
 mod catalog_fence;
+mod claim;
 mod compact;
 pub(crate) mod generation;
 mod maintenance;
@@ -39,11 +44,20 @@ mod summary;
 #[cfg(test)]
 mod tests;
 mod validate;
+#[cfg(test)]
+pub(crate) mod write_steps;
 
+pub(crate) use analysis::{has_text, TextAnalysis};
 #[cfg(test)]
 pub(crate) use artifact::FAIL_SET_SYNC;
-use artifact::{copy_artifact, digest_file, verify_artifact, write_json_atomic};
+use artifact::{
+    copy_artifact, digest_file, sync_directory, verify_artifact, write_json, write_json_atomic,
+};
+pub(crate) use begin::sealed_segments;
+use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
+pub(crate) use claim::COMPACTED;
+use claim::{clear_leftovers, private_stage, StageClaim};
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
@@ -55,7 +69,7 @@ pub use rewrite_proof::{
 };
 pub use row_update::SegmentRowRetirement;
 pub(crate) use row_update::SourceGeneration;
-use stage::{cleanup_staged, stage_segment, verify_retry_source};
+use stage::{cleanup_staged, stage_over_leftovers, stage_segment, verify_retry_source};
 pub use stage::{remove_segment_dirs, stage_segments, write_manifest_file};
 pub(crate) use summary::summarize_columns;
 use validate::{probe_set_format, validate_manifest, validate_relative_file, validate_segment_id};
@@ -149,6 +163,8 @@ pub struct OpenedSegmentSet {
     root: PathBuf,
     binding: Option<StoredBinding>,
     declaration: Option<crate::pb::storage::IndexGenerationDeclaration>,
+    /// The analyzer fingerprint the segments agree on for each text field.
+    analysis: TextAnalysis,
     manifest: SegmentSetManifest,
     /// Shared with the set this one was published from: a segment that
     /// is already open and verified stays open across a publish.
@@ -168,11 +184,26 @@ impl std::fmt::Debug for OpenedSegmentSet {
 
 /// How a sealed segment's vector image is served: mapped from its file
 /// (the default), or loaded into memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default)]
 pub enum VectorLoad {
+    /// Mapped, with a [`ScanMemory`] of its own for each set or catalog
+    /// opened.
     #[default]
     Mapped,
+    /// Mapped, with the vectors scans arrange kept in this memory.
+    MappedWithin(ScanMemory),
     Heap,
+}
+
+impl VectorLoad {
+    /// [`Self::Mapped`] with the memory it stands for, so that every
+    /// snapshot a catalog opens after this one shares it.
+    fn with_memory(self) -> Self {
+        match self {
+            Self::Mapped => Self::MappedWithin(ScanMemory::default()),
+            load => load,
+        }
+    }
 }
 
 #[derive(Clone)]

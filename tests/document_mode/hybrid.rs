@@ -11,7 +11,11 @@ use pipestream_search::pb::{
 
 use selection_score_strategy::Strategy;
 
-fn composite(fleet: &Fleet, operator: SelectionOperator, strategy: Strategy) -> SelectionQuery {
+pub(super) fn composite(
+    fleet: &Fleet,
+    operator: SelectionOperator,
+    strategy: Strategy,
+) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
             operator: operator as i32,
@@ -23,7 +27,7 @@ fn composite(fleet: &Fleet, operator: SelectionOperator, strategy: Strategy) -> 
     }
 }
 
-fn fused_strategies() -> [(&'static str, Strategy); 3] {
+pub(super) fn fused_strategies() -> [(&'static str, Strategy); 3] {
     [
         ("rrf", Strategy::Rrf(RrfScore::default())),
         ("blend", Strategy::ScoreBlend(BlendScore::default())),

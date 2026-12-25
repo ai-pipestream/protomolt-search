@@ -20,20 +20,62 @@ files when the manifest cannot be read. The catalog refuses a different
 publication while that acknowledgment is unresolved, preventing a later write
 from replacing the disk manifest using the older in-memory snapshot.
 
-Only a `segments.json` path with nothing at it reads as a catalog that has
-published nothing. A manifest that is there but cannot be read (a link to a
-missing file, or a catalog root linked to a missing directory, included), or
-does not parse, refuses the open before the catalog is served or the log is
-opened. Taken for none, it would make a WAL
-shard cut its log back to a catalog tip of 0.
+A catalog's first write puts an empty `segments.json` in place, synced, before
+it stages a segment. Like a compaction, that needs a file system with hard
+links. So only a catalog without a manifest and without a segment has published
+nothing. A manifest that is missing beside a segment was lost, and is refused by
+name like one that cannot be read (a link to a missing file, or a catalog root
+linked to a missing directory, included) or does not parse: by the open, before
+the catalog is served or the log is opened, and by every write. Taken for none,
+it would make a WAL shard cut its log back to a catalog tip of 0, and make a
+write remove published segments as leftovers. With the manifest restored every
+row is served again.
+
+Versions before this rule staged the first segment without a manifest. A shard
+whose very first write was killed under one holds `segments/seg-00000001` and
+no `segments.json`. That looks the same as a lost manifest and is refused the
+same way, but there is no manifest to restore, and nothing in it was reported
+as saved. So beside that one segment alone the refusal says what else to do:
+copy the shard's files, move `segments/` aside, start the node and ingest
+again. Any other segment tells that a manifest was there, or belongs to a
+document source, and the refusal asks only for the manifest.
+
+Do this only for a shard that never finished a flush or a seal. If a `Flush`
+did save rows, the open refuses again with `segments/` moved aside, because the
+live-doc overlay (`<index path>.live`) covers them, and changes nothing: put
+`segments/` back. A seal set off by `--seal-tail-docs` with no `Flush` after it
+can't be told apart. Its rows were not reported as saved either, but the
+manifest would bring them back.
 
 An append retry with the same segment id verifies its generation, positional
 range, backend, partition metadata, and hashes of both its source and published
 artifacts. It then republishes the same manifest to reaffirm durability,
 without adding duplicate rows or advancing the epoch. Changed content refuses.
-An existing staged directory absent from the manifest requires recovery; it
-is never adopted on its name alone. Compaction recovery continues to use its
-commit marker and rollback protocol.
+Compaction recovery continues to use its commit marker and rollback
+protocol.
+
+A process that dies between staging a segment and publishing it leaves a
+directory the manifest does not name: under the segment's id, or under a
+private name (`.tmp-<id>-<pid>-<generation>`) before the rename. It is never
+adopted: the next append or row update that writes the id removes it, logs
+its path and stages the segment anew from its own rows. It does so only for a
+directory that nothing refers to:
+
+- the manifest on disk is the one this catalog holds, belongs to the owner
+  that is writing, and does not name the segment;
+- the manifest copy a compaction cutover keeps for its rollback, where there
+  is one, does not name it either;
+- no running write is staging it. A write locks the directory it stages from
+  its creation until the manifest names it or the write gives up. The lock
+  goes with its process, and every process on the machine sees it.
+
+Otherwise the write refuses, naming the directory and the reason, and removes
+nothing. So does one that finds something other than a directory there.
+
+A compaction of a shard's log lets go of its outputs while it catches up with
+the shard, so no lock tells that they are in use. Their names do: they start
+with `cmp-`, no other write takes such a name, and that compaction takes no
+other.
 
 These guarantees concern segment publication. They do not yet publish a
 logical document version and all its projected rows as one transaction.
@@ -124,10 +166,49 @@ rather than sealing a document-only segment they could never join, so a
 driver that sends its rows in blocks (the rebuild driver's
 `--ingest-block`) never waits longer than one block. A flush or a
 compaction with disagreeing counts refuses by name at once (a segment's
-artifacts cover the same rows); mapped ingest keeps them aligned. Vectors that arrive after document-only rows were sealed are
-refused by name ("rows are sealed in segments without vectors"). A
-documents-only shard seals documents-only segments (no vector artifact);
-the catalog and its collectors accept them.
+artifacts cover the same rows); mapped ingest keeps them aligned. Vectors
+that come after document-only rows were sealed are refused by name ("rows
+are sealed in segments without vectors"), before anything is logged and
+whether or not the shard has a calibration. That holds for `AddVectors` and
+for a mapped row with a vector: the vector's segment would have to start at
+a row that is sealed already, and a replica could not follow it. A mapped
+row without a vector is taken. A documents-only shard seals documents-only
+segments (no vector artifact); the catalog and its collectors accept them.
+
+**A calibration over documents alone.** `ConfigureVectorBackend` may come
+before or after a shard's first documents, and vectors may never come. On
+a shard with a calibration a sealed document takes one place in the vector
+index and one in the exact rows whether it has a vector or not. A search
+skips a place without a vector; `Health.num_vectors` counts places, so on
+such a shard it equals the documents.
+
+The calibration is on disk when `ConfigureVectorBackend` returns, in two
+files, and a call that cannot write one of them fails and leaves the shard
+without a calibration, so it can be sent again. The manifest of the log
+takes the dimension and the provider state, because a compaction and a
+split build the vectors from the log under them. The manifest accepts them
+until the log holds its first vector, whatever documents it holds; the
+first vector of a shard without a calibration settles them in the same way,
+before it is logged. No sealed image can carry the calibration while no
+segment holds a vector, so the empty tail image at the index path carries
+it. A flush writes that image again only when the calibration has changed
+or the file is gone. A new image is written beside the old one and takes
+its place in one step. A restart and a snapshot install read the dimension
+and the calibration from the image, a compaction and a reshard child keep
+it, and all of them count the same places as the shard did before. A start
+also completes the manifest of a log that an earlier build left without the
+state. A compaction of a shard without a log still refuses segments without
+a vector image.
+
+A calibration waits for a flush that is writing, because the rows of that
+flush are in no segment until it ends. While a compaction rewrites the shard,
+a first calibration is refused: the compaction puts a log and an index in
+place that do not have it. Send it again when the compaction has ended. A
+vector for a document that a flush has already taken comes too late, as one
+for a sealed document does. The children of a split start with what the source
+serves. A source can have lost its calibration to a restart under an earlier
+build while its log still names it; its children then start without one, and
+take the same calibration again as the source does.
 
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
@@ -172,9 +253,19 @@ agree on the complete binding. See [empty generation bindings](empty-generation-
 for atomic publication, compaction and old-reader behavior.
 
 All segments in a set must use the same exhaustive, higher-is-better vector
-contract and the same scoring and analysis fingerprints. Positional ranges may
-not overlap. Stable product identity remains in document lineage rather than
-in those generation-local positions.
+contract and the same scoring fingerprint. Positional ranges may not overlap.
+Stable product identity remains in document lineage rather than in those
+generation-local positions.
+
+The segments of a set name one analysis fingerprint for each text field that
+their rows use. A segment without a row that uses the field has the
+fingerprint 0 and agrees with any other, so a shard can start to use a field
+late. Text whose rows named no analyzer has the fingerprint 0 as well, and it
+agrees with no named one: the shard refuses the first row that would mix the
+two. An open reads this from the BM25 image of each segment and refuses a
+`segment.json` that says something else. A release from before this rule
+refuses the whole set as soon as one segment names a fingerprint that another
+one does not, so there is no way back to it for such a shard.
 
 ## Query exactness
 

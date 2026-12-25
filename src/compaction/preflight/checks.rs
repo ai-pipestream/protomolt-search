@@ -115,6 +115,21 @@ pub(super) fn extract_column_tables(
     }
 }
 
+pub(super) fn field_layers(
+    shard: &crate::segmented::SegmentedShard,
+) -> crate::reshard::FieldLayers {
+    let names = |keeps: &dyn Fn(usize) -> bool| {
+        (0..shard.field_count())
+            .filter(|&f| keeps(f))
+            .map(|f| shard.field_name(f).to_string())
+            .collect()
+    };
+    crate::reshard::FieldLayers {
+        positions: names(&|f| shard.field_has_positions(f)),
+        sentences: names(&|f| shard.field_has_sentences(f)),
+    }
+}
+
 pub(super) fn provider_descriptor(guard: &ShardState) -> (String, String) {
     guard
         .index

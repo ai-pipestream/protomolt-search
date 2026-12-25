@@ -144,6 +144,9 @@ pub struct NodeConfig {
     /// Memory-map sealed segment vector images when `true`, or load into heap
     /// when `false` (the tail remains heap-owned).
     pub vector_mmap: bool,
+    /// Memory for keeping mapped images ready to scan. Every shard of a
+    /// process is given the same one, so its limit covers them together.
+    pub scan_memory: crate::vector::ScanMemory,
     /// On a segmented shard, seal the tail into a segment once it holds
     /// this many documents, so a bulk ingest stays bounded in heap
     /// without waiting for a flush. 0 seals only on flush.
@@ -200,7 +203,7 @@ impl NodeConfig {
     /// How sealed vector images are served under this configuration.
     pub fn vector_load(&self) -> crate::segments::VectorLoad {
         if self.vector_mmap {
-            crate::segments::VectorLoad::Mapped
+            crate::segments::VectorLoad::MappedWithin(self.scan_memory.clone())
         } else {
             crate::segments::VectorLoad::Heap
         }
@@ -280,6 +283,7 @@ impl Default for NodeConfig {
             collection: String::new(),
             udp_hmac_key: None,
             vector_mmap: true,
+            scan_memory: crate::vector::ScanMemory::default(),
             seal_tail_docs: 500_000,
             bigram_fields: Vec::new(),
             wal: false,

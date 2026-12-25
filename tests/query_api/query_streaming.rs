@@ -1,6 +1,10 @@
 //! Public QueryStream exactness, completion certificates, shard errors, and cancellation.
 
 use super::*;
+use common::in_process_node::timed_out;
+use common::mock::start_mock_analysis_delayed;
+use pipestream_search::harness::mock_analysis::AnalysisDelayProbe;
+use std::time::Duration;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_query_stream_is_exact_certified_and_retry_stable() {
@@ -153,26 +157,43 @@ async fn public_query_stream_missing_shard_cannot_certify_completion() {
     assert!(!completion.error_message.is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn public_query_stream_deadline_and_client_drop_cancel_analysis() {
-    use common::mock::start_mock_analysis_delayed;
-    use std::time::{Duration, Instant};
+/// How long the analysis below takes when nobody cancels it: longer than any
+/// query here is let run, and the one bound on the wait for a cancellation.
+const SLOW_ANALYSIS: Duration = Duration::from_secs(60);
 
+/// Every analysis call but the last is over, and so is that one: cancelled,
+/// or completed once its [`SLOW_ANALYSIS`] has passed.
+async fn analysis_calls_ended(probe: &AnalysisDelayProbe, calls: u64) {
+    while probe.cancelled() + probe.completed() < calls {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+async fn analysis_calls_started(probe: &AnalysisDelayProbe, calls: u64) {
+    while probe.started() < calls {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test]
+async fn public_query_stream_deadline_and_client_drop_cancel_analysis() {
     let ((_, _qvec, _handles), addrs) = start_fleet_with_addrs().await;
-    let (analysis, _slow_handle, probe) = start_mock_analysis_delayed(Duration::from_secs(5)).await;
+    let (analysis, _slow_handle, probe) = start_mock_analysis_delayed(SLOW_ANALYSIS).await;
     let coordinator =
         CoordinatorServiceImpl::new(addrs).with_bm25(Some(analysis), Default::default());
-    let request = || QueryRequest {
+    let request = |query_timeout_ms| QueryRequest {
         k: 5,
         selection: Some(lexical_leaf("lex", "zebra")),
+        query_timeout_ms,
         ..Default::default()
     };
 
-    let hurried = QueryRequest {
-        query_timeout_ms: Some(25),
-        ..request()
-    };
-    let events = streamed_query(&coordinator, Some(hurried)).await;
+    let events = timed_out(
+        Duration::from_secs(30),
+        analysis_calls_started(&probe, 1),
+        streamed_query(&coordinator, Some(request(Some(30_000)))),
+    )
+    .await;
     let (_, completion) = stream_parts(&events);
     assert_eq!(
         completion.status,
@@ -180,47 +201,26 @@ async fn public_query_stream_deadline_and_client_drop_cancel_analysis() {
     );
     assert!(completion.response.is_none());
     assert_eq!(completion.error_code, tonic::Code::DeadlineExceeded as u32);
-
-    let cancelled_after_deadline = Instant::now() + Duration::from_secs(2);
-    while probe.cancelled() < 1 && Instant::now() < cancelled_after_deadline {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    analysis_calls_ended(&probe, 1).await;
     assert_eq!(probe.started(), 1, "deadline must start one analysis call");
-    assert_eq!(
-        probe.completed(),
-        0,
-        "deadline must not let analysis finish"
-    );
     assert_eq!(probe.cancelled(), 1, "deadline must drop analysis");
 
-    let mut stream = coordinator
-        .query_stream(Request::new(QueryStreamRequest {
-            collection: String::new(),
-            query: Some(request()),
-        }))
-        .await
-        .unwrap()
-        .into_inner();
+    let stream = coordinator.query_stream(Request::new(QueryStreamRequest {
+        collection: String::new(),
+        query: Some(request(None)),
+    }));
+    let mut stream = stream.await.unwrap().into_inner();
     let accepted = stream.next().await.unwrap().unwrap();
     assert!(matches!(
         accepted.payload,
         Some(query_stream_response::Payload::Revision(_))
     ));
-    let started = Instant::now() + Duration::from_secs(2);
-    while probe.started() < 2 && Instant::now() < started {
-        tokio::time::sleep(Duration::from_millis(5)).await;
+    tokio::select! {
+        () = analysis_calls_started(&probe, 2) => {}
+        early = stream.next() => panic!("cancel test never reached analysis: {early:?}"),
     }
-    assert_eq!(probe.started(), 2, "cancel test never reached analysis");
     drop(stream);
-
-    let cancelled_after_drop = Instant::now() + Duration::from_secs(2);
-    while probe.cancelled() < 2 && Instant::now() < cancelled_after_drop {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    assert_eq!(
-        probe.completed(),
-        0,
-        "dropped client must not finish analysis"
-    );
+    analysis_calls_ended(&probe, 2).await;
+    assert_eq!(probe.started(), 2);
     assert_eq!(probe.cancelled(), 2, "dropped client must cancel execution");
 }

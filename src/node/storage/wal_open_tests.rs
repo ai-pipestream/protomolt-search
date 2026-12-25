@@ -11,8 +11,12 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::pb::AddDocumentsRequest;
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "late_calibration_tests.rs"]
+mod late_calibration;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
+#[path = "seal_crash_tests.rs"]
+mod seal_crash;
 #[path = "stat_error_tests.rs"]
 mod stat_error;
 #[path = "swap_recovery_tests.rs"]
@@ -21,6 +25,8 @@ mod swap_recovery;
 mod wal_bind;
 #[path = "wal_clock_tests.rs"]
 mod wal_clock;
+#[path = "wal_collection_tests.rs"]
+mod wal_collection;
 #[path = "wal_cutover_tests.rs"]
 mod wal_cutover;
 #[path = "wal_fence_tests.rs"]
@@ -35,6 +41,15 @@ fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
 
 /// [`wal_shard`] whose rows are numbered from `slot_offset`.
 fn wal_shard_at(label: &str, slot_offset: u64) -> (NodeConfig, NodeServiceImpl) {
+    let config = shard_config(label, slot_offset);
+    (
+        config.clone(),
+        NodeServiceImpl::new(Some(fresh_index()), config),
+    )
+}
+
+/// A shard with a log in a directory of its own.
+fn shard_config(label: &str, slot_offset: u64) -> NodeConfig {
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -42,17 +57,13 @@ fn wal_shard_at(label: &str, slot_offset: u64) -> (NodeConfig, NodeServiceImpl) 
     let directory =
         std::env::temp_dir().join(format!("wal-open-{label}-{}-{nonce}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
-    let config = NodeConfig {
+    NodeConfig {
         index_path: Some(directory.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
         slot_offset,
         ..Default::default()
-    };
-    (
-        config.clone(),
-        NodeServiceImpl::new(Some(fresh_index()), config),
-    )
+    }
 }
 
 /// The fitted, empty vector index every shard here starts from.
@@ -70,24 +81,33 @@ fn flush_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
 
 /// Append rows `{prefix}0`.. with their vectors and leave them in the tail.
 fn append_rows(node: &NodeServiceImpl, prefix: &str, rows: u64) {
-    let spec = body_spec();
     for i in 0..rows {
-        let text = format!("{prefix}{i} common");
-        let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
-        let document = MaterializedDocument {
-            doc: AddDocumentsRequest {
-                text,
-                analysis: Some(spec.clone()),
-                ..Default::default()
-            },
-            analyzed,
-            vector: Some(crate::harness::unit_vectors(1, DIM, 100 + i)),
-            stable_routing_key: None,
-        };
-        let mut guard = write_shard(&node.state);
-        node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
-            .unwrap();
+        let vector = crate::harness::unit_vectors(1, DIM, 100 + i);
+        append_row(node, format!("{prefix}{i} common"), Some(vector)).unwrap();
     }
+}
+
+/// Append a document, and its vector if it has one, to the tail.
+fn append_row(
+    node: &NodeServiceImpl,
+    text: String,
+    vector: Option<Vec<f32>>,
+) -> Result<(), Status> {
+    let spec = body_spec();
+    let analyzed = crate::analyzer::analyze_document_native(&text, Some(&spec)).unwrap();
+    let document = MaterializedDocument {
+        doc: AddDocumentsRequest {
+            text,
+            analysis: Some(spec),
+            ..Default::default()
+        },
+        analyzed,
+        vector,
+        stable_routing_key: None,
+    };
+    let mut guard = write_shard(&node.state);
+    node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
+        .map(|_| ())
 }
 
 /// What stands at a path, read without following a link.

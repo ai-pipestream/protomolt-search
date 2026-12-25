@@ -61,7 +61,8 @@ fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
 }
 
 /// The empty tail image a flush persists at the index path so a catalog
-/// without sealed vectors keeps its dimension and calibration.
+/// without sealed vectors keeps its dimension and calibration, with or
+/// without documents.
 fn load_root_vector_index(
     config: &NodeConfig,
     declared_generation: bool,
@@ -141,7 +142,10 @@ fn open_segmented_layout(
                 root.display(),
             ));
         }
-        exact_vectors = Some(ExactVectorStore::empty(image.dim_opt()));
+        exact_vectors = Some(
+            ExactVectorStore::beside_index(&set, image.dim_opt())
+                .map_err(|error| format!("segment exact-vector view: {error}"))?,
+        );
         let provider = SegmentedProvider::adopt(set, image)
             .map_err(|error| format!("segment tail image: {error}"))?;
         index = Some(VectorIndex::from_provider(provider));
@@ -254,6 +258,8 @@ impl NodeServiceImpl {
         mut config: NodeConfig,
         phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     ) -> Result<Self, String> {
+        #[cfg(feature = "panic-probe")]
+        crate::fail_stop::panic_probe();
         if config.vector_field.is_empty() {
             return Err("a shard requires a vector field name (--vector-field)".into());
         }
@@ -309,6 +315,9 @@ impl NodeServiceImpl {
         };
         service.settle_catalog_binding(bound_by_log)?;
         crate::compaction::retire_copies(&copies);
+        if let Some(path) = &service.config.index_path {
+            crate::compaction::retire_staged_markers(path);
+        }
         Ok(service)
     }
 }

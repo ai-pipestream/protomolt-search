@@ -12,7 +12,7 @@ use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
 impl DurableControlPlane {
-    pub(super) fn active_node(state: &StoredState, node_id: &str) -> bool {
+    pub(in crate::control_plane) fn active_node(state: &StoredState, node_id: &str) -> bool {
         state
             .nodes
             .get(node_id)
@@ -165,7 +165,7 @@ impl DurableControlPlane {
                     && replica.ready
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint
-                    && replica.analysis_fingerprint == primary.analysis_fingerprint
+                    && replica.analyzes_like(primary)
             })
             .map(|replica| replica.node_id.clone())
             .collect();
