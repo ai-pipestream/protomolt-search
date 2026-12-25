@@ -161,7 +161,10 @@ something and then slows is not raced, nor is a shard whose stream opened on
 its replica.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under
-`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
+`QUERY_STAGE_ADMISSION`. So does the read a `Search` with raw dense controls
+makes before it, to check the controls against every shard; the answer tells
+of the failover once for both. A cascade has no backend read, and a
+`HybridSearch` with raw dense controls reads primaries only.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the
@@ -182,8 +185,7 @@ FP32 scoring pass pin by the same rule. Only a `Query` leads there, and a
 and `HybridSearch` accept no grant, a grant is served on in-process shards
 only, and nothing but a `Query` runs browse or the exact pass.
 
-In no other call does a replica answer for its primary: not in the
-streamed vector fan-out or the backend read before it, and outside a pinned
+In no other call does a replica answer for its primary: outside a pinned
 request not in a `Bm25Search`, a statistics round, a BM25 rescore or a
 lexical boost. A `HybridSearch` runs
 the cascade unless it names another fusion. With a primary down its vector
