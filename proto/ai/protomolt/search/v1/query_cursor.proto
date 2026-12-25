@@ -16,8 +16,10 @@ message QueryCursorEnvelope {
   bytes read_versions_sha256 = 4;
   // Format 3: when the first page's query ran, in seconds since 1970 in UTC.
   // Every later page reads "today" or "last week" in the query's text against
-  // it, so all pages have the same filters.
-  int64 moment_seconds = 5;
+  // it, so all pages have the same filters. Absent where the coordinator reads
+  // no filters from the text, so that a query repeated there has the same
+  // cursor.
+  optional int64 moment_seconds = 5;
 }
 
 // The server derives this from its resolved request and authorization decision.

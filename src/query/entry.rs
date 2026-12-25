@@ -20,7 +20,8 @@ use crate::pb::{
 };
 use crate::turbo_bridge::query_reader::QueryMoment;
 
-/// Execute one public query, whose text is read as asked at `moment`.
+/// Execute one public query. Where its text is read for filters, it is read as
+/// asked at `moment`.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
 /// pool, and a route that lost a shard whose rows it had already selected
@@ -30,7 +31,7 @@ use crate::turbo_bridge::query_reader::QueryMoment;
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
-    moment: QueryMoment,
+    moment: Option<QueryMoment>,
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
     loop {
@@ -58,7 +59,7 @@ pub(crate) async fn execute(
 async fn execute_once(
     coordinator: &CoordinatorServiceImpl,
     req: &QueryRequest,
-    moment: QueryMoment,
+    moment: Option<QueryMoment>,
 ) -> Result<Routed, Status> {
     let t_total = std::time::Instant::now();
     let selection = req

@@ -26,6 +26,11 @@ fn context() -> QueryCursorContext {
 const NOW: QueryMoment = QueryMoment(1_798_099_200);
 
 fn issued(signer: Arc<CursorSigner>) -> String {
+    issued_at(signer, Some(NOW))
+}
+
+/// The cursor of a query that ran at `moment`, or whose text nothing reads.
+fn issued_at(signer: Arc<CursorSigner>, moment: Option<QueryMoment>) -> String {
     let mut binding = CursorBinding::prepare(
         signer,
         &mut QueryRequest {
@@ -33,7 +38,7 @@ fn issued(signer: Arc<CursorSigner>) -> String {
             ..Default::default()
         },
         context(),
-        NOW,
+        moment,
     )
     .unwrap();
     let mut response = QueryResponse {
@@ -57,7 +62,8 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         StatsClaim::required(3, &[7; 32]).unwrap(),
         StatsClaim::required(4, &[9; 32]).unwrap(),
     ];
-    let mut binding = CursorBinding::prepare(signer.clone(), &mut query(), context(), NOW).unwrap();
+    let mut binding =
+        CursorBinding::prepare(signer.clone(), &mut query(), context(), Some(NOW)).unwrap();
     let mut response = QueryResponse {
         next_cursor: "tvq1:2:00000000:7".into(),
         ..Default::default()
@@ -90,7 +96,7 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         request.cursor = response.next_cursor.clone();
         // Static context still validates without contacting a shard.
         let mut resumed =
-            CursorBinding::prepare(signer.clone(), &mut request, context(), NOW).unwrap();
+            CursorBinding::prepare(signer.clone(), &mut request, context(), Some(NOW)).unwrap();
         assert_eq!(
             resumed.bind_read_versions(&versions).is_ok(),
             versions == claims
@@ -110,8 +116,8 @@ fn every_page_runs_at_the_moment_of_the_first() {
         };
         let now = QueryMoment(NOW.0 + later);
         let mut binding =
-            CursorBinding::prepare(signer.clone(), &mut request, context(), now).unwrap();
-        assert_eq!(binding.moment(), NOW, "{later} seconds later");
+            CursorBinding::prepare(signer.clone(), &mut request, context(), Some(now)).unwrap();
+        assert_eq!(binding.moment(), Some(NOW), "{later} seconds later");
         let mut response = QueryResponse {
             next_cursor: "tvq1:2:00000000:7".into(),
             ..Default::default()
@@ -119,6 +125,36 @@ fn every_page_runs_at_the_moment_of_the_first() {
         binding.bind_read_versions(&[]).unwrap();
         binding.finish(&mut response).unwrap();
         cursor = response.next_cursor;
+    }
+}
+
+/// A coordinator that reads no filters from the text puts no time in its
+/// cursors, and one that reads them does not go on without the first's.
+#[test]
+fn only_a_query_whose_text_is_read_has_its_moment_in_the_cursor() {
+    let signer = Arc::new(CursorSigner::from_key([7; 32]));
+    let moment_of = |cursor: &str| signer.open(cursor).unwrap().moment_seconds;
+    let (read, unread) = (issued(signer.clone()), issued_at(signer.clone(), None));
+    assert_eq!((moment_of(&read), moment_of(&unread)), (Some(NOW.0), None));
+    for (cursor, now, goes_on) in [
+        (&read, Some(NOW), true),
+        (&read, None, false),
+        (&unread, Some(NOW), false),
+        (&unread, None, true),
+    ] {
+        let mut request = QueryRequest {
+            k: 2,
+            cursor: cursor.clone(),
+            ..Default::default()
+        };
+        let page = CursorBinding::prepare(signer.clone(), &mut request, context(), now);
+        match page {
+            Ok(page) => assert!(goes_on && page.moment() == now, "{now:?}"),
+            Err(refused) => {
+                assert!(!goes_on, "{now:?}: {refused}");
+                assert_eq!(refused.code(), Code::FailedPrecondition);
+            }
+        }
     }
 }
 
@@ -134,7 +170,7 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
         required_topology_generation: 9,
         ..Default::default()
     };
-    CursorBinding::prepare(signer.clone(), &mut request, context(), NOW).unwrap();
+    CursorBinding::prepare(signer.clone(), &mut request, context(), Some(NOW)).unwrap();
     assert_eq!(request.cursor, "tvq1:2:00000000:7");
     for position in [PREFIX.len(), token.len() - 1] {
         let mut corrupt = token.clone().into_bytes();
@@ -162,7 +198,7 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
             ..Default::default()
         },
         anonymous,
-        NOW
+        Some(NOW)
     )
     .is_err());
     let other = CursorSigner::from_key([8; 32]);
@@ -204,7 +240,7 @@ fn every_authority_and_route_component_is_bound() {
                 ..Default::default()
             },
             ctx,
-            NOW,
+            Some(NOW),
         );
         assert!(
             matches!(result, Err(error) if error.code() == Code::FailedPrecondition),
@@ -239,7 +275,7 @@ fn decoder_refuses_old_malformed_oversized_and_noncanonical_tokens() {
         read_versions_sha256: vec![2; 32],
         context_sha256: vec![1; 32],
         boundary: "b".into(),
-        moment_seconds: NOW.0,
+        moment_seconds: Some(NOW.0),
     };
     for change in 0..5 {
         let mut envelope = envelope.clone();

@@ -221,7 +221,8 @@ Mutation or compaction invalidates the cursor even when its old boundary still
 matches. See [query read versions](query-read-versions.md); this is a data
 consistency guard, not document or field authorization for restricted queries.
 
-Format 3 carries the second at which the first page's query ran. It is signed
+Format 3 carries the second at which the first page's query ran, where the
+coordinator reads filters from the query's text. It is signed
 like the rest of the envelope, so a client cannot move the dates that "today" in
 its query stands for, and it tells the client nothing but the server's time.
 
