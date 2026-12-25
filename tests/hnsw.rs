@@ -11,7 +11,7 @@ mod common;
 use common::{start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::hnsw::{HnswConfig, HNSW};
+use pipestream_search::hnsw::{BuildMode, HnswConfig, HNSW};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
