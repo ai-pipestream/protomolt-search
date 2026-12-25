@@ -35,7 +35,10 @@ fn told(answer: Result<SearchResponse, tonic::Status>) -> String {
         Err(error) => format!("{:?}: {}", error.code(), error.message()),
         Ok(answer) => {
             let rows = answer.hits.iter().map(|hit| (hit.vector_id, hit.score));
-            let issues = answer.issues.iter().map(|one| (one.reason, one.shard, one.rows_retained));
+            let issues = answer
+                .issues
+                .iter()
+                .map(|one| (one.reason, one.shard, one.rows_retained));
             format!(
                 "{} {:?} {:?} {:?}",
                 answer.status,
