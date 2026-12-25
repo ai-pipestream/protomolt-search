@@ -1,15 +1,21 @@
 //! Copies that the plane counts on and this node no longer has.
 
-use crate::pb::{ClusterNodeState, ClusterPlan, PlacementActionKind, ShardReplicaState};
+use crate::pb::{
+    ClusterNodeState, ClusterPlan, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+};
 
 use super::NodeAgent;
 
 impl NodeAgent {
     /// Report each copy that `plan` has as a ready one of this node, and that
-    /// the node does not serve, as not ready, so that another copy takes its
-    /// place. The plane can count on a copy again while its node removes it,
-    /// and a node can come back with an empty disk. The answer names each
-    /// report that failed.
+    /// is not on its disk, as not ready, so that another copy takes its place.
+    /// The plane can count on a copy again while its node removes it, and a
+    /// node can come back with an empty disk. The answer names each report
+    /// that failed.
+    ///
+    /// A copy that is on the disk and not served is not gone: it, or another
+    /// one before it, could not be opened. It can have writes that no other
+    /// copy has yet, and the plane would have it replaced by one without them.
     ///
     /// `served` is what the node served before it read `plan`: it serves a
     /// copy before the plane has it as ready, and stops only after the plane
@@ -20,16 +26,18 @@ impl NodeAgent {
         for copy in plan.replicas.iter().filter(|it| &it.node_id == node_id) {
             let is_served =
                 served.contains(&copy.shard_id) || self.served(&copy.shard_id).is_some();
-            if is_served || !is_missed(node_id, copy, plan) {
+            if is_served || self.is_on_disk(&copy.shard_id) || !is_missed(node_id, copy, plan) {
                 continue;
             }
             eprintln!(
-                "node {:?}: shard {:?} is not served here, but the plane has a ready copy of this \
+                "node {:?}: shard {:?} is not here, but the plane has a ready copy of this \
                  node at {}; reporting it as not ready",
                 node_id, copy.shard_id, copy.addr
             );
             let gone = ShardReplicaState {
                 ready: false,
+                // The plane can have made another copy the primary since.
+                role: ShardReplicaRole::Replica as i32,
                 ..copy.clone()
             };
             if let Err(error) = self.send_report(gone).await {
@@ -37,6 +45,12 @@ impl NodeAgent {
             }
         }
         failed
+    }
+
+    /// Whether the node has files of a copy it placed, or can't tell.
+    fn is_on_disk(&self, shard_id: &str) -> bool {
+        let dir = self.shard_dir(shard_id);
+        dir.map_or(true, |dir| dir.try_exists().unwrap_or(true))
     }
 }
 

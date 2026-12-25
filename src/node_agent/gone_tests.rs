@@ -68,6 +68,7 @@ async fn a_copy_that_is_gone_is_reported_when_another_can_take_over() {
         plan.replicas[0].role = role as i32;
         let gone = ShardReplicaState {
             ready: false,
+            role: ShardReplicaRole::Replica as i32,
             ..plan.replicas[0].clone()
         };
         assert_eq!(reported(plan, "gone").await, [gone]);
@@ -201,6 +202,26 @@ async fn a_shard_served_before_or_after_the_plan_was_read_is_not_gone() {
     agent.shards().insert("s0".into(), shard);
     assert!(agent.report_gone(&[], &plan).await.is_empty());
     assert_eq!(count(), 1, "served after");
+}
+
+/// A shard can fail to open, and then those after it are not served either.
+/// They can have writes that the other copies lack.
+#[tokio::test]
+async fn a_copy_that_is_on_the_disk_is_not_gone() {
+    let plane = ScriptedPlane::new(0, &[15_000]);
+    let agent = agent_over(
+        channel_to(ClusterControlServer::new(plane.clone())),
+        "on-disk",
+    );
+    agent.register().await.unwrap();
+    let dir = agent.shard_dir("s0").unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
+    let count = || plane.reported.lock().unwrap().len();
+    assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+    assert_eq!(count(), 0, "its files are there");
+    std::fs::remove_dir(&dir).unwrap();
+    assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+    assert_eq!(count(), 1, "they are not");
 }
 
 /// Node `a` has come back with an empty disk. Searches go to it until it says
