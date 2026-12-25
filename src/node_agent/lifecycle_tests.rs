@@ -42,7 +42,7 @@ pub(super) struct ScriptedPlane {
     register_after: Duration,
     answer_after: Duration,
     plan_after: Duration,
-    unavailable: usize,
+    pub(super) unavailable: usize,
     failed: Option<(usize, Code)>,
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,

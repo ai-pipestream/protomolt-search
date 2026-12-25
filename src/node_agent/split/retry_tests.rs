@@ -23,7 +23,7 @@ use crate::pb::{
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
 use super::super::host::{node_health, rows_of};
-use super::super::placed::listener_port;
+use super::super::ports::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
@@ -358,6 +358,25 @@ async fn a_split_goes_on_after_a_restart_between_its_steps() {
         agent.stop();
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The split built the child itself, so it need not open to be replaced.
+#[tokio::test]
+async fn a_split_replaces_a_child_of_its_own_that_did_not_open() {
+    let dir = directory("closed-child");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    let source = agent.served("s0").unwrap();
+    let segments = agent.shard_dir(CHILDREN[0]).unwrap().join("shard.segments");
+    end(agent).await;
+    std::fs::write(segments.join("segments.json"), "garbage").unwrap();
+
+    let agent = agent_over(&dir, source);
+    assert_eq!(agent.open_placed().await.unwrap(), CHILDREN[1..]);
+    assert!(agent.closed_shards().contains_key(CHILDREN[0]));
+    assert_goes_on(&agent, "with a child closed").await;
+    assert!(agent.closed_shards().is_empty());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Somebody can have put a shard of another collection there, and a directory

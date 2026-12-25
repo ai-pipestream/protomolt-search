@@ -67,6 +67,34 @@ pub(crate) fn set_slot_limit(args: &[String]) -> Result<(), Box<dyn std::error::
     Ok(())
 }
 
+/// `give-up-copy --data-dir=DIR --collection=NAME --shard=ID`: state that the
+/// files of a placed copy are lost, so that another copy takes its place. The
+/// node can be running.
+pub(crate) fn give_up_copy(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let (mut data_dir, mut collection, mut shard) = (None, None, None);
+    for arg in args {
+        match arg.split_once('=') {
+            Some(("--data-dir", value)) => data_dir = Some(std::path::PathBuf::from(value)),
+            Some(("--collection", value)) => collection = Some(value),
+            Some(("--shard", value)) => shard = Some(value),
+            _ => return Err(format!("give-up-copy has no argument {arg:?}").into()),
+        }
+    }
+    let (Some(data_dir), Some(collection), Some(shard)) = (data_dir, collection, shard) else {
+        return Err(
+            "usage: give-up-copy --data-dir=DIR --collection=NAME --shard=ID (--collection= for \
+             the unnamed collection)"
+                .into(),
+        );
+    };
+    pipestream_search::node_agent::give_up_copy(&data_dir, collection, shard)?;
+    println!(
+        "the copy of shard {shard:?} is given up; its node says so with its next report, and \
+         another copy that is ready takes its place"
+    );
+    Ok(())
+}
+
 /// A background task of the process; `run` joins every one before exit.
 type TaskHandle = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 

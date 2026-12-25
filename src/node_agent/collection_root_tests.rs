@@ -9,7 +9,8 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{AddDocumentsRequest, FlushRequest, HealthRequest};
 
-use super::placed_tests::{data_dir, free_port_run};
+use super::closed_tests::until;
+use super::placed_tests::{data_dir, free_port_run, tcp_free};
 use super::{collection_root, NodeAgent, NodeAgentConfig, PlacedShard};
 
 /// An agent of `collection` under `data_dir`, placing from `template`.
@@ -302,17 +303,19 @@ async fn names_that_differ_only_by_case_fail_a_new_placement() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A log that names no collection under a named root fails the open: the
+/// A log that names no collection under a named root closes its shard: the
 /// agent always names the log of a shard it places, so the log was put
 /// there by hand and is not adopted.
 #[tokio::test]
-async fn an_unnamed_log_under_a_named_root_fails_the_open() {
+async fn an_unnamed_log_under_a_named_root_closes_its_shard() {
     let dir = data_dir("unnamed-placed-log");
     let books = collection_agent(&dir, "books", &NodeConfig::default());
     books.serve_placed(placement("s0", "books")).await.unwrap();
     let shard_dir = books.shard_dir("s0").unwrap();
+    let port = books.placed("s0").unwrap().port;
     books.stop();
     drop(books);
+    until("its port is free", || tcp_free(port).then_some(())).await;
     let wal_dir = crate::wal::wal_dir(&shard_dir.join("shard"));
     let (_, gen_dir) = crate::wal::latest_gen(&wal_dir).unwrap().unwrap();
     let mut manifest = crate::wal::read_manifest(&gen_dir).unwrap();
@@ -320,7 +323,8 @@ async fn an_unnamed_log_under_a_named_root_fails_the_open() {
     manifest.collection.clear();
     crate::wal::write_manifest(&gen_dir, &manifest).unwrap();
     let again = collection_agent(&dir, "books", &NodeConfig::default());
-    let error = again.open_placed().await.unwrap_err();
+    assert_eq!(again.open_placed().await, Ok(Vec::new()));
+    let error = &again.closed_shards()["s0"].reason;
     assert!(
         error.contains("names no collection, but it is under the root of collection \"books\""),
         "{error}"
@@ -382,10 +386,10 @@ fn the_slot_limit_step_writes_only_the_named_collections_shard() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A record of another collection fails both ways in: found under this
-/// collection's root at the open, and handed to this agent to place.
+/// A record of another collection is not served, whether it is found under
+/// this collection's root at the open or handed to this agent to place.
 #[tokio::test]
-async fn a_record_of_another_collection_fails_the_open_and_the_placement() {
+async fn a_record_of_another_collection_is_not_served() {
     let dir = data_dir("foreign-record");
     let books = collection_agent(&dir, "books", &NodeConfig::default());
     let error = books
@@ -401,7 +405,8 @@ async fn a_record_of_another_collection_fails_the_open_and_the_placement() {
     let shard = books.shard_dir("s1").unwrap();
     std::fs::create_dir_all(&shard).unwrap();
     placement("s1", "films").write(&shard).unwrap();
-    let error = books.open_placed().await.unwrap_err();
+    assert_eq!(books.open_placed().await, Ok(Vec::new()));
+    let error = &books.closed_shards()["s1"].reason;
     assert!(
         error.contains(
             "names collection \"films\", but it is under the root of collection \"books\""

@@ -132,13 +132,15 @@ impl NodeAgent {
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
-        Ok(control
+        let plan = control
             .get_cluster_plan(GetClusterPlanRequest {
                 collection: self.inner.config.collection.clone(),
             })
             .await
             .map_err(|e| format!("get cluster plan: {e}"))?
-            .into_inner())
+            .into_inner();
+        self.remember_plan_ports(&plan);
+        Ok(plan)
     }
 
     /// `CompletePlacementAction` under this node's lease: the outer error
@@ -314,11 +316,12 @@ impl NodeAgent {
         Ok(())
     }
 
-    /// Report every copy that is gone ([`Self::report_gone`]), and every
-    /// served shard but the children of a split that the plane has not taken,
-    /// and the source of one that it has: it holds the ids of the first for
-    /// that split, and the second is out of use. A report that fails does not
-    /// keep the others from the plane, and the error names every one that did.
+    /// Report every copy that is gone ([`Self::report_gone`]) or closed
+    /// ([`Self::report_closed`]), and every served shard but the children of a
+    /// split that the plane has not taken, and the source of one that it has:
+    /// it holds the ids of the first for that split, and the second is out of
+    /// use. A report that fails does not keep the others from the plane, and
+    /// the error names every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
         let served = self.shard_ids();
         let plan = self.plan().await?;
@@ -333,6 +336,7 @@ impl NodeAgent {
     ) -> Result<usize, String> {
         let mut reported = 0;
         let mut failed = self.report_gone(served, plan).await;
+        failed.extend(self.report_closed(served, plan).await);
         for shard_id in self.shard_ids() {
             if self.awaits_its_split(&shard_id, plan) {
                 continue;
