@@ -402,9 +402,6 @@ impl CoordinatorServiceImpl {
             terms: self.fanout_terms(),
         };
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
-        let beams = (0..n_nodes as u32)
-            .map(|shard| shard_beam(shard, &ctx))
-            .collect();
         let raised = Arc::clone(&ctx.raised);
         let known = Self::filter_known(filters, mask);
         // A shard the request already goes on without answers nothing, so
@@ -442,7 +439,7 @@ impl CoordinatorServiceImpl {
             dropped: DroppedPasses::default(),
             answered_by: AnsweredBy::new(),
             stage: ask.stage,
-            beams,
+            beams: shard_beams(&ctx, n_nodes),
         })
     }
 

@@ -164,6 +164,13 @@ fn shard_beam(shard: u32, ctx: &ShardQueryCtx) -> Option<u32> {
     Some((beam as u32).max(1))
 }
 
+/// [`shard_beam`] for each of `shards`.
+fn shard_beams(ctx: &ShardQueryCtx, shards: usize) -> Vec<Option<u32>> {
+    (0..shards as u32)
+        .map(|shard| shard_beam(shard, ctx))
+        .collect()
+}
+
 /// Merge one shard's published floor into the global one.
 fn observe_shard_floor(shard: u32, leg: Leg, ctx: &ShardQueryCtx, floor: f32) {
     let mut tracker = ctx.tracker.lock().expect("floor tracker mutex poisoned");
