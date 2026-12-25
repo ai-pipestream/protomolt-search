@@ -84,3 +84,35 @@ async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// `a` is being emptied, and `c` has become the primary with its first report,
+/// before it completed the copy. It has rows of its own since. A version that
+/// did not note whose image a copy has made that one.
+#[tokio::test]
+async fn no_image_goes_over_the_rows_of_a_primary() {
+    let dir = directory("image-over-a-primary");
+    let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
+    let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
+    let (action, source) = copy_from("a", &a_addr);
+    let before = ClusterPlan::default();
+    let node = agent.install_copy(&action, &source, &before).await.unwrap();
+    add(&agent.shard_addr("s0").unwrap(), ["one of c", "two of c"]).await;
+    let rows = documents_of(&node).await;
+    assert_eq!(rows.len(), ROWS as usize + 2);
+    let forget = |placed: &mut PlacedShard| placed.image_of.clear();
+    agent.update_placed("s0", forget).unwrap();
+
+    let primary = ShardReplicaState {
+        node_id: "c".into(),
+        role: ShardReplicaRole::Primary as i32,
+        ..source.clone()
+    };
+    let plan = ClusterPlan {
+        replicas: vec![source.clone(), primary],
+        ..Default::default()
+    };
+    let node = agent.install_copy(&action, &source, &plan).await.unwrap();
+    assert_eq!(documents_of(&node).await, rows);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

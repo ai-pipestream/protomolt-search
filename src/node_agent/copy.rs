@@ -122,9 +122,10 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
+        let is_of_source = placed.image_of == source.node_id;
         if placed.installed
             && placed.source_generation == action.target_generation
-            && placed.image_of == source.node_id
+            && (is_of_source || self.is_primary_of(&action.shard_id, plan))
         {
             return Ok(node);
         }
@@ -162,6 +163,17 @@ impl NodeAgent {
             placed.ready = false;
         })?;
         Ok(node)
+    }
+
+    /// Whether the plan has the copy of `shard_id` here as the primary. It takes
+    /// writes then that no other copy has, so no image goes over it.
+    fn is_primary_of(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let node_id = &self.inner.config.node_id;
+        plan.replicas.iter().any(|record| {
+            record.shard_id == shard_id
+                && &record.node_id == node_id
+                && record.role == ShardReplicaRole::Primary as i32
+        })
     }
 
     /// One completion round: sync once more, and complete when the copy's
