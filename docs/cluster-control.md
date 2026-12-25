@@ -102,6 +102,8 @@ requires an existing, valid state file and syncs the loaded state before use;
 missing, malformed or unsupported-format state refuses instead of creating a
 new history. Close every old instance and service clone, including failed ones,
 before reopening; the ownership lock stays held until the last clone drops.
+That drop releases it at once, also when a child process or a program that
+looks at the server's open files still has the lock file open.
 Preserve the intended state file and resolve storage errors before reopening it. The
 legacy `open` constructor still permits initial bootstrap; that behavior must
 not be used to recover missing managed authority state.
@@ -358,15 +360,21 @@ given pair — a replica's single-writer ingest gate makes a race between
 them a loud refusal, not a corruption).
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
-completes with no output; the plane lists drops for retired copies
-after a promotion, and for the copies that other nodes hold of a shard
-that a split or a merge has replaced, once the published routes no longer
-lead to them. A drop is refused, and the action stays pending, when the
-plane still lists this node's copy as the shard's primary, or when the
-shard is configured statically on the node (remove it from the
-configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
-unhandled by name and stay pending; `SPLIT_SHARD` runs the sequence
-below.
+completes with no output; the plane lists drops for retired copies after
+a promotion, and for the copies that other nodes hold of a shard that a
+split or a merge has replaced, once the published routes no longer lead
+to them and the rows are safe without them: each output has as many
+ready copies as the replication factor asks for, or the node has a ready
+copy of every output itself. A copy that is to go itself does not count.
+The plane takes such a drop back when this no longer holds, and the node
+asks for the plan again before it removes anything. Until then the node
+needs the space for the old copy and the new ones together.
+
+A drop is refused, and the action stays pending, when the plane still
+lists this node's copy as the shard's primary, or when the shard is
+configured statically on the node (remove it from the configuration
+instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
+name and stay pending; `SPLIT_SHARD` runs the sequence below.
 
 ## Shard split
 

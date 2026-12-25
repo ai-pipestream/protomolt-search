@@ -227,7 +227,7 @@ async fn asked_again_after_the_seed(
         hits: vec![hit],
         ..Default::default()
     };
-    run.collector.seed(&[(1, 0.0, seed)], 2).unwrap();
+    run.collector.seed(&[(1, 0.0, seed)]).unwrap();
     let (racer, _asked) = run.fanout.race_stand_in(1);
     let empty = StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(Default::default())),

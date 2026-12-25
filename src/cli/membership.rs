@@ -8,6 +8,7 @@ use std::sync::Arc;
 use pipestream_search::config::{Config, NodeMembershipConfig};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::node_agent::{NodeAgent, NodeAgentConfig, ServedShard};
+use pipestream_search::vector::ScanMemory;
 
 use super::{Startup, TaskHandle};
 
@@ -48,12 +49,14 @@ pub(super) fn resolve_advertise(
 /// configured shard.
 fn agent_template(
     cfg: &Config,
+    scan_memory: &ScanMemory,
     turbo_handshake: Option<&turbo_client::IndexGenerationHandshake>,
 ) -> NodeConfig {
     NodeConfig {
         max_k: cfg.max_k,
         udp_hmac_key: cfg.udp_hmac_key.clone(),
         vector_mmap: cfg.vector_mmap,
+        scan_memory: scan_memory.clone(),
         seal_tail_docs: cfg.seal_tail_docs,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,
@@ -179,7 +182,11 @@ pub(super) fn start_agents(
     if by_collection.is_empty() {
         by_collection.insert(String::new(), Vec::new());
     }
-    let template = agent_template(startup.cfg, startup.turbo_handshake.as_ref());
+    let template = agent_template(
+        startup.cfg,
+        &startup.scan_memory,
+        startup.turbo_handshake.as_ref(),
+    );
     for (collection, shards) in by_collection {
         let agent = NodeAgent::new(
             agent_config(startup, membership, advertise, &collection, &template),

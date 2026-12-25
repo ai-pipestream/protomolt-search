@@ -75,7 +75,8 @@ impl SegmentCatalog {
                 }
                 end = segment.end_label_exclusive()?;
             }
-            OpenedSegmentSet::open_manifest(self.root.clone(), manifest, self.load).map(Arc::new)
+            OpenedSegmentSet::open_manifest(self.root.clone(), manifest, self.load.clone())
+                .map(Arc::new)
         })();
         match result {
             Ok(after) => Ok(StagedMaintenance {

@@ -287,7 +287,7 @@ fn min_score_floor(min_score: f32) -> f64 {
     if min_score == 0.0 {
         f64::NEG_INFINITY
     } else {
-        f64::from(min_score)
+        crate::bm25::inclusive_floor(min_score)
     }
 }
 

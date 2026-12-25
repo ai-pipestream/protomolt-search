@@ -24,8 +24,9 @@ fn run(
             .then(|| super::ranking::wire_score(scan.heap.peek().expect("full heap").score));
         if let Some(hook) = hooks.live.as_mut() {
             if let Some(external) = hook(kth.map(f32::next_down)) {
-                if f64::from(external) > controls.floor {
-                    controls.floor = f64::from(external);
+                let external = super::inclusive_floor(external);
+                if external > controls.floor {
+                    controls.floor = external;
                 }
             }
         }

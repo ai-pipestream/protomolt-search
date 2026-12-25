@@ -13,6 +13,7 @@ mod index;
 mod options;
 mod provider;
 mod results;
+mod scan_memory;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,7 @@ pub use index::*;
 pub use options::*;
 pub use provider::*;
 pub use results::*;
+pub use scan_memory::{ScanMemory, ScanMemoryUse};
 
 /// Stable identifier for the currently shipped embedded backend.
 pub const EMBEDDED_TURBOVEC: &str = "embedded-turbovec";

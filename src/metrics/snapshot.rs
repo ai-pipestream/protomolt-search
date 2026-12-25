@@ -1,7 +1,7 @@
 //! The registry as values: the same series the page prints, in the same
 //! order, with the same names and labels.
 
-use super::gauges::{GaugeProvider, MemberGaugeProvider, SHARD_GAUGES};
+use super::gauges::{GaugeProvider, MemberGaugeProvider, SCAN_MEMORY, SHARD_GAUGES};
 use super::registry::{
     read, read_with_member, HistogramReading, Reading, BUCKETS, ERROR_CODES, SCAN_COUNTERS,
 };
@@ -60,6 +60,14 @@ fn gauge(name: &str, labels: Vec<MetricLabel>, value: u64) -> MetricSample {
         labels,
         kind: MetricKind::Gauge as i32,
         value: value as f64,
+    }
+}
+/// An unlabeled sample of the `kind` the page names it with.
+fn scalar(name: &str, kind: &str, value: u64) -> MetricSample {
+    if kind == "counter" {
+        counter(name, Vec::new(), value)
+    } else {
+        gauge(name, Vec::new(), value)
     }
 }
 fn histogram(labels: Vec<MetricLabel>, h: &HistogramReading) -> HistogramSample {
@@ -146,6 +154,9 @@ fn scan_samples(reading: &Reading, samples: &mut Vec<MetricSample>) {
         Vec::new(),
         reading.batched_jobs,
     ));
+    for (name, kind, _, read) in SCAN_MEMORY {
+        samples.push(scalar(name, kind, read(&reading.scan_memory)));
+    }
 }
 
 /// The shard gauges, then the member's series when the process serves one.
@@ -163,11 +174,7 @@ fn gauge_samples(reading: &Reading, samples: &mut Vec<MetricSample>) {
         return;
     };
     for (name, kind, _, value) in member.scalars() {
-        samples.push(if kind == "counter" {
-            counter(name, Vec::new(), value)
-        } else {
-            gauge(name, Vec::new(), value)
-        });
+        samples.push(scalar(name, kind, value));
     }
     if member.peer_rejections.is_empty() {
         samples.push(counter("raft_peer_rejections_total", Vec::new(), 0));

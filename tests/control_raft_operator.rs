@@ -10,11 +10,10 @@
 //! convention: the group needs the mTLS transport, and the log-line
 //! assertion needs the rejection ring).
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
-// Every test holds the target-wide `serial()` guard for its whole body,
-// across awaits, on purpose.
-#![allow(clippy::await_holding_lock)]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -38,16 +37,7 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::Code;
 
 use raft_kit::Voters;
-
-/// Target-wide serialization: the tests share timing-sensitive election
-/// windows and loopback listeners, so each holds this lock whole-body.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+use turns::serial;
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/certs/raft")

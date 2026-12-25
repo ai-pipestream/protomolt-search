@@ -2,16 +2,6 @@
 
 use super::*;
 
-/// Target-wide serialization: the tests share timing-sensitive election
-/// windows and loopback listeners, so each holds this lock whole-body.
-pub(crate) static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-pub(crate) fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
 pub(crate) const WORKFLOW: &[u8] = b"hosted-owner-one";
 
 /// The hosted policy: alice and bob Admin, plus the Ingest grant the

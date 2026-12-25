@@ -59,6 +59,7 @@ pub(super) struct FileConfig {
     pub(super) udp_hmac_key: Option<String>,
     pub(super) seal_tail_docs: Option<u32>,
     pub(super) vector_mmap: Option<bool>,
+    pub(super) scan_memory_bytes: Option<u64>,
     pub(super) role: Option<String>,
     pub(super) node_listen: Option<String>,
     pub(super) coord_listen: Option<String>,

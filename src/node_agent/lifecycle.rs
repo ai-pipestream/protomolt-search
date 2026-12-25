@@ -45,8 +45,15 @@ impl NodeAgent {
             return;
         };
         let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.open_placed().await {
-            eprintln!("node {node_id:?}: {error}");
+        match self.open_placed().await {
+            Ok(opened) if opened.is_empty() => {}
+            Ok(_) => {
+                let template = &self.inner.config.template;
+                if template.vector_mmap {
+                    eprintln!("{}", template.scan_memory.startup_report());
+                }
+            }
+            Err(error) => eprintln!("node {node_id:?}: {error}"),
         }
         if let Err(error) = self.first_report().await {
             eprintln!("node {node_id:?}: report: {error}");

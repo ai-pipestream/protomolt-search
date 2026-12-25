@@ -5,9 +5,9 @@ use std::ops::Range;
 use std::path::Path;
 
 use super::{
-    checked_row_transcripts, embedded_turbovec, Mask, VectorBackendConfig, VectorBackendDescriptor,
-    VectorError, VectorProvider, VectorSearchOptions, VectorSearchResults, VectorStreamBatch,
-    VectorStreamControl, VectorStreamSummary, EMBEDDED_TURBOVEC,
+    checked_row_transcripts, embedded_turbovec, Mask, ScanMemory, VectorBackendConfig,
+    VectorBackendDescriptor, VectorError, VectorProvider, VectorSearchOptions, VectorSearchResults,
+    VectorStreamBatch, VectorStreamControl, VectorStreamSummary, EMBEDDED_TURBOVEC,
 };
 
 /// Sized product-side handle around an arbitrary vector engine.
@@ -111,13 +111,17 @@ impl VectorIndex {
     }
 
     /// Serve one backend image from its file through a memory map: the
-    /// image stays on its pages and the search cache is assembled chunk by
-    /// chunk as scans touch them.
+    /// image stays on its pages, and `memory` keeps what scans arrange of
+    /// them. A backend that scans its image in place spends none of it.
     /// Scores are bit for bit those of [`Self::load`]; the index is
     /// read-only, which is what a sealed segment is.
-    pub fn load_mapped(backend_kind: &str, path: &Path) -> Result<Self, VectorError> {
+    pub fn load_mapped(
+        backend_kind: &str,
+        path: &Path,
+        memory: &ScanMemory,
+    ) -> Result<Self, VectorError> {
         match backend_kind {
-            EMBEDDED_TURBOVEC => embedded_turbovec::load_mapped(path),
+            EMBEDDED_TURBOVEC => embedded_turbovec::load_mapped(path, memory),
             crate::hnsw::HNSW => crate::hnsw::load_mapped(path),
             other => Err(VectorError::new(format!(
                 "cannot load unavailable vector backend {other:?}"

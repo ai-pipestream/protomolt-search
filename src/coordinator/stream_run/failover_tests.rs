@@ -360,7 +360,7 @@ async fn rows_pushed_out_just_before_a_failover_come_back() {
         (PRIMARY_OF_1, many_rows((1100..1103).map(|row| (row, 0.9)))),
     ] {
         shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
         run.inbound(&coordinator, inbound).unwrap();
     }
     fail_over_shard_1(&mut run);
@@ -407,7 +407,7 @@ async fn batches_that_wait_together_share_one_floor() {
             shards.replies.send((PRIMARY_OF_0, reply)).await.unwrap();
         }
         for _ in 0..waiting {
-            let inbound = run.fanout.next_inbound().await.unwrap();
+            let inbound = run.fanout.next_delivery().await.unwrap();
             run.inbound(&coordinator, inbound).unwrap();
         }
         let want: Vec<f32> = want.into_iter().map(f32::next_down).collect();
@@ -434,10 +434,10 @@ async fn a_held_floor_goes_out_before_a_shard_fails() {
     ] {
         shards.replies.send((tag, reply)).await.unwrap();
     }
-    let inbound = run.fanout.next_inbound().await.unwrap();
+    let inbound = run.fanout.next_delivery().await.unwrap();
     run.inbound(&coordinator, inbound).unwrap();
     assert!(floors_told(&mut shards.requests[1]).is_empty(), "held back");
-    let inbound = run.fanout.next_inbound().await.unwrap();
+    let inbound = run.fanout.next_delivery().await.unwrap();
     run.inbound(&coordinator, inbound).unwrap();
     assert_eq!(
         floors_told(&mut shards.requests[1]),

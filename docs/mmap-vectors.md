@@ -22,9 +22,7 @@ the same bytes it reads from a loaded index. Each chunk's ordered candidates
 are merged into the ordered global result window in linear time with one
 reused scratch buffer; the mapped path does not re-sort up to k candidates
 after each chunk, because k=10,000 or more is a normal retrieval shape. The
-assembled chunks live in a bounded least-recently-used cache (64 MiB by
-default), so resident memory stays at the budget plus whatever the page cache
-keeps, never the image.
+assembled chunks are kept for the next scan, up to a memory limit (below).
 Top-k over a mapped image is the streaming scan's chunk loop with a global
 heap per query, the batch's current k-th best seeded as the floor of the
 next chunk (a true lower bound, so pruning is exact and ties at the floor
@@ -39,7 +37,7 @@ forward is a file operation, not a corpus rebuild.
 
 Since upstream 1.1, an index of 32,768 vectors or more whose host kernels
 read the bit-plane layout (aarch64, or x86 with AVX-512 VBMI + VNNI) is
-written as a v8 image with bit-plane units. The `51837e2` (`turbovec-pipestream-s25`)
+written as a v8 image with bit-plane units. The `422fb90`
 fork revision pinned here serves those too: the chunk assembler converts each unit's
 canonical, host-independent planes back to sequential-blocked bytes (the
 converter's route) before the shared transform, and the mapped scan keeps
@@ -55,6 +53,78 @@ refusals, `write` reproducing the loaded bytes, resident memory at open (a
 20 MiB image maps for under an eighth of its size where a load costs the
 image), and the legacy refusal. `cargo test -p turbovec --locked` on the
 chain branch: 43 binaries, 512 tests, all green.
+
+## Memory for scanning
+
+Arranging a chunk for the kernel costs many times what scoring it does, so a
+full scan is fast only over rows that are still arranged in memory. A process
+keeps what its scans arrange under one limit, `--scan-memory-bytes` (config
+`scan_memory_bytes`), which covers every sealed image of every shard it
+serves. Unset, the limit is half of the memory the process may use: the
+machine's, or where that is less the lowest limit of its container, its
+service (`MemoryMax=`) or any other control group it is in. That default is
+for one process on a machine; several that share one are each given their
+part, as `deploy/v7-rebuild/rebuild.sh` does. Zero keeps nothing. The option is
+refused together with `--vector-mmap=false`, which loads the images whole.
+
+A row takes `dimensions x bits / 8 + 4` bytes arranged, so at 4 bits:
+
+| Rows | 256 dimensions | 768 dimensions |
+|---|---|---|
+| 1 million | 132 MB | 388 MB |
+| 10 million | 1.32 GB | 3.88 GB |
+
+- **What fits stays.** Images are kept in pieces of 8,192 rows, and a piece
+  is never dropped to make room for another while its image is open. Just
+  past the limit only the pieces that did not fit are arranged again by each
+  scan. A cache that drops its oldest piece would find nothing it had kept,
+  because every scan reads an image front to back.
+- **First searched, first kept.** Under a limit that is too small, the images
+  searched first hold their room until they are closed, by a compaction that
+  replaces them or by their shard leaving the node. A busy image opened later
+  is arranged again by each scan, however idle the others are. The way out is
+  room for all of them.
+- **Once for concurrent searches.** Searches that reach a piece together
+  wait for the first of them to arrange it. That does not hold for pieces
+  that do not fit: each scan arranges its own.
+- **Answers do not depend on the limit**, only their time.
+- **Visible.** The process prints at startup what its images need and warns
+  when that is more than the limit. The `turbovec_scan_memory_*` metrics
+  report the use, the need, and how often a piece was arranged again
+  (`docs/metrics.md`), and the limit is among the listed settings
+  (`docs/diagnostics.md`).
+
+The limit is for the embedded backend's images. A graph image is read where
+it is mapped and takes none of it. `tests/scan_memory.rs` pins equal answers
+under every limit and counts the arrangements.
+
+### Sizing a node
+
+Sealed postings, graph images and FP32 rows are mapped too: the kernel drops
+their pages when memory runs short, so they make searches slower and never
+get the process killed. Three things cannot be dropped, and their sum has to
+stay below the memory of the machine or container, with some left for mapped
+pages:
+
+    scan memory   the smaller of --scan-memory-bytes and what the images need
+    writes        2 x shards taking writes x --seal-tail-docs x bytes per unsealed row
+    compaction    rows of the largest WAL bucket or output partition x the same bytes
+
+The factor 2 is a full tail being sealed while the next one fills. Drop the
+writes and compaction from the sum for a node that only serves searches.
+
+An unsealed row holds its text's postings on the heap, about 130 bytes for
+each different word of the document. Measured on synthetic text with one
+field and no typed columns: 14 KB for a document of 100 words, 26 KB for 200,
+48 KB for 400. Its vector adds `dimensions x bits / 8 + 4` bytes under the
+embedded backend, up to twice that once it has been searched, or about
+`4 x dimensions + 160` under a graph.
+
+An example for an 8 GB machine: 10 million sealed rows at 768 dimensions take
+3.88 GB, just under the default limit. With 200-word documents and one shard
+taking writes, the default `--seal-tail-docs=500000` would need about 27 GB
+more and the node would be killed whatever the scan memory is. With
+`--seal-tail-docs=25000` the writes take about 1.3 GB and the sum is 5.2 GB.
 
 ## In the product
 

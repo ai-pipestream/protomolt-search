@@ -248,6 +248,28 @@ fn the_plane_forgets_the_oldest_of_many_replaced_shards() {
     report_replica(&plane, &a, late(0), 100);
 }
 
+/// Its node still reports the copy, and has yet to be told to remove it.
+#[test]
+fn the_plane_does_not_forget_a_replaced_shard_that_has_left_a_copy() {
+    let (plane, [a, b]) = planning(ControlPolicy::default());
+    report_replica(&plane, &a, parent(ShardReplicaRole::Primary), 100);
+    report_replica(&plane, &b, parent(ShardReplicaRole::Replica), 100);
+    {
+        let mut state = plane.lock_state().unwrap();
+        let source = state.replicas.values().next().unwrap().clone();
+        DurableControlPlane::replace_shard(&mut state, &source, "a", &[]);
+        for i in 0..1_025 {
+            let replaced = StoredReplica {
+                shard_id: format!("s{i}"),
+                ..source.clone()
+            };
+            DurableControlPlane::replace_shard(&mut state, &replaced, "a", &[]);
+        }
+        assert_eq!(state.replaced.len(), 1_024);
+    }
+    assert_refused(&plane, &b, parent(ShardReplicaRole::Replica));
+}
+
 /// Each of the two covers the whole space, and a coordinator refuses a
 /// topology that holds both.
 #[test]

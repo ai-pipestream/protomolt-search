@@ -91,7 +91,7 @@ async fn a_replica_that_takes_over_brings_its_own_opportunistic_rows() {
     let (mut run, shards) = two_shard_run(query(&filters));
     for row in [one_row(7, 0.9, b"doc-a"), tagged(one_row(8, 0.8, b"doc-b"))] {
         shards.replies.send((SHARD_1, Ok(Some(row)))).await.unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
         run.inbound(&coordinator, inbound).unwrap();
     }
     run.fanout.answer_with_replica(1);

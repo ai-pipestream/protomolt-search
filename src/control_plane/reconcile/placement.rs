@@ -12,7 +12,7 @@ use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
 impl DurableControlPlane {
-    pub(super) fn active_node(state: &StoredState, node_id: &str) -> bool {
+    pub(in crate::control_plane) fn active_node(state: &StoredState, node_id: &str) -> bool {
         state
             .nodes
             .get(node_id)

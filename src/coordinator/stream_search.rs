@@ -275,7 +275,7 @@ impl RowCollector {
 
     /// How many held rows score at least `floor`.
     pub(super) fn hits_from(&self, floor: f32) -> usize {
-        let from = self.heap.iter().filter(|entry| entry.0.score >= floor);
+        let from = (self.best.rows().iter()).filter(|row| row.hit.score >= floor);
         from.count()
     }
 

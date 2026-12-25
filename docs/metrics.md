@@ -200,6 +200,15 @@ Folded in once per completed scan on every route through the scheduler
     turbovec_scan_active_nanoseconds_total   wall time inside the kernel calls
     turbovec_scan_batches_total              batched kernel passes
     turbovec_scan_batched_jobs_total         jobs that rode a batch
+    turbovec_scan_memory_used_bytes          memory holding sealed vectors ready to scan
+    turbovec_scan_memory_needed_bytes        what every open sealed image would take
+    turbovec_scan_memory_kept_total          pieces arranged once and kept
+    turbovec_scan_memory_repeated_total      pieces arranged for one scan, for want of room
+
+The `scan_memory` series cover the whole process, whichever shards it
+serves. A rising `scan_memory_repeated_total` means that full scans pay for
+arranging the same vectors over and over: the images need more than
+`--scan-memory-bytes` (`docs/mmap-vectors.md`).
 
 The offered/published split exists because they were once one counter
 and a knob that suppressed nine tenths of the broadcasts read as having

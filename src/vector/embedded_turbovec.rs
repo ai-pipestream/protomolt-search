@@ -105,11 +105,14 @@ pub(super) fn load(path: &Path) -> Result<VectorIndex, VectorError> {
         .map_err(|e| VectorError::new(format!("load {}: {e}", path.display())))
 }
 
-pub(super) fn load_mapped(path: &Path) -> Result<VectorIndex, VectorError> {
+pub(super) fn load_mapped(
+    path: &Path,
+    memory: &super::ScanMemory,
+) -> Result<VectorIndex, VectorError> {
     // SAFETY: this path is reached only for immutable vector artifacts in
     // a sealed segment generation. Writers publish a different generation
     // and never modify or truncate this image while the segment is open.
-    unsafe { TurboQuantIndex::load_mapped(path) }
+    unsafe { TurboQuantIndex::load_mapped_shared(path, memory.cache()) }
         .map(wrap)
         .map_err(|e| VectorError::new(format!("map {}: {e}", path.display())))
 }

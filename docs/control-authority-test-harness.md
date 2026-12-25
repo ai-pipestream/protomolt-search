@@ -1316,6 +1316,15 @@ With the guard: 20 runs, 20 pass (`fork-guard-window-guarded.log`). The
 guarded reopen blocks on the handoff until the spawn returns, by which time
 the child has closed the inherited file.
 
+**Since then.** The guard covered this repository's own test processes, not
+the lock. A program that looks at the process's open files, as `lsof` and
+process monitors do, also has the locked file open for an instant, and no
+guard covers that: the retake test in `src/test_support.rs` failed on a busy
+machine that way. The control plane now releases its ownership lock by name
+(`src/file_lock.rs`), as redb does for its files, the source authority's
+and the raft log's among them. `tests/fork_window.rs` therefore spawns
+without the guard and reopens while the child still waits before its exec.
+
 Gates, in the 8 GiB scope with two build jobs and four test threads: `cargo check --tests` with raft, tls and fault-injection and with raft only (`fork-guard-check-raft-all.log`, `fork-guard-check-raft-only.log`) and with the default features (`fork-guard-check-default.log`); the four default-feature targets, catalog 21, journal 9, source access 11, the new target 1 (`fork-guard-default-targets.log`); the `test_support` tests 2 (`fork-guard-lib-test-support.log`); with the raft features, crash faults 7, regressions 10, admission 10 and the adversarial worker 11 (`fork-guard-raft-targets.log`); the lib with the default features 815 pass and with raft, tls and fault-injection 833 pass (`fork-guard-lib-default.log`, `fork-guard-lib-raft.log`); clippy with the raft features, the pre-existing deny at `src/vector.rs:1092` and pre-existing warnings, none in the changed files (`fork-guard-clippy.log`); the combined release gate 165 targets, 1818 pass, 0 fail, 1 ignored, the pre-existing `native_matches_opennlp_contract` (`fork-guard-combined-gate.log`); rustfmt on the changed files.
 
 ## Review of 5b48a0b and fa8dfc5 (second reader, 2026-09-09) and the response (Fable)

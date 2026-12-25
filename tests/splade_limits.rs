@@ -4,6 +4,7 @@ mod common;
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use common::stalled_peer::ends_at_its_deadline;
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -259,23 +260,10 @@ async fn coordinator_splade_enforces_deadline_before_and_during_remote_fanout() 
         "an expired SPLADE deadline must fail before dialing any shard"
     );
 
-    let deadline = (std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        + std::time::Duration::from_millis(400))
-    .as_micros() as u64;
-    let inflight = tokio::spawn(async move {
-        coordinator
+    ends_at_its_deadline(async |address, deadline| {
+        CoordinatorServiceImpl::new(vec![address])
             .score_splade_with_deadline("body", &query, 0.0, 2, "", deadline)
             .await
-    });
-    let (_conn, _) = tokio::time::timeout(std::time::Duration::from_secs(2), listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let result = tokio::time::timeout(std::time::Duration::from_secs(3), inflight)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(result.unwrap_err().code(), Code::DeadlineExceeded);
+    })
+    .await;
 }

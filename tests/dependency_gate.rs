@@ -1,8 +1,9 @@
 //! `scripts/check-dependencies.sh` holds main to the newest crates, git
-//! dependencies and actions, and a branch to what it changed: what was as
-//! stale where the branch starts is listed and left to main. Each case runs
-//! the real script in a throwaway repository, with stubs for the commands
-//! that ask the outside world, so nothing leaves this machine.
+//! dependencies and actions once a day, and a pull request or a push to what
+//! it changed: what was as stale where the change starts is listed and left to
+//! the daily run. Each case runs the real script in a throwaway repository,
+//! with stubs for the commands that ask the outside world, so nothing leaves
+//! this machine.
 #![cfg(unix)]
 
 #[path = "common/scratch.rs"]
@@ -73,7 +74,7 @@ fn a_stale_crate_that_the_branch_brings_in_fails() {
 
         let run = rig.run_for_branch();
         run.assert_refused("product lockfile has compatible updates");
-        run.assert_refused(&format!("this branch brings in: {own}\n"));
+        run.assert_refused(&format!("brought in here: {own}\n"));
     }
 }
 
@@ -93,7 +94,7 @@ fn a_stale_lockfile_that_main_does_not_have_fails() {
 
     let run = rig.run_for_branch();
     run.assert_refused("route-cost sidecar lockfile has compatible updates");
-    run.assert_refused("this branch brings in: serde v0.9.0\n");
+    run.assert_refused("brought in here: serde v0.9.0\n");
 }
 
 #[test]
@@ -140,7 +141,8 @@ fn an_action_that_moved_on_fails_main_and_not_a_branch() {
         let run = rig.run_for_branch();
         assert!(run.ok, "{}", run.transcript());
         assert!(
-            run.stdout.contains("; 4 stale items are left to main"),
+            run.stdout
+                .contains("; 4 stale items are left to the daily run"),
             "{}",
             run.transcript()
         );
@@ -214,22 +216,63 @@ fn a_lockfile_that_cargo_cannot_read_fails() {
     }
 }
 
-/// A pull request is compared with the branch it goes to, whose history the
-/// checkout has to bring along. Every other run is the strict one.
+/// The step of the workflow, run as each event runs it. js-sys is stale in the
+/// tree before the change, and rayon comes in stale with the change.
 #[test]
-fn the_workflow_compares_only_pull_requests() {
+fn the_workflow_holds_a_change_to_what_it_brings_in_and_the_daily_run_to_everything() {
+    let rig = Rig::new("workflow");
+    rig.world("crates", "js-sys 1.0.1\nserde 1.0.0\nrayon 2.0.1\n");
+    let before = rig.head();
+    let step = |event: &str, before: &str| {
+        let run =
+            GATE_WORKFLOW.split_once("        run: |\n          set -euo pipefail\n          case");
+        let (_, script) = run.expect("the step that chooses");
+        rig.step(&format!("case{script}"), event, before)
+    };
+    let left = [
+        "product: js-sys v1.0.0 -> v1.0.1",
+        "residual-IVF experiment: js-sys v1.0.0 -> v1.0.1",
+        "route-cost sidecar: js-sys v1.0.0 -> v1.0.1",
+        "ANN benchmark: js-sys v1.0.0 -> v1.0.1",
+    ];
+
+    rig.write("README.md", "a change that brings nothing in\n");
+    rig.commit("another file");
+    step("pull_request", "").assert_left_to_main(&left);
+    step("push", &before).assert_left_to_main(&left);
+    for daily in ["schedule", "workflow_dispatch"] {
+        step(daily, "").assert_refused("product lockfile has compatible updates");
+    }
+
+    let crates = [("js-sys", "1.0.0"), ("serde", "1.0.0"), ("rayon", "2.0.0")];
+    rig.write("Cargo.lock", &product_lock(&crates, 'a'));
+    rig.commit("add a crate");
+    for (event, before) in [("pull_request", ""), ("push", before.as_str())] {
+        step(event, before).assert_refused("brought in here: rayon v2.0.0\n");
+    }
+
+    // The next push starts where rayon is on main already.
+    let before = rig.head();
+    rig.write("README.md", "and one more\n");
+    rig.commit("another file again");
+    let next = step("push", &before);
+    assert!(next.ok, "{}", next.transcript());
+
+    // Without the commit to compare with, nothing is let through.
+    step("push", "").assert_refused("cannot compare with ''");
+    step("push", &revision('0')).assert_refused("cannot compare with '0000");
+}
+
+/// What the step reads comes from the event, and the checkout brings the
+/// history that holds the commit to compare with.
+#[test]
+fn the_workflow_hands_the_gate_the_commit_to_compare_with() {
     let (_, steps) = GATE_WORKFLOW.split_once("    steps:\n").unwrap();
-    assert!(steps.contains("fetch-depth: 0\n"));
-    assert!(steps.contains("BASE_REF: ${{ github.base_ref }}\n"));
-    let (_, gate) = steps
-        .split_once("if [[ $GITHUB_EVENT_NAME == pull_request ]]; then\n")
-        .unwrap();
-    let (for_pull_request, otherwise) = gate.split_once("else\n").unwrap();
-    assert!(for_pull_request
-        .trim_end()
-        .ends_with("scripts/check-dependencies.sh --against \"origin/$BASE_REF\""));
-    assert_eq!(
-        otherwise.split_whitespace().collect::<Vec<_>>(),
-        ["scripts/check-dependencies.sh", "fi"]
-    );
+    for line in [
+        "fetch-depth: 0\n",
+        "BASE_REF: ${{ github.base_ref }}\n",
+        "PUSHED_ONTO: ${{ github.event.before }}\n",
+    ] {
+        assert!(steps.contains(line), "{line}");
+    }
 }

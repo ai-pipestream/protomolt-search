@@ -68,6 +68,16 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             description: "Serve sealed vector images through a memory map (--vector-mmap).",
         },
         FixedKnob {
+            name: "scan_memory_bytes",
+            kind: KnobKind::String,
+            value: config
+                .scan_memory
+                .limit_bytes()
+                .map_or_else(|| "unlimited".to_string(), |bytes| bytes.to_string()),
+            description: "Memory for keeping sealed vectors ready to scan, for the whole \
+                          process (--scan-memory-bytes).",
+        },
+        FixedKnob {
             name: "seal_tail_docs",
             kind: KnobKind::Int,
             value: config.seal_tail_docs.to_string(),
