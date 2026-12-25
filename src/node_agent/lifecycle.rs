@@ -48,7 +48,7 @@ impl NodeAgent {
         if let Err(error) = self.open_placed().await {
             eprintln!("node {node_id:?}: {error}");
         }
-        if let Err(error) = self.report_all().await {
+        if let Err(error) = self.first_report().await {
             eprintln!("node {node_id:?}: report: {error}");
         }
         let report_every = Duration::from_millis(self.inner.config.report_ms.max(100));
@@ -58,6 +58,16 @@ impl NodeAgent {
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
         let _ = tokio::join!(lease_loop, report_loop, worker_loop);
         self.stop();
+    }
+
+    /// End what splits left when the node stopped, and report every served
+    /// shard after it: a source that its children have replaced is none of
+    /// them any more.
+    async fn first_report(&self) -> Result<usize, String> {
+        let plan = self.plan().await?;
+        let settled = self.settle_splits(&plan).await;
+        let reported = self.report_all_with(&plan).await;
+        settled.and(reported)
     }
 
     /// Register, retrying every second until the plane grants a lease.

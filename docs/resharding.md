@@ -122,11 +122,10 @@ acknowledged. A flush that synced one generation of the log and finds
 another at its end, because a compaction cutover or a snapshot install
 swapped it meanwhile, answers `ABORTED`, and the caller retries (the
 same from `ReadWal`, whose first step is that flush). `ReadWal` flushes first
-whenever the log runs past the marker in force, so on a quiet shard it
-hands out nothing a reopen would cut. A record a writer logs while that
-flush runs, or after it once the record has reached the file (it is
-larger than the write buffer, or a seal wrote the buffer out), can
-still be handed out ahead of the flush that makes it durable. While the
+whenever the log runs past the marker in force, and then hands out the log
+up to that marker with the counts of the rows sealed there, so a reader never
+gets a record that a reopen would cut. What a writer logs while that flush
+runs, or after it, is for the next call. While the
 tail is caught mid-row (documents ahead of their vectors with some
 vectors present) the flush, and `ReadWal` with it, refuses naming the
 tail's counts; a tail of documents alone is sealed without vectors, as
@@ -389,14 +388,12 @@ ranges, or mismatched scoring fingerprints fail loudly.
 
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
-
-   Call `Flush` on the source directly before this step. Each file of the
-   log has its own write buffer, so the files on disk end at different
-   clocks, and without the flush most baselines of a busy source are refused
-   with `WAL generation clock gap`. The flush is enough while clients write
-   small rows. A document larger than the buffer (8 KiB) goes to disk at
-   once, so stop clients that write many of those until the baseline is
-   built. A refusal changes nothing at the source: flush and build it again.
+   The baseline ends at the source's last flush, the point a restart of the
+   source would go on from. It does not read the rows written since: they come
+   with the live tail, each one whole, so nothing has to be stopped or flushed
+   for the baseline. Flush the source first when it has taken many rows since
+   its last flush: the baseline builds them faster than the tail brings them.
+   A log that does not hold what the catalog beside it has sealed is refused.
 
    `--split=N` divides the whole hash space, so this baseline fits a source
    that covers `0..=u64::MAX` (the only shard of its map, or of its

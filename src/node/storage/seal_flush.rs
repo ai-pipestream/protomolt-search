@@ -91,26 +91,6 @@ fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
     Ok(())
 }
 
-/// The durable row prefix: rows the sealed catalog owns, never the
-/// volatile heap tail. A frozen-but-unpublished part is not durable
-/// either, so its base bounds the prefix while one exists.
-fn sealed_rows(guard: &ShardState) -> u64 {
-    match guard.bm25.as_ref() {
-        Some(Bm25Shard::Segmented(shard)) => u64::from(
-            shard
-                .frozen()
-                .map_or_else(|| shard.tail_base(), |(base, _, _)| base),
-        ),
-        _ => match guard.index.as_ref().and_then(VectorIndex::as_segmented) {
-            Some(provider) => provider
-                .frozen()
-                .map_or_else(|| provider.tail_base(), |(base, _, _)| base)
-                as u64,
-            None => physical_rows(guard),
-        },
-    }
-}
-
 /// Write the tombstones over the sealed prefix only. Sizing the file to
 /// every physical row would claim unsealed tail rows the catalog and the
 /// truncated WAL cannot recreate after a crash, and reopen would then
@@ -204,7 +184,7 @@ impl NodeServiceImpl {
         };
         let (generation, acknowledged) = self.sync_wal_before_images()?;
         #[cfg(test)]
-        segment_staging_hook::run_in_flush(Point::FlushSynced, self, &config_path)?;
+        segment_staging_hook::run_in_call(Point::FlushSynced, self, &config_path)?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
@@ -215,7 +195,7 @@ impl NodeServiceImpl {
             sealed |= self.seal_tail_with(mode)?;
         }
         #[cfg(test)]
-        segment_staging_hook::run_in_flush(Point::FlushSealed, self, &config_path)?;
+        segment_staging_hook::run_in_call(Point::FlushSealed, self, &config_path)?;
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // The seal checked under a lock it has since dropped; a cutover may

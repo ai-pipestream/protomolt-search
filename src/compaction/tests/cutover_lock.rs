@@ -100,6 +100,52 @@ async fn a_cutover_without_a_log_makes_its_syncs_with_the_shard_readable() {
     .unwrap();
 }
 
+/// A split raises its fence and then goes by the log it finds, so a cutover
+/// that has not swapped the log by then leaves it alone. Right before the
+/// cutover takes the lock is the latest that the fence can come.
+fn run_fence_before_the_lock(index_path: &Path, node: &NodeServiceImpl) {
+    let before = served_texts(node);
+    install_at(Point::CommitStaged, index_path.to_path_buf(), |node| {
+        node.fence_ingest("it moves".to_string());
+        Ok(())
+    });
+    let status = compact(node).expect_err("the shard is fenced");
+    assert!(status.message().contains("it moves"), "{status}");
+    assert_eq!(served_texts(node), before);
+    assert!(!marker_path(index_path).exists());
+    assert_eq!(staged_markers(index_path), Vec::<String>::new());
+    assert_eq!(unpublished_outputs(index_path), Vec::<String>::new());
+    // A failed run with a log keeps it, for somebody to look at.
+    let work_dir = default_work_dir(index_path);
+    assert_eq!(work_dir.exists(), node.config.wal);
+    if node.config.wal {
+        std::fs::remove_dir_all(&work_dir).unwrap();
+    }
+    node.lift_ingest_fence("it moves");
+    compact(node).unwrap();
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_with_a_log_leaves_a_shard_that_was_fenced_meanwhile() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("fenced-meanwhile");
+        append_rows(&node, "row", 6);
+        node.flush_index().unwrap();
+        run_fence_before_the_lock(&config.index_path.unwrap(), &node);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_without_a_log_leaves_a_shard_that_was_fenced_meanwhile() {
+    let (index_path, node) = walless_fixture("fenced-meanwhile", 60);
+    tokio::task::spawn_blocking(move || run_fence_before_the_lock(&index_path, &node))
+        .await
+        .unwrap();
+}
+
 /// Start a flush that seals and then waits; the function returned lets it
 /// replace the live-docs sidecar and waits until it has answered.
 fn flush_held_past_its_seal(

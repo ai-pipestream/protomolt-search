@@ -4,9 +4,9 @@ use crate::node::*;
 
 impl NodeServiceImpl {
     /// WAL replay requires ADMIN, except on a verified cluster-member channel.
-    fn authorize_wal_replay(
+    pub(in crate::node) fn authorize_wal_replay<T>(
         &self,
-        request: &Request<Streaming<AddDocumentsRequest>>,
+        request: &Request<T>,
         replay: bool,
     ) -> Result<Option<crate::authorization::AccessPermit>, Status> {
         if !replay {
@@ -143,9 +143,10 @@ impl NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         crate::metrics::timed(Route::DeleteDocuments, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
+            let mut guard = self.write_unfenced(brings)?;
             self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
                 .map(Response::new)
         })
@@ -157,9 +158,10 @@ impl NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         crate::metrics::timed(Route::CommitReplacements, request, |request| async move {
+            let brings = self.brought_by(&request, Brings::Other);
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
-            let mut guard = write_shard(&self.state);
+            let mut guard = self.write_unfenced(brings)?;
             self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,

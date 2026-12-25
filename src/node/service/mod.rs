@@ -4,8 +4,11 @@ use crate::node::*;
 
 mod attach;
 mod builder;
+mod fence;
 mod layout_diagnostics;
 mod open;
+
+pub(in crate::node) use self::fence::Brings;
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
@@ -23,7 +26,10 @@ pub struct NodeServiceImpl {
     /// Ingest fence set by the node agent during shard split cutover so no
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
-    pub(in crate::node) ingest_fence: Arc<std::sync::Mutex<Option<String>>>,
+    pub(in crate::node) ingest_fence: Arc<tokio::sync::watch::Sender<fence::IngestFences>>,
+    /// What the stream brings that this handle serves, as far as a fence goes
+    /// by it.
+    pub(in crate::node) stream_brings: fence::Brings,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -156,7 +162,8 @@ impl NodeServiceImpl {
             })),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
-            ingest_fence: Arc::new(std::sync::Mutex::new(None)),
+            ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
+            stream_brings: fence::Brings::Other,
             seal_lock: Arc::new(std::sync::Mutex::new(())),
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
@@ -278,38 +285,6 @@ impl NodeServiceImpl {
         if let Some(vocab) = &self.vocab {
             vocab.persist_on_shutdown();
         }
-    }
-
-    /// Fence ingest on this shard: every later ingest stream is refused
-    /// naming `reason`; queries are unaffected. Idempotent.
-    pub fn fence_ingest(&self, reason: String) {
-        *self.ingest_fence.lock().expect("ingest fence lock") = Some(reason);
-    }
-
-    /// The fence reason, when the shard is fenced.
-    pub fn ingest_fence(&self) -> Option<String> {
-        self.ingest_fence.lock().expect("ingest fence lock").clone()
-    }
-
-    /// Claim the single-writer ingest gate, or refuse the stream.
-    pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
-        use std::sync::atomic::Ordering;
-        if let Some(reason) = self.ingest_fence() {
-            return Err(Status::failed_precondition(format!(
-                "ingest is fenced on this shard: {reason}"
-            )));
-        }
-        validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
-        if self
-            .ingest_busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
-            ));
-        }
-        Ok(IngestGuard(self.ingest_busy.clone()))
     }
 
     /// The knobs this node reads at request time.

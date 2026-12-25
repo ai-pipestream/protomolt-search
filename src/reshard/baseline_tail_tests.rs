@@ -19,9 +19,11 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::wal_record;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest};
 use crate::replication::{
-    catch_up_children_once, encode_stable_keys, initialize_live_reshard, LiveChild, LiveSource,
-    STABLE_KEYS_METADATA,
+    catch_up_children_once, encode_stable_keys, initialize_live_reshard, LiveChild,
+    LiveReshardState, LiveSource, STABLE_KEYS_METADATA,
 };
+
+mod unsealed_rows;
 
 const DIM: usize = 8;
 
@@ -75,13 +77,20 @@ struct Source {
 
 impl Source {
     async fn start(scratch: &Scratch) -> Self {
+        let mut source = Self::open(scratch).await;
+        let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
+        let backend = embedded_backend_request(DIM, 4, &shift, &scale);
+        let configured = source.client.configure_vector_backend(backend).await;
+        configured.unwrap();
+        source
+    }
+
+    /// The shard as its files are now.
+    async fn open(scratch: &Scratch) -> Self {
         let index = scratch.0.join("source.tv");
         let node = NodeServiceImpl::open(config(index.clone(), 0), None).unwrap();
         let (addr, _server) = serve_node(node).await;
-        let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-        let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
-        let backend = embedded_backend_request(DIM, 4, &shift, &scale);
-        client.configure_vector_backend(backend).await.unwrap();
+        let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let generation = resolve_gen(&crate::wal::wal_dir(&index)).unwrap();
         Self {
             addr,
@@ -90,38 +99,45 @@ impl Source {
         }
     }
 
+    async fn add_document(&mut self, row: usize, text: String) {
+        let document = AddDocumentsRequest {
+            text,
+            analysis: Some(body_spec()),
+            ..Default::default()
+        };
+        let document = keyed(document, row);
+        self.client.add_documents(document).await.unwrap();
+    }
+
+    async fn add_vector(&mut self, row: usize) {
+        let vector = AddVectorsRequest {
+            vectors: unit_vectors(1, DIM, row as u64),
+            dim: DIM as u32,
+            ..Default::default()
+        };
+        self.client.add_vectors(keyed(vector, row)).await.unwrap();
+    }
+
     /// Write `rows`, each a document and its vector, and have them on disk.
     async fn write(&mut self, rows: std::ops::Range<usize>) {
         for row in rows {
-            let document = AddDocumentsRequest {
-                text: format!("document {row}"),
-                analysis: Some(body_spec()),
-                ..Default::default()
-            };
-            let vector = AddVectorsRequest {
-                vectors: unit_vectors(1, DIM, row as u64),
-                dim: DIM as u32,
-                ..Default::default()
-            };
-            self.client
-                .add_documents(keyed(document, row))
-                .await
-                .unwrap();
-            self.client.add_vectors(keyed(vector, row)).await.unwrap();
+            self.add_document(row, format!("document {row}")).await;
+            self.add_vector(row).await;
         }
         self.client.flush(FlushRequest {}).await.unwrap();
     }
 
-    /// Cut a baseline of two children, with row 3 written once the split
+    /// Cut a baseline of two children. `after_cutoff` runs once the split
     /// has its cutoff and before it has read the rows.
-    async fn baseline_while_writing(&self, scratch: &Scratch) -> StableReshardOutput {
-        let (mut source, generation) = (self.clone(), self.generation.clone());
+    async fn baseline(
+        &self,
+        scratch: &Scratch,
+        after_cutoff: impl FnOnce() + Send + 'static,
+    ) -> Result<StableReshardOutput, String> {
+        let generation = self.generation.clone();
         let (children, runtime) = (scratch.0.join("children"), Handle::current());
         tokio::task::spawn_blocking(move || {
-            let writing = runtime.clone();
-            AFTER_CUTOFF.set(Some(Box::new(move || {
-                writing.block_on(source.write(3..4));
-            })));
+            AFTER_CUTOFF.set(Some(Box::new(after_cutoff)));
             let gens = [generation];
             let request = SplitRequest::new(&gens, 2, &children)
                 .slot_base(10_000)
@@ -135,7 +151,43 @@ impl Source {
         })
         .await
         .unwrap()
-        .unwrap()
+    }
+
+    /// A baseline that row 3 is written beside.
+    async fn baseline_while_writing(&self, scratch: &Scratch) -> StableReshardOutput {
+        let (mut source, runtime) = (self.clone(), Handle::current());
+        let write = move || runtime.block_on(source.write(3..4));
+        self.baseline(scratch, write).await.unwrap()
+    }
+
+    /// Serve the children of `baseline` and start the live tail into them.
+    async fn live_tail(&self, baseline: &StableReshardOutput) -> LiveReshardState {
+        let mut children = Vec::new();
+        for image in &baseline.images.children {
+            let config = config(image.vector_path.clone(), image.slot_offset);
+            let node = NodeServiceImpl::open(config, None).unwrap();
+            let (addr, _server) = serve_node(node).await;
+            children.push(LiveChild {
+                addr,
+                replica: None,
+                hash_lo: image.hash_lo,
+                hash_hi: image.hash_hi,
+                slot_offset: image.slot_offset,
+                base_vectors: 0,
+                base_document_slots: 0,
+                applied_vectors: 0,
+                applied_documents: 0,
+            });
+        }
+        let source = LiveSource {
+            addr: self.addr.clone(),
+            hash_lo: 0,
+            hash_hi: u64::MAX,
+            cutoff: baseline.source_cutoffs[0],
+        };
+        initialize_live_reshard(source, 1, 2, children)
+            .await
+            .unwrap()
     }
 }
 
@@ -171,34 +223,7 @@ async fn a_row_written_while_the_baseline_is_cut_does_not_stop_the_live_tail() {
     let mut source = Source::start(&scratch).await;
     source.write(0..3).await;
     let baseline = source.baseline_while_writing(&scratch).await;
-
-    let mut children = Vec::new();
-    for image in &baseline.images.children {
-        let config = config(image.vector_path.clone(), image.slot_offset);
-        let node = NodeServiceImpl::open(config, None).unwrap();
-        let (addr, _server) = serve_node(node).await;
-        children.push(LiveChild {
-            addr,
-            replica: None,
-            hash_lo: image.hash_lo,
-            hash_hi: image.hash_hi,
-            slot_offset: image.slot_offset,
-            base_vectors: 0,
-            base_document_slots: 0,
-            applied_vectors: 0,
-            applied_documents: 0,
-        });
-    }
-    let live_source = LiveSource {
-        addr: source.addr.clone(),
-        hash_lo: 0,
-        hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
-    };
-    let state = initialize_live_reshard(live_source, 1, 2, children)
-        .await
-        .unwrap();
-
+    let state = source.live_tail(&baseline).await;
     let first = catch_up_children_once(&state).await;
     let retried = catch_up_children_once(&state).await;
     let refused: Vec<String> = [first, retried]
