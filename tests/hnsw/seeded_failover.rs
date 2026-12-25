@@ -6,12 +6,13 @@
 
 use super::*;
 use common::faulty_node::{serve_faulty, Faults};
-use pipestream_search::coordinator::RequestFilters;
+use pipestream_search::coordinator::{FanoutLimits, RequestFilters};
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
     FloorPruneMode, QueryIssueReason, QueryStage, QueryStatus, SearchRequest, SearchResponse,
 };
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 use tonic::Code;
 
 const ROWS: usize = 600;
@@ -87,11 +88,26 @@ async fn start() -> Copies {
 }
 
 impl Copies {
+    /// Race a silent primary's replica after 30 ms. The replica refuses the
+    /// seed pass, so the seed is always the primary's.
+    fn hedged(mut self) -> Self {
+        self.replica.refuse("SearchShard", Code::Unavailable);
+        self.coordinator = self.coordinator.with_limits(FanoutLimits {
+            hedge_delay: Some(Duration::from_millis(30)),
+            ..Default::default()
+        });
+        self
+    }
+
     async fn seeded(&self) -> SearchResponse {
+        self.seeded_top(K).await
+    }
+
+    async fn seeded_top(&self, k: u32) -> SearchResponse {
         let request = SearchRequest {
             field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            k: K,
+            k,
             vector: self.query.clone(),
             floor_prune: Some(true),
             floor_prune_mode: FloorPruneMode::SeededCap as i32,
@@ -185,4 +201,151 @@ async fn a_shard_whose_copies_both_fail_after_the_seed_leaves_nothing_of_the_see
     assert_eq!(told.status, QueryStatus::Warn as i32);
     let coverage = told.coverage.unwrap();
     assert_eq!((coverage.shards_partial, coverage.shards_missing), (0, 1));
+}
+
+/// The replica that wins a race answers with its own rows' version, which is
+/// not the one the primary gave the seed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_ends_the_seed_its_primary_answered() {
+    let copies = start().await.hedged();
+    let (primary, replica) = (&copies.primary, &copies.replica);
+    primary.slow_start("StreamSearch", Duration::from_secs(5));
+    let told = copies.seeded().await;
+    // It won once, and the run without the seed asked it first.
+    assert_eq!(replica.calls("StreamSearch"), 2);
+    assert_eq!(primary.calls("StreamSearch"), 1);
+    assert!(told.seeded_cap_dropped);
+    copies.assert_one_copy("the replica won", &told, true);
+    assert_eq!(
+        (told.status, issues(&told)),
+        (QueryStatus::Success as i32, Vec::new())
+    );
+}
+
+/// A racing replica that loses changes nothing: the primary's version is the
+/// seed's, and the seeded cap stands.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_loses_leaves_the_seed_standing() {
+    let copies = start().await.hedged();
+    let (primary, replica) = (&copies.primary, &copies.replica);
+    primary.slow_start("StreamSearch", Duration::from_millis(300));
+    replica.slow_start("StreamSearch", Duration::from_secs(10));
+    let told = copies.seeded().await;
+    assert_eq!(replica.calls("StreamSearch"), 1, "the replica raced");
+    assert_eq!(primary.calls("StreamSearch"), 1);
+    assert!(!told.seeded_cap_dropped);
+    copies.assert_one_copy("the primary won", &told, false);
+    assert_eq!(
+        (told.status, issues(&told)),
+        (QueryStatus::Success as i32, Vec::new())
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_scanned_on_its_replica_is_not_raced() {
+    let mut copies = start().await;
+    copies.coordinator = copies.coordinator.with_limits(FanoutLimits {
+        hedge_delay: Some(Duration::from_millis(30)),
+        ..Default::default()
+    });
+    copies.primary.refuse("SearchShard", Code::Unavailable);
+    copies
+        .replica
+        .slow_start("StreamSearch", Duration::from_millis(300));
+    let told = copies.seeded().await;
+    assert_eq!(copies.primary.calls("StreamSearch"), 0);
+    assert!(!told.seeded_cap_dropped);
+    copies.assert_one_copy("the replica that answered the seed", &told, true);
+}
+
+/// A replica that wins the race and then breaks gives the shard back to the
+/// primary that answered the seed, and the seed's rows of the shard were
+/// dropped when the replica won. The primary's walk under the cap does not
+/// find each of them again, so the pass runs again without the seed, and
+/// without racing the replica that broke: the answer is the whole one, at
+/// every `k` and also for a strict request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_and_breaks_gives_the_shard_back_to_the_seeds_primary() {
+    let mut copies = start().await.hedged();
+    for seed in 0..2 {
+        copies.query = unit_vectors(1, fixtures::DIM, 0x5EED_FA17 + seed);
+        for k in [10, 50, K] {
+            for partial in [true, false] {
+                let case = format!("query {seed}, k {k}, partial {partial}");
+                copies.coordinator = (copies.coordinator).with_allow_partial_results(partial);
+                let scores = |told: &SearchResponse| -> Vec<u32> {
+                    told.hits.iter().map(|hit| hit.score.to_bits()).collect()
+                };
+                let well = copies.seeded_top(k).await;
+                assert!(!well.seeded_cap_dropped, "{case}");
+                let slow = Duration::from_millis(150);
+                copies.primary.slow_start("StreamSearch", slow);
+                if partial {
+                    copies.replica.fail_after_rows(Code::Unavailable);
+                } else {
+                    copies.replica.rows_then_fail(Code::Unavailable);
+                }
+                let asked = copies.replica.calls("StreamSearch");
+                let told = copies.seeded_top(k).await;
+                let raced = copies.replica.calls("StreamSearch") - asked;
+                // A replica whose rows are all under the floor has none to
+                // break after, and is asked again without the seed.
+                assert!(raced == 1 || partial && raced == 2, "{case}: {raced}");
+                copies.primary.heal();
+                copies.replica.heal();
+                copies.replica.refuse("SearchShard", Code::Unavailable);
+                assert_eq!(scores(&told), scores(&well), "{case}");
+                assert_eq!(
+                    (told.status, issues(&told)),
+                    (QueryStatus::Success as i32, Vec::new()),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
+/// The same without a seed: the replica's rows raised the floor before it
+/// broke, and the primary's walk under that floor may miss some of its own.
+/// A search with no race would have waited for the primary and been whole,
+/// so this one runs again without the replica.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_racing_replica_that_wins_and_breaks_costs_an_unseeded_search_no_row() {
+    let copies = start().await.hedged();
+    let ask = |k: u32, vector: Vec<f32>| {
+        let request = SearchRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            k,
+            vector,
+            floor_prune: Some(true),
+            ..Default::default()
+        };
+        let coordinator = copies.coordinator.clone();
+        async move {
+            let told = coordinator.search(Request::new(request)).await;
+            told.unwrap().into_inner()
+        }
+    };
+    let scores = |told: &SearchResponse| -> Vec<u32> {
+        told.hits.iter().map(|hit| hit.score.to_bits()).collect()
+    };
+    for query in unit_vectors(12, fixtures::DIM, 0x5EED_FA17).chunks(fixtures::DIM) {
+        for k in [10, 50] {
+            let well = ask(k, query.to_vec()).await;
+            let slow = Duration::from_millis(50);
+            copies.primary.slow_start("StreamSearch", slow);
+            copies.replica.rows_then_fail(Code::Unavailable);
+            let told = ask(k, query.to_vec()).await;
+            copies.primary.heal();
+            copies.replica.heal();
+            copies.replica.refuse("SearchShard", Code::Unavailable);
+            assert_eq!(scores(&told), scores(&well), "k {k}");
+            assert_eq!(
+                (told.status, issues(&told)),
+                (QueryStatus::Success as i32, Vec::new()),
+                "k {k}"
+            );
+        }
+    }
 }
