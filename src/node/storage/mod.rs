@@ -4,6 +4,7 @@ mod paths;
 mod seal;
 mod sealed_rows;
 mod sealed_tip;
+pub(in crate::node) mod vector_state;
 mod wal;
 
 pub(crate) use self::paths::probe_path_exists;

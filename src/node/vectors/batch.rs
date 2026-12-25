@@ -1,6 +1,7 @@
 //! Dense vector batch apply: validation, provider commit, and WAL logging.
 
 use crate::multi_res::RetainedVector;
+use crate::node::storage::vector_state::settle_log_or_degrade;
 use crate::node::*;
 
 /// The dimensions one batch was validated against.
@@ -72,14 +73,7 @@ fn log_vectors(
         .expect("constructed or present above")
         .backend_config()
         .map_err(|e| Status::internal(format!("read vector backend config: {e}")))?;
-    if let Some(wal) = guard.wal.as_mut() {
-        wal.update_manifest(|m| {
-            if m.dim == 0 {
-                m.dim = dim as u32;
-            }
-            m.set_backend_config(committed_config.clone());
-        });
-    }
+    settle_log_or_degrade(&mut guard.wal, dim, &committed_config);
     for (i, vector) in effective_vectors.chunks_exact(dim).enumerate() {
         wal_append_or_degrade(
             &mut guard.wal,
@@ -98,30 +92,29 @@ fn log_vectors(
     Ok(())
 }
 
+/// Refuse vectors for a shard that sealed documents without theirs. The
+/// index counts every catalog row, those included, so a vector that comes
+/// after such a seal has no segment to join, calibrated shard or not. The
+/// vector of a mapped row neither: a replica could not follow it.
+pub(in crate::node) fn check_sealed_rows_have_vectors(guard: &ShardState) -> Result<(), Status> {
+    let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+        return Ok(());
+    };
+    let sealed_without_vectors = shard.snapshot().rows_without_vectors();
+    if sealed_without_vectors > 0 {
+        return Err(Status::failed_precondition(format!(
+            "{sealed_without_vectors} rows are sealed in segments without vectors, so this \
+             shard takes no vector any more, neither from AddVectors nor from IngestMapped; \
+             a vector seals with its document. On a new shard, send AddVectors for each \
+             AddDocuments batch before the next Flush, or both at once with IngestMapped"
+        )));
+    }
+    Ok(())
+}
+
 /// Refuse an append whose exact-vector sidecar does not line up with the
 /// provider.
 fn check_exact_shape(guard: &ShardState, dim: usize, index_len: usize) -> Result<(), Status> {
-    // The provider's length counts every catalog row, sealed document-only
-    // rows included: vectors arriving after such a seal have no segment to
-    // join.
-    let sealed_without_vectors: u64 = guard
-        .index
-        .as_ref()
-        .and_then(VectorIndex::as_segmented)
-        .map_or(0, |provider| {
-            let set = provider.snapshot();
-            (0..set.len())
-                .filter(|&i| set.vector(i).is_none())
-                .map(|i| set.metadata(i).rows)
-                .sum()
-        });
-    if sealed_without_vectors > 0 {
-        return Err(Status::failed_precondition(format!(
-            "{sealed_without_vectors} rows are sealed in segments without vectors; \
-             vectors seal with their documents, so send AddVectors for each \
-             AddDocuments batch before the next (or ingest through IngestMapped)"
-        )));
-    }
     let exact = guard.exact_vectors.as_ref().expect("ensured above");
     if exact.len() != index_len || exact.dim() != Some(dim) {
         return Err(Status::failed_precondition(format!(
@@ -182,6 +175,7 @@ impl NodeServiceImpl {
                 "invalid input value at vector {vi}, coord {ci}: {v}"
             )));
         }
+        check_sealed_rows_have_vectors(guard)?;
         let start_slot = guard.index.as_ref().map_or(0, VectorIndex::len);
         Ok(BatchShape {
             raw_dim,
