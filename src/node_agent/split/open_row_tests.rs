@@ -32,12 +32,15 @@ pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), toni
     client.add_vectors(request).await.map(|_| ())
 }
 
-/// Delete a row, and replace another one.
-pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
+pub(super) async fn delete_a_row(client: &mut Client) -> Result<(), tonic::Status> {
     let delete = DeleteDocumentsRequest {
         doc_ids: vec![0],
         ..Default::default()
     };
+    client.delete_documents(delete).await.map(|_| ())
+}
+
+pub(super) async fn replace_a_row(client: &mut Client) -> Result<(), tonic::Status> {
     let replace = CommitReplacementsRequest {
         replacements: vec![Replacement {
             old_doc_id: 1,
@@ -45,9 +48,14 @@ pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::S
         }],
         ..Default::default()
     };
+    client.commit_replacements(replace).await.map(|_| ())
+}
+
+/// Delete a row, and replace another one.
+pub(super) async fn delete_both_ways(mut client: Client) -> [Result<(), tonic::Status>; 2] {
     [
-        client.delete_documents(delete).await.map(|_| ()),
-        client.commit_replacements(replace).await.map(|_| ()),
+        delete_a_row(&mut client).await,
+        replace_a_row(&mut client).await,
     ]
 }
 

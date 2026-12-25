@@ -124,6 +124,21 @@ impl NodeServiceImpl {
         }
     }
 
+    /// The shard for a write outside a stream, or the refusal of the fence.
+    pub(in crate::node) fn write_unfenced(
+        &self,
+        brings: Brings,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, ShardState>, Status> {
+        #[cfg(test)]
+        if let Some(path) = self.config.index_path.as_deref() {
+            use crate::compaction::segment_staging_hook::{run_in_call, Point};
+            run_in_call(Point::ShardAwaited, self, path)?;
+        }
+        let guard = write_shard(&self.state);
+        self.check_fence_for(brings)?;
+        Ok(guard)
+    }
+
     /// Claim the single-writer ingest gate, or refuse the stream.
     pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
         self.claim_ingest_for(Brings::Other)

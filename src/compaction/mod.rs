@@ -313,7 +313,7 @@ impl NodeServiceImpl {
 
 #[cfg(test)]
 pub(crate) mod segment_staging_hook {
-    //! A test seam in a compaction, a flush or the start of a stream: called
+    //! A test seam in a compaction, a flush or the start of a write: called
     //! on the thread that runs it at a [`Point`], so a test can write through
     //! the node exactly then (or fail the run there). Keyed by point and
     //! index path; one-shot.
@@ -348,6 +348,8 @@ pub(crate) mod segment_staging_hook {
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
+        /// In a write outside a stream: before it waits for the shard's lock.
+        ShardAwaited,
         /// In a stream that writes: once the shard's fence allows it, before
         /// it takes the shard's one place for such a stream.
         IngestAllowed,
