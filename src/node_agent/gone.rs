@@ -1,59 +1,109 @@
-//! Copies that the plane counts on and this node no longer has.
+//! Copies that the plane counts on and this node has removed.
+//!
+//! A copy whose files are missing is not taken for gone: its disk can be one
+//! that is not mounted, and it can have writes that no other copy has. So the
+//! agent keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
+//! until the plane knows of it or the shard is placed here again.
+
+use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
 };
 
+use super::files::{create_dir_durably, is_absent, names_in};
+use super::state::{check_path_component, REMOVALS_DIR};
 use super::NodeAgent;
 
 impl NodeAgent {
-    /// Report each copy that `plan` has as a ready one of this node, and that
-    /// is not on its disk, as not ready, so that another copy takes its place.
-    /// The plane can count on a copy again while its node removes it, and a
-    /// node can come back with an empty disk. The answer names each report
-    /// that failed.
-    ///
-    /// A copy that is on the disk and not served is not gone: it, or another
-    /// one before it, could not be opened. It can have writes that no other
-    /// copy has yet, and the plane would have it replaced by one without them.
+    /// Report each copy that this node has removed, and that `plan` still has
+    /// as a ready one of it, as not ready, so that another copy takes its
+    /// place. The plane can count on a copy again while its node removes it.
+    /// The answer names each report that failed.
     ///
     /// `served` is what the node served before it read `plan`: it serves a
     /// copy before the plane has it as ready, and stops only after the plane
     /// listed its removal or took the split of it.
     pub(super) async fn report_gone(&self, served: &[String], plan: &ClusterPlan) -> Vec<String> {
         let node_id = &self.inner.config.node_id;
+        let removals = match self.removals() {
+            Ok(removals) => removals,
+            Err(error) => return vec![error],
+        };
         let mut failed = Vec::new();
-        for copy in plan.replicas.iter().filter(|it| &it.node_id == node_id) {
-            let is_served =
-                served.contains(&copy.shard_id) || self.served(&copy.shard_id).is_some();
-            if is_served || self.is_on_disk(&copy.shard_id) || !is_missed(node_id, copy, plan) {
+        for shard_id in removals {
+            let is_served = served.contains(&shard_id) || self.served(&shard_id).is_some();
+            if is_served || !self.is_removed(&shard_id) {
                 continue;
             }
-            eprintln!(
-                "node {:?}: shard {:?} is not here, but the plane has a ready copy of this \
-                 node at {}; reporting it as not ready",
-                node_id, copy.shard_id, copy.addr
-            );
-            let gone = ShardReplicaState {
-                ready: false,
-                // The plane can have made another copy the primary since.
-                role: ShardReplicaRole::Replica as i32,
-                ..copy.clone()
+            let mut copies = plan.replicas.iter();
+            let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
+            let ended = match copy {
+                None => self.forget_removal(&shard_id),
+                Some(copy) if is_missed(node_id, copy, plan) => self.send_gone(copy).await,
+                Some(_) => Ok(()),
             };
-            if let Err(error) = self.send_report(gone).await {
-                failed.push(error);
-            }
+            failed.extend(ended.err());
         }
         failed
     }
 
-    /// Whether the node has files of a copy it placed, or can't tell.
-    fn is_on_disk(&self, shard_id: &str) -> bool {
-        let dir = self.shard_dir(shard_id);
-        dir.map_or(true, |dir| dir.try_exists().unwrap_or(true))
+    async fn send_gone(&self, copy: &ShardReplicaState) -> Result<(), String> {
+        eprintln!(
+            "node {:?}: shard {:?} was removed here, but the plane has a ready copy of this \
+             node at {}; reporting it as not ready",
+            copy.node_id, copy.shard_id, copy.addr
+        );
+        let gone = ShardReplicaState {
+            ready: false,
+            // The plane can have made another copy the primary since.
+            role: ShardReplicaRole::Replica as i32,
+            ..copy.clone()
+        };
+        self.send_report(gone).await
+    }
+
+    /// The shards with the record of a removal.
+    fn removals(&self) -> Result<Vec<String>, String> {
+        let mut shard_ids = names_in(&self.root()?.join(REMOVALS_DIR))?;
+        shard_ids.sort();
+        Ok(shard_ids)
+    }
+
+    /// Whether the agent has removed the shard, and nothing is in its place.
+    fn is_removed(&self, shard_id: &str) -> bool {
+        self.removal(shard_id).is_ok_and(|record| record.is_file())
+            && self.shard_dir(shard_id).is_ok_and(|dir| is_absent(&dir))
+    }
+
+    pub(super) fn removal(&self, shard_id: &str) -> Result<PathBuf, String> {
+        check_path_component("shard id", shard_id)?;
+        Ok(self.root()?.join(REMOVALS_DIR).join(shard_id))
+    }
+
+    /// Record that the shard's directory has left its place. Called after that
+    /// is durable and before anything of the shard is deleted.
+    pub(super) fn record_removal(&self, shard_id: &str) -> Result<(), String> {
+        let record = self.removal(shard_id)?;
+        create_dir_durably(&self.root()?.join(REMOVALS_DIR))?;
+        std::fs::File::create(&record)
+            .and_then(|_| crate::postings::fsync_parent(&record))
+            .map_err(|error| format!("record the removal at {}: {error}", record.display()))
+    }
+
+    /// The plane knows of the removal, or the shard is placed here again.
+    pub(super) fn forget_removal(&self, shard_id: &str) -> Result<(), String> {
+        let record = self.removal(shard_id)?;
+        let removed = std::fs::remove_file(&record);
+        match removed.and_then(|()| crate::postings::fsync_parent(&record)) {
+            Err(error) if error.kind() != ErrorKind::NotFound => {
+                Err(format!("remove {}: {error}", record.display()))
+            }
+            _ => Ok(()),
+        }
     }
 }
-
 /// Whether `copy`, which node `node_id` does not serve, is one that the plane
 /// takes for a ready copy there, and another node can take over from. If none
 /// can, a report would only hide that the shard's rows are missing. The end of

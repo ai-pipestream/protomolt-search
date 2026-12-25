@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use super::lifecycle_tests::{agent_over, channel_to, run_loops, ScriptedPlane};
+use super::state::REMOVED_DIR;
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::node::{NodeConfig, NodeServiceImpl};
@@ -65,13 +66,17 @@ fn two_copies_of(shard_ids: &[&str]) -> ClusterPlan {
     plan
 }
 
-/// What node `a`, which serves nothing, reports when it reads `plan`.
+/// What node `a`, which has removed its copies, reports when it reads `plan`.
 async fn reported(plan: ClusterPlan, tag: &str) -> Vec<ShardReplicaState> {
     let plane = ScriptedPlane::new(0, &[15_000]);
-    plane.plans.lock().unwrap().push_back(plan);
     let agent = agent_over(channel_to(ClusterControlServer::new(plane.clone())), tag);
     agent.register().await.unwrap();
+    for copy in &plan.replicas {
+        agent.record_removal(&copy.shard_id).unwrap();
+    }
+    plane.plans.lock().unwrap().push_back(plan);
     assert_eq!(agent.report_all().await, Ok(0), "{tag}");
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
     let reported = plane.reported.lock().unwrap();
     reported.clone()
 }
@@ -99,6 +104,7 @@ async fn a_node_reports_what_is_gone_as_soon_as_it_starts() {
         channel_to(ClusterControlServer::new(plane.clone())),
         "start",
     );
+    agent.record_removal("s0").unwrap();
     run_loops(&agent, Duration::from_secs(1)).await;
     let reported = plane.reported.lock().unwrap();
     let reported: Vec<_> = reported
@@ -120,7 +126,11 @@ async fn a_refused_report_of_a_copy_that_is_gone_is_named() {
         "refused",
     );
     agent.register().await.unwrap();
+    for shard_id in ["s0", "s1", "s2"] {
+        agent.record_removal(shard_id).unwrap();
+    }
     let error = agent.report_all().await.unwrap_err();
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
     assert!(error.contains("report shard \"s0\""), "{error}");
     let reported = plane.reported.lock().unwrap();
     let reported: Vec<_> = reported
@@ -199,6 +209,7 @@ async fn a_shard_served_before_or_after_the_plan_was_read_is_not_gone() {
         "served",
     );
     agent.register().await.unwrap();
+    agent.record_removal("s0").unwrap();
     let count = || plane.reported.lock().unwrap().len();
     let plan = two_copies();
     assert!(agent.report_gone(&["s0".into()], &plan).await.is_empty());
@@ -210,32 +221,116 @@ async fn a_shard_served_before_or_after_the_plan_was_read_is_not_gone() {
     agent.shards().insert("s0".into(), shard);
     assert!(agent.report_gone(&[], &plan).await.is_empty());
     assert_eq!(count(), 1, "served after");
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
 
-/// A shard can fail to open, and then those after it are not served either.
-/// They can have writes that the other copies lack.
+/// The disk of a shard, of all shards or of the whole data directory can be
+/// one that is not mounted. The copies on it can have writes that no other has.
 #[tokio::test]
-async fn a_copy_that_is_on_the_disk_is_not_gone() {
+async fn a_copy_whose_files_are_missing_is_not_gone() {
     let plane = ScriptedPlane::new(0, &[15_000]);
     let agent = agent_over(
         channel_to(ClusterControlServer::new(plane.clone())),
-        "on-disk",
+        "missing",
     );
     agent.register().await.unwrap();
-    let dir = agent.shard_dir("s0").unwrap();
-    std::fs::create_dir_all(&dir).unwrap();
+    let place = agent.shard_dir("s0").unwrap();
+    let shards = place.parent().unwrap();
+    let data_dir = &agent.inner.config.data_dir;
+    type Missing<'a> = (&'a str, &'a dyn Fn());
+    let cases: [Missing<'_>; 5] = [
+        ("the data directory", &|| ()),
+        ("the shards", &|| std::fs::create_dir_all(shards).unwrap()),
+        ("the shard", &|| std::fs::create_dir_all(&place).unwrap()),
+        ("the end of a link", &|| {
+            std::fs::create_dir_all(shards).unwrap();
+            std::os::unix::fs::symlink("/not-mounted/s0", &place).unwrap();
+        }),
+        ("a readable disk", &|| {
+            std::fs::create_dir_all(shards.parent().unwrap()).unwrap();
+            std::fs::write(shards, "").unwrap();
+        }),
+    ];
+    for (missing, arrange) in cases {
+        std::fs::create_dir_all(data_dir).unwrap();
+        arrange();
+        assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+        assert_eq!(*plane.reported.lock().unwrap(), [], "{missing} is missing");
+        std::fs::remove_dir_all(data_dir).unwrap();
+    }
+}
+
+/// The node has removed a copy and stops before it tells the plane, which
+/// counts on that copy again. It can stop before all files are deleted, too.
+#[tokio::test]
+async fn a_removed_copy_is_gone_until_it_is_placed_again() {
+    let plane = ScriptedPlane::new(0, &[15_000]);
+    let channel = channel_to(ClusterControlServer::new(plane.clone()));
+    let before = agent_over(channel.clone(), "removed");
+    let copy = PlacedShard {
+        shard_id: "s0".into(),
+        hash_hi: u64::MAX,
+        ..Default::default()
+    };
+    let record = before.removal("s0").unwrap();
+    let rest = before.root().unwrap().join(REMOVED_DIR).join("s0");
     let count = || plane.reported.lock().unwrap().len();
+    for (round, stopped_early) in [(1, false), (2, true)] {
+        before.serve_placed(copy.clone()).await.unwrap();
+        assert!(!record.exists(), "it is here, {round}");
+        before.drop_placed("s0").await.unwrap().unwrap();
+        if stopped_early {
+            std::fs::remove_file(&record).unwrap();
+            std::fs::create_dir_all(&rest).unwrap();
+        }
+        let agent = NodeAgent::new(before.inner.config.clone(), Vec::new());
+        let control = ClusterControlClient::new(channel.clone());
+        *agent.inner.control.lock().unwrap() = Some(control);
+        agent.register().await.unwrap();
+        assert_eq!(agent.open_placed().await, Ok(Vec::new()));
+        assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+        assert_eq!(count(), round, "{stopped_early}");
+        // Somebody has put its files back, on a disk that is not mounted now.
+        let place = agent.shard_dir("s0").unwrap();
+        std::os::unix::fs::symlink("/not-mounted/s0", &place).unwrap();
+        assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+        assert_eq!(count(), round, "{stopped_early}");
+        // It cannot be told whether somebody has.
+        let shards = place.parent().unwrap();
+        std::fs::remove_dir_all(shards).unwrap();
+        std::fs::write(shards, "").unwrap();
+        assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
+        assert_eq!(count(), round, "{stopped_early}");
+        std::fs::remove_file(shards).unwrap();
+    }
+    std::fs::remove_dir_all(&before.inner.config.data_dir).unwrap();
+}
+
+/// The plane has heard of the end of a removal, or has no record of the copy.
+#[tokio::test]
+async fn a_removal_that_the_plane_knows_of_is_forgotten() {
+    let plane = ScriptedPlane::new(0, &[15_000]);
+    let agent = agent_over(
+        channel_to(ClusterControlServer::new(plane.clone())),
+        "known-removal",
+    );
+    agent.register().await.unwrap();
+    let is_recorded = |shard_id: &str| agent.removal(shard_id).unwrap().exists();
+    for shard_id in ["s0", "s1"] {
+        agent.record_removal(shard_id).unwrap();
+    }
     assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
-    assert_eq!(count(), 0, "its files are there");
-    std::fs::remove_dir(&dir).unwrap();
-    let above = dir.parent().unwrap();
-    std::fs::remove_dir(above).unwrap();
-    std::fs::write(above, "").unwrap();
-    assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
-    assert_eq!(count(), 0, "the node can't tell");
-    std::fs::remove_file(above).unwrap();
-    assert!(agent.report_gone(&[], &two_copies()).await.is_empty());
-    assert_eq!(count(), 1, "they are not");
+    assert!(is_recorded("s0"), "the plane has a copy of this node");
+    assert!(!is_recorded("s1"), "the plane has none");
+    let removal = PlacementAction {
+        action_id: 7,
+        shard_id: "s0".into(),
+        ..Default::default()
+    };
+    let plan = ClusterPlan::default();
+    agent.execute_drop(&removal, &plan).await.unwrap();
+    assert_eq!(*plane.completed.lock().unwrap(), [7]);
+    assert!(!is_recorded("s0"));
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
 
@@ -267,14 +362,15 @@ async fn shards_that_do_not_open_are_not_gone() {
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
 
-/// Node `a` has come back with an empty disk. Searches go to it until it says
-/// so, and to the other copy from then on.
+/// Node `a` has removed its copy, which the plane counts on again. Searches go
+/// to it until it says so, and to the other copy from then on.
 #[tokio::test]
 async fn the_plane_routes_to_the_other_copy_once_it_hears_that_one_is_gone() {
     let plane = DurableControlPlane::in_memory(ControlPolicy::default());
     let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
     let channel = channel_to(service);
     let agent = agent_over(channel.clone(), "routes");
+    agent.record_removal("s0").unwrap();
     let mut control = ClusterControlClient::new(channel);
     let other = RegisterNodeRequest {
         node_id: "b".into(),
@@ -301,4 +397,5 @@ async fn the_plane_routes_to_the_other_copy_once_it_hears_that_one_is_gone() {
         assert_eq!(routes, [addr]);
         assert_eq!(agent.report_all().await, Ok(0));
     }
+    std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
