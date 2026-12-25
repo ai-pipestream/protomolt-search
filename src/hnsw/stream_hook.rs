@@ -160,6 +160,11 @@ impl LiveClamp {
         self.top = top;
     }
 
+    /// Trial measurement: `(r, above, max_r, scores seen, floor counted at)`.
+    pub(super) fn state(&self) -> (usize, usize, usize, usize, f32) {
+        (self.r, self.above, self.max_r, self.scores.len(), self.at)
+    }
+
     /// A score the walk's `r`-th best is at or above; `None` once the walk
     /// may use its full beam, or before `r` rows were seen.
     fn bound(&self) -> Option<f32> {

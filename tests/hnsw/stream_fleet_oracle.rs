@@ -267,10 +267,7 @@ fn stream_profile_fleet_oracle() {
                 tallies[t].add(&sc, &merged(&r, k), &truth);
             }
         }
-        println!(
-            "-- k {k}: parked candidates that came back so far: {}",
-            pipestream_search::hnsw::trial_unparked()
-        );
+
         let n = queries_n as f64;
         let spread: Vec<String> = share_of_answer
             .iter()

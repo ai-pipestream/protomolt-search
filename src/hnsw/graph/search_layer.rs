@@ -130,7 +130,6 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
         let mut nbrs = std::mem::take(&mut scratch.nbrs);
         let mut outcome = Walk::Completed;
         loop {
-            self.unpark(&mut beam, scratch, hook);
             let Some(c) = scratch.cand.pop() else {
                 if beam.switch(scratch, hook) {
                     continue;
@@ -171,8 +170,6 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         }
         scratch.nbrs = nbrs;
-        stats.unparked += beam.unparked;
-        super::super::TRIAL_UNPARKED.fetch_add(beam.unparked, std::sync::atomic::Ordering::Relaxed);
         beam.finish(outcome, scratch)
     }
 

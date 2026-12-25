@@ -87,13 +87,6 @@ pub const MAX_DIM: usize = 1 << 16;
 /// starts here, so a product query never runs a beam narrower than one the
 /// gate measured; below it the walk degenerates toward a greedy descent.
 pub const EF_FLOOR: usize = 16;
-/// Trial measurement: parked candidates that came back, over the process.
-pub(crate) static TRIAL_UNPARKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Trial measurement: parked candidates that came back so far.
-pub fn trial_unparked() -> u64 {
-    TRIAL_UNPARKED.load(std::sync::atomic::Ordering::Relaxed)
-}
 /// The candidates a query keeps past the rows it was asked for, as a
 /// multiple of the square root of the index's rows: 126 on 100,000 rows, 400
 /// on 1,000,000. A beam only as wide as a small `k` settles on the first good

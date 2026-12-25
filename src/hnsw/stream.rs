@@ -276,8 +276,21 @@ impl HnswIndex {
                     if !hook.hop() {
                         (res, stats, Walk::Stopped)
                     } else {
+                        let before = stats.scored;
                         let (res, walk) =
                             self.widen_plan(hook.query, ef, plan, &res, scratch, hook, &mut stats);
+                        if std::env::var("PROTOMOLT_TRIAL_DEBUG").is_ok() {
+                            if let Some(c) = hook.live_clamp.as_ref() {
+                                eprintln!(
+                                    "widen: ef1 {ef1} ef {ef} scored {} then {} walk {walk:?} clamp {:?} floor {} current {}",
+                                    before,
+                                    stats.scored - before,
+                                    c.state(),
+                                    *hook.floor,
+                                    graph::Hook::current_floor(&*hook)
+                                );
+                            }
+                        }
                         (res, stats, walk)
                     }
                 }
