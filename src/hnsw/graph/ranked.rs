@@ -14,11 +14,11 @@ use super::Scored;
 /// in the low half (among equal scores the smaller node is the greater
 /// entry). The mapping is one to one, so an entry comes back bit for bit.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-struct Key(u64);
+pub(in crate::hnsw) struct Key(u64);
 
 impl Key {
     #[inline]
-    fn of(item: Scored) -> Self {
+    pub(in crate::hnsw) fn of(item: Scored) -> Self {
         // Flipping the magnitude bits of a negative score orders the bits
         // as signed integers; flipping the sign bit orders them unsigned.
         let bits = item.score.to_bits() as i32;
@@ -27,7 +27,7 @@ impl Key {
     }
 
     #[inline]
-    fn scored(self) -> Scored {
+    pub(in crate::hnsw) fn scored(self) -> Scored {
         let rank = ((self.0 >> 32) as u32 ^ SIGN) as i32;
         let bits = rank ^ ((rank >> 31) as u32 >> 1) as i32;
         Scored {

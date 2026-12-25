@@ -88,6 +88,8 @@ struct Tally {
     busiest_ms: f64,
     total_ms: f64,
     recall: f64,
+    /// Recall of each query, for the worst tenth.
+    per_query: Vec<f64>,
     second_shards: f64,
 }
 
@@ -98,7 +100,18 @@ impl Tally {
         self.busiest_ms += work.iter().map(|w| w.1).fold(0.0, f64::max);
         self.total_ms += work.iter().map(|w| w.1).sum::<f64>();
         let found = answer.iter().filter(|(id, _)| truth.contains(id)).count();
-        self.recall += found as f64 / truth.len().max(1) as f64;
+        let r = found as f64 / truth.len().max(1) as f64;
+        self.recall += r;
+        self.per_query.push(r);
+    }
+
+    /// Mean recall of the worst tenth of the queries, and the lowest.
+    fn worst_tenth(&self) -> (f64, f64) {
+        let mut v = self.per_query.clone();
+        v.sort_by(f64::total_cmp);
+        let n = (v.len() / 10).max(1).min(v.len());
+        let mean = v[..n].iter().sum::<f64>() / n.max(1) as f64;
+        (mean, v.first().copied().unwrap_or(0.0))
     }
 }
 
@@ -259,14 +272,16 @@ fn stream_profile_fleet_oracle() {
             spread.join(" ")
         );
         println!(
-            "strategy | rows scored, all shards | busiest shard | recall@k | shards walking again"
+            "strategy | rows scored, all shards | busiest shard | recall@k | worst 10% | lowest | busiest shard ms | shards walking again"
         );
         for (name, tally) in names.iter().zip(&tallies) {
+            let (worst, lowest) = tally.worst_tenth();
             println!(
-                "{name} | {:.0} | {:.0} | {:.4} | {:.2}",
+                "{name} | {:.0} | {:.0} | {:.4} | {worst:.4} | {lowest:.4} | {:.2} | {:.2}",
                 tally.rows / n,
                 tally.busiest / n,
                 tally.recall / n,
+                tally.busiest_ms / n,
                 tally.second_shards / n
             );
         }

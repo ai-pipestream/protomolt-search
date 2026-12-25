@@ -41,6 +41,9 @@ impl StreamRun<'_> {
         inbound: Inbound,
     ) -> Result<(), Status> {
         let inbound = self.route(inbound);
+        if !is_batch(&inbound) {
+            self.share_held_floor(coordinator);
+        }
         match inbound {
             // A shard the query went on without may still have messages
             // queued; nothing it says counts any more.
@@ -179,6 +182,7 @@ impl StreamRun<'_> {
                 return Err(status);
             }
         }
+        self.share_held_floor(coordinator);
         for shard in self.mark_late(coordinator, &error, None) {
             let error = self.copy_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;
@@ -250,6 +254,15 @@ impl StreamRun<'_> {
         Ok(())
     }
 
+    /// Broadcast a floor held back. What a failed shard's rows did to the
+    /// others is read from the floors shared, so none is held past anything
+    /// but another batch.
+    fn share_held_floor(&mut self, coordinator: &CoordinatorServiceImpl) {
+        if let Some(floor) = self.completion.release() {
+            coordinator.push_stream_floor(&self.fanout, floor);
+        }
+    }
+
     fn batch(
         &mut self,
         coordinator: &CoordinatorServiceImpl,
@@ -260,7 +273,9 @@ impl StreamRun<'_> {
             return Err(crate::coordinator::opportunistic::unasked(shard));
         }
         let update = self.collector.batch(shard, batch, self.query.k)?;
-        if let Some(floor) = self.completion.batch(update) {
+        let floor = self.completion.batch(update);
+        let more_wait = self.fanout.queued() > 0;
+        if let Some(floor) = self.completion.hold(floor, more_wait) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }
         self.collector.publish(
@@ -296,6 +311,14 @@ impl StreamRun<'_> {
         }
         Ok(())
     }
+}
+
+fn is_batch(inbound: &Inbound) -> bool {
+    let Inbound::Message(_, message) = inbound else {
+        return false;
+    };
+    let payload = message.payload.as_ref();
+    payload.is_some_and(|it| matches!(it, stream_search_response::Payload::Batch(_)))
 }
 
 /// A shard's certificate ends its part of the collection: a message after

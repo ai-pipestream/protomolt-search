@@ -12,7 +12,7 @@ use crate::vector::{
 use super::distance::prefetch;
 use super::graph::{self, with_scratch, Hook, Walk};
 use super::plan::Plan;
-use super::stream_hook::{LocalTop, StreamHook};
+use super::stream_hook::{LiveClamp, StreamHook};
 use super::{HnswIndex, HNSW};
 
 /// Rows the enumerate regime streams between polls of the control.
@@ -263,6 +263,7 @@ impl HnswIndex {
                 if let Some(held) = held {
                     *hook.floor = hook.floor.max(held);
                 }
+                hook.clamp_floor_changed();
                 if walk != Walk::Completed && walk != Walk::FloorPruned {
                     (res, stats, walk)
                 } else {
@@ -439,18 +440,13 @@ impl HnswIndex {
                     control,
                 );
                 let share_first = share_first_ef(&effective_options, ef, self.len());
+                let margin = share_first_margin(&effective_options, self.len());
                 // A share-first walk's live floor never cuts tighter than its
                 // own share beam: the floor is the lower of the shared one and
                 // the share beam's last row. Where the share beam is no
                 // narrower than the walk (one shard, or a small k), the walk
                 // keeps its whole beam and the live floor does not cut.
-                let clamp = match share_first {
-                    Some(ef1) => Some(ef1),
-                    None if effective_options.share_first.or_else(env_share_first).is_some() => {
-                        None
-                    }
-                    None => live_clamp(&effective_options, self.len()),
-                };
+                let clamp = share_first.map(|ef1| LiveClamp::new(ef1, ef, margin));
                 let mut hook = match clamp {
                     Some(clamp) => hook.with_live_clamp(clamp),
                     None => hook,
@@ -459,7 +455,7 @@ impl HnswIndex {
                 let outcome = self.stream_query(ef, &plan, &mut hook, scratch, &mut totals);
                 deferred.walks.push(scratch.suspended.take());
                 hook.flush();
-                local_kth = hook.local.as_ref().and_then(LocalTop::kth);
+                local_kth = hook.local_kth();
                 totals.absorb(&outcome, hook.emitted);
                 if !outcome.completed || hook.stopped {
                     stopped = true;
@@ -554,9 +550,6 @@ fn local_top_k(options: &VectorSearchOptions<'_>, query_count: usize) -> Option<
         .map(|spec| spec.floor_k)
 }
 
-/// Trial: the clamp of a live-floor walk, `max(clamp_min, ceil((1 - g) *
-/// gateK))` at the greediness `PROTOMOLT_TRIAL_LIVE_PRUNE_G` (ppm) names;
-/// `None` when it is unset or the stream does not prune.
 /// Trial: the share-sized first beam, `k·p + λ·sqrt(k·p·(1−p))` with
 /// `λ` from `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA`, for an unfiltered walk
 /// whose request shares a floor; `None` when unset or not narrower.
@@ -574,6 +567,23 @@ fn share_first_ef(options: &VectorSearchOptions<'_>, ef: usize, eligible: usize)
     .ceil() as usize;
     let ef1 = ef1.max(super::EF_FLOOR);
     (ef1 < ef).then_some(ef1)
+}
+
+/// Trial: what a share-first beam keeps past the share itself,
+/// `lambda * sqrt(k*p*(1-p)) + spare * sqrt(eligible)`; zero when the walk
+/// is not share-first.
+fn share_first_margin(options: &VectorSearchOptions<'_>, eligible: usize) -> usize {
+    let (Some(shape), Some(spec)) = (
+        options.share_first.or_else(env_share_first),
+        options.floor_prune.filter(|spec| spec.enabled),
+    ) else {
+        return 0;
+    };
+    let p = (f64::from(spec.share_ppm) / 1_000_000.0).clamp(0.0, 1.0);
+    let kp = spec.floor_k as f64 * p;
+    (f64::from(shape.lambda) * (kp * (1.0 - p)).max(0.0).sqrt()
+        + f64::from(shape.spare) * (eligible as f64).sqrt())
+    .ceil() as usize
 }
 
 /// Trial measurement: the share-first shape from
@@ -631,22 +641,3 @@ fn hold_floor() -> bool {
     *H.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR").is_ok())
 }
 
-fn live_clamp(options: &VectorSearchOptions<'_>, eligible: usize) -> Option<usize> {
-    static G: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-    let env_g = *G.get_or_init(|| {
-        std::env::var("PROTOMOLT_TRIAL_LIVE_PRUNE_G")
-            .ok()
-            .and_then(|v| v.parse().ok())
-    });
-    // A share-first request lets the live floor prune with the narrowest
-    // clamp, `clamp_min` slots, once its share beam has ended.
-    let g = env_g.or(options.share_first.map(|_| 1_000_000))?;
-    let spec = options.floor_prune.filter(|spec| spec.enabled)?;
-    Some(
-        crate::vector::FloorPruneSpec {
-            greediness_ppm: g,
-            ..spec
-        }
-        .effective_gate(eligible),
-    )
-}

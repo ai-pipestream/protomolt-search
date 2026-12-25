@@ -1,11 +1,8 @@
 //! Batching, exact scalar rescoring, and mid-stream control hook for HNSW streaming search.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
-
 use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
-use super::graph::Hook;
+use super::graph::{Hook, Key, Scored};
 
 /// Rows buffered before the sink is first called. Every batch sent doubles
 /// the number, up to [`STREAM_BATCH_MOST_ROWS`]: the first ones tell the
@@ -19,55 +16,153 @@ const STREAM_FIRST_FLUSH_HOPS: usize = 2;
 /// [`STREAM_FIRST_FLUSH_HOPS`] layer-0 hops.
 const STREAM_FIRST_FLUSH_ROWS: usize = 8;
 
-/// An exact score ordered by `f32::total_cmp`, for the local top heap.
-#[derive(Clone, Copy, PartialEq)]
-struct Exact(f32);
-
-impl Eq for Exact {}
-
-impl PartialOrd for Exact {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Exact {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&other.0)
-    }
-}
-
 /// The best `k` exact scores a stream scored at or above its prune floor,
 /// whatever the live floor let out: the local `k`-th that may steer the
 /// shard's later segments, which must not depend on floor timing.
+///
+/// Scores are appended, and one selection parts the best from the rest once
+/// an eighth of `k` came in, a few steps for each score where a heap takes
+/// about the logarithm of `k`. Until then [`Self::bound`] lags a little.
 pub(super) struct LocalTop {
     k: usize,
-    best: BinaryHeap<Reverse<Exact>>,
+    /// The best `k` at the last selection, then the scores since.
+    best: Vec<f32>,
+    /// The `k`-th best at the last selection.
+    bound: Option<f32>,
 }
 
 impl LocalTop {
     pub(super) fn new(k: usize) -> Self {
         Self {
             k,
-            best: BinaryHeap::with_capacity(k + 1),
+            best: Vec::with_capacity(k + Self::selected_after(k)),
+            bound: None,
+        }
+    }
+
+    /// The scores that come in between two selections.
+    fn selected_after(k: usize) -> usize {
+        k / 8 + 1
+    }
+
+    /// Take a score, and say whether the bound may have changed for it.
+    #[inline]
+    pub(super) fn offer(&mut self, score: f32) -> bool {
+        if self.k == 0 || self.bound.is_some_and(|bound| score <= bound) {
+            return false;
+        }
+        self.best.push(score);
+        let new = if self.bound.is_some() {
+            Self::selected_after(self.k)
+        } else {
+            0
+        };
+        let due = self.best.len() >= self.k + new;
+        if due {
+            self.settle();
+        }
+        due
+    }
+
+    /// Leave only the best `k` scores, and bring the bound up to them.
+    fn settle(&mut self) {
+        if self.k == 0 || self.best.len() < self.k {
+            return;
+        }
+        let (_, kth, _) = self
+            .best
+            .select_nth_unstable_by(self.k - 1, |a, b| b.total_cmp(a));
+        self.bound = Some(*kth);
+        self.best.truncate(self.k);
+    }
+
+    /// A score the `k`-th best is at or above, once `k` rows were offered.
+    fn bound(&self) -> Option<f32> {
+        self.bound
+    }
+}
+
+/// Trial: how far the shared floor may prune a share-first walk once its
+/// share beam has ended. The walk keeps its `r` best scores, where `r` is
+/// the rows it has found at or above the shared floor plus the margin its
+/// share beam had over its share (`lambda * sigma` and the spare), never
+/// fewer than the share beam and never more than the full beam. A shard
+/// that holds no more than its share stops where its share beam stopped;
+/// one that keeps finding rows above the shared floor widens with them, and
+/// keeps the margin for the graph to route through.
+pub(super) struct LiveClamp {
+    min_r: usize,
+    max_r: usize,
+    margin: usize,
+    r: usize,
+    /// Every score the walk has seen, to choose the best `r` again.
+    scores: Vec<f32>,
+    /// Scores at or above `at`, the shared floor they were counted under.
+    above: usize,
+    at: f32,
+    top: LocalTop,
+}
+
+impl LiveClamp {
+    pub(super) fn new(share_beam: usize, full_beam: usize, margin: usize) -> Self {
+        let min_r = share_beam.max(1);
+        Self {
+            min_r,
+            max_r: full_beam.max(min_r),
+            margin,
+            r: min_r,
+            scores: Vec::with_capacity(min_r),
+            above: 0,
+            at: f32::INFINITY,
+            top: LocalTop::new(min_r),
         }
     }
 
     pub(super) fn offer(&mut self, score: f32) {
-        if self.kth().is_some_and(|kth| score <= kth) {
-            return;
+        self.scores.push(score);
+        if score >= self.at {
+            self.above += 1;
         }
-        self.best.push(Reverse(Exact(score)));
-        if self.best.len() > self.k {
-            self.best.pop();
-        }
+        self.top.offer(score);
+        self.grow();
     }
 
-    /// The `k`-th best score, once `k` rows were offered.
-    pub(super) fn kth(&self) -> Option<f32> {
-        (self.k > 0 && self.best.len() == self.k)
-            .then(|| self.best.peek().map(|Reverse(Exact(s))| *s))
-            .flatten()
+    /// Count again under a new shared floor.
+    pub(super) fn floor_is(&mut self, floor: f32) {
+        if floor == self.at || !floor.is_finite() {
+            return;
+        }
+        self.at = floor;
+        self.above = self.scores.iter().filter(|&&s| s >= floor).count();
+        self.grow();
+    }
+
+    /// Widen `r` to the rows found above the shared floor plus the margin,
+    /// an eighth at a time so the best `r` are chosen again only rarely.
+    fn grow(&mut self) {
+        if self.r >= self.max_r {
+            return;
+        }
+        let want = (self.above + self.margin).clamp(self.min_r, self.max_r);
+        if want <= self.r {
+            return;
+        }
+        self.r = (want + want / 8).min(self.max_r);
+        if self.r >= self.max_r {
+            return;
+        }
+        let mut top = LocalTop::new(self.r);
+        for &score in &self.scores {
+            top.offer(score);
+        }
+        top.settle();
+        self.top = top;
+    }
+
+    /// A score the walk's `r`-th best is at or above; `None` once the walk
+    /// may use its full beam, or before `r` rows were seen.
+    fn bound(&self) -> Option<f32> {
+        (self.r < self.max_r).then(|| self.top.bound()).flatten()
     }
 }
 
@@ -96,8 +191,16 @@ pub(super) struct StreamHook<'a> {
     batch_rows: usize,
     pub(super) hops: usize,
     pub(super) flushed_once: bool,
-    pub(super) scores: Vec<f32>,
-    pub(super) slots: Vec<i64>,
+    /// The rows the next batch may carry.
+    held: Vec<Key>,
+    /// A row whose traversal score is under this is proven of no use, see
+    /// [`Self::useful_floor`].
+    useless_under: f64,
+    /// A row needs at least this score to leave.
+    leaves_from: f32,
+    /// The batch being sent, reused from one to the next.
+    scores: Vec<f32>,
+    slots: Vec<i64>,
     pub(super) sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
     pub(super) control: &'a mut dyn FnMut() -> VectorStreamControl,
     pub(super) stopped: bool,
@@ -105,11 +208,10 @@ pub(super) struct StreamHook<'a> {
     /// The walk went past its deterministic end: every row from here on is
     /// opportunistic.
     pub(super) opportunistic: bool,
-    /// Trial: the best kernel scores this walk has seen, the clamp that
-    /// caps how far the live floor may prune the walk, so a walk whose own
-    /// best rows are still under the live floor keeps a frontier. `None`
-    /// keeps the live floor out of the walk.
-    pub(super) live_clamp: Option<LocalTop>,
+    /// Trial: the best scores this walk has seen, which bound how far the
+    /// live floor may prune it: never past the walk's own share beam.
+    /// `None` keeps the live floor out of the walk.
+    pub(super) live_clamp: Option<LiveClamp>,
     /// Trial: walk this narrower beam first, publish, then widen.
     pub(super) share_first_ef: Option<usize>,
 }
@@ -124,13 +226,6 @@ enum ReaderTop {
 }
 
 impl<'a> StreamHook<'a> {
-    /// Trial: let the live floor prune the walk, capped by the `clamp`-th
-    /// best kernel score the walk has seen.
-    pub(super) fn with_live_clamp(mut self, clamp: usize) -> Self {
-        self.live_clamp = Some(LocalTop::new(clamp.max(1)));
-        self
-    }
-
     /// The hook of query `query_index` of a stream, with nothing buffered.
     pub(super) fn new(
         (query_index, query): (usize, &'a [f32]),
@@ -141,7 +236,7 @@ impl<'a> StreamHook<'a> {
         sink: &'a mut dyn FnMut(&VectorStreamBatch<'_>) -> VectorStreamControl,
         control: &'a mut dyn FnMut() -> VectorStreamControl,
     ) -> Self {
-        Self {
+        let mut hook = Self {
             query_index,
             query,
             node_to_row,
@@ -157,8 +252,11 @@ impl<'a> StreamHook<'a> {
             batch_rows: STREAM_BATCH_ROWS,
             hops: 0,
             flushed_once: false,
-            scores: Vec::with_capacity(STREAM_BATCH_ROWS),
-            slots: Vec::with_capacity(STREAM_BATCH_ROWS),
+            held: Vec::with_capacity(STREAM_BATCH_ROWS),
+            useless_under: f64::NEG_INFINITY,
+            leaves_from: f32::NEG_INFINITY,
+            scores: Vec::new(),
+            slots: Vec::new(),
             sink,
             control,
             stopped: false,
@@ -166,7 +264,51 @@ impl<'a> StreamHook<'a> {
             opportunistic: false,
             live_clamp: None,
             share_first_ef: None,
+        };
+        hook.floors_changed();
+        hook
+    }
+
+    /// Trial: let the live floor prune the walk, bounded by the `clamp`-th
+    /// best score the walk has seen.
+    pub(super) fn with_live_clamp(mut self, clamp: LiveClamp) -> Self {
+        self.live_clamp = Some(clamp);
+        self
+    }
+
+    /// Tell the clamp the shared floor now in force.
+    pub(super) fn clamp_floor_changed(&mut self) {
+        let floor = *self.floor;
+        if let Some(clamp) = self.live_clamp.as_mut() {
+            clamp.floor_is(floor);
         }
+    }
+
+    /// Bring the two scores every row is held to up to date with the floors
+    /// and the local tops.
+    fn floors_changed(&mut self) {
+        let kth = self.reader_kth();
+        self.leaves_from = kth.map_or(self.emit_floor(), |kth| kth.max(self.emit_floor()));
+        self.useless_under = (f64::from(self.useful_floor()) - self.slack).next_down();
+    }
+
+    /// Bring the local tops up to the last row offered.
+    fn settle_tops(&mut self) {
+        if let Some(local) = &mut self.local {
+            local.settle();
+        }
+        if let ReaderTop::Own(top) = &mut self.top {
+            top.settle();
+        }
+        self.floors_changed();
+    }
+
+    /// The local `k`-th best score of the whole stream, once it has ended
+    /// and `k` rows were offered.
+    pub(super) fn local_kth(&mut self) -> Option<f32> {
+        let local = self.local.as_mut()?;
+        local.settle();
+        local.bound()
     }
 
     /// The floor a row must meet to leave: the live floor or the prune
@@ -175,26 +317,24 @@ impl<'a> StreamHook<'a> {
         self.floor.max(self.prune)
     }
 
-    /// The score of the last row the reader can keep so far, once there are
-    /// that many. Opportunistic rows are not counted among them.
+    /// A score the last row the reader can keep so far is at or above, once
+    /// there are that many. Opportunistic rows are not counted among them.
     fn reader_kth(&self) -> Option<f32> {
         match &self.top {
             _ if self.opportunistic => None,
             ReaderTop::Unsaid => None,
-            ReaderTop::Local => self.local.as_ref().and_then(LocalTop::kth),
-            ReaderTop::Own(top) => top.kth(),
+            ReaderTop::Local => self.local.as_ref().and_then(LocalTop::bound),
+            ReaderTop::Own(top) => top.bound(),
         }
     }
 
     /// The lowest score that is still of use: a row under it neither leaves
     /// nor enters the local top, so it needs no scalar score.
     pub(super) fn useful_floor(&self) -> f32 {
-        let leaves = self
-            .reader_kth()
-            .map_or(self.emit_floor(), |kth| kth.max(self.emit_floor()));
+        let leaves = self.leaves_from;
         match &self.local {
             Some(local) if !self.opportunistic => {
-                let enters = local.kth().unwrap_or(f32::NEG_INFINITY);
+                let enters = local.bound().unwrap_or(f32::NEG_INFINITY);
                 self.prune.max(enters.min(leaves))
             }
             _ => leaves,
@@ -205,14 +345,7 @@ impl<'a> StreamHook<'a> {
     /// [`Self::useful_floor`].
     #[inline]
     fn proven_useless(&self, traversal_score: f32) -> bool {
-        traversal_score.is_finite()
-            && f64::from(traversal_score) + self.slack < f64::from(self.useful_floor())
-    }
-
-    /// Whether a row of this score still leaves. An opportunistic row is
-    /// held to the floors alone.
-    fn leaves(&self, score: f32) -> bool {
-        score >= self.emit_floor() && self.reader_kth().is_none_or(|kth| score >= kth)
+        f64::from(traversal_score) < self.useless_under && traversal_score.is_finite()
     }
 
     pub(super) fn apply(&mut self, decision: VectorStreamControl) {
@@ -221,6 +354,8 @@ impl<'a> StreamHook<'a> {
             VectorStreamControl::RaiseFloor(raised) => {
                 if raised > *self.floor {
                     *self.floor = raised;
+                    self.floors_changed();
+                    self.clamp_floor_changed();
                 }
             }
             VectorStreamControl::Stop => self.stopped = true,
@@ -228,35 +363,26 @@ impl<'a> StreamHook<'a> {
     }
 
     pub(super) fn flush(&mut self) {
-        if self.scores.is_empty() || self.stopped {
-            self.scores.clear();
-            self.slots.clear();
+        if self.held.is_empty() || self.stopped {
+            self.held.clear();
             return;
         }
-        let mut kept = 0;
-        for i in 0..self.scores.len() {
-            if self.leaves(self.scores[i]) {
-                self.scores[kept] = self.scores[i];
-                self.slots[kept] = self.slots[i];
-                kept += 1;
-            }
-        }
-        self.scores.truncate(kept);
-        self.slots.truncate(kept);
-        if kept == 0 {
+        self.settle_tops();
+        let from = self.leaves_from;
+        self.held.retain(|row| row.scored().score >= from);
+        if self.held.is_empty() {
             return;
         }
-        let mut order: Vec<usize> = (0..kept).collect();
-        order.sort_by(|&a, &b| {
-            self.scores[b]
-                .total_cmp(&self.scores[a])
-                .then(self.slots[a].cmp(&self.slots[b]))
-        });
-        self.scores = order.iter().map(|&i| self.scores[i]).collect();
-        self.slots = order.iter().map(|&i| self.slots[i]).collect();
+        self.held.sort_unstable_by(|a, b| b.cmp(a));
+        self.scores.clear();
+        self.slots.clear();
+        for row in self.held.drain(..).map(Key::scored) {
+            self.scores.push(row.score);
+            self.slots.push(i64::from(row.node));
+        }
         self.flushed_once = true;
         self.batch_rows = (2 * self.batch_rows).min(STREAM_BATCH_MOST_ROWS);
-        self.emitted += kept;
+        self.emitted += self.scores.len();
         let decision = (self.sink)(&VectorStreamBatch {
             query_index: self.query_index,
             block_base: 0,
@@ -264,8 +390,6 @@ impl<'a> StreamHook<'a> {
             slots: &self.slots,
             opportunistic: self.opportunistic,
         });
-        self.scores.clear();
-        self.slots.clear();
         self.apply(decision);
     }
 }
@@ -284,18 +408,21 @@ impl Hook for StreamHook<'_> {
             return;
         }
         if !self.opportunistic {
+            let mut changed = false;
             if let Some(local) = &mut self.local {
-                local.offer(score);
+                changed |= local.offer(score);
             }
             if let ReaderTop::Own(top) = &mut self.top {
-                top.offer(score);
+                changed |= top.offer(score);
+            }
+            if changed {
+                self.floors_changed();
             }
         }
-        if self.leaves(score) {
-            let ext_row = self.node_to_row.map_or(node, |m| m[node as usize]);
-            self.scores.push(score);
-            self.slots.push(i64::from(ext_row));
-            if self.scores.len() >= self.batch_rows {
+        if score >= self.leaves_from {
+            let node = self.node_to_row.map_or(node, |m| m[node as usize]);
+            self.held.push(Key::of(Scored { score, node }));
+            if self.held.len() >= self.batch_rows {
                 self.flush();
             }
         }
@@ -310,7 +437,7 @@ impl Hook for StreamHook<'_> {
         if !self.stopped
             && !self.flushed_once
             && self.hops >= STREAM_FIRST_FLUSH_HOPS
-            && self.scores.len() >= STREAM_FIRST_FLUSH_ROWS
+            && self.held.len() >= STREAM_FIRST_FLUSH_ROWS
         {
             self.flush();
         }
@@ -319,7 +446,9 @@ impl Hook for StreamHook<'_> {
 
     #[inline]
     fn current_floor(&self) -> f32 {
-        match self.live_clamp.as_ref().and_then(LocalTop::kth) {
+        // The clamp's bound lags its true k-th from below, so the floor
+        // only ever errs toward keeping more of the walk.
+        match self.live_clamp.as_ref().and_then(LiveClamp::bound) {
             Some(clamp) => self.prune.max(self.floor.min(clamp)),
             None => self.prune,
         }
@@ -337,5 +466,6 @@ impl Hook for StreamHook<'_> {
     fn opportunistic(&mut self) {
         self.flush();
         self.opportunistic = true;
+        self.floors_changed();
     }
 }
