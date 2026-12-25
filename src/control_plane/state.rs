@@ -115,12 +115,26 @@ pub(super) struct StoredReplica {
     /// have another disk, or have removed the copy.
     #[serde(default)]
     pub(super) confirmed: bool,
+    /// Why the node does not serve this copy, which it has not removed; empty
+    /// when it does. A closed copy is never ready.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) closed: String,
 }
 
 impl StoredReplica {
     /// Whether another copy can be removed because this one is there.
     pub(super) fn is_sure(&self) -> bool {
         self.ready && self.confirmed
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Whether this is a primary that no other copy may replace while its node
+    /// holds a lease: it is closed, and can have writes that they lack.
+    pub(super) fn is_closed_primary(&self) -> bool {
+        self.role == StoredRole::Primary && self.is_closed()
     }
 
     /// Whether this shard and `other` can hold the same rows, or a part of

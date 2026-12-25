@@ -240,6 +240,7 @@ impl NodeAgent {
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
+            closed: String::new(),
         }))
     }
 

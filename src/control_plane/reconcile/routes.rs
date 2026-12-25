@@ -12,7 +12,9 @@ use crate::control_plane::DurableControlPlane;
 impl DurableControlPlane {
     fn desired_routes(state: &StoredState) -> Result<Option<Vec<StoredRoute>>, String> {
         let mut by_shard: BTreeMap<&str, Vec<&StoredReplica>> = BTreeMap::new();
-        for replica in state.replicas.values().filter(|replica| replica.ready) {
+        // The route of a closed primary stays: searches go on to its replica.
+        let is_routed = |copy: &&StoredReplica| copy.ready || copy.is_closed_primary();
+        for replica in state.replicas.values().filter(is_routed) {
             by_shard.entry(&replica.shard_id).or_default().push(replica);
         }
         let mut routes = Vec::new();
