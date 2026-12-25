@@ -62,10 +62,11 @@ keeps what its scans arrange under one limit, `--scan-memory-bytes` (config
 `scan_memory_bytes`), which covers every sealed image of every shard it
 serves. Unset, the limit is half of the memory the process may use: the
 machine's, or where that is less the lowest limit of its container, its
-service (`MemoryMax=`) or any other control group it is in. That default is
-for one process on a machine; several that share one are each given their
-part, as `deploy/v7-rebuild/rebuild.sh` does. Zero keeps nothing. The option is
-refused together with `--vector-mmap=false`, which loads the images whole.
+service (`MemoryMax=`, `MemoryHigh=`) or any other control group it is in.
+That default is one limit for a process, and for one process on a machine;
+several that share one are each given their part, as
+`deploy/v7-rebuild/rebuild.sh` does. Zero keeps nothing. The option is refused
+together with `--vector-mmap=false`, which loads the images whole.
 
 A row takes `dimensions x bits / 8 + 4` bytes arranged, so at 4 bits:
 

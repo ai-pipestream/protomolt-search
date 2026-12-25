@@ -13,10 +13,11 @@ mod room;
 pub(in crate::node) use self::room::Room;
 
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use super::storage::TailSealer;
 use super::{Bm25Shard, ShardState, VectorIndex};
+use crate::usable_memory::usable_memory;
 
 /// A memory limit for unsealed rows, shared by its clones.
 #[derive(Clone)]
@@ -133,10 +134,13 @@ impl WriteMemory {
 
 /// A quarter of the memory this process may use, beside the half
 /// [`ScanMemory`](crate::vector::ScanMemory) takes; no limit on a host that
-/// does not say how much it has.
+/// does not say how much it has. Every default is the same one limit, as
+/// there.
 impl Default for WriteMemory {
     fn default() -> Self {
-        Self::with_limit(crate::usable_memory::usable_memory().map_or(u64::MAX, |bytes| bytes / 4))
+        static PROCESS: OnceLock<WriteMemory> = OnceLock::new();
+        let quarter = || usable_memory().map_or(u64::MAX, |bytes| bytes / 4);
+        PROCESS.get_or_init(|| Self::with_limit(quarter())).clone()
     }
 }
 
@@ -234,5 +238,16 @@ impl ShardState {
         let vectors = self.index.as_ref().map_or(0, VectorIndex::unsealed_bytes);
         let exact = self.exact_vectors.as_ref().map_or(0, |s| s.heap_bytes());
         documents + vectors + exact
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_default_is_one_limit() {
+        let (one, other) = (WriteMemory::default(), WriteMemory::default());
+        assert!(Arc::ptr_eq(&one.shared, &other.shared));
     }
 }
