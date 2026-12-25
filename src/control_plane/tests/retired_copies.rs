@@ -2,7 +2,7 @@
 //! be emptied: when the plan lists their removal, and what it says when it
 //! can't.
 
-use super::needed_copies::{moved_away, removals_at};
+use super::needed_copies::{moved_away, queue_removal, removals_at};
 use super::replaced::planning;
 use super::*;
 use crate::control_plane::state::{replica_key, StoredReplica};
@@ -48,11 +48,42 @@ fn a_removal_waits_for_a_replacement_that_comes_back() {
         (vec!["a".into()], "b".into())
     );
     assert_eq!(removals_at(&plane, away), (vec![], "b".into()));
-    register(&plane, "b", "http://b", "b", away + 1);
+    let b = register(&plane, "b", "http://b", "b", away + 1);
+    // It can have come back with another disk.
+    assert_eq!(removals_at(&plane, away + 1), (vec![], "b".into()));
+    let copy = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
+    report_replica(&plane, &b, copy, away + 1);
     assert_eq!(
         removals_at(&plane, away + 1),
         (vec!["a".into()], "b".into())
     );
+}
+
+/// `c` becomes the primary when the lease of `b` ends. If it was to remove its
+/// copy, that can be gone by then, so the one on `a`, which is to go as well,
+/// stays until `c` says that it has its own.
+#[test]
+fn a_primary_that_may_be_removed_already_does_not_stand_in_for_another_copy() {
+    for was_to_go in [false, true] {
+        let (plane, [_, b]) = moved_away();
+        let lost = b.expires_unix_ms;
+        let [a, c] =
+            ["a", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, lost - 1));
+        let copy = |role| replica_state("s0", role, 10, 1, 0..=u64::MAX);
+        for node in [&a, &c] {
+            report_replica(&plane, node, copy(ShardReplicaRole::Replica), lost - 1);
+        }
+        let (of_a, mut before) = (vec!["a".to_string()], vec!["a".to_string()]);
+        if was_to_go {
+            queue_removal(&plane, &c, "s0");
+            before.push("c".into());
+        }
+        assert_eq!(removals_at(&plane, lost - 1), (before, "b".into()));
+        let after = if was_to_go { vec![] } else { of_a.clone() };
+        assert_eq!(removals_at(&plane, lost), (after, "c".into()));
+        report_replica(&plane, &c, copy(ShardReplicaRole::Primary), lost);
+        assert_eq!(removals_at(&plane, lost), (of_a, "c".into()));
+    }
 }
 
 /// The other node is there, but its copy is broken. The first node is away, so
@@ -199,8 +230,8 @@ fn the_plan_says_that_a_removal_waits() {
     let lost = b.expires_unix_ms;
     assert_eq!(refusals_at(&plane, lost - 1), vec![]);
     let removal = PlacementActionKind::DropReplica as i32;
-    let reason = "node \"a\" keeps its copy of shard \"s0\" for now: no other ready copy that \
-                  stays is on a node that is there";
+    let reason = "node \"a\" keeps its copy of shard \"s0\" for now: no node that is there \
+                  has reported another ready copy that stays";
     assert_eq!(refusals_at(&plane, lost), vec![(removal, reason.into())]);
 }
 

@@ -147,7 +147,7 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
-        Self::keep_copy(state, &promote);
+        Self::keep_as_primary(state, &promote);
     }
 
     /// Queue a replica copy when the shard is under its replication

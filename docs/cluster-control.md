@@ -384,7 +384,10 @@ is not ready there. Until then the node needs the space for the old copy
 and the new ones together. The drop of a retired copy is listed only
 while another ready copy of the shard, one that is not to go itself, is
 on a node that holds its lease or drains. A copy that becomes the
-primary again is no longer dropped.
+primary again is no longer dropped. In both cases a copy counts only once its
+node has reported or made it since it registered last, and since a drop of it
+was called off: a node can come back with another disk, or have removed the
+copy already.
 `refused_actions` names the drops that wait, and each shard that keeps a
 draining node from being emptied because no other active node is there to take
 a copy.

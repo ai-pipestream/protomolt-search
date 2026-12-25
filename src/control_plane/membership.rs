@@ -81,6 +81,10 @@ impl DurableControlPlane {
                 capacity: request.capacity.unwrap_or_default().into(),
             },
         );
+        let copies = state.replicas.values_mut();
+        for copy in copies.filter(|copy| copy.node_id == request.node_id) {
+            copy.confirmed = false;
+        }
         state.revision = revision;
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
@@ -196,6 +200,7 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                confirmed: true,
             },
         );
         state.revision = revision;

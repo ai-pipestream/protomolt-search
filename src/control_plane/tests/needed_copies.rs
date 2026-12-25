@@ -4,7 +4,7 @@
 use super::leftover_copies::{drops_of, splitting};
 use super::replaced::{action_of, children, parent, planning, HALF};
 use super::*;
-use crate::control_plane::state::{replica_key, ActionSpec};
+use crate::control_plane::state::{replica_key, ActionSpec, StoredRole};
 
 /// A shard with a copy on each of three nodes, which the first has split into
 /// `left` and `right`. The lease of `c` is the first to end.
@@ -87,7 +87,7 @@ fn join(plane: &DurableControlPlane) -> NodeLease {
 }
 
 /// `node` is to remove its copy of `shard`.
-fn queue_removal(plane: &DurableControlPlane, node: &NodeLease, shard: &str) {
+pub(super) fn queue_removal(plane: &DurableControlPlane, node: &NodeLease, shard: &str) {
     let mut state = plane.lock_state().unwrap();
     let copy = state.replicas[&replica_key(shard, &node.node_id)].clone();
     let removal = ActionSpec {
@@ -223,8 +223,15 @@ fn a_removal_is_taken_back_when_a_node_of_the_outputs_is_lost() {
     assert_eq!(split.dropping(), ["c"], "that has the outputs itself");
     let late = complete(&split.plane, &split.b, first, Vec::new(), 100).unwrap_err();
     assert_eq!(late.code(), tonic::Code::NotFound);
-    join(&split.plane);
-    assert_eq!(split.dropping(), ["c", "b"]);
+    let c = join(&split.plane);
+    // It can have come back with another disk.
+    split.copied(&c, &split.left);
+    assert!(
+        split.dropping().is_empty(),
+        "nobody knows of its right half"
+    );
+    split.copied(&c, &split.right);
+    assert_eq!(split.dropping(), ["b", "c"]);
 }
 
 /// So is one whose own new copy has to be made again.
@@ -252,6 +259,30 @@ fn a_new_copy_that_is_to_go_does_not_stand_in_for_an_old_one() {
     split.copied(&split.c, &split.right);
     queue_removal(&split.plane, &split.c, "right");
     assert!(split.dropping().is_empty());
+}
+
+/// `c` has the primary of one output, so `a` is to remove its own copy. It does,
+/// and `c` is lost before it can say so. The plane makes that copy the primary
+/// again, and the old ones stay until `a` says that it has it.
+#[test]
+fn a_new_copy_that_may_be_gone_already_does_not_stand_in_for_an_old_one() {
+    let split = Split::new(ControlPolicy {
+        replication_factor: 1,
+        ..splitting()
+    });
+    split.copied(&split.c, &split.left);
+    let mut state = split.plane.lock_state().unwrap();
+    for (node_id, role) in [("a", StoredRole::Replica), ("c", StoredRole::Primary)] {
+        let held = state.replicas.get_mut(&replica_key("left", node_id));
+        held.unwrap().role = role;
+    }
+    drop(state);
+    queue_removal(&split.plane, &split.a, "left");
+    assert_eq!(split.dropping(), ["b", "c"]);
+    split.lose_the_third_node();
+    assert!(split.dropping().is_empty());
+    report_replica(&split.plane, &split.a, split.left.clone(), 100);
+    assert_eq!(split.dropping(), ["b", "c"]);
 }
 
 /// The copy was to go before the split, when the shard had others.
