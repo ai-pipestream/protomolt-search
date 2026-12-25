@@ -28,6 +28,7 @@ pub(super) fn segment_options<'a>(
         filter_routing,
         patience,
         floor_prune,
+        opportunistic_hops,
         staged,
     } = *options;
     let floor_prune = floor_prune.map(|fp| {
@@ -44,7 +45,22 @@ pub(super) fn segment_options<'a>(
         filter_routing,
         patience,
         floor_prune,
+        opportunistic_hops,
         staged,
+    }
+}
+
+/// Refuse an opportunistic bound. A segment's opportunistic phase would run
+/// before the later segments' deterministic walks, so a stop during it
+/// could cost their deterministic rows; segments take the bound once every
+/// segment's deterministic rows are sent before any opportunistic work.
+pub(super) fn refuse_opportunistic(options: &VectorSearchOptions<'_>) -> Result<(), VectorError> {
+    match options.opportunistic_hops {
+        Some(_) => Err(VectorError::new(
+            "a segmented index refuses opportunistic_hops: a segment's opportunistic phase \
+             would run before later segments' deterministic walks",
+        )),
+        None => Ok(()),
     }
 }
 
@@ -101,6 +117,7 @@ impl UnaryAccum {
             }
         }
         VectorSearchResults {
+            opportunistic: vec![Vec::new(); nq],
             scores,
             slots,
             query_count: nq,
@@ -232,6 +249,7 @@ impl StreamState {
                     block_base: base + batch.block_base,
                     scores: batch.scores,
                     slots: &remapped,
+                    opportunistic: batch.opportunistic,
                 };
                 let verdict = sink(&outward);
                 state.note(verdict);
@@ -258,6 +276,13 @@ impl StreamState {
                 )?,
             }
         };
+        self.absorb_part(&summary);
+        Ok(())
+    }
+
+    /// Fold one part's summary into the scan's; an incomplete part
+    /// abandons the scan.
+    fn absorb_part(&mut self, summary: &VectorStreamSummary) {
         self.emitted += summary.emitted;
         self.units += summary.units_scanned;
         self.parts.skipped = self.parts.skipped.saturating_add(summary.parts.skipped);
@@ -285,7 +310,6 @@ impl StreamState {
             self.stopped.set(true);
             self.end_reason.set(VectorStreamEndReason::Abandoned);
         }
-        Ok(())
     }
 
     pub(super) fn into_summary(self, query_count: usize) -> VectorStreamSummary {
@@ -324,6 +348,7 @@ pub(super) fn stream_segmented_parts(
     control: &mut dyn FnMut() -> VectorStreamControl,
 ) -> Result<VectorStreamSummary, VectorError> {
     use crate::vector::VectorProvider;
+    refuse_opportunistic(&options)?;
     let dim = provider
         .dimension()
         .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;

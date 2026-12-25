@@ -5,8 +5,9 @@
 //! lost by a relay above it.
 
 use super::child_loss::{faulty_leaf, leaves_counted, search};
+use super::in_process_tree::{relay_limits, InProcessTree, RELAY_TIMEOUT_MS};
 use super::*;
-use pipestream_search::coordinator::FanoutLimits;
+use common::in_process_node::after;
 use pipestream_search::pb::{
     HybridLegOptions, HybridSearchRequest, QueryCoverage, QueryIssueReason, QueryStatus,
 };
@@ -205,34 +206,29 @@ async fn a_relay_lost_at_a_dense_querys_second_backend_read_counts_the_first() {
 /// and the root takes that coverage. Warm, relay R has searched before;
 /// cold, relay R's own probe of relay B fails, so relay R knows relay B's
 /// leaves only from the backend read the root made of relay R.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_relay_counts_a_child_relay_it_loses_as_that_relays_leaves() {
-    let leaves = leaves().await;
-    let l = &leaves.addrs;
     let query = unit_vectors(1, DIM, 0x0C0D_E005);
     for warm in [true, false] {
-        let (first, held) = faulty_leaf(&leaves.corpus, 2).await;
-        let (child, faults) = faulty_leaf(&leaves.corpus, 3).await;
-        let a = relay_over(&[&l[0]]).await;
-        let b = relay_over(&[&first, &child]).await;
-        let limits = FanoutLimits {
-            shard_timeout: std::time::Duration::from_millis(300),
-            ..Default::default()
-        };
-        let r = CoordinatorServiceImpl::new(vec![l[1].clone(), b.clone()]);
-        let (r, _relay, _task) = start_relay_over(r.with_limits(limits)).await;
-        let root = CoordinatorServiceImpl::new(vec![a, r]);
+        let (mut tree, leaves) = InProcessTree::with_leaves();
+        let [(leaf_0, _), (leaf_1, _), (first, held), (child, faults)] = &leaves;
+        let a = tree.relay("a", tree.over(&[leaf_0]));
+        let b = tree.relay("b", tree.over(&[first, child]));
+        let r = tree.over(&[leaf_1, &b]).with_limits(relay_limits());
+        let r = tree.relay("r", r);
+        let root = tree.over(&[&a, &r]);
         if warm {
-            let whole = search(&root, &query, true).await.unwrap();
+            let whole = after(0, search(&root, &query, true)).await.unwrap();
             assert_eq!(whole.coverage, leaves_counted(4, 0));
         } else {
             faults.refuse_after("GetVectorBackend", 1, tonic::Code::Unavailable);
         }
         held.hang("SearchShard");
         faults.hang("SearchShard");
-        let partial = search(&root, &query, true).await.unwrap();
+        let partial = after(RELAY_TIMEOUT_MS, search(&root, &query, true)).await;
         held.heal();
         faults.heal();
+        let partial = partial.unwrap();
         assert_eq!(partial.status, QueryStatus::Warn as i32, "warm {warm}");
         let coverage = leaves_counted(2, 2).map(|counted| QueryCoverage {
             timed_out: true,

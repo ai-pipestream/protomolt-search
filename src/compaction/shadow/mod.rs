@@ -7,6 +7,7 @@ pub(in crate::compaction) use self::open::{
     open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
     StageImagesSpec,
 };
+pub(in crate::compaction) use self::tail::compacted_wal;
 
 use std::time::Instant;
 

@@ -10,6 +10,7 @@ mod locality;
 mod locality_identity;
 mod masks;
 mod merge;
+mod opportunistic;
 mod patience;
 mod provider;
 mod regimes;

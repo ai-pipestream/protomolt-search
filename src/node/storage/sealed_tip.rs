@@ -34,13 +34,9 @@ pub(in crate::node) fn sealed_row_tip(index_path: &Path) -> Result<u64, String> 
 
 /// Refuse a shard whose catalog has no manifest while its live-doc
 /// overlay covers sealed rows: a flush writes the overlay after it
-/// publishes the manifest, so that pair is a manifest that was lost.
-///
-/// Segment directories without a manifest are not such evidence. A first
-/// seal and a first row publication both rename their segments into place
-/// before they publish, so a crash between the two leaves directories
-/// that no flush acknowledged, and the publication's own recovery needs
-/// the shard open.
+/// publishes the manifest, so that pair is a manifest that was lost, or the
+/// whole catalog with it. One lost beside its segments is refused by
+/// [`SegmentCatalog::read_manifest`].
 pub(in crate::node) fn refuse_rows_without_manifest(index_path: &Path) -> Result<(), String> {
     let overlay = live_docs_sidecar_path(index_path);
     if !probe_path_exists(&overlay, "live-docs sidecar")? {
@@ -58,27 +54,4 @@ pub(in crate::node) fn refuse_rows_without_manifest(index_path: &Path) -> Result
         SegmentCatalog::manifest_path(&segments_root(index_path)).display(),
         overlay.display()
     ))
-}
-
-/// The sealed segment directories of the catalog at `root`, by name. A
-/// private stage (`.tmp-…`) belongs to a build that never published, and
-/// a plain file is not a segment.
-pub(in crate::node) fn sealed_segments(root: &Path) -> Result<Vec<String>, String> {
-    let segments = root.join("segments");
-    let failed = |error: std::io::Error| format!("list {}: {error}", segments.display());
-    let entries = match std::fs::read_dir(&segments) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(failed(error)),
-    };
-    let mut sealed = Vec::new();
-    for entry in entries {
-        let entry = entry.map_err(failed)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.starts_with(".tmp-") && entry.file_type().map_err(failed)?.is_dir() {
-            sealed.push(name);
-        }
-    }
-    sealed.sort();
-    Ok(sealed)
 }

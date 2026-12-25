@@ -393,6 +393,18 @@ impl CoordinatorServiceImpl {
         });
     }
 
+    /// Report, beside the loss of a shard, that rows the answer dropped from
+    /// its primary had already raised a floor that pruned other shards.
+    pub(in crate::coordinator) fn shard_pruned_by_dropped_rows(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.pruned_by_dropped_rows(shard, stage);
+        }
+    }
+
     /// Report that a shard's replica answered because its primary failed.
     pub(in crate::coordinator) fn shard_failed_over(
         &self,

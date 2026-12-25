@@ -171,10 +171,32 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   as every cluster-internal channel (`docs/security.md`).
 - `--failure-domain` goes into the capacity report; placement prefers
   another domain.
-- `--data-dir` is where placed replicas live, `<data-dir>/<shard_id>/`:
-  the shard's files (`shard`, `shard.wal/`, `shard.snap/` or
-  `shard.segments/`) and `placed.toml`, the record of what the plan said
-  and how far the bootstrap got.
+- `--data-dir` is where placed replicas live. A node runs one agent per
+  collection, and each agent keeps its files under a root of its own:
+  `<data-dir>/unnamed/` for the unnamed collection,
+  `<data-dir>/collection/<name>/` for a named one. Shard ids are chosen
+  by each collection's control plane, so two collections can both have a
+  shard `s0`; their roots keep them apart. A placed shard is at
+  `<root>/shards/<shard_id>/`: the shard's files (`shard`, `shard.wal/`,
+  `shard.snap/` or `shard.segments/`) and `placed.toml`, the record of
+  what the plan said and how far the bootstrap got. A shard id or a
+  collection name that is not one plain path component (empty, `.`,
+  `..`, or with a separator) is refused by name. So is a new placement
+  whose shard id, or whose collection's name, differs from one already
+  on the node only by letter case (`S0` beside `s0`, `Books` beside
+  `books`): on a disk that ignores case, the default on macOS and
+  Windows, the two would be one directory. A placed shard's log always
+  names its collection; one that names none under a named root fails
+  the open.
+
+  The layout before this put every collection's shards directly under
+  `<data-dir>` (`<data-dir>/<shard_id>/`, `<data-dir>/<shard_id>.split/`,
+  `<data-dir>/retired/`), where collections with a shard of one id
+  shared its files. A node that finds that layout ends with an error
+  before any listener of its own accepts a connection, before it
+  registers and before it opens a configured shard; `NodeAgent::start`
+  and `set-slot-limit` fail the same way. See "Moving from the shared
+  layout" below.
 - `--advertise-addr=host:port` is the address the node registers and
   the host every one of its listeners is advertised under; it defaults
   to the first shard listener when that binds a concrete interface, and
@@ -247,6 +269,48 @@ leases stated it sends none. Against such a plane:
   refuses, so its reports and action completions fail, while the plane
   holds it as active.
 
+### Moving from the shared layout
+
+The error lists everything of the old layout in the data directory and
+moves nothing. It prints shell commands (`mkdir -p` for the parents,
+then one `mv` each) only where the move is certain: a real directory
+named by the shard id its `placed.toml` records, going to
+`<root>/shards/<shard_id>`, where that target is not on disk yet, is
+outside the directory and no other entry would move there. Run them
+with the node stopped.
+
+Everything else is listed with the reason, and no command:
+
+- `<data-dir>/retired/`: the markers of configured shards a split took
+  out of service. A marker names no collection, and two collections can
+  each have a shard of that id, so it cannot be read from a placed
+  shard. Each marker `<data-dir>/retired/<shard_id>` belongs to the
+  collection whose configuration lists that configured shard; move it to
+  `<root>/retired/<shard_id>` of that collection. A marker left out lets
+  the split-out shard serve again.
+- `<data-dir>/<shard_id>.split/`: the staging of a split that had not
+  finished. Move it to `<root>/splits/<shard_id>` of the collection the
+  source shard belongs to; the split goes on from it at the next tick.
+  Without it, a split whose children were already placed cannot go on.
+- A directory whose name is not the shard id its `placed.toml` records
+  (a copy such as `backup-s0`), two directories that record the same
+  shard, and a shard whose new place already exists: keep one copy (the
+  one the shard id names served before) and remove the other; the move
+  of the kept one is then printed.
+- A link to a directory of the old layout: move the directory it leads
+  to, then remove the link (a moved relative link leads nowhere). A
+  link to anything else, such as a collection root on another disk, is
+  not of the old layout.
+- A placed shard named `unnamed` or `collection` (its new place is
+  inside it): move it aside under another name first, then to its
+  `<root>/shards/<shard_id>`.
+
+When the right place is in doubt, remove the shard's files and rebuild
+it: a reindex after a layout change is acceptable, a shard served under
+the wrong collection is not. An entry under `<root>/shards/` that is not
+a readable directory (a link left dangling by a move, a file) fails the
+open by name.
+
 ## Replica bootstrap
 
 `COPY_REPLICA` on a target node runs this sequence, idempotent across a
@@ -254,7 +318,7 @@ crash at any point (the durable `placed.toml` says where to resume:
 a half-installed shard installs again, a finished copy reports again
 and re-sends its completion, which the plane acknowledges):
 
-1. Place: open a new shard under `<data-dir>/<shard_id>/` with the
+1. Place: open a new shard under `<root>/shards/<shard_id>/` with the
    source's slot offset, hash range, and collection, on a fresh
    listener; the node's field tables and layout apply.
 2. Install: `InstallSnapshotFrom{peer_addr}` against the source's
@@ -303,7 +367,7 @@ below.
 `SPLIT_SHARD` on the node serving a primary splits it online into two
 children that tile its hash range, with queries served throughout and
 ingest paused only for the final drain. The sequence, durable in
-`<data-dir>/<shard_id>.split/split.toml` so a crash at any point resumes
+`<root>/splits/<shard_id>/split.toml` so a crash at any point resumes
 the same split:
 
 1. Choose: two children named `<shard_id>-0` and `<shard_id>-1`, the
@@ -337,7 +401,8 @@ the same split:
      `--slot-limit`, and restart it.
    - A shard placed by the node agent before limits existed: stop the
      agent, then run
-     `pipestream-search set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N`
+     `pipestream-search set-slot-limit --data-dir=DIR --collection=NAME --shard=ID --slot-limit=N`
+     (`--collection=` for the unnamed collection)
      for it and start the agent again. The step refuses a shard with no
      record, a limit at or below its offset, and a change to a limit
      already stated. There is no automatic default.
@@ -387,7 +452,7 @@ the same split:
    retries.
 6. Retire: the source is no longer served or reported. A placed source
    is removed like a dropped copy; a configured source keeps its files
-   and leaves a marker under `<data-dir>/retired/<shard_id>`, which the
+   and leaves a marker under `<root>/retired/<shard_id>`, which the
    agent honors across restarts until the shard is removed from the
    configuration and the marker deleted.
 

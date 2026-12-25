@@ -3,6 +3,9 @@
 use super::*;
 
 #[cfg(test)]
+use crate::compaction::segment_staging_hook::{self, Point};
+
+#[cfg(test)]
 #[path = "seal_flush_tests.rs"]
 mod tests;
 
@@ -192,7 +195,7 @@ impl NodeServiceImpl {
         };
         let (generation, acknowledged) = self.sync_wal_before_images()?;
         #[cfg(test)]
-        crate::compaction::segment_staging_hook::run_in_flush(self, &config_path)?;
+        segment_staging_hook::run_in_flush(Point::FlushSynced, self, &config_path)?;
         // The seal writes its segment with the lock free (see `seal_tail`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
@@ -202,6 +205,8 @@ impl NodeServiceImpl {
         if sealed && self.strands_a_tombstone_through(acknowledged) {
             sealed |= self.seal_tail_with(mode)?;
         }
+        #[cfg(test)]
+        segment_staging_hook::run_in_flush(Point::FlushSealed, self, &config_path)?;
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // The seal checked under a lock it has since dropped; a cutover may

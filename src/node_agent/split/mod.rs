@@ -59,7 +59,7 @@ impl NodeAgent {
         plan: &ClusterPlan,
     ) -> Result<(), String> {
         let source = self.split_source(action, plan)?;
-        let dir = self.split_dir(&action.shard_id);
+        let dir = self.split_dir(&action.shard_id)?;
         let state = self
             .load_or_start_split(action, plan, &source, &dir)
             .await?;
@@ -352,7 +352,11 @@ impl NodeAgent {
                 self.remove_placed(shard, &action.shard_id).await?;
             }
             Some(_) => {
-                let marker = retired_marker(&self.inner.config.data_dir, &action.shard_id);
+                let marker = retired_marker(
+                    &self.inner.config.data_dir,
+                    &self.inner.config.collection,
+                    &action.shard_id,
+                )?;
                 if let Some(parent) = marker.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("create {}: {e}", parent.display()))?;
