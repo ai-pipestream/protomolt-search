@@ -15,6 +15,7 @@ mod patience;
 mod provider;
 mod regimes;
 mod repair;
+mod row_norm;
 mod search_identity;
 mod streaming;
 mod top_rows;

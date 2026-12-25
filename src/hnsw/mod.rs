@@ -56,6 +56,7 @@ mod plan;
 mod provider;
 pub mod reorder;
 mod repair;
+mod row_norm;
 pub mod rows;
 mod seal;
 mod stream;
@@ -174,6 +175,7 @@ pub struct HnswIndex {
     config: HnswConfig,
     kernel: Kernel,
     backing: Backing,
+    largest_norm: row_norm::LargestNorm,
 }
 
 impl std::fmt::Debug for HnswIndex {

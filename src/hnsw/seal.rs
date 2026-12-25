@@ -103,6 +103,7 @@ impl HnswIndex {
                 config,
                 kernel: self.kernel,
                 backing: Backing::Heap(out_store),
+                largest_norm: Default::default(),
             },
             new_to_old,
         ))

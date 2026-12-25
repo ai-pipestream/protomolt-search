@@ -2,10 +2,12 @@
 
 mod exact_scan;
 mod exact_stream;
+mod own_top;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
 
+pub(crate) use own_top::check_keep_rows;
 pub(crate) use search_shard::collapse_conflict;
 
 use crate::node::*;
@@ -19,18 +21,6 @@ pub(super) fn validate_scan_filters(
         crate::filter::validate_filter(expr)?;
     }
     Ok(geo_regions)
-}
-
-/// `StartStreamSearch.top_rows` counts rows, which a collapse stream's caller
-/// does not keep.
-pub(crate) fn check_top_rows(top_rows: Option<u32>, collapse: bool) -> Result<(), Status> {
-    match top_rows {
-        Some(0) => Err(Status::invalid_argument("top_rows must be at least 1")),
-        Some(_) if collapse => Err(Status::invalid_argument(
-            "collapse_parents and top_rows are mutually exclusive",
-        )),
-        _ => Ok(()),
-    }
 }
 
 pub(super) fn validate_query_dim(vector: &[f32], dim: usize) -> Result<(), Status> {

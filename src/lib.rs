@@ -26,6 +26,7 @@
 // Public server and SDK facades.
 pub mod analyzer;
 pub mod authorization;
+mod best_rows;
 pub mod bm25;
 pub mod boolean_bits;
 pub mod capacity_tiers;
