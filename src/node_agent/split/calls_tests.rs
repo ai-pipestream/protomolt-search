@@ -122,10 +122,11 @@ async fn send(client: &mut Client, call: &str, image: &str) -> Result<(), tonic:
     }
 }
 
+type Raise = fn(&NodeServiceImpl);
+
 /// What a shard takes after a split has fenced it is in no child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fenced_shard_refuses_every_write() {
-    type Raise = fn(&NodeServiceImpl);
     let fences: [(&str, Raise); 2] = [
         ("retired", |node| node.fence_ingest("it moves".to_string())),
         ("draining", |node| {
@@ -166,20 +167,54 @@ async fn a_fenced_shard_refuses_every_write() {
 /// it had asked for the fence before, it would be in the source alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_write_that_waited_for_the_shard_meets_the_fence() {
-    for call in ["ApplyWalBinding", "CommitReplacements", "DeleteDocuments"] {
+    for call in [
+        "ApplyWalBinding",
+        "CommitReplacements",
+        "DeleteDocuments",
+        "InstallSnapshotFrom",
+    ] {
         let dir = directory(&format!("waiting-{call}"));
         let served = source(&dir).await;
         let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let image = image_of(&mut client, &dir).await;
         let before = client.health(HealthRequest {}).await.unwrap();
         install_at(Point::ShardAwaited, dir.join("source"), |node| {
             node.fence_ingest("it moves".to_string());
             Ok(())
         });
-        assert_fenced(send(&mut client, call, "").await, call);
+        assert_fenced(send(&mut client, call, &image).await, call);
         let after = client.health(HealthRequest {}).await.unwrap();
         assert_eq!(after.into_inner(), before.into_inner(), "{call}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Send every write to a copy of a shard, which refuses it for what it is.
+/// Answers what became of the image, the one write that a copy can take.
+async fn write_to_a_copy(client: &mut Client, image: &str) -> Result<(), tonic::Status> {
+    let mut installed = None;
+    for call in WRITES {
+        let answer = send(client, call, image).await;
+        if call == "InstallSnapshotFrom" {
+            installed = Some(answer);
+            continue;
+        }
+        let refused = answer.as_ref().err().map(tonic::Status::message);
+        let names_it = refused.is_some_and(|why| why.contains("holds a copy"));
+        assert!(names_it, "{call}: {refused:?}");
+        assert_fenced(answer, call);
+    }
+    installed.expect("the image is one of the writes")
+}
+
+/// An export of the shard behind `client`.
+async fn image_of(client: &mut Client, dir: &Path) -> String {
+    let directory = dir.join("image").display().to_string();
+    let export = ExportSnapshotRequest {
+        directory: directory.clone(),
+    };
+    client.export_snapshot(export).await.unwrap();
+    directory
 }
 
 /// It holds what its primary holds, so what it gets has to come from there.
@@ -188,32 +223,42 @@ async fn a_replica_that_is_closed_for_clients_refuses_what_they_send() {
     let dir = directory("every-write-replica");
     let served = source(&dir).await;
     let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
-    let image = dir.join("image").display().to_string();
-    let export = ExportSnapshotRequest {
-        directory: image.clone(),
-    };
-    client.export_snapshot(export).await.unwrap();
+    let image = image_of(&mut client, &dir).await;
     // Its last row waits for a vector, which a source would take.
     add_document(&mut client, ROWS).await.unwrap();
     served.node.fence_new_rows("it moves".to_string());
     served.node.fence_clients("it moves".to_string());
-    for call in WRITES {
-        let answer = send(&mut client, call, &image).await;
-        if call == "InstallSnapshotFrom" {
-            answer.unwrap();
-            continue;
-        }
-        let refused = answer.as_ref().err().map(tonic::Status::message);
-        let names_it = refused.is_some_and(|why| why.contains("holds a copy"));
-        assert!(names_it, "{call}: {refused:?}");
-        assert_fenced(answer, call);
-    }
-    served.node.lift_ingest_fence("it moves");
-    served.node.fence_ingest("a publication failed".to_string());
-    served.node.fence_clients("it moves".to_string());
-    let answer = send(&mut client, "InstallSnapshotFrom", &image).await;
-    assert_fenced(answer, "an image over another fence");
+    write_to_a_copy(&mut client, &image).await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A shard that waits for its recovery takes nothing, also from its primary.
+/// Once it is a copy it stays one, whatever becomes of the other fence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replica_with_another_fence_is_closed_for_both() {
+    let moves: Raise = |node| node.fence_clients("it moves".to_string());
+    let failed: Raise = |node| node.fence_ingest("a publication failed".to_string());
+    for (case, fences) in [("older", [failed, moves]), ("newer", [moves, failed])] {
+        let dir = directory(&format!("another-fence-{case}"));
+        let served = source(&dir).await;
+        let node = &served.node;
+        let mut client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let image = image_of(&mut client, &dir).await;
+        for raise in fences {
+            raise(node);
+        }
+        let installed = write_to_a_copy(&mut client, &image).await;
+        assert_fenced(installed, &format!("an image, {case}"));
+        let replayed = client.delete_documents(delete_of_a_primary()).await;
+        assert_fenced(replayed.map(|_| ()), &format!("a replay, {case}"));
+        assert_eq!(node.ingest_fence().as_deref(), Some("a publication failed"));
+        node.lift_ingest_fence("a publication failed");
+        write_to_a_copy(&mut client, &image).await.unwrap();
+        assert_eq!(node.ingest_fence().as_deref(), Some("it moves"));
+        node.lift_ingest_fence("it moves");
+        send(&mut client, "DeleteDocuments", "").await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 /// A client could set the mark of a catch-up as well.

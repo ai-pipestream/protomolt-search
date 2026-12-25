@@ -12,7 +12,7 @@ use crate::pb::{HealthRequest, HealthResponse, IngestMappedRequest};
 use crate::replication::REPLICA_WRITE_METADATA;
 
 /// Why the split has closed the shard.
-const REASON: &str = "it moves";
+pub(super) const REASON: &str = "it moves";
 
 async fn health(client: &Client) -> HealthResponse {
     let health = client.clone().health(HealthRequest {}).await;
@@ -86,7 +86,7 @@ impl Writer {
     }
 }
 
-fn assert_refused_by_a_copy(answer: Result<(), tonic::Status>, call: &str) {
+pub(super) fn assert_refused_by_a_copy(answer: Result<(), tonic::Status>, call: &str) {
     let refused = answer.err().unwrap_or_else(|| panic!("{call} got a yes"));
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{call}");
     assert!(
@@ -150,6 +150,24 @@ async fn an_idle_stream_of_a_client_leaves_its_place_in_a_copy() {
         assert!(!health(&client).await.ingest_active, "{call}");
         let next = Writer::open(&client, "AddVectors", true).await;
         next.end(&[ROWS]).await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+/// A failed publication closes a shard for new streams alone, and one that was
+/// open goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stream_of_a_client_ends_in_a_copy_that_another_fence_had_closed() {
+    for call in ["AddDocuments", "AddVectors", "IngestMapped"] {
+        let dir = directory(&format!("closed-before-{call}"));
+        let served = source(&dir).await;
+        let client = NodeServiceClient::connect(served.addr).await.unwrap();
+        let writer = Writer::open(&client, call, false).await;
+        served.node.fence_ingest("a publication failed".to_string());
+        served.node.fence_clients(REASON.to_string());
+        let ended = tokio::time::timeout(HANG, writer.call).await;
+        let ended = ended.unwrap_or_else(|_| panic!("{call} is still open"));
+        assert_refused_by_a_copy(ended.unwrap(), call);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

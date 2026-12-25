@@ -497,8 +497,10 @@ the same split:
    the split any more. A split record that cannot be read keeps the source
    closed, and the refusal names the file.
 
-   A source that is no longer the primary stays closed for clients: what
-   one of them writes there would be in that copy alone. The copy takes
+   A source that its split has closed stays closed for clients when it is no
+   longer the primary: what one of them writes there would be in that copy
+   alone. One that loses its role at a tick at which it is open goes on taking
+   what clients send it, like any other shard that loses its role. The copy takes
    what its catch-up brings from the new primary, and a whole snapshot.
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
@@ -507,8 +509,15 @@ the same split:
    that was open before ends with it, also one that sends nothing, so that the
    catch-up gets the shard's one place for streams. Some rows of such a stream
    can be in the copy; the client got no yes for them and sends the stream
-   again to the new primary. The copy opens when it is the primary again and
-   the plan does not have its split, or when a new image takes its place.
+   again to the new primary. A row that is going in at that moment is in the
+   copy before it closes, and every later one is refused. The same goes for the
+   mapping that a mapped stream brings with its first message. The copy opens when
+   it is the primary again and the plan does not have its split, or when a new
+   image takes its place.
+
+   A failed publication or a pending recovery closes a shard as well. A copy
+   that is closed for both takes nothing, also not from its primary, and stays
+   closed for clients when the other reason is gone.
 
    Nothing brings such a copy up to date by itself yet. The agent does not
    follow a primary with a shard of the configuration. It does so with a placed
