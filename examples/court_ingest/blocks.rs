@@ -35,6 +35,7 @@ pub(super) async fn send_blocks(
         dim,
         block_rows: plan.block_rows,
         shard,
+        skip: plan.skip.clone(),
     };
     let feeder = tokio::task::spawn_blocking(move || feed_blocks(feed, btx));
     let mut added_docs = done;
@@ -106,6 +107,8 @@ struct Feed {
     dim: usize,
     block_rows: usize,
     shard: usize,
+    /// The chunks every row position leaves out.
+    skip: Option<court::SkipList>,
 }
 
 /// The two files must hold the same (opinion, ordinal) at file row
@@ -126,11 +129,10 @@ pub(super) fn check_pair(
     ))
 }
 
-/// Walk the chunks file and the embeddings file in lock step from
-/// `first_row` to `end` and send blocks of `block_rows` documents with
-/// their vectors.
+/// Walk the chunks file, without the chunks the skip list leaves out, and
+/// the embeddings file in lock step from `first_row` to `end` and send
+/// blocks of `block_rows` documents with their vectors.
 fn feed_blocks(feed: Feed, btx: mpsc::Sender<Block>) -> Result<(), String> {
-    use std::io::BufRead;
     let Feed {
         chunks_path,
         embeddings_path,
@@ -141,6 +143,7 @@ fn feed_blocks(feed: Feed, btx: mpsc::Sender<Block>) -> Result<(), String> {
         dim,
         block_rows,
         shard,
+        skip,
     } = feed;
     let spec = analysis_spec();
     let mut emb =
@@ -150,15 +153,15 @@ fn feed_blocks(feed: Feed, btx: mpsc::Sender<Block>) -> Result<(), String> {
     let mut docs: Vec<AddDocumentsRequest> = Vec::with_capacity(block_rows);
     let mut vectors: Vec<f32> = Vec::with_capacity(block_rows * dim);
     let mut spans: Vec<OffsetSpan> = Vec::with_capacity(block_rows);
-    for (i, line) in std::io::BufReader::new(file).lines().enumerate() {
+    for (i, line) in court::kept_lines(std::io::BufReader::new(file), skip.as_ref()).enumerate() {
         if i < first_row {
-            line.map_err(|e| e.to_string())?;
+            line?;
             continue;
         }
         if i >= end {
             break;
         }
-        let line = line.map_err(|e| e.to_string())?;
+        let line = line?;
         let chunk: Chunk = serde_json::from_str(&line).map_err(|e| e.to_string())?;
         let (key, vector) = emb.next_record().map_err(|e| e.to_string())?;
         check_pair(shard, i, &chunk, key)?;

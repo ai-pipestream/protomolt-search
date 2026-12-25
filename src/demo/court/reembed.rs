@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{check_vector, Chunk};
+use super::{check_vector, Chunk, Skipped};
 
 /// The embed call: text in, the model's vector or `None` when the model has
 /// none for that text.
@@ -28,14 +28,18 @@ pub struct Provenance {
     pub safetensors_sha256: String,
     /// Lowercase hex SHA-256 of the model's `tokenizer.json`.
     pub tokenizer_sha256: String,
+    /// The chunks a skip list left out, when one did.
+    pub skipped: Option<Skipped>,
 }
 
-const KEYS: [&str; 5] = [
+const KEYS: [&str; 7] = [
     "model",
     "dims",
     "records",
     "safetensors_sha256",
     "tokenizer_sha256",
+    "skipped",
+    "skip_list_sha256",
 ];
 
 impl Provenance {
@@ -47,16 +51,24 @@ impl Provenance {
     }
 
     pub fn to_text(&self) -> String {
-        format!(
+        let mut text = format!(
             "model {}\ndims {}\nrecords {}\nsafetensors_sha256 {}\ntokenizer_sha256 {}\n",
             self.model, self.dims, self.records, self.safetensors_sha256, self.tokenizer_sha256
-        )
+        );
+        if let Some(skipped) = &self.skipped {
+            text.push_str(&format!(
+                "skipped {}\nskip_list_sha256 {}\n",
+                skipped.count, skipped.sha256
+            ));
+        }
+        text
     }
 
     /// Parse a record. Every key must appear exactly once with a value, and
-    /// no other key may appear.
+    /// no other key may appear; `skipped` and `skip_list_sha256` appear
+    /// together or not at all.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let mut values: [Option<&str>; 5] = [None; 5];
+        let mut values: [Option<&str>; 7] = [None; 7];
         for line in text.lines().filter(|line| !line.trim().is_empty()) {
             let (key, value) = line
                 .split_once(' ')
@@ -86,6 +98,14 @@ impl Provenance {
             records: number(2)?,
             safetensors_sha256: digest(take(3)?, KEYS[3])?,
             tokenizer_sha256: digest(take(4)?, KEYS[4])?,
+            skipped: match (values[5], values[6]) {
+                (None, None) => None,
+                (Some(_), Some(sha256)) => Some(Skipped {
+                    count: number(5)?,
+                    sha256: digest(sha256, KEYS[6])?,
+                }),
+                _ => return Err("skipped and skip_list_sha256 go together".to_string()),
+            },
         })
     }
 
