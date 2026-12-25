@@ -198,6 +198,7 @@ fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
             phrase_index: None,
             tls: None,
             max_message_bytes: crate::MAX_MESSAGE_BYTES,
+            keepalive: Default::default(),
         },
         Vec::new(),
     );
@@ -226,7 +227,7 @@ async fn ended_now(loops: Vec<tokio::task::JoinHandle<()>>) {
 /// Run the agent's loops for `run_for` and stop them.
 async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     let (stop, shutdown) = watch::channel(false);
-    let loops = agent.start(shutdown);
+    let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(run_for).await;
     stop.send(true).unwrap();
     ended_now(loops).await;
@@ -355,7 +356,7 @@ async fn a_node_stopped_during_a_slow_start_sends_no_renewal() {
     let served = ClusterControlServer::new(plane.clone());
     let agent = agent_over(channel_to(served), "stoppedstarting");
     let (stop, shutdown) = watch::channel(false);
-    let loops = agent.start(shutdown);
+    let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(Duration::from_secs(6)).await;
     stop.send(true).unwrap();
     for handle in loops {
@@ -386,7 +387,7 @@ async fn a_dropped_shutdown_sender_ends_the_loops() {
     let plane = ScriptedPlane::new(0, &[15_000]);
     let agent = agent_over(channel_to(ClusterControlServer::new(plane)), "dropped");
     let (stop, shutdown) = watch::channel(false);
-    let loops = agent.start(shutdown);
+    let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(Duration::from_secs(6)).await;
     drop(stop);
     ended_now(loops).await;

@@ -62,6 +62,7 @@ fn agent_template(
         coalesce: cfg.coalesce,
         scan_parallel: cfg.scan_parallel,
         rerank_parallel: cfg.rerank_parallel,
+        stream_backlog: cfg.stream_backlog.clone(),
         floor_delta: cfg.floor_delta,
         floor_warmup_chunks: cfg.floor_warmup_chunks,
         floor_min_interval_ms: cfg.floor_min_interval_ms,
@@ -158,6 +159,7 @@ fn agent_config(
         phrase_index: startup.phrase_index.clone(),
         tls: cfg.tls.clone(),
         max_message_bytes: cfg.max_message_bytes,
+        keepalive: cfg.keepalive,
     }
 }
 
@@ -168,9 +170,9 @@ pub(super) fn start_agents(
     startup: &Startup<'_>,
     served: Vec<(String, ServedShard)>,
     handles: &mut Vec<TaskHandle>,
-) {
+) -> Result<(), String> {
     let (Some(membership), Some(advertise)) = (&startup.cfg.membership, &startup.advertise) else {
-        return;
+        return Ok(());
     };
     let mut by_collection: BTreeMap<String, Vec<ServedShard>> = BTreeMap::new();
     for (collection, shard) in served {
@@ -201,11 +203,12 @@ pub(super) fn start_agents(
             collection,
             membership.data_dir.display()
         );
-        for handle in agent.start(startup.shutdown_rx.clone()) {
+        for handle in agent.start(startup.shutdown_rx.clone())? {
             handles.push(tokio::spawn(async move {
                 let _ = handle.await;
                 Ok(())
             }));
         }
     }
+    Ok(())
 }

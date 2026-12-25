@@ -26,6 +26,7 @@
 // Public server and SDK facades.
 pub mod analyzer;
 pub mod authorization;
+mod best_rows;
 pub mod bm25;
 pub mod boolean_bits;
 pub mod capacity_tiers;
@@ -54,6 +55,7 @@ pub mod fail_stop;
 #[cfg(feature = "net")]
 pub mod harness;
 pub mod hnsw;
+pub mod http2;
 pub mod index_contract;
 pub mod link;
 pub mod live_docs;

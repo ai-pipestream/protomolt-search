@@ -820,8 +820,12 @@ dense leaf at native precision (exhaustive or graph), on a plain lexical
 leaf, and on a fused composite of the two, with filters around them. It
 refuses by name an FP32 dense leaf, a lexical leaf with a phrase, prefixes,
 score stages or synonym rules, a cascade, a boost, the composite scorer, explain, highlighting and
-a pool aggregation. `QueryStream` and coordinators whose shards are relays
-refuse it too, until #515.
+a pool aggregation.
+
+Over relays the documents, chunks and scores are those over the nodes
+themselves. On `QueryStream` the terminal answer is the one `Query` gives; the
+revisions before it carry pool hits, not groups, and the final revision
+carries the page's representatives.
 
 A shard lost during the query follows the request's lost-shard policy
 (`allow_partial_results`). Under a partial answer its rows leave the
@@ -841,6 +845,13 @@ query (identities and projections). A request that refuses a partial answer fail
 the shard's error, and so does a decomposed hybrid, which
 [needs every shard](query-status.md#routes-that-need-every-shard). A primary that is down when the query admits its
 versions is read through its replica for both phases.
+
+A relay that answered the selection without one of its nodes is still asked
+to list the chunks. When it can, the groups may list that node's chunks too,
+but still report `complete` = false, because the selection never saw them. A
+relay lists and scores chunks only with every node below it: if the node is
+still away, the lineage read fails the request, and a node that fails during
+the expansion alone takes its whole relay out of the answer.
 
 Expansion cost: each shard part keeps the rows of every lineage parent,
 so expanding a page costs about the chunks it returns, whatever the shard

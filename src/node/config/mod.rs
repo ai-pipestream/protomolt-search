@@ -188,6 +188,9 @@ pub struct NodeConfig {
     /// half the processors, rounded up. The shards of a process that ask for
     /// the same number share one pool.
     pub rerank_parallel: usize,
+    /// The memory for stream results that clients have not read. Shards whose
+    /// configurations hold clones of one budget share it.
+    pub stream_backlog: crate::node::StreamBacklog,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.
     pub turbo_handshake: Option<turbo_client::IndexGenerationHandshake>,
@@ -296,6 +299,7 @@ impl Default for NodeConfig {
             coalesce: true,
             scan_parallel: 0,
             rerank_parallel: 0,
+            stream_backlog: Default::default(),
             turbo_handshake: None,
             matryoshka_prefix_dims: Vec::new(),
             matryoshka_active_dim: None,

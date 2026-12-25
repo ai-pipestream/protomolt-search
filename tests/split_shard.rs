@@ -34,6 +34,9 @@ use dir::tempdir;
 #[path = "split_shard/sub_range.rs"]
 mod sub_range;
 
+#[path = "split_shard/collections.rs"]
+mod collections;
+
 const DOCS: usize = 40;
 const COURTS: [&str; 4] = ["scotus", "ca9", "ca5", "nysd"];
 const WORDS: [&str; 8] = [
@@ -72,6 +75,7 @@ fn agent_config(dir: &std::path::Path, control_addr: &str, node_addr: &str) -> N
         phrase_index: None,
         tls: None,
         max_message_bytes: pipestream_search::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     }
 }
 

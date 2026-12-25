@@ -62,6 +62,13 @@ fn core_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob> {
             description: "Processor lanes for exact scoring (--rerank-parallel).",
         },
         FixedKnob {
+            name: "stream_backlog_bytes",
+            kind: KnobKind::Int,
+            value: config.stream_backlog.limit().to_string(),
+            description: "Memory of this process for stream results that clients have not \
+                          read (--stream-backlog-mib).",
+        },
+        FixedKnob {
             name: "vector_mmap",
             kind: KnobKind::Bool,
             value: config.vector_mmap.to_string(),

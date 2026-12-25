@@ -1,6 +1,6 @@
 //! The processor lanes that exact FP32 scoring runs on.
 //!
-//! A request waits for one lane, which it keeps until it is answered, and
+//! A request waits for one lane, which it keeps until it has its result, and
 //! takes the lanes that nobody uses for each piece of rows it scores. Alone it
 //! scores on every lane; beside others each scores on its own, so requests run
 //! side by side and the threads that score never outnumber the lanes.
@@ -8,6 +8,10 @@
 //! A request waits for its lane before it takes the shard's lock, never under
 //! it: the request holding the last lane may be waiting for that lock behind a
 //! writer, and the writer for this request.
+//!
+//! Nor does a scan with a lane wait for its reader: what the reader has not
+//! read waits in memory. The reader may be waiting for a scan that has no lane
+//! yet, because a scoped search reads no rows before every shard has begun.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -26,7 +30,7 @@ pub(in crate::node) struct ExactLanes {
 }
 
 impl ExactLanes {
-    fn new(size: usize) -> Self {
+    pub(in crate::node) fn new(size: usize) -> Self {
         Self {
             size,
             free: Arc::new(Semaphore::new(size)),

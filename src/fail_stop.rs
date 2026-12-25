@@ -55,3 +55,19 @@ pub fn install() {
         std::process::abort();
     }));
 }
+
+/// The environment variable that leads a build with the test-only
+/// `panic-probe` feature to panic when it opens a shard.
+#[cfg(feature = "panic-probe")]
+pub const PANIC_PROBE_ENV: &str = "PIPESTREAM_PANIC_PROBE";
+
+/// Panic, on the caller's thread, when [`PANIC_PROBE_ENV`] is set: the
+/// panic tests/panic_policy.rs leads the serving binary to, at the point
+/// in its start where a shard's open runs. The binary has no input that
+/// panics it, as it should not; this is how the test reaches the policy.
+#[cfg(feature = "panic-probe")]
+pub fn panic_probe() {
+    if std::env::var_os(PANIC_PROBE_ENV).is_some() {
+        panic!("panic probe: {PANIC_PROBE_ENV} is set");
+    }
+}

@@ -12,8 +12,8 @@ fn fail_over_shard_1(run: &mut StreamRun<'_>) {
     run.set_rows_aside(1, &Status::unavailable("primary went away"));
 }
 
-const PRIMARY_OF_0: CopyTag = CopyTag::primary(0);
-const PRIMARY_OF_1: CopyTag = CopyTag::primary(1);
+const PRIMARY_OF_0: CopyTag = CopyTag::first(0);
+const PRIMARY_OF_1: CopyTag = CopyTag::first(1);
 const REPLICA_OF_1: CopyTag = CopyTag::replica(1);
 
 fn query(filters: &RequestFilters) -> StreamQuery<'_> {
@@ -39,8 +39,8 @@ async fn primary_sent_two_rows(
         (PRIMARY_OF_0, one_row(1, 0.85, b"doc-0")),
     ] {
         shards.replies.send((tag, Ok(Some(row)))).await.unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
-        run.inbound(coordinator, inbound).unwrap();
+        let delivery = run.fanout.next_delivery().await.unwrap();
+        run.inbound(coordinator, delivery).unwrap();
     }
     fail_over_shard_1(run);
 }
@@ -285,7 +285,7 @@ async fn a_primary_that_sent_nothing_leaves_no_dropped_rows_to_tell_of() {
             .send((PRIMARY_OF_0, Ok(Some(batch))))
             .await
             .unwrap();
-        let inbound = run.fanout.next_inbound().await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
         run.inbound(&coordinator, inbound).unwrap();
     }
     assert_eq!(run.completion.floors_sent, 1);
@@ -327,4 +327,58 @@ async fn a_scoped_scan_holds_no_replica_ready() {
         let ready: Vec<bool> = fanout.failovers.iter().map(Option::is_some).collect();
         assert_eq!(ready, vec![false, !scoped_scan]);
     }
+}
+
+fn many_rows(rows: impl IntoIterator<Item = (u64, f32)>) -> StreamSearchResponse {
+    let mut batch = StreamSearchBatch::default();
+    for (id, score) in rows {
+        batch.hits.extend(id.to_le_bytes());
+        batch.hits.extend(score.to_le_bytes());
+        batch.identities.push(identity(&id.to_le_bytes()));
+    }
+    StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Batch(batch)),
+    }
+}
+
+/// Shard 1's last rows push shard 0's worst three out of the best k just
+/// before its primary fails, too few of them for a new floor, and its replica
+/// finds one row fewer, as a graph walk may. The places go to the best rows
+/// that were found, not to a worse one shard 0 sends later.
+#[tokio::test]
+async fn rows_pushed_out_just_before_a_failover_come_back() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(StreamQuery {
+        k: 200,
+        ..query(&filters)
+    });
+    let low = |row: u64| 0.1 + row as f32 / 1000.0;
+    for (tag, reply) in [
+        (PRIMARY_OF_0, many_rows((0..100).map(|row| (row, low(row))))),
+        (PRIMARY_OF_1, many_rows((1000..1100).map(|row| (row, 0.5)))),
+        (PRIMARY_OF_1, many_rows((1100..1103).map(|row| (row, 0.9)))),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
+        run.inbound(&coordinator, inbound).unwrap();
+    }
+    fail_over_shard_1(&mut run);
+    for (tag, reply) in [
+        (REPLICA_OF_1, many_rows((2000..2102).map(|row| (row, 0.5)))),
+        (REPLICA_OF_1, certified_scan(102)),
+        (PRIMARY_OF_0, many_rows([(500, 0.1005)])),
+        (PRIMARY_OF_0, certified_scan(101)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    let held = |row: u64| result.hits.iter().any(|hit| hit.vector_id == row);
+    assert_eq!(result.hits.len(), 200);
+    assert!(held(2) && !held(500), "row 2 scores higher than row 500");
+    assert_eq!(
+        reasons(&coordinator),
+        vec![(QueryIssueReason::ReplicaFailover as i32, Some(1))]
+    );
 }
