@@ -92,15 +92,22 @@ fn log_vectors(
     Ok(())
 }
 
-/// Refuse vectors for a shard that sealed documents without theirs. The
-/// index counts every catalog row, those included, so a vector that comes
-/// after such a seal has no segment to join, calibrated shard or not. The
-/// vector of a mapped row neither: a replica could not follow it.
+/// Refuse vectors for a shard that sealed documents without theirs, or whose
+/// flush has taken them to seal. The index counts every catalog row, those
+/// included, so a vector that comes after such a seal has no segment to join,
+/// calibrated shard or not. The vector of a mapped row neither: a replica
+/// could not follow it.
 pub(in crate::node) fn check_sealed_rows_have_vectors(guard: &ShardState) -> Result<(), Status> {
     let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
         return Ok(());
     };
-    let sealed_without_vectors = shard.snapshot().rows_without_vectors();
+    let frozen = shard.frozen().map_or(0, |(_, rows, _)| u64::from(rows));
+    let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+    let with_vectors = provider
+        .and_then(SegmentedProvider::frozen)
+        .map_or(0, |(_, held, _)| held as u64);
+    let sealed_without_vectors =
+        shard.snapshot().rows_without_vectors() + frozen.saturating_sub(with_vectors);
     if sealed_without_vectors > 0 {
         return Err(Status::failed_precondition(format!(
             "{sealed_without_vectors} rows are sealed in segments without vectors, so this \

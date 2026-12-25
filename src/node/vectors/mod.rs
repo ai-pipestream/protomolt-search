@@ -127,7 +127,8 @@ impl NodeServiceImpl {
         Ok(out)
     }
 
-    /// Apply one backend-owned configuration to an empty shard.
+    /// Apply one backend-owned configuration to an empty shard. This waits for
+    /// a flush that is writing, so call it off the async runtime.
     pub(in crate::node) fn apply_backend_config(
         &self,
         req: ConfigureVectorBackendRequest,
@@ -142,6 +143,9 @@ impl NodeServiceImpl {
             req.config
                 .ok_or_else(|| Status::invalid_argument("vector backend config is required"))?,
         )?;
+        // The rows that a flush took out of the tail are in no segment until
+        // it ends. An index that starts in between would never count them.
+        let _no_flush = self.seal_lock.lock().expect("seal lock poisoned");
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_ref() {
             segment_staging_hook::run_in_call(Point::Calibrating, self, path)?;
@@ -151,6 +155,12 @@ impl NodeServiceImpl {
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {
             return check_same_config(index, dim, &config).map(|()| true);
+        }
+        if self.compacting.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(Status::failed_precondition(
+                "a compaction is rewriting this shard and would lose a calibration that comes \
+                 now; send it again when the compaction has ended",
+            ));
         }
         let built = VectorIndex::from_backend_config(dim, &config)
             .map_err(|e| Status::invalid_argument(format!("invalid backend config: {e}")))?;
