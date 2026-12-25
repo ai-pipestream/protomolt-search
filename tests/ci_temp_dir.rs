@@ -22,8 +22,12 @@ struct Job {
 
 impl Job {
     fn start(root: &Path) -> Child {
-        Command::new(SCRIPT)
-            .arg(root)
+        Self::spawn(Command::new(SCRIPT).arg(root))
+    }
+
+    /// Runs `command`, which starts the script, in a process group of its own.
+    fn spawn(command: &mut Command) -> Child {
+        command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .process_group(0)
@@ -58,6 +62,17 @@ impl Drop for Job {
 
 fn root(name: &str) -> ScratchPath {
     scratch_path(&format!("ci-temp-dir-{name}-{}", std::process::id()))
+}
+
+/// Whether nobody holds a lock on `path`.
+fn is_free(path: &Path) -> bool {
+    let taken = Command::new("flock")
+        .arg("--nonblock")
+        .arg(path)
+        .arg("true")
+        .status()
+        .expect("flock runs");
+    taken.success()
 }
 
 /// Waits until the kernel has dropped the lock of a killed job.
@@ -107,4 +122,30 @@ fn a_killed_jobs_directory_goes_and_a_running_jobs_stays() {
     assert_eq!(std::fs::read(running.dir.join("kept")).unwrap(), b"kept");
     assert!(while_both_run.dir.is_dir());
     assert_ne!(next.dir, running.dir);
+}
+
+/// A caller that holds locks of its own, as a runner does that lets one build
+/// at a time onto its host, has them back as soon as it closes them.
+#[test]
+fn a_callers_locks_are_free_once_the_script_and_the_caller_are_done() {
+    let root = root("caller");
+    let locks = scratch_path(&format!("ci-temp-dir-locks-{}", std::process::id()));
+    std::fs::create_dir_all(&*locks).unwrap();
+    // Numbers below and above the ones bash hands out, and its own highest.
+    let caller = r#"
+        cd "$2"
+        exec 3>three 10>ten 57>fifty-seven 255>highest
+        flock 3 && flock 10 && flock 57 && flock 255 && "$0" "$1"
+    "#;
+    let mut command = Command::new("bash");
+    command
+        .args(["-c", caller, SCRIPT])
+        .arg(&*root)
+        .arg(&*locks);
+    let job = Job::started(Job::spawn(&mut command));
+
+    for lock in ["three", "ten", "fifty-seven", "highest"] {
+        assert!(is_free(&locks.join(lock)), "{lock} is still held");
+    }
+    assert!(!is_free(&job.dir), "the job's directory is held");
 }
