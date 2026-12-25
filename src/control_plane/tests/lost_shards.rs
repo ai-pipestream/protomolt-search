@@ -214,3 +214,44 @@ fn the_routes_stay_while_another_shard_has_an_address_of_a_lost_one() {
     left_at(&cluster, &cluster.b, addr("c", "right"));
     assert_eq!(cluster.routes(LONG), before);
 }
+
+/// A node that is to be emptied finishes a split that it had begun. Its halves
+/// are there, and nowhere else yet, so they are routed to.
+#[test]
+fn the_halves_of_a_split_on_a_node_that_is_emptied_are_routed_to() {
+    let policy = ControlPolicy {
+        replication_factor: 1,
+        split_rows: 100,
+        ..Default::default()
+    };
+    let plane = DurableControlPlane::in_memory(policy);
+    let a = join(&plane, "a", 0);
+    let whole = ShardReplicaState {
+        addr: addr("a", "whole"),
+        slot_limit: Some(4 << 20),
+        ..replica_state("whole", ShardReplicaRole::Primary, 101, 1, 0..=u64::MAX)
+    };
+    report_replica(&plane, &a, whole, 0);
+    let (plan, _) = plane.reconcile(false, 0).unwrap();
+    let kind = PlacementActionKind::SplitShard as i32;
+    let split = plan.actions.iter().find(|one| one.kind == kind).unwrap();
+    let request = DrainNodeRequest {
+        collection: String::new(),
+        node_id: a.node_id.clone(),
+        lease_token: a.lease_token,
+    };
+    plane.drain(request, 1).unwrap();
+    let ranges = [(0, HALF, 51), (HALF + 1, u64::MAX, 50)];
+    let names = ["left", "right"].into_iter().zip(ranges);
+    let halves = names.zip(&split.child_slot_ranges);
+    let halves = halves.map(|((name, (lo, hi, rows)), slots)| ShardReplicaState {
+        addr: addr("a", name),
+        slot_offset: slots.slot_offset,
+        slot_limit: Some(slots.slot_limit),
+        ..action_output(name, split.target_generation, lo, hi, rows)
+    });
+    complete(&plane, &a, split.action_id, halves.collect(), 1).unwrap();
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    let routes: Vec<_> = plan.topology.iter().map(|route| &route.addr).collect();
+    assert_eq!(routes, ["http://a-left", "http://a-right"]);
+}

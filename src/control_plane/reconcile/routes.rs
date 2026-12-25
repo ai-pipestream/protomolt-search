@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use tonic::Status;
 
 use crate::control_plane::state::{
-    StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
+    StoredNodeState, StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
 };
 use crate::control_plane::DurableControlPlane;
 
@@ -56,17 +56,22 @@ impl DurableControlPlane {
         is_whole(&routes).then_some(routes)
     }
 
-    /// The route to the ready primary among `copies` of one shard, if it is on
-    /// an active node.
+    /// The route to the ready primary among `copies` of one shard, if its node
+    /// is there. One that is to be emptied still serves what no other node has
+    /// taken over, such as the halves of a split that it had begun.
     fn route_to_primary(state: &StoredState, copies: &[&StoredReplica]) -> Option<StoredRoute> {
-        let is_there =
-            |copy: &&&StoredReplica| copy.ready && Self::active_node(state, &copy.node_id);
-        let mut there = copies.iter().filter(is_there);
-        let primary = there
+        let is_there = |copy: &&&StoredReplica| {
+            let node = state.nodes.get(&copy.node_id);
+            node.is_some_and(|node| node.state != StoredNodeState::Expired)
+        };
+        let mut ready = copies.iter().filter(|copy| copy.ready);
+        let primary = ready
             .clone()
+            .filter(is_there)
             .find(|copy| copy.role == StoredRole::Primary)?;
-        let replica = there.find(|replica| {
+        let replica = ready.find(|replica| {
             replica.role == StoredRole::Replica
+                && Self::active_node(state, &replica.node_id)
                 && replica.generation == primary.generation
                 && replica.scoring_fingerprint == primary.scoring_fingerprint
                 && replica.analyzes_like(primary)
