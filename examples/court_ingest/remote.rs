@@ -118,7 +118,7 @@ fn report_indexed(plan: &Plan, indexed: u64) -> Result<(), String> {
 }
 
 /// Refuse to touch any node of this driver's range whose model is not the
-/// one the embeddings file records.
+/// one its vector batches will name.
 async fn check_models(
     plan: &Plan,
     security: &ToolClient,
@@ -134,11 +134,13 @@ async fn check_models(
         let mut client = NodeServiceClient::new(security.connect(addr).await?);
         let health = client.health(HealthRequest {}).await?.into_inner();
         let held = health.vector_embedding.map(|e| e.model).unwrap_or_default();
-        court::check_model(
-            plan.model_record.as_ref(),
-            &held,
-            &format!("shard {shard} at {addr}"),
-        )?;
+        if held != plan.model {
+            return Err(format!(
+                "the embeddings were made by {:?}, but shard {shard} at {addr} is bound to {held:?}",
+                plan.model
+            )
+            .into());
+        }
     }
     Ok(())
 }

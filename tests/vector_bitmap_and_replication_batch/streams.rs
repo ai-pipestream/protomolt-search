@@ -4,6 +4,8 @@
 use crate::pair::{appended, document, key, Pair};
 use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::wal::wal_record::Op;
+use pipestream_search::pb::{node_service_client::NodeServiceClient, FlushRequest, HealthRequest};
+use pipestream_search::replication::sync_once;
 
 #[tokio::test]
 async fn unkeyed_document_records_share_streams_and_a_retry_sends_nothing() {
@@ -157,4 +159,27 @@ async fn an_empty_keyed_vector_batch_is_refused_without_consuming_the_next_key()
         health.num_vectors, 0,
         "the later keyed row was not consumed"
     );
+}
+
+/// A copy names the primary's model, not the replica's, so a replica whose
+/// vector field holds another model refuses the vectors instead of storing
+/// them as its own.
+#[tokio::test]
+async fn a_replica_of_another_model_takes_no_vectors() {
+    let mut pair = Pair::start_replica_of("other-model", "other-model").await;
+    pair.vectors(3, 0xB17_0009, None).await;
+    pair.source.flush(FlushRequest {}).await.unwrap();
+    let refused = sync_once(&pair.cursor).await.unwrap_err();
+    assert!(
+        refused.contains(TEST_MODEL) && refused.contains("other-model"),
+        "{refused}"
+    );
+    let health = NodeServiceClient::connect(pair.cursor.replica.clone())
+        .await
+        .unwrap()
+        .health(HealthRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(health.num_vectors, 0);
 }

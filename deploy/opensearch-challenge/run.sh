@@ -218,7 +218,8 @@ say "starting and ingesting Protomolt Search"
 started=$(ns)
 start_protomolt "$started"
 PROTO_COLD_STARTUP_MS=$PROTO_READY_MS
-"$DRIVER" ingest-protomolt --node="127.0.0.1:$NODE_PORT" \
+"$DRIVER" ingest-protomolt --embedding-model=opensearch-challenge-synthetic \
+  --node="127.0.0.1:$NODE_PORT" \
   --corpus="$WORK/data/corpus.jsonl" >"$WORK/protomolt-ingest.json"
 run_cells protomolt
 if [[ -n $RERANK_DEPTHS ]]; then
