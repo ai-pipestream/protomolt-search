@@ -44,7 +44,7 @@ impl DurableControlPlane {
 
         Self::warn_new_promotion_refusals(&before, &state.refused);
         let topology_changed = self.publish_routes(state)?;
-        Self::queue_leftover_drops(state)?;
+        self.settle_leftovers(state)?;
         state.revision = revision;
         Ok(topology_changed)
     }
