@@ -23,11 +23,8 @@ async fn shard_with_kept_rows(label: &str) -> (NodeConfig, NodeServiceImpl) {
     (config, node)
 }
 
-/// A call from outside waits for the rows. What the process does by itself
-/// is refused, whatever it is.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn no_write_goes_before_the_rows() {
-    let (config, node) = shard_with_kept_rows("kept-writes").await;
+/// What the process tries by itself, and what the shard says to it.
+fn own_writes(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Result<(), Status>> {
     let backend = crate::harness::embedded_backend_request(DIM, 4, &[0.0; DIM], &[1.0; DIM]);
     let vector = AddVectorsRequest::vectors_only(vec![0.5; DIM], DIM as u32);
     let document = MaterializedDocument {
@@ -37,7 +34,7 @@ async fn no_write_goes_before_the_rows() {
         stable_routing_key: None,
     };
     let binding = crate::postings::StoredBinding::default();
-    let repository = shard_dir(&config).join("repository");
+    let repository = shard_dir(config).join("repository");
     let exported = node.export_snapshot_blocking(&repository).unwrap();
     let manifest = RepositoryManifest::from_pb(&exported.manifest.unwrap()).unwrap();
     let compaction = CompactShardRequest::default();
@@ -60,6 +57,15 @@ async fn no_write_goes_before_the_rows() {
         node.compact_shard(&compaction).map(drop),
         node.flush_index().map(drop),
     ]);
+    refusals
+}
+
+/// A call from outside waits for the rows. What the process does by itself
+/// is refused, whatever it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_write_goes_before_the_rows() {
+    let (config, node) = shard_with_kept_rows("kept-writes").await;
+    let refusals = own_writes(&config, &node);
     for (call, refusal) in refusals.into_iter().enumerate() {
         let refusal = refusal.expect_err("nothing goes before the rows");
         assert_eq!(
