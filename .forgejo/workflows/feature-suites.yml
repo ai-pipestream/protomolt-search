@@ -132,17 +132,27 @@ jobs:
           echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/rustc-slot.sh" >> "$GITHUB_ENV"
           rustc --version && cargo --version && protoc --version && rg --version | head -1
 
+      # The container's own /tmp is on the host's root disk, which every other
+      # runner and container there fills too. The tests' files go to the disk
+      # of the target dir, next to it and not in it, so that no wipe takes
+      # them.
+      - name: A temp dir for this job
+        run: |
+          dir=$(scripts/ci-temp-dir.sh /tmp/forgejo-ci/psearch-tmp)
+          echo "TMPDIR=$dir" >> "$GITHUB_ENV"
+          echo "JOB_TEMP_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: Cap the shared target dir
         run: |
           set -euo pipefail
           mkdir -p "$CARGO_TARGET_DIR"
           used_gb=$(du -s --block-size=1G "$CARGO_TARGET_DIR" | cut -f1)
           echo "shared target dir: ${used_gb}G (cap ${TARGET_DIR_CAP_GB}G)"
-          # The tests write under the temp dir, which may be on another disk.
-          # Other builds on the host use both, and without room a test fails
-          # with "No space left on device".
-          df -h "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}"
-          df -i "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}"
+          # Without room a test fails with "No space left on device", which
+          # reads as a defect in the change. The tests write to TMPDIR, tools
+          # with a path of their own to /tmp.
+          df -h "$CARGO_TARGET_DIR" "$TMPDIR" /tmp
+          df -i "$CARGO_TARGET_DIR" "$TMPDIR" /tmp
           free_gb=$(df --output=avail --block-size=1G "$CARGO_TARGET_DIR" | tail -n 1 | tr -d ' ')
           if (( free_gb < TARGET_DIR_CAP_GB - used_gb )); then
             echo "::warning::${free_gb}G free for the target dir, which may still grow by $((TARGET_DIR_CAP_GB - used_gb))G; a failure in this run may be the disk's"
@@ -195,8 +205,10 @@ jobs:
         if: success() || failure()
         run: cargo test --locked --no-fail-fast --features local-core --test turbo_native_parity_gate
 
-      - name: Target dir size and free disk after the run
+      # A cancelled job may not get here; the next one removes what it left.
+      - name: Free disk after the run, and this job's temp dir removed
         if: always()
         run: |
-          du -sh "$CARGO_TARGET_DIR" || true
-          df -h "$CARGO_TARGET_DIR" "${TMPDIR:-/tmp}" || true
+          du -sh "$CARGO_TARGET_DIR" ${JOB_TEMP_DIR:+"$JOB_TEMP_DIR"} || true
+          df -h "$CARGO_TARGET_DIR" /tmp || true
+          if [ -n "${JOB_TEMP_DIR:-}" ]; then rm -rf -- "$JOB_TEMP_DIR"; fi
