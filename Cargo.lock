@@ -1659,6 +1659,7 @@ dependencies = [
  "tonic-prost-build",
  "tower",
  "turbo-analysis",
+ "turbo-analysis-embed",
  "turbo-client",
  "turbo-geo",
  "turbo-glossary",

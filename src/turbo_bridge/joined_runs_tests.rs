@@ -22,8 +22,12 @@ struct Engine {
 
 impl Engine {
     fn new() -> Self {
+        Self::whose_vectors_are_the_same_in_any_batch(true)
+    }
+
+    fn whose_vectors_are_the_same_in_any_batch(same: bool) -> Self {
         Self {
-            requests: Arc::default(),
+            requests: Arc::new(JoinedRuns::new(same)),
             turns: Arc::new(Semaphore::new(1)),
             ran: Arc::default(),
         }
@@ -117,6 +121,23 @@ async fn requests_that_wait_with_one_role_are_answered_by_one_run() {
     assert_eq!(runs, [asked.concat(), vec!["statute"]], "a run per role");
 }
 
+/// A GPU computes a text a little differently in another batch, and a query's
+/// vector must not depend on who else asks.
+#[tokio::test]
+async fn an_engine_whose_vectors_depend_on_the_batch_runs_each_request_alone() {
+    let engine = Engine::whose_vectors_are_the_same_in_any_batch(false);
+    let turn = engine.hold_the_turn().await;
+    let mut requests = Vec::new();
+    for text in ["court", "appeal", "jury"] {
+        requests.push((engine.start(&[text], EmbedRole::Query).await, text));
+    }
+    drop(turn);
+    for (request, text) in requests {
+        assert_rows(request.await.unwrap(), &[text]);
+    }
+    assert_eq!(engine.runs(), [["court"], ["appeal"], ["jury"]]);
+}
+
 #[tokio::test]
 async fn a_text_the_engine_refuses_fails_only_its_own_request() {
     let engine = Engine::new();
@@ -168,7 +189,7 @@ async fn a_request_that_stops_waiting_leaves_the_queue() {
 /// gets its answer.
 #[tokio::test]
 async fn a_request_in_a_running_batch_outlives_its_time_limit() {
-    let requests = JoinedRuns::default();
+    let requests = JoinedRuns::new(true);
     let (place, answer) = requests.enter(&["court"], EmbedRole::Query);
     let taken = requests.withdraw(place.id).unwrap();
     let other =

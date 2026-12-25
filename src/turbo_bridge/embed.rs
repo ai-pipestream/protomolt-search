@@ -117,19 +117,15 @@ impl LocalBatchEmbedder {
         dir: &std::path::Path,
         handshake: Option<&turbo_client::IndexGenerationHandshake>,
     ) -> Result<Self, Status> {
-        // The default is a session on the CPU, which gives a row the same bits
-        // alone and in any batch. Requests share batches because of that; a
-        // GPU session only comes close, so it could not be opened here.
-        let engine = turbo_client::LocalEmbedEngine::open(
-            dir,
-            &turbo_client::LocalEncoderOptions::default(),
-            None,
-            handshake,
-        )
-        .map_err(|e| Status::failed_precondition(format!("embedding bundle: {e}")))?;
+        let options = turbo_client::LocalEncoderOptions::default();
+        let engine = turbo_client::LocalEmbedEngine::open(dir, &options, None, handshake)
+            .map_err(|e| Status::failed_precondition(format!("embedding bundle: {e}")))?;
+        // The CPU computes each row of a batch from its own tokens, in one
+        // order. A GPU's rows only come close to what they are alone.
+        let same_in_any_batch = options.device == turbo_analysis_embed::Device::Cpu;
         Ok(Self {
             engine: std::sync::Arc::new(engine),
-            runs: Default::default(),
+            runs: std::sync::Arc::new(super::joined_runs::JoinedRuns::new(same_in_any_batch)),
         })
     }
 

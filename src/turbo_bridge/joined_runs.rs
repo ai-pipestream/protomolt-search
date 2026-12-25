@@ -3,9 +3,12 @@
 //! An in-process session computes on every processor, so two runs at once would
 //! only take turns on the same ones: requests wait while one runs. The request
 //! whose turn it is takes those that wait with the same prompt role along, as
-//! one batch, which costs less than a run each. A text's vector has the same
-//! bits alone and in any batch, so no request sees that it had company.
-//! No request waits for others to come: a lone one starts at once.
+//! one batch, which costs less than a run each. No request waits for others to
+//! come: a lone one starts at once.
+//!
+//! That is for an engine whose vectors have the same bits alone and in any
+//! batch, so that no request sees whether it had company. With any other
+//! engine each request has a run of its own.
 
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -29,8 +32,9 @@ struct Waiting {
 }
 
 /// The requests that wait for one engine.
-#[derive(Default)]
 pub(super) struct JoinedRuns {
+    /// The most texts that several requests may share a run with.
+    most_texts: usize,
     next_id: AtomicU64,
     waiting: Mutex<Vec<Waiting>>,
 }
@@ -48,6 +52,20 @@ impl Drop for Place<'_> {
 }
 
 impl JoinedRuns {
+    /// `same_in_any_batch` says that the engine gives a text the same vector,
+    /// to the last bit, whatever else is in its batch.
+    pub(super) fn new(same_in_any_batch: bool) -> Self {
+        Self {
+            most_texts: if same_in_any_batch {
+                MAX_JOINED_TEXTS
+            } else {
+                0
+            },
+            next_id: AtomicU64::new(0),
+            waiting: Mutex::default(),
+        }
+    }
+
     /// Embed `texts` with `run`, in this request's own `turn` or in that of a
     /// request before it. `turn` ends in an error when waiting has to end; a
     /// request that another's run already holds is answered all the same.
@@ -110,7 +128,7 @@ impl JoinedRuns {
         let (role, mut texts) = (own.role, own.texts.len());
         let mut joined = vec![own];
         joined.extend(self.queue().extract_if(.., |request| {
-            let fits = request.role == role && texts + request.texts.len() <= MAX_JOINED_TEXTS;
+            let fits = request.role == role && texts + request.texts.len() <= self.most_texts;
             texts += if fits { request.texts.len() } else { 0 };
             fits
         }));

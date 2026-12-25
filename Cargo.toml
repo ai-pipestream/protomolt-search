@@ -15,6 +15,8 @@ turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "ma
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
 turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", default-features = false }
 turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
+# Names the device of an in-process session. In the tree through turbo-client.
+turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", optional = true }
 turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
@@ -116,7 +118,7 @@ net = [
     "prost-reflect/serde",
 ]
 # Optional in-process libturbo hardware inference (`turbo-client/local-core`).
-local-core = ["turbo-client/local-core"]
+local-core = ["turbo-client/local-core", "dep:turbo-analysis-embed"]
 # TLS/mTLS on the gRPC listeners and the cluster-internal channels
 # (docs/security.md): rustls through tonic. On by default for the serving
 # binary; the embedded runtime turns it off, because it reaches its nodes
