@@ -26,7 +26,7 @@ pub(super) fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The next run refuses the segments and the work directory of one that did
 /// not finish, by name, until they are removed by hand.
-fn remove_what_the_run_built(index_path: &Path) {
+pub(super) fn remove_what_the_run_built(index_path: &Path) {
     std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
     let segments = crate::node::segments_root(index_path).join("segments");
     for entry in std::fs::read_dir(segments).unwrap() {

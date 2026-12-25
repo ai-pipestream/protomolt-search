@@ -3,14 +3,16 @@
 //! dies leaves none of the pieces in what the shard serves.
 
 use super::cutover_lock::compact;
-use super::staged_crash::copy_directory;
+use super::staged_crash::{copy_directory, remove_what_the_run_built};
 use super::wal_install::{append_rows, reopen_serves_and_compacts, texts, wal_shard_under};
 use super::walless_fixture::{served_texts, unpublished_outputs};
 use super::*;
 use crate::node::WriteMemory;
+use crate::segments::write_steps::{watched, Step};
 use segment_staging_hook::{install_at, Point};
 
-const BEFORE: u64 = 6;
+/// One row, so that the build writes one output and the others are pieces.
+const BEFORE: u64 = 1;
 const LATE: u64 = 240;
 
 /// The rows of [`append_rows`] as a loader sends them: a block of documents,
@@ -243,6 +245,68 @@ async fn a_crash_serves_none_of_the_pieces() {
                 assert_eq!(outputs(&index_path), 0);
             }
             drop(node);
+            remove(&config);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// Run the compaction and copy the shard's directory at every step of a
+/// segment or manifest write from the third piece on, a segment's steps once:
+/// what a process that dies there leaves.
+fn killed_while_compacting(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<(Step, NodeConfig)> {
+    let index_path = config.index_path.clone().unwrap();
+    let directory = index_path.parent().unwrap().to_path_buf();
+    let copies = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let taken = std::rc::Rc::clone(&copies);
+    let of = config.clone();
+    let watch = move |step| {
+        let mut taken = taken.borrow_mut();
+        let of_a_manifest = matches!(step, Step::ManifestWritten | Step::ManifestRenamed);
+        let seen = taken.iter().any(|(held, _)| *held == step);
+        if outputs(&index_path) < 3 || (seen && !of_a_manifest) {
+            return;
+        }
+        let copy = directory.with_extension(format!("killed-{}", taken.len()));
+        copy_directory(&directory, &copy).unwrap();
+        let config = NodeConfig {
+            index_path: Some(copy.join(index_path.file_name().unwrap())),
+            ..of.clone()
+        };
+        taken.push((step, config));
+    };
+    watched(watch, || compact(node)).unwrap();
+    copies.take()
+}
+
+/// The process dies at any step of writing a piece, or of the manifests the
+/// cutover writes. The next open serves the shard as the flush before the run
+/// left it, takes rows, and compacts once the dead run's files are gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crash_at_any_step_of_a_piece_loses_nothing() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = shard_with_a_long_tail_to_come("tail-pieces-killed");
+        let killed = killed_while_compacting(&config, &node);
+        assert_eq!(sorted(served_texts(&node)), with_the_tail());
+        drop(node);
+        remove(&config);
+        for step in Step::ALL {
+            assert!(killed.iter().any(|(at, _)| *at == step), "{step:?}");
+        }
+        for (step, config) in killed {
+            let index_path = config.index_path.clone().unwrap();
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            let mut expected = texts(&[("row", BEFORE)]);
+            assert_eq!(served_texts(&node), expected, "killed at {step:?}");
+            append_rows(&node, "after", 3);
+            node.flush_index().unwrap();
+            drop(node);
+            if default_work_dir(&index_path).exists() {
+                remove_what_the_run_built(&index_path);
+            }
+            expected.extend(texts(&[("after", 3)]));
+            reopen_serves_and_compacts(&config, expected);
             remove(&config);
         }
     })
