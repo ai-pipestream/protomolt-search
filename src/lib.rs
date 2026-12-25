@@ -142,6 +142,7 @@ mod column_stats;
 pub(crate) mod domain_error;
 pub(crate) mod facet_rows;
 mod field_permissions;
+mod file_lock;
 pub(crate) mod highlight;
 mod integer_map;
 pub(crate) mod interleave;
