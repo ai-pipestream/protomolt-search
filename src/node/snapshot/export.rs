@@ -1,5 +1,7 @@
 //! Snapshot repository export and chunked file streaming.
 
+#[cfg(test)]
+use crate::compaction::segment_staging_hook::{self, Point};
 use crate::node::*;
 
 /// Send `path` onto a snapshot stream in [`SNAPSHOT_STREAM_CHUNK`]
@@ -266,6 +268,8 @@ impl NodeServiceImpl {
         let coming_back = read_shard(&self.state).rows_in_the_log().is_some();
         let _mutation = (!coming_back).then(|| self.mutation_gate.blocking_write());
         self.flush_whole_rows()?;
+        #[cfg(test)]
+        segment_staging_hook::run_in_call(Point::ExportFlushed, self, index_path)?;
         let _sealing = self.seal_lock.lock().expect("seal lock poisoned");
         let guard = read_shard(&self.state);
         guard.check_catalog_publication()?;

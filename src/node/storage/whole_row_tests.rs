@@ -201,6 +201,23 @@ fn an_export_leaves_an_open_row_in_place() {
     }
 }
 
+/// The second flush of an export holds the writes off and takes the row along.
+#[test]
+fn an_export_has_a_row_that_came_in_behind_its_first_flush() {
+    let fixture = Fixture::logging(true);
+    fixture.whole_row();
+    let vector = fixture.vector.clone();
+    let index_path = fixture.config.index_path.clone().unwrap();
+    segment_staging_hook::install_at(Point::FlushSealed, index_path, move |node| {
+        append_row(node, "both parts".to_string(), Some(vector));
+        Ok(())
+    });
+    let repository = fixture.directory.join("repository");
+    let exported = fixture.node.export_snapshot_blocking(&repository).unwrap();
+    let manifest = exported.manifest.unwrap();
+    assert_eq!((manifest.document_rows, manifest.unsealed_rows), (2, 0));
+}
+
 /// Without a log a delete of a sealed row is in every copy at once. With one
 /// it is durable no earlier than the row that was logged before it.
 #[test]

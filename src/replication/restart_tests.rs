@@ -246,6 +246,24 @@ async fn a_shard_without_a_sealed_row_keeps_its_configuration_in_a_restart() {
     assert_eq!(shard.counts().await, (2, 2, 2, 0));
 }
 
+/// The first vector of a shard without a calibration settles how the others
+/// are stored. The rows that come back were stored that way, whatever the node
+/// is started with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_keeps_the_configuration_of_its_first_vector_in_a_restart() {
+    let mut shard = Shard::without_vectors("restart-first-vector").await;
+    shard.whole_row(0).await;
+    shard.open_row(1).await;
+    let scoring = health(&shard).await.scoring_fingerprint;
+    assert_eq!(shard.stop().await, 2);
+    shard.start_again(|config| config.bit_width = 2).await;
+    shard.settle().await;
+    assert_eq!(health(&shard).await.scoring_fingerprint, scoring);
+    shard.add_vector(1).await;
+    assert_eq!(shard.restart().await, 0, "every row is sealed");
+    assert_eq!(shard.counts().await, (2, 2, 2, 0));
+}
+
 /// What an orderly stop kept is safe from a later crash. What came after
 /// the start is as in any crash.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

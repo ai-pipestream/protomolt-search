@@ -8,15 +8,23 @@ use crate::snapshot_repository::RepositoryManifest;
 
 /// A started shard with one sealed row, and two more in its log.
 async fn shard_with_kept_rows(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    shard_that_kept(label, 2, &[]).await
+}
+
+/// The same with `rows` in the log, and the deletes of `deleted`.
+async fn shard_that_kept(label: &str, rows: u64, deleted: &[u64]) -> (NodeConfig, NodeServiceImpl) {
     let (mut config, node) = wal_shard(label);
     flush_rows(&node, "sealed", 1);
-    append_rows(&node, "kept", 2);
+    append_rows(&node, "kept", rows);
+    for row in deleted {
+        delete_row(&node, *row);
+    }
     let index_path = config.index_path.clone().unwrap();
     let full = |_: &NodeServiceImpl| Err("no space left".into());
     segment_staging_hook::install_at(Point::FlushSynced, index_path, full);
     let last = node.flush_before_exit().await;
     last.flushed.unwrap_err();
-    assert_eq!((last.unsealed, last.kept), (2, Ok(())));
+    assert_eq!((last.unsealed, last.kept), (rows, Ok(())));
     drop(node);
     config.vocab = true;
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();
@@ -36,6 +44,7 @@ fn own_writes(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Result<(), Sta
     let binding = crate::postings::StoredBinding::default();
     let repository = shard_dir(config).join("repository");
     let exported = node.export_snapshot_blocking(&repository).unwrap();
+    assert!(!read_shard(&node.state).files_current, "they lack rows");
     let manifest = RepositoryManifest::from_pb(&exported.manifest.unwrap()).unwrap();
     let compaction = CompactShardRequest::default();
     let mut guard = write_shard(&node.state);
@@ -78,6 +87,69 @@ async fn no_write_goes_before_the_rows() {
     node.rows_restored().await.unwrap();
     delete_row(&node, 1);
     assert_eq!(served_texts(&node), ["sealed0 common", "kept1 common"]);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// The rows come back in steps, and between two of them the tail has a vector
+/// for each document. A seal there would end the log at a part of its rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_part_of_the_rows_is_sealed_before_the_others_are_back() {
+    let rows = 300;
+    let (config, node) = shard_that_kept("kept-steps", rows, &[]).await;
+    let index_path = config.index_path.clone().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    let next_step = index_path.clone();
+    let first_step = move |_: &NodeServiceImpl| {
+        segment_staging_hook::install_at(Point::ShardAwaited, next_step, move |node| {
+            let back = physical_rows(&read_shard(&node.state));
+            node.flush_whole_rows().unwrap();
+            tell.send((back, node.immutable_segments())).unwrap();
+            Ok(())
+        });
+        Ok(())
+    };
+    segment_staging_hook::install_at(Point::DocumentsBack, index_path, first_step);
+    node.rows_restored().await.unwrap();
+    let (back, segments) = told.recv().unwrap();
+    assert!(1 < back && back < 1 + rows, "{back} rows were back");
+    assert_eq!(segments, 1);
+    node.flush_index().unwrap();
+    drop(node);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(physical_rows(&read_shard(&node.state)), 1 + rows);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// Nobody holds the seals off while the rows come back, so they can be sealed
+/// right behind the last flush of an export, which wrote down the deletes of
+/// the rows before them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_export_has_the_deletes_of_rows_that_were_sealed_behind_its_flush() {
+    let (config, node) = shard_that_kept("kept-deletes", 2, &[2]).await;
+    let index_path = config.index_path.clone().unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    segment_staging_hook::install_at(Point::ExportFlushed, index_path, move |node| {
+        let restored = runtime.block_on(node.rows_restored());
+        let sealed = restored.and_then(|()| node.seal_tail());
+        assert!(sealed.map_err(|status| status.to_string())?);
+        Ok(())
+    });
+    let (exporting, repository) = (node.clone(), shard_dir(&config).join("repository"));
+    let export = move || {
+        let exported = exporting.export_snapshot_blocking(&repository).unwrap();
+        let live_docs = repository.join("live-docs.bin");
+        (
+            exported.manifest.unwrap(),
+            std::fs::read(live_docs).unwrap(),
+        )
+    };
+    let (manifest, live_docs) = tokio::task::spawn_blocking(export).await.unwrap();
+    assert_eq!((manifest.document_rows, manifest.live_rows), (3, 2));
+    node.flush_index().unwrap();
+    let flushed = std::fs::read(live_docs_sidecar_path(config.index_path.as_ref().unwrap()));
+    assert_eq!(live_docs, flushed.unwrap());
     drop(node);
     remove_shard(&config);
 }
