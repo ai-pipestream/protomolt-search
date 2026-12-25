@@ -46,12 +46,9 @@ impl NodeServiceImpl {
         loop {
             attempt += 1;
             let watermark = self.sync_live_wal(pre)?;
-            let records = tail
-                .read_through(watermark)
-                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
             // Analysis may use asynchronous I/O. A live-state lock here
             // can block the runtime workers needed to complete that I/O.
-            self.apply_pass(shadow, records, analyze)?;
+            self.apply_tail(shadow, &mut tail, watermark, analyze)?;
             passes += 1;
             // The shadow is private and the mutation/seal fences still exclude
             // ordinary commits. Sync it without blocking live readers, then
@@ -106,11 +103,7 @@ impl NodeServiceImpl {
                 )));
             }
             let watermark = self.sync_live_wal(pre)?;
-            let records = tail
-                .read_through(watermark)
-                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
-            let count = records.len();
-            self.apply_pass(shadow, records, analyze)?;
+            let count = self.apply_tail(shadow, &mut tail, watermark, analyze)?;
             if count < tail_bound {
                 break;
             }

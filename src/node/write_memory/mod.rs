@@ -29,6 +29,9 @@ struct Shared {
     limit: u64,
     /// Bytes of rows in tails, and of those a seal is writing out.
     unsealed: AtomicU64,
+    /// Bytes of those that are a compaction's copy of rows written while it
+    /// runs. The compaction writes them out by itself.
+    copied: AtomicU64,
     /// Bytes of documents and vectors received and not yet applied.
     in_flight: AtomicU64,
     early_seals: AtomicU64,
@@ -76,6 +79,7 @@ impl WriteMemory {
         let shared = Arc::new(Shared {
             limit: bytes,
             unsealed: AtomicU64::new(0),
+            copied: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             early_seals: AtomicU64::new(0),
             refused: AtomicU64::new(0),
@@ -195,12 +199,9 @@ impl Drop for InFlight {
 #[derive(Default)]
 pub(crate) struct UnsealedRows {
     counted: Option<(Arc<Shared>, u64)>,
-    /// Bytes left out of the count: a compaction's copy of the rows written
-    /// while it ran. No write can have them sealed before the cutover, and
-    /// its closing flush is what seals them then. They were in memory before
-    /// it, so counting them at that moment would only stop the writes of
-    /// every shard until that flush is done.
-    outside: u64,
+    /// The state is a compaction's shadow: the compaction writes its rows
+    /// out, and no write can.
+    copied: bool,
 }
 
 impl UnsealedRows {
@@ -208,22 +209,11 @@ impl UnsealedRows {
     pub(crate) fn in_shadow() -> Self {
         Self {
             counted: None,
-            outside: u64::MAX,
+            copied: true,
         }
     }
 
-    /// Whether the shard holds rows that are left out of the count.
-    pub(in crate::node) fn leaves_some_out(&self) -> bool {
-        self.outside > 0
-    }
-
-    /// Leave nothing out of the count any more. Returns what was.
-    pub(in crate::node) fn end_exemption(&mut self) -> u64 {
-        std::mem::take(&mut self.outside)
-    }
-
-    fn set(&mut self, memory: &WriteMemory, bytes: u64) {
-        let bytes = bytes.saturating_sub(self.outside);
+    pub(in crate::node) fn set(&mut self, memory: &WriteMemory, bytes: u64) {
         let before = match &self.counted {
             Some((shared, before)) if Arc::ptr_eq(shared, &memory.shared) => *before,
             _ => {
@@ -232,18 +222,36 @@ impl UnsealedRows {
             }
         };
         // In one step, so that no write finds the rows counted twice.
-        if bytes >= before {
-            memory.shared.unsealed.fetch_add(bytes - before, Relaxed);
-        } else {
-            memory.shared.unsealed.fetch_sub(before - bytes, Relaxed);
+        change(&memory.shared.unsealed, before, bytes);
+        if self.copied {
+            change(&memory.shared.copied, before, bytes);
         }
         self.counted = Some((Arc::clone(&memory.shared), bytes));
+    }
+
+    /// The shadow serves from now on, and its rows are a tail like any other.
+    pub(in crate::node) fn serve(&mut self) {
+        if let (true, Some((shared, bytes))) = (self.copied, &self.counted) {
+            shared.copied.fetch_sub(*bytes, Relaxed);
+        }
+        self.copied = false;
     }
 
     fn release(&mut self) {
         if let Some((shared, bytes)) = self.counted.take() {
             shared.unsealed.fetch_sub(bytes, Relaxed);
+            if self.copied {
+                shared.copied.fetch_sub(bytes, Relaxed);
+            }
         }
+    }
+}
+
+fn change(count: &AtomicU64, before: u64, after: u64) {
+    if after >= before {
+        count.fetch_add(after - before, Relaxed);
+    } else {
+        count.fetch_sub(before - after, Relaxed);
     }
 }
 
@@ -261,22 +269,13 @@ impl ShardState {
         self.unsealed.set(memory, bytes);
     }
 
-    /// A shadow serves from now on: the rows it brings stay out of the count
-    /// until a seal has written them, and those that follow count.
+    /// Count the rows of a compaction's shadow as a serving shard's.
     pub(crate) fn count_after_cutover(&mut self) {
-        self.unsealed = UnsealedRows {
-            counted: None,
-            outside: self.unsealed_bytes(),
-        };
-    }
-
-    /// The bytes of unsealed rows that count against the limit.
-    pub(in crate::node) fn counted_bytes(&self) -> u64 {
-        self.unsealed_bytes().saturating_sub(self.unsealed.outside)
+        self.unsealed.serve();
     }
 
     /// The heap the rows outside every segment take.
-    pub(in crate::node) fn unsealed_bytes(&self) -> u64 {
+    pub(crate) fn unsealed_bytes(&self) -> u64 {
         let documents = match &self.bm25 {
             None => 0,
             Some(Bm25Shard::Building(store)) => store.heap_bytes(),

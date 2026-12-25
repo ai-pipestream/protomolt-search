@@ -65,7 +65,7 @@ fn write_empty_tail(guard: &ShardState, vector_path: &Path) -> Result<(), Status
 /// accepted during the seal remain in the private tail: the catalog
 /// durably owns the sealed prefix, and `files_current` keeps a snapshot
 /// from exporting the newer tail.
-fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
+pub(super) fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), Status> {
     let Some(provider) = persisted_provider(guard)? else {
         return Ok(());
     };
@@ -186,14 +186,7 @@ impl NodeServiceImpl {
     /// It refuses, and leaves the cutover pending, only when that tail
     /// keeps a delete an earlier flush reported from becoming durable.
     pub(crate) fn flush_closing_cutover(&self) -> Result<FlushResponse, Status> {
-        let flushed = self.flush_index_with(TailSeal::Deferred);
-        if flushed.is_err() {
-            // Nothing is about to write the rows the cutover brought.
-            let mut guard = write_shard(&self.state);
-            guard.unsealed.end_exemption();
-            guard.count_unsealed(&self.config.write_memory);
-        }
-        flushed
+        self.flush_index_with(TailSeal::Deferred)
     }
 
     fn flush_index_with(&self, mode: TailSeal) -> Result<FlushResponse, Status> {

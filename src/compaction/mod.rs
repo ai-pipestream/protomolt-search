@@ -204,10 +204,10 @@ struct Shadow {
     state: ShardState,
     /// Source global id -> shadow global id.
     id_map: BTreeMap<u64, u64>,
-    /// The staged outputs.
+    /// The staged outputs: the compacted images, then the tail's rows in the
+    /// pieces that were written out while it was replayed.
     staged: Vec<SegmentMetadata>,
     tail_records: u64,
-    epoch_at_open: u64,
     /// `(source clock, shadow clock)` of each delete and replacement the
     /// tail applied, in the order logged.
     tailed_retirements: Vec<(u64, u64)>,

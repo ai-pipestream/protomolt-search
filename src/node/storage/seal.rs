@@ -122,6 +122,34 @@ pub(crate) struct TailSealer {
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
 }
 
+impl NodeServiceImpl {
+    /// Write the tail of a compaction's shadow into the shadow's own set.
+    /// Whether it did; a tail caught between a row's documents and its
+    /// vectors stays until the vectors are in.
+    pub(crate) fn seal_shadow_tail(&self, shadow: &mut ShardState) -> Result<bool, Status> {
+        if sealable_rows(shadow).is_none_or(|rows| rows == 0) {
+            return Ok(false);
+        }
+        let state = Arc::new(RwLock::new(std::mem::take(shadow)));
+        let sealer = TailSealer {
+            state: Arc::clone(&state),
+            config: self.config.clone(),
+            seal_lock: Arc::default(),
+        };
+        let sealed = sealer.seal_tail_with(TailSeal::Deferred);
+        drop(sealer);
+        *shadow = Arc::into_inner(state)
+            .expect("the seal kept no handle on the shadow")
+            .into_inner()
+            .expect("the seal did not panic under the lock");
+        if sealed? {
+            seal_flush::adopt_sealed_exact_vectors(shadow)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
 /// The rows a tail holds that a seal could take now, or `None` while its
 /// documents and vectors disagree. A segment's artifacts cover the same
 /// rows, so such a tail waits for the vectors rather than sealing a
@@ -213,13 +241,7 @@ impl TailSealer {
         let left_frozen =
             matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(s)) if s.frozen().is_some());
         let rows = sealable_rows(&guard);
-        (left_frozen || rows.is_some_and(|rows| rows > 0)).then(|| guard.counted_bytes())
-    }
-
-    /// Whether the shard holds rows a compaction brought that no seal has
-    /// written yet. Writing them takes long, and frees nothing that counts.
-    pub(in crate::node) fn holds_compacted_rows(&self) -> bool {
-        read_shard(&self.state).unsealed.leaves_some_out()
+        (left_frozen || rows.is_some_and(|rows| rows > 0)).then(|| guard.unsealed_bytes())
     }
 
     /// Whether a seal or a cutover is under way.
@@ -259,9 +281,7 @@ impl TailSealer {
             wal.flush_marker_in_force((plan.base + plan.rows) as u64);
         }
         guard.advance_stats_epoch_keeping_rows();
-        let uncounted = guard.unsealed.end_exemption();
-        let freed = plan.heap_bytes().saturating_sub(uncounted);
-        let freeing = self.config.write_memory.receive(freed);
+        let freeing = self.config.write_memory.receive(plan.heap_bytes());
         guard.count_unsealed(&self.config.write_memory);
         drop(guard);
         drop(plan);
@@ -377,6 +397,7 @@ impl TailSealer {
         // Assign `epoch + 1` as a monotonic segment ID so post-compaction seals
         // cannot collide with unretired pre-compaction segment directories.
         let generation = shard.snapshot().epoch() + 1;
+        let segment_id = shard.catalog().next_segment_id(generation);
         let plan = SealPlan {
             retained: multi_res_vectors
                 .range(base as u32, rows as u32)
@@ -394,8 +415,8 @@ impl TailSealer {
             image,
             backend_kind,
             catalog: shard.catalog().clone(),
-            stage: shard.stage_dir(&format!("{generation:08}")),
-            segment_id: format!("seg-{generation:08}"),
+            stage: shard.stage_dir(segment_id.strip_prefix("seg-").unwrap_or(&segment_id)),
+            segment_id,
             generation,
             parents_colocated: shard
                 .frozen_parents_colocated()

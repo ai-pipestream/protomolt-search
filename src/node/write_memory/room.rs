@@ -44,8 +44,8 @@ impl WriteMemory {
 
     /// Write out the largest tail that can be. A shard with a seal or a
     /// cutover under way is waited for last, or not at all when this looks
-    /// `ahead` of the limit: the rows a compaction brought can take long, and
-    /// the looks of every shard queue behind this one. Blocking.
+    /// `ahead` of the limit: it can take long, and the looks of every shard
+    /// queue behind this one. Blocking.
     fn seal_largest(&self, ahead: bool) -> Look {
         let mut tails: Vec<(u64, Arc<TailSealer>)> = self
             .shards()
@@ -59,7 +59,7 @@ impl WriteMemory {
         }
         let share = self.share();
         tails.sort_by_cached_key(|(bytes, shard)| {
-            let last = *bytes < share || shard.is_sealing() || shard.holds_compacted_rows();
+            let last = *bytes < share || shard.is_sealing();
             (last, std::cmp::Reverse(*bytes))
         });
         let mut failure = None;
@@ -135,7 +135,11 @@ impl WriteMemory {
                 Look::TooLittle(sealable) => sealable,
                 Look::Failed(status) => return Err(self.refuse(&status.to_string())),
             };
-            let stuck = shared.unsealed.load(Relaxed).saturating_sub(sealable);
+            let copied = shared.copied.load(Relaxed);
+            let stuck = shared
+                .unsealed
+                .load(Relaxed)
+                .saturating_sub(sealable + copied);
             if stuck < shared.limit / 2 {
                 return Ok(Room::Apply);
             }
@@ -168,18 +172,13 @@ impl WriteMemory {
     /// written out now if that completed it: the next document would make it
     /// wait for vectors again, and with every shard taking documents and
     /// vectors in turn there would never be a complete tail to write out.
-    /// A tail under its share of a quarter of the limit is left to grow. One
-    /// a compaction brought that its closing flush found incomplete is
-    /// written out beside the writes that follow. While that flush runs, only
-    /// this shard waits for it, and here, where its tail is complete: past
-    /// the limit in the middle of a block, no tail could be written out.
-    /// Blocking.
+    /// A tail under its share of a quarter of the limit is left to grow. While
+    /// the shard has a seal under way, this waits for it here, where the tail
+    /// is complete: past the limit in the middle of a block, no tail could be
+    /// written out. Blocking.
     pub(in crate::node) fn vectors_landed(&self, shard: &Arc<TailSealer>) {
         let shared = &self.shared;
-        if shard.holds_compacted_rows() && !shard.is_sealing() {
-            let shard = Arc::clone(shard);
-            tokio::task::spawn_blocking(move || seal_complete(&shard));
-        } else if shared.held() > shared.limit / 2 {
+        if shared.held() > shared.limit / 2 {
             let share = self.share();
             if shard.sealable_bytes().is_some_and(|bytes| bytes >= share) {
                 let sealed = seal_complete(shard);
@@ -214,6 +213,21 @@ fn seal_complete(shard: &TailSealer) -> bool {
 }
 
 impl NodeServiceImpl {
+    /// Whether a compaction whose copy of new rows takes `bytes` writes it
+    /// out now: the copies of all the shards in compaction have reached a
+    /// quarter of the limit, and this one is worth a segment.
+    pub(crate) fn copy_is_due(&self, bytes: u64) -> bool {
+        let memory = &self.config.write_memory;
+        let copied = memory.shared.copied.load(Relaxed);
+        copied >= memory.shared.limit / 4 && bytes >= memory.share()
+    }
+
+    /// How much of the log a compaction reads before it applies what it read:
+    /// a small part of the write memory limit, and a few megabytes at most.
+    pub(crate) fn replay_bytes(&self) -> u64 {
+        (self.config.write_memory.shared.limit / 32).clamp(1, 4 << 20)
+    }
+
     /// Called before a write that adds rows: wait while the node is at its
     /// write memory limit and a tail can be written out, and refuse the
     /// write when none can.
