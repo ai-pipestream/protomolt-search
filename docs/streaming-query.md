@@ -83,7 +83,9 @@ service configuration selects a unary route:
 
 - lexical shards emit packed BM25 candidates and adopt the coordinator's
   monotone inclusive floor;
-- vector shards emit provider candidates above the same kind of proven floor;
+- vector shards emit provider candidates above the same kind of proven floor,
+  and a shard that scans every row leaves out those under its own best
+  `keep_rows`, which it can tell before the first floor arrives;
 - the coordinator owns the authoritative global heap;
 - every successful shard terminates with `status = QUERY_STATUS_SUCCESS` and
   a non-empty score-space fingerprint.

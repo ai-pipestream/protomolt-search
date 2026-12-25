@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use pipestream_search::config::{Config, ShardConfig};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
-use pipestream_search::node_agent::ServedShard;
+use pipestream_search::node_agent::{restore_split_fence, ServedShard};
+use pipestream_search::vector::ScanMemory;
 use tokio::net::TcpListener;
 
 use super::demo::load_demo_index;
@@ -26,6 +27,7 @@ pub(super) struct NodeShards {
 fn shard_node_config(
     cfg: &Config,
     shard: &ShardConfig,
+    scan_memory: &ScanMemory,
     turbo_handshake: Option<&turbo_client::IndexGenerationHandshake>,
 ) -> NodeConfig {
     NodeConfig {
@@ -33,6 +35,7 @@ fn shard_node_config(
         collection: shard.collection.clone(),
         udp_hmac_key: cfg.udp_hmac_key.clone(),
         vector_mmap: cfg.vector_mmap,
+        scan_memory: scan_memory.clone(),
         seal_tail_docs: cfg.seal_tail_docs,
         vector_backend: shard.vector_backend.clone(),
         vector_field: shard.vector_field.clone(),
@@ -91,7 +94,12 @@ fn open_shard_node(
     shard: &ShardConfig,
 ) -> Result<NodeServiceImpl, Box<dyn std::error::Error>> {
     let cfg = startup.cfg;
-    let node_config = shard_node_config(cfg, shard, startup.turbo_handshake.as_ref());
+    let node_config = shard_node_config(
+        cfg,
+        shard,
+        &startup.scan_memory,
+        startup.turbo_handshake.as_ref(),
+    );
     let mut node = if let Some(demo) = shard.demo {
         let index = load_demo_index(demo, &shard.vector_backend)?;
         NodeServiceImpl::new(Some(index), node_config)
@@ -108,6 +116,11 @@ fn open_shard_node(
     Ok(node)
 }
 
+fn shard_id(shard: &ShardConfig) -> String {
+    let stated = shard.shard_id.clone();
+    stated.unwrap_or_else(|| format!("slot-{}", shard.slot_offset))
+}
+
 /// The shard as a membership agent reports it, under the advertised host
 /// and the listener's bound port.
 fn served_shard(
@@ -118,14 +131,10 @@ fn served_shard(
     addr: SocketAddr,
 ) -> (String, ServedShard) {
     let scheme = if cfg.tls.is_some() { "https" } else { "http" };
-    let shard_id = shard
-        .shard_id
-        .clone()
-        .unwrap_or_else(|| format!("slot-{}", shard.slot_offset));
     (
         shard.collection.clone(),
         ServedShard::configured(
-            shard_id,
+            shard_id(shard),
             node.clone(),
             format!("{scheme}://{host}:{}", addr.port()),
             shard.hash_range,
@@ -147,6 +156,13 @@ pub(super) async fn serve_shard(
         Some(principals) => node.with_principals(principals.clone()),
         None => node,
     };
+    if let Some(membership) = &cfg.membership {
+        let (data_dir, shard_id) = (&membership.data_dir, shard_id(shard));
+        restore_split_fence(data_dir, &shard.collection, &shard_id, &node);
+        if let Some(reason) = node.ingest_fence() {
+            eprintln!("shard {shard_id:?}: ingest refused: {reason}");
+        }
+    }
     let listener = TcpListener::bind(shard.listen).await?;
     let addr: SocketAddr = listener.local_addr()?;
     // The UDP stream-signal lane shares the gRPC listener's host:port.

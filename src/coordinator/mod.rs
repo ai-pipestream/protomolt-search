@@ -54,6 +54,7 @@ mod request_scope;
 mod rerank_candidates;
 mod rescore;
 mod results;
+mod row_hash;
 mod rpc;
 mod rpc_hybrid;
 mod rpc_lexical;
@@ -205,6 +206,7 @@ pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
+#[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;

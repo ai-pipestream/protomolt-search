@@ -5,19 +5,26 @@
 //! source, drain the last records, verify the children conserve the
 //! source's live rows, complete the action with the children as
 //! primaries, and retire the source. Every step is durable in
-//! `split.toml`, so a crash resumes where it stopped; a completion the
-//! plane refuses is retried next tick with the source still fenced.
+//! `split.toml`, so a crash resumes where it stopped, with the source
+//! fenced if it was; a completion the plane refuses is retried next tick
+//! with the source still fenced.
 
 mod build;
 #[cfg(test)]
 mod build_tests;
+mod place;
+#[cfg(test)]
+mod retry_tests;
+mod settle;
+#[cfg(test)]
+mod unfinished_tests;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{NodeServiceImpl, RowPart};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, ShardReplicaRole,
@@ -26,8 +33,10 @@ use crate::pb::{
 use crate::replication::{catch_up_children_once, LiveReshardState};
 
 use super::host::{node_health, rows_of};
-use super::state::retired_marker;
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
+
+pub use self::settle::restore_split_fence;
+pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fence};
 
 /// The source shard of a split, as served on this node.
 struct SplitSource {
@@ -70,12 +79,19 @@ impl NodeAgent {
             dir,
             state,
         };
+        // The tail stops at what no child can take, and the fence would hold
+        // off what lets it go on.
+        if split.state.fenced {
+            self.refuse_what_stays_behind(&mut split).await?;
+            self.refuse_an_older_stream(&mut split).await?;
+        }
         // 1. Build the baseline children from the source's WAL and place
         //    them on fresh listeners.
         if !split.state.built {
             self.build_split_children(&mut split).await?;
         } else {
             self.require_children_served(&split.state)?;
+            self.refresh_addresses(&mut split);
         }
         // 2. Tail the source into the children until within the lag bound.
         self.tail_children(&mut split).await?;
@@ -85,7 +101,7 @@ impl NodeAgent {
         // 4. Complete with the children as primaries.
         self.complete_split(&split, outputs).await?;
         // 5. Retire the source.
-        self.retire_split_source(&mut split).await
+        self.retire_split_source(&mut split.state).await
     }
 
     /// The source: this node's primary copy at the planned generation,
@@ -148,8 +164,11 @@ impl NodeAgent {
         source: &SplitSource,
         dir: &Path,
     ) -> Result<SplitState, String> {
+        let placed = self.placed(&action.shard_id);
         match SplitState::load(dir)? {
             Some(state) if state.action_id == action.action_id => return Ok(state),
+            // The shard that was split is gone, and this one has its name.
+            Some(state) if !state.is_open_for(placed.as_ref()) => {}
             Some(state) => {
                 return Err(format!(
                     "shard {:?} has split state for action {} on disk; action {} cannot start \
@@ -202,6 +221,20 @@ impl NodeAgent {
         Ok(())
     }
 
+    /// The listeners of a node can have other addresses after a restart than
+    /// the cursor of the tail names.
+    fn refresh_addresses(&self, split: &mut Split<'_>) {
+        let Some(live) = split.state.live.as_mut() else {
+            return;
+        };
+        live.source.clone_from(&split.source.addr);
+        for (child, live) in split.state.children.iter().zip(&mut live.children) {
+            if let Some(addr) = self.shard_addr(&child.shard_id) {
+                live.addr = addr;
+            }
+        }
+    }
+
     /// One tail of the source into the children, made durable.
     async fn tail_once(&self, split: &mut Split<'_>) -> Result<LiveReshardState, String> {
         let live = split
@@ -235,20 +268,41 @@ impl NodeAgent {
     /// Fence the source and drain the last records: with no append able
     /// to land, the children's rows are the source's rows. Returns the
     /// fenced source's health.
+    ///
+    /// The fence lets the vector of a document that is there pass while the
+    /// source drains. No child could get it later, so a source that still
+    /// waits for it is not fenced, or gets its ingest back: it may never
+    /// come.
+    /// The same goes for a delete, which no child gets at all, and for a log
+    /// that was rewritten, which no child can follow.
     async fn fence_and_drain(&self, split: &mut Split<'_>) -> Result<HealthResponse, String> {
         let action = split.action;
-        split.source.node.fence_ingest(format!(
-            "shard {:?} is splitting into {} (action {}); retry against the new topology",
-            action.shard_id,
-            split.state.child_names(),
-            action.action_id
-        ));
+        let fence = split.state.fence();
+        self.refuse_what_stays_behind(split).await?;
+        if let Some(other) = split.source.node.ingest_fence().filter(|up| *up != fence) {
+            return Err(format!(
+                "the source {:?} is closed for another reason ({other}); continuing next tick",
+                action.shard_id
+            ));
+        }
+        split.source.node.fence_new_rows(fence);
         if !split.state.fenced {
             split.state.fenced = true;
             split.save()?;
         }
-        let live = self.tail_once(split).await?;
+        // A flush refuses a tail that stops inside a row, and the tail refuses
+        // a delete, so that is not what the caller has to hear.
+        let live = self.tail_once(split).await;
+        self.refuse_what_stays_behind(split).await?;
+        let live = live?;
         let source = node_health(&split.source.addr).await?;
+        if source.ingest_active {
+            return Err(format!(
+                "a stream that writes to the source {:?} is still open, and what it sends would \
+                 not reach the children; continuing next tick",
+                action.shard_id
+            ));
+        }
         if source.wal_high_watermark != live.source_clock {
             return Err(format!(
                 "fenced source {:?} still moved: watermark {} past the children's clock {}",
@@ -256,6 +310,64 @@ impl NodeAgent {
             ));
         }
         Ok(source)
+    }
+
+    /// Refuse a source whose last row is not whole, that has a deleted row, or
+    /// whose log was rewritten, and take the fence off it, from this tick or
+    /// an earlier one.
+    async fn refuse_what_stays_behind(&self, split: &mut Split<'_>) -> Result<(), String> {
+        let shard = &split.action.shard_id;
+        let source = node_health(&split.source.addr).await?;
+        let live = split.state.live.as_ref();
+        let refusal = if let Some(awaited) = split.source.node.awaited_part() {
+            let (there, awaited) = match awaited {
+                RowPart::Vector => ("document", "vector"),
+                RowPart::Document => ("vector", "document"),
+            };
+            format!(
+                "a {there} of the source {shard:?} has no {awaited} yet, so its ingest stays \
+                 open; continuing next tick"
+            )
+        } else if source.deleted_docs != 0 {
+            format!(
+                "rows of the source {shard:?} were deleted since its split began, and the live \
+                 split moves appends only, so its ingest stays open"
+            )
+        } else if live.is_some_and(|live| live.source_wal_generation != source.wal_generation) {
+            format!(
+                "the log of the source {shard:?} was rewritten since its split began, and the \
+                 children cannot follow the new one, so its ingest stays open"
+            )
+        } else {
+            return Ok(());
+        };
+        Self::take_the_fence_off(split)?;
+        Err(refusal)
+    }
+
+    /// Refuse a source that an earlier tick fenced, while a stream to it is
+    /// still open, and take the fence off for this tick. The stream may never
+    /// end, and the fence holds off what every other client sends. The next
+    /// tick tails what came meanwhile before it puts the fence up again.
+    async fn refuse_an_older_stream(&self, split: &mut Split<'_>) -> Result<(), String> {
+        if !node_health(&split.source.addr).await?.ingest_active {
+            return Ok(());
+        }
+        Self::take_the_fence_off(split)?;
+        Err(format!(
+            "a stream that writes to the source {:?} has been open for a tick, so the source \
+             takes other writes again; continuing next tick",
+            split.action.shard_id
+        ))
+    }
+
+    fn take_the_fence_off(split: &mut Split<'_>) -> Result<(), String> {
+        split.source.node.lift_ingest_fence(&split.state.fence());
+        if split.state.fenced {
+            split.state.fenced = false;
+            split.save()?;
+        }
+        Ok(())
     }
 
     /// The children as primaries at the target generation, once they are
@@ -333,52 +445,5 @@ impl NodeAgent {
                 action.action_id
             )),
         }
-    }
-
-    /// Mark the children ready and retire the source: it is no longer
-    /// reported or served; a configured source keeps its files and a
-    /// marker, a placed one is removed like a dropped copy.
-    async fn retire_split_source(&self, split: &mut Split<'_>) -> Result<(), String> {
-        let action = split.action;
-        for child in &split.state.children {
-            self.update_placed(&child.shard_id, |placed| {
-                placed.ready = true;
-                placed.completed_action = action.action_id;
-            })?;
-        }
-        let retired = self.shards().remove(&action.shard_id);
-        match retired {
-            Some(shard) if shard.placed.is_some() => {
-                self.remove_placed(shard, &action.shard_id).await?;
-            }
-            Some(_) => {
-                let marker = retired_marker(
-                    &self.inner.config.data_dir,
-                    &self.inner.config.collection,
-                    &action.shard_id,
-                )?;
-                if let Some(parent) = marker.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("create {}: {e}", parent.display()))?;
-                }
-                std::fs::write(&marker, format!("split by action {}\n", action.action_id))
-                    .map_err(|e| format!("write {}: {e}", marker.display()))?;
-            }
-            None => {}
-        }
-        split.state.completed = true;
-        split.save()?;
-        self.inner
-            .stats
-            .splits_completed
-            .fetch_add(1, Ordering::Relaxed);
-        eprintln!(
-            "node {:?}: shard {:?} split into {} (action {}), source retired",
-            self.inner.config.node_id,
-            action.shard_id,
-            split.state.child_names(),
-            action.action_id
-        );
-        Ok(())
     }
 }

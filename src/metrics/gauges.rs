@@ -1,5 +1,7 @@
 //! Gauges sampled at scrape time from live state.
 
+use crate::vector::ScanMemoryUse;
+
 /// One shard's gauges, sampled at SCRAPE time from live state, so a
 /// gauge can never go stale and never needs an update site.
 #[derive(Debug, Clone)]
@@ -36,6 +38,43 @@ pub struct PeerRejectionGauges {
     /// Rejections answered by this peer since the member started.
     pub count: u64,
 }
+
+/// One scan memory series: name, kind, help text, and its value.
+type ScanMemorySeries = (
+    &'static str,
+    &'static str,
+    &'static str,
+    fn(&ScanMemoryUse) -> u64,
+);
+
+/// The process's scan memory in page order.
+pub(super) const SCAN_MEMORY: [ScanMemorySeries; 4] = [
+    (
+        "turbovec_scan_memory_used_bytes",
+        "gauge",
+        "Memory holding sealed vectors arranged for scanning.",
+        |memory| memory.used_bytes,
+    ),
+    (
+        "turbovec_scan_memory_needed_bytes",
+        "gauge",
+        "Memory every open sealed vector image together takes, fully arranged.",
+        |memory| memory.needed_bytes,
+    ),
+    (
+        "turbovec_scan_memory_kept_total",
+        "counter",
+        "Pieces of sealed vector images arranged once and kept.",
+        |memory| memory.kept,
+    ),
+    (
+        "turbovec_scan_memory_repeated_total",
+        "counter",
+        "Pieces arranged for one scan and dropped, because --scan-memory-bytes had no \
+         room for them.",
+        |memory| memory.repeated,
+    ),
+];
 
 /// One Raft member's gauges, sampled at SCRAPE time from the live host,
 /// so a gauge can never go stale and never needs an update site. A

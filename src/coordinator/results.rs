@@ -180,22 +180,27 @@ pub struct StreamFanoutResult {
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:
 /// better entries compare Less), so a max-heap's peek is the worst
 /// survivor — the running k-th best.
+#[cfg(feature = "net")]
 pub(super) struct StreamHeapEntry(pub(super) MergedHit);
 
+#[cfg(feature = "net")]
 impl PartialEq for StreamHeapEntry {
     fn eq(&self, other: &Self) -> bool {
         cmp_hits(&self.0, &other.0) == std::cmp::Ordering::Equal
     }
 }
 
+#[cfg(feature = "net")]
 impl Eq for StreamHeapEntry {}
 
+#[cfg(feature = "net")]
 impl PartialOrd for StreamHeapEntry {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(feature = "net")]
 impl Ord for StreamHeapEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         cmp_hits(&self.0, &other.0)
