@@ -8,7 +8,6 @@ use std::sync::Arc;
 use pipestream_search::config::{Config, NodeMembershipConfig};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::node_agent::{NodeAgent, NodeAgentConfig, ServedShard};
-use pipestream_search::vector::ScanMemory;
 
 use super::{Startup, TaskHandle};
 
@@ -47,16 +46,14 @@ pub(super) fn resolve_advertise(
 /// The node configuration an agent opens assigned shards with: the
 /// process-wide settings, with the per-shard ones taken from the first
 /// configured shard.
-fn agent_template(
-    cfg: &Config,
-    scan_memory: &ScanMemory,
-    turbo_handshake: Option<&turbo_client::IndexGenerationHandshake>,
-) -> NodeConfig {
+fn agent_template(startup: &Startup<'_>) -> NodeConfig {
+    let cfg = startup.cfg;
     NodeConfig {
         max_k: cfg.max_k,
         udp_hmac_key: cfg.udp_hmac_key.clone(),
         vector_mmap: cfg.vector_mmap,
-        scan_memory: scan_memory.clone(),
+        scan_memory: startup.scan_memory.clone(),
+        write_memory: startup.write_memory.clone(),
         seal_tail_docs: cfg.seal_tail_docs,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,
@@ -111,7 +108,7 @@ fn agent_template(
         wal_buckets: cfg.shards.first().map_or(64, |s| s.wal_buckets),
         vocab_window_docs: cfg.vocab_window_docs,
         vocab_top_k: cfg.vocab_top_k,
-        turbo_handshake: turbo_handshake.cloned(),
+        turbo_handshake: startup.turbo_handshake.clone(),
         matryoshka_prefix_dims: cfg
             .turbo_matryoshka_dims
             .iter()
@@ -184,11 +181,7 @@ pub(super) fn start_agents(
     if by_collection.is_empty() {
         by_collection.insert(String::new(), Vec::new());
     }
-    let template = agent_template(
-        startup.cfg,
-        &startup.scan_memory,
-        startup.turbo_handshake.as_ref(),
-    );
+    let template = agent_template(startup);
     for (collection, shards) in by_collection {
         let agent = NodeAgent::new(
             agent_config(startup, membership, advertise, &collection, &template),

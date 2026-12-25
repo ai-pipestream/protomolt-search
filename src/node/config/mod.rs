@@ -147,6 +147,9 @@ pub struct NodeConfig {
     /// Memory for keeping mapped images ready to scan. Every shard of a
     /// process is given the same one, so its limit covers them together.
     pub scan_memory: crate::vector::ScanMemory,
+    /// Memory for rows in no segment yet. Every shard of a process is given
+    /// the same one, so its limit covers them together.
+    pub write_memory: WriteMemory,
     /// On a segmented shard, seal the tail into a segment once it holds
     /// this many documents, so a bulk ingest stays bounded in heap
     /// without waiting for a flush. 0 seals only on flush.
@@ -287,6 +290,7 @@ impl Default for NodeConfig {
             udp_hmac_key: None,
             vector_mmap: true,
             scan_memory: crate::vector::ScanMemory::default(),
+            write_memory: WriteMemory::default(),
             seal_tail_docs: 500_000,
             bigram_fields: Vec::new(),
             wal: false,

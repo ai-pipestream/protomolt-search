@@ -57,6 +57,9 @@ fn a_service_is_limited_by_its_own_group_and_those_above_it() {
         let files = [(service, own), (slice, above)];
         assert_eq!(usable(tag, group, V2_MOUNT, &files), Some(expected));
     }
+    let high = "sys/fs/cgroup/system.slice/node.service/memory.high";
+    let files = [(service, "3000\n"), (high, "2000\n")];
+    assert_eq!(usable("high", group, V2_MOUNT, &files), Some(2000));
     // Version 1 writes a number no machine has where there is no limit.
     let files = [
         ("sys/fs/cgroup/memory/a/b/memory.limit_in_bytes", "5000\n"),

@@ -88,7 +88,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         phrases => [phrase_glossary, phrase_field, entity_map_field, phrase_ignore_case,
             phrase_ner, position_fields, bigram_fields, sentence_fields];
         security => [tls, client_tls, allow_plaintext, principals, udp_hmac_key];
-        storage => [seal_tail_docs, vector_mmap, scan_memory_bytes];
+        storage => [seal_tail_docs, vector_mmap, scan_memory_bytes, write_memory_bytes];
         turbo => [turbo_nlp_columns, turbo_one_pass_query, turbo_rerank_endpoint,
             turbo_rerank_model, turbo_matryoshka_dims, turbo_matryoshka_active_dim,
             turbo_vocab_endpoint, turbo_model_sha256, turbo_bearer_token];
