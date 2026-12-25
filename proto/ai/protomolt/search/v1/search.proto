@@ -1918,7 +1918,7 @@ message StartStreamSearch {
   // the address an issue of an earlier scan named (`QueryIssue.target`). A
   // relay asks no child named here, counts it as missing, and hands the list
   // on to the relays below it. A node ignores the list.
-  repeated string left_out = 32;
+  repeated string left_out = 33;
   // Set by a parent that accepts a partial answer. A relay then leaves a
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
