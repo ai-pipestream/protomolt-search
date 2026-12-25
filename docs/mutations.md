@@ -309,6 +309,13 @@ ignores a leftover one), and the copy's temporary file
 `segments.json.pre-compact.tmp-<pid>` after a write that failed, which
 nothing reads and a run under another process id leaves alone.
 
+A crash can also leave the marker's own bytes beside its final name, as
+`<index>.compact-commit.tmp-<pid>`: a cutover writes them there before it takes
+the shard's write lock, and renames them under it. Without a marker under the
+final name nothing reads them, and the next open serves the generation the run
+would have replaced, with every row and delete a Flush acked. That open removes
+the file, unless a run at work holds the file's lock.
+
 On both paths, a marker whose rename landed before its directory sync failed
 counts as written and is rolled back at once, while the cutover still holds
 its fences; left for the next open, it would make every Flush and seal
@@ -365,14 +372,19 @@ verification: it has no durable settlement record for that failure.
   the dense image (or staged segments) and the rewritten WAL generation
   until cutover, and the old image, catalog entries, and WAL generation stay
   until the commit retires them (the WAL generation stays until archived).
-- The write-lock window includes the live WAL fence, the shadow WAL fsync,
-  the sidecar's hard link and the manifest copy with their syncs, the
-  marker, three or four renames, and the state swap. No records or analysis
-  run under that lock; all post-cutoff records are applied during unlocked tail
-  preparation and reported in `tail_records_applied`, with lock duration in
-  `write_lock_ms`. Earlier measurements of 13–39 ms with 18–90 records applied
-  under the lock describe the retired algorithm; it could stall when analysis
-  and a blocked ingest shared a runtime. The concurrent-write fixture still
+- Under the shard's write lock the cutover checks that the live WAL has not
+  moved past the clock it is synced through and that the copies a rollback
+  restores still match, then lands the marker, moves the rewritten WAL
+  generation into place, publishes the manifest and swaps the state. That is
+  four file or directory syncs with a WAL (the marker's directory, the WAL
+  directory, the manifest and its directory) and three without. They stay
+  under the lock because each has to be durable before the next step, and
+  because a flush that saw the marker with no cutover pending would refuse.
+  Everything else is synced before the lock: the live WAL, the shadow's WAL,
+  the sidecar's hard link, the manifest copy and the marker's own bytes. No
+  records or analysis run under the lock; all post-cutoff records are applied
+  during unlocked tail preparation and reported in `tail_records_applied`,
+  with the lock's duration in `write_lock_ms`. The concurrent-write fixture
   refuses lock holds above 500 ms.
 - The closing flush costs what any flush on the layout costs: a segmented
   flush seals the tail rows into one small segment and rewrites the
