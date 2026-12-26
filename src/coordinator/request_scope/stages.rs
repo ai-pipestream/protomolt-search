@@ -231,6 +231,16 @@ mod tests {
         );
     }
 
+    /// A primary that is back when the next run asks it answers for itself:
+    /// nothing in the answer came from the replica.
+    #[test]
+    fn a_failover_of_a_dropped_run_is_not_told_when_the_next_run_needs_none() {
+        let scope = scope(RequestAsks::default());
+        scope.failover(0, QueryStage::Dense, &Status::unavailable("away"));
+        scope.forget_dropped_run();
+        assert!(scope.outcome().issues.is_empty());
+    }
+
     const RELAY: &str = "http://shard-a";
 
     /// The relay on shard 0 reports that a shard below it timed out.
