@@ -152,7 +152,12 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
     };
     // A request that names no fusion runs the cascade; one that names
     // GLOBAL_RANK fuses the raw legs of every shard.
-    for (route, legs) in [("cascade", None), ("global rank", Some(global_rank))] {
+    // The cascade asks the provider first, and so reads the count of deleted
+    // rows before the label ranges.
+    for (route, legs, read) in [
+        ("cascade", None, "the deleted-row count"),
+        ("global rank", Some(global_rank), "the label range"),
+    ] {
         let request = HybridSearchRequest {
             field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -181,8 +186,8 @@ async fn a_clustered_hybrid_fails_when_a_shard_does_not_give_its_label_range() {
         fleet.faults.heal();
         let silent = silent.expect_err("shard 1 gave no label range");
         assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
-        let waited = "the label range of shard 1 exceeded the shard timeout";
-        assert!(silent.message().contains(waited), "{route}: {silent}");
+        let waited = format!("{read} of shard 1 exceeded the shard timeout");
+        assert!(silent.message().contains(&waited), "{route}: {silent}");
 
         // A shard that is down refuses that read like every other call.
         fleet.faults.take_down(tonic::Code::Unavailable);

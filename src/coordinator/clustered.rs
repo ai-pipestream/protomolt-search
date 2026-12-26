@@ -84,9 +84,11 @@ impl CoordinatorServiceImpl {
     }
 
     /// Resolve a product filter into one packed stable-id bitmap per product
-    /// shard for a vector provider that does not own document columns. No
-    /// filter remains `None` and therefore costs no shard pass. An explicitly
-    /// present empty bitmap set is an intentional match-none set and stays
+    /// shard for a vector provider that owns neither document columns nor
+    /// tombstones. No filter remains `None` while every row of the fleet is
+    /// live; once a shard holds a deleted row, the bitmaps carry each shard's
+    /// live rows, since the provider would answer with the deleted ones. An
+    /// explicitly present empty bitmap set is an intentional match-none set and stays
     /// distinguishable at the provider boundary. `mask` is the caller's
     /// reading of the skip mask, so a round that also fans out by it skips
     /// the same shards in both.
@@ -97,7 +99,9 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
-        if filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none() {
+        let unfiltered =
+            filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none();
+        if unfiltered && !self.any_product_row_deleted().await? {
             return Ok(None);
         }
 
@@ -140,11 +144,21 @@ impl CoordinatorServiceImpl {
         Ok(Some(ClusteredLabelFilter::Bitmaps(bitmaps)))
     }
 
+    /// Whether any product shard holds a tombstoned row. A delete that lands
+    /// after this reading is concurrent with the search that made it.
     #[cfg(feature = "net")]
-    /// Product ownership ranges, independent of vector shard cuts. Hybrid
-    /// provenance, BM25 rescoring, and lineage lookup all route by this map;
-    /// the clustered provider remains unaware of product shard meaning.
-    pub(super) async fn product_label_ranges(&self) -> Result<Vec<ProductLabelRange>, Status> {
+    async fn any_product_row_deleted(&self) -> Result<bool, Status> {
+        let reports = self.product_health("the deleted-row count").await?;
+        Ok(reports.iter().any(|health| health.deleted_docs != 0))
+    }
+
+    /// Every product shard's health, in shard order. `what` names the fact
+    /// it is read for in the error of a shard that does not answer.
+    #[cfg(feature = "net")]
+    async fn product_health(
+        &self,
+        what: &'static str,
+    ) -> Result<Vec<crate::pb::HealthResponse>, Status> {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
@@ -152,16 +166,29 @@ impl CoordinatorServiceImpl {
             let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
                 let mut client = client?;
-                let what = format!("the label range of shard {shard}");
-                let health = asked.answer(&what, client.health(HealthRequest {})).await?;
-                Ok::<_, Status>((shard as u32, health))
+                let what = format!("{what} of shard {shard}");
+                asked.answer(&what, client.health(HealthRequest {})).await
             }));
         }
-        let mut ranges = Vec::with_capacity(tasks.len());
+        let mut reports = Vec::with_capacity(tasks.len());
         for task in tasks {
-            let (shard, health) = task
+            let report = task
                 .await
                 .map_err(|error| Status::internal(format!("health task failed: {error}")))??;
+            reports.push(report);
+        }
+        Ok(reports)
+    }
+
+    #[cfg(feature = "net")]
+    /// Product ownership ranges, independent of vector shard cuts. Hybrid
+    /// provenance, BM25 rescoring, and lineage lookup all route by this map;
+    /// the clustered provider remains unaware of product shard meaning.
+    pub(super) async fn product_label_ranges(&self) -> Result<Vec<ProductLabelRange>, Status> {
+        let reports = self.product_health("the label range").await?;
+        let mut ranges = Vec::with_capacity(reports.len());
+        for (shard, health) in reports.into_iter().enumerate() {
+            let shard = shard as u32;
             let count = health.num_vectors.max(health.bm25_docs);
             if count == 0 {
                 continue;

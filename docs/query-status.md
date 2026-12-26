@@ -329,8 +329,8 @@ error as well, and so
 does the exchange that closes a streamed row search which carries rerank
 candidates: a shard that does not answer it in time fails the query. So
 does a route that needs every shard, the quality-profile preflight of a
-dense query, the label-range, second statistics and bitmap reads of a
-clustered hybrid, a query with no shard left, and an
+dense query, the deleted-row count and bitmap reads of the clustered vector
+backend, the label-range and second statistics reads of a clustered hybrid, a query with no shard left, and an
 answer whose assembly runs past the request's own deadline. An operator who
 wants a query to outlive a hung shard with time to spare sets the shard
 timeout well below the query timeout.
