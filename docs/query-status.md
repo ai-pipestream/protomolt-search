@@ -133,7 +133,10 @@ answer that comes out short again, because another copy broke in that pass,
 carries the same issue, and a request that refuses a partial answer fails. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
-rows carry one copy's ids. If the other copy answers after all, by a failover
+rows carry one copy's ids. A stream that also resolves rerank candidates
+stays open after its scan, and the other copy cannot answer for rows it did
+not scan. When a copy breaks there the pass runs once more as well, with the
+shard on its other copy; when that breaks too, the search fails. If the other copy answers after all, by a failover
 or by winning a race, or gives the shard back after it won, the pass runs
 again without anything of the seed's (`docs/hnsw.md`). A request that refuses a partial answer fails.
 

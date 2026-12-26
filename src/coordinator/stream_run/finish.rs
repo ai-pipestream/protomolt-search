@@ -7,6 +7,13 @@ use crate::coordinator::request_scope::KeptRow;
 use crate::coordinator::stream_search::HeldRow;
 use crate::pb::QueryStage;
 
+/// The rows of a finished answer that the request was not told of yet.
+pub(super) struct Resolved {
+    result: StreamRunResult,
+    /// Per shard the query went on without, the rows the answer keeps.
+    kept: Vec<Vec<KeptRow>>,
+}
+
 impl StreamRun<'_> {
     /// The floor the shards pruned under at the end: the last one shared,
     /// or the seeded cap when that is higher.
@@ -15,13 +22,26 @@ impl StreamRun<'_> {
         self.completion.last_floor.max(cap)
     }
 
+    /// Turn the collected rows into the answer: [`Self::resolve`] and
+    /// [`Self::answer`] in one, for a run that no other follows.
     pub(super) async fn finish(
         mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamRunResult, Status> {
+        match self.resolve(coordinator).await {
+            Ok(resolved) => Ok(self.answer(coordinator, resolved)),
+            Err(status) => Err(self.end(coordinator, status)),
+        }
+    }
+
+    /// The rows of the answer, with the rerank candidates the shards still
+    /// hold for them.
+    pub(super) async fn resolve(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<Resolved, Status> {
         self.known.refuse_unknown(self.query.filters)?;
         self.refuse_short(coordinator)?;
-        let shared_floor = self.shared_floor();
         self.collector.publish(
             coordinator,
             self.scoring_fingerprint.as_deref().unwrap_or_default(),
@@ -30,7 +50,8 @@ impl StreamRun<'_> {
         // Per shard the query went on without, the rows the answer keeps.
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
-        match self.collector {
+        let empty = StreamCollector::new(self.query.k, self.query.collapse);
+        match std::mem::replace(&mut self.collector, empty) {
             StreamCollector::Rows(rows) => {
                 let all = rows.finish();
                 for row in all
@@ -72,12 +93,22 @@ impl StreamRun<'_> {
                 }
             }
         }
+        Ok(Resolved { result, kept })
+    }
+
+    /// The finished answer, told to the request.
+    pub(super) fn answer(
+        self,
+        coordinator: &CoordinatorServiceImpl,
+        Resolved { result, kept }: Resolved,
+    ) -> StreamRunResult {
+        let shared_floor = self.shared_floor();
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);
         let short = above.count() < self.query.k as usize;
         self.completion
             .report(coordinator, kept, short, self.started.elapsed());
-        Ok(self.completion.finish(result, &rows_kept))
+        self.completion.finish(result, &rows_kept)
     }
 }
 
