@@ -1,6 +1,7 @@
 //! Per-leg field views, masks, phrase gates, and hit rendering for fused queries.
 
-use super::fused::fused_has_facets;
+use super::columns::{asks_aggregates, projected_row};
+use super::explain_stages;
 use crate::node::*;
 
 pub(super) struct FusedFields<'a> {
@@ -10,6 +11,14 @@ pub(super) struct FusedFields<'a> {
 }
 
 pub(super) type FusedPhrase = (usize, Vec<f64>);
+
+/// What a hit carries beside its terms: its global id, the score chain an
+/// explanation replays, and its projections.
+pub(super) struct HitColumns<'a> {
+    pub(super) slot_offset: u64,
+    pub(super) chain: &'a crate::scorefn::ScoreChain,
+    pub(super) projections: &'a [crate::values::ResolvedValue],
+}
 
 impl<'a> FusedFields<'a> {
     pub(super) fn new(req: &'a Bm25QueryRequest, store: &'a Bm25Shard) -> Result<Self, Status> {
@@ -75,23 +84,27 @@ impl<'a> FusedFields<'a> {
         filter: bm25::FilterCtx,
         response: &mut Bm25QueryResponse,
     ) -> Result<(), Status> {
-        if fused_has_facets(self.req) {
+        if asks_aggregates(self.req) {
             let pairs: Vec<(&dyn Bm25Index, &[String])> = self
                 .views
                 .iter()
                 .zip(&self.legs)
                 .map(|(view, &li)| (view.as_ref(), self.req.fields[li].terms.as_slice()))
                 .collect();
-            (response.facets, response.range_facets, _, _) =
-                store.count_facets(crate::node::shard::FacetCountRequest {
-                    views: &pairs,
-                    facet_fields: &self.req.facet_fields,
-                    map_facet_fields: &self.req.map_facet_fields,
-                    range_facet_fields: &self.req.range_facet_fields,
-                    stats_fields: &[],
-                    cardinality_fields: &[],
-                    filter,
-                })?;
+            (
+                response.facets,
+                response.range_facets,
+                response.stats,
+                response.distinct,
+            ) = store.count_facets(crate::node::shard::FacetCountRequest {
+                views: &pairs,
+                facet_fields: &self.req.facet_fields,
+                map_facet_fields: &self.req.map_facet_fields,
+                range_facet_fields: &self.req.range_facet_fields,
+                stats_fields: &self.req.stats_fields,
+                cardinality_fields: &self.req.cardinality_fields,
+                filter,
+            })?;
         }
         Ok(())
     }
@@ -147,7 +160,7 @@ impl<'a> FusedFields<'a> {
         store: &Bm25Shard,
         queries: &[bm25::FieldQuery],
         docs: Vec<bm25::FusedDoc>,
-        slot_offset: u64,
+        columns: HitColumns<'_>,
         phrase: Option<&FusedPhrase>,
     ) -> Result<Vec<Bm25Hit>, Status> {
         let highlight = highlight_plan(store, self.req.highlight.as_ref())?;
@@ -157,6 +170,7 @@ impl<'a> FusedFields<'a> {
             let ids: Vec<u32> = docs.iter().map(|doc| doc.doc_id).collect();
             bm25::breakdown(queries, &ids)
         });
+        let numeric_read = ShardNumericRead(store);
         let leg_names: Vec<&str> = self
             .legs
             .iter()
@@ -166,12 +180,20 @@ impl<'a> FusedFields<'a> {
             .enumerate()
             .map(|(hit_index, doc)| {
                 let explain = presence.as_ref().map(|presence| {
-                    explain_terms(
+                    let mut explain = explain_terms(
                         queries,
                         &leg_names,
                         &presence[hit_index],
                         phrase.map(|(view, weights)| (*view, weights.as_slice())),
-                    )
+                    );
+                    explain_stages(
+                        &mut explain,
+                        columns.chain,
+                        &self.req.score_stages,
+                        doc.doc_id,
+                        &numeric_read,
+                    );
+                    explain
                 });
                 let snippets = match highlight.as_ref() {
                     Some(plan) => cut_snippets(
@@ -187,8 +209,8 @@ impl<'a> FusedFields<'a> {
                     identity: store.document_identity(doc.doc_id),
                     explain,
                     snippets,
-                    projected: Vec::new(),
-                    doc_id: slot_offset + u64::from(doc.doc_id),
+                    projected: projected_row(columns.projections, store, doc.doc_id),
+                    doc_id: columns.slot_offset + u64::from(doc.doc_id),
                     score: doc.score as f32,
                     terms: doc
                         .term_offsets
