@@ -86,10 +86,12 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     out.emitted += batch.slots.len() as u64;
-    Ok(
-        emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)
-            == VectorStreamControl::Stop,
-    )
+    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots);
+    if let Some(own) = &mut scratch.own {
+        own.trim(&run.ctx.scan_tx, run.packing.stride());
+        out.emitted = own.kept();
+    }
+    Ok(sent == VectorStreamControl::Stop)
 }
 
 fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, Status> {
@@ -100,7 +102,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
     };
     let mut out = ExactStreamTotals::default();
     let mut scratch = ChunkScratch {
-        own: OwnTop::of(&run.ctx.start),
+        own: OwnTop::of(&run.ctx.start, run.packing.parents),
         slots: Vec::new(),
         batch_slots: Vec::new(),
         batch_scores: Vec::new(),

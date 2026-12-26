@@ -212,6 +212,12 @@ pub struct Config {
     /// Coordinator: HTTP/2 streams one connection to the public listener
     /// may hold open at once (`--max-concurrent-streams`). At least 1.
     pub max_concurrent_streams: u32,
+    /// Node: the memory of all the shards of this process for stream results
+    /// that clients have not read (`--stream-backlog-mib`).
+    pub stream_backlog: crate::node::StreamBacklog,
+    /// How the listeners notice that a client's machine is gone
+    /// (`--http2-keepalive-ms`, `--http2-keepalive-timeout-ms`).
+    pub keepalive: crate::http2::Keepalive,
     /// Issue one demo search against the coordinator at startup.
     pub demo_query: bool,
     /// Dimension of the demo-query vector.

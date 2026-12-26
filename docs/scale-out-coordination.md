@@ -250,8 +250,9 @@ The [review](scale-out-coordination-review-2026-09-05.md) is accepted in
 full. Choices it leaves open, decided here so the branches can start:
 
 - **No relay heap.** The heap was an optimization. Since then
-  `StartStreamSearch.keep_rows` tells the leaf shards how many rows the
-  caller keeps, and each cuts to its own best that many. The relay forwards candidates and the parent's floor and
+  `StartStreamSearch.keep_rows`, or `keep_parents` for a parent collapse,
+  tells the leaf shards how much the caller keeps, and each cuts to its own
+  best that many. The relay forwards candidates and the parent's floor and
   nothing else; ties and the score scale are preserved.
 - **Aggregation is outside the first relay scope.** When it enters, the
   relay forwards ordered leaf partials without folding them, so the root
