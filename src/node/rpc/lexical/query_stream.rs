@@ -1,9 +1,11 @@
 //! Streaming BM25 query: candidate batches, floor exchange, and completion.
 
+use crate::bm25_start::Bm25Start;
 use crate::node::rpc::RequestLeg;
 use crate::node::*;
 use crate::read_to_end::ReadToEnd;
-use std::sync::atomic::AtomicU32;
+use std::future::Future;
+use std::task::Poll;
 use tokio_stream::StreamExt;
 
 #[cfg(test)]
@@ -12,24 +14,16 @@ mod tests;
 
 type StreamTx = BacklogTx<Bm25QueryStreamResponse>;
 
-/// Protocol: the first message must be Start. A violation is answered on
-/// `tx` and yields `None`.
+/// Protocol: the first message must open the scan. A violation is answered
+/// on `tx` and yields `None`.
 async fn await_start(
     inbound: &mut impl RequestLeg<Bm25QueryStreamRequest>,
     tx: &StreamTx,
-) -> Option<Bm25QueryRequest> {
-    match inbound.next().await {
-        Some(Ok(Bm25QueryStreamRequest {
-            payload: Some(bm25_query_stream_request::Payload::Start(req)),
-        })) => Some(req),
-        Some(Ok(_)) | None => {
-            let _ = tx.finish(Err(Status::invalid_argument(
-                "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-            )));
-            None
-        }
-        Some(Err(e)) => {
-            let _ = tx.finish(Err(e));
+) -> Option<Bm25Start> {
+    match inbound.next().await.transpose().and_then(Bm25Start::read) {
+        Ok(start) => Some(start),
+        Err(status) => {
+            let _ = tx.finish(Err(status));
             None
         }
     }
@@ -69,7 +63,7 @@ async fn pump_floors(
                 pump_cancelled.store(true, AtomicOrdering::Release);
                 break;
             }
-            // Duplicate Start or empty payload: ignore.
+            // A second start or an empty payload: ignore.
             Some(Ok(_)) => {}
             // Client closed or the stream broke: stop pumping;
             // the scan finishes on its own either way.
@@ -84,14 +78,11 @@ async fn pump_floors(
 /// rows, and it takes no lock unless the floor moved. A raise goes out when
 /// nothing else waits on the response leg. One that finds something waiting
 /// is not lost: it, or a higher one by then, goes out at a later call.
-///
-/// `own_floor` learns the shard's own floor, whether or not floors are shared.
 fn floor_hook(
     service: &NodeServiceImpl,
     scan_tx: StreamTx,
     hook_cancelled: Arc<AtomicBool>,
     mut floor_rx: watch::Receiver<f32>,
-    own_floor: Arc<AtomicU32>,
 ) -> impl FnMut(Option<f32>) -> Option<f32> {
     let share = service.knobs.share_floors();
     let floor_delta = service.knobs.floor_delta();
@@ -106,9 +97,6 @@ fn floor_hook(
         if hook_cancelled.load(AtomicOrdering::Acquire) || scan_tx.is_closed() {
             hook_cancelled.store(true, AtomicOrdering::Release);
             return Some(f32::INFINITY);
-        }
-        if let Some(seed) = seed {
-            raise_floor_cell(&own_floor, seed);
         }
         if !share {
             return None;
@@ -154,44 +142,55 @@ const RECORD: usize = 12;
 /// The most records of one batch: 64 KiB amortizes framing, and stays below
 /// tonic's default 4 MiB even if a caller lowers the process-wide cap.
 const MOST_RECORDS: usize = 64 * 1024 / RECORD;
-/// The fewest records of a batch before the scan ends.
-const FEWEST_RECORDS: usize = 128;
+/// The fewest records gathered before the scan ends. Every batch wakes the
+/// coordinator while the shards work, so for a top 100 smaller ones cost more
+/// time than the floors they raise save.
+const FEWEST_RECORDS: usize = 64;
 
 /// Packs the scan's candidates and sends them on in batches.
 struct CandidateBatches<'a> {
     tx: &'a StreamTx,
     cancelled: &'a AtomicBool,
     slot_offset: u64,
-    /// Bytes of a full batch.
+    /// Bytes of the first full batch, and of the next one after the shared
+    /// floor rises.
+    first: usize,
+    /// Bytes of a full batch now.
     full: usize,
+    /// The highest floor the search as a whole has reached.
+    shared: f32,
     pending: Vec<u8>,
+    /// Rows that score under this are in no answer.
+    floor: f32,
     /// The records on their way to the client, or with it.
     emitted: u64,
-    /// The floor of the shard's own best rows. What lies under it is in no
-    /// answer.
-    own_floor: Arc<AtomicU32>,
 }
 
 impl<'a> CandidateBatches<'a> {
     /// The coordinator can raise a floor once it holds `k` rows, so a batch
     /// is a part of `k`: the first rows then count while the scan goes on.
-    fn new(
-        tx: &'a StreamTx,
-        cancelled: &'a AtomicBool,
-        slot_offset: u64,
-        k: usize,
-        own_floor: Arc<AtomicU32>,
-    ) -> Self {
-        let full = RECORD * (k / 4).clamp(FEWEST_RECORDS, MOST_RECORDS);
+    /// Rows sent early only pay when a higher shared floor comes back for them.
+    /// From a shard far away none does before the scan ends, so each batch is
+    /// twice the one before it until the shared floor rises.
+    fn new(tx: &'a StreamTx, cancelled: &'a AtomicBool, slot_offset: u64, k: usize) -> Self {
+        let first = RECORD * (k / 4).clamp(FEWEST_RECORDS, MOST_RECORDS);
         Self {
             tx,
             cancelled,
             slot_offset,
-            full,
-            pending: Vec::with_capacity(full),
+            first,
+            full: first,
+            shared: f32::NEG_INFINITY,
+            pending: Vec::with_capacity(first),
+            floor: f32::NEG_INFINITY,
             emitted: 0,
-            own_floor,
         }
+    }
+
+    /// Take out the pending rows that better ones have since left out.
+    fn drop_ruled_out(&mut self) {
+        let mut beside: Vec<()> = Vec::new();
+        drop_rows_under(self.floor, RECORD, &mut self.pending, &mut beside);
     }
 
     /// Send what is pending. A stopped scan is never certified, so its
@@ -215,10 +214,10 @@ impl<'a> CandidateBatches<'a> {
         }
     }
 
-    /// Take the records that better ones pushed out of the shard's best back
-    /// out of what the client has not read.
+    /// Take the records that better ones have since left out back out of what
+    /// the client has not read.
     fn trim(&mut self) {
-        let floor = f32::from_bits(self.own_floor.load(AtomicOrdering::Acquire));
+        let floor = self.floor;
         self.tx.trim(|message| {
             use bm25_query_stream_response::Payload::CandidateBatch;
             let Some(CandidateBatch(batch)) = &mut message.payload else {
@@ -237,11 +236,29 @@ impl bm25::CandidateSink for CandidateBatches<'_> {
         self.pending.extend_from_slice(&id.to_le_bytes());
         self.pending.extend_from_slice(&score.to_le_bytes());
         if self.pending.len() >= self.full {
-            self.send();
+            self.drop_ruled_out();
+            // Under half, there is room for as many more before the next look.
+            if self.pending.len() * 2 > self.full {
+                self.full = (self.full * 2).min(RECORD * MOST_RECORDS);
+                self.send();
+            }
+        }
+    }
+
+    fn rule_out(&mut self, floor: f32) {
+        self.floor = self.floor.max(floor);
+    }
+
+    fn reached(&mut self, floor: f32) {
+        self.rule_out(floor);
+        if floor > self.shared {
+            self.shared = floor;
+            self.full = self.first;
         }
     }
 
     fn finish(&mut self) {
+        self.drop_ruled_out();
         self.send();
     }
 }
@@ -251,51 +268,41 @@ impl bm25::CandidateSink for CandidateBatches<'_> {
 /// the client is sent.
 fn scan_candidates(
     service: &NodeServiceImpl,
-    req: Bm25QueryRequest,
+    start: Bm25Start,
     tx: &StreamTx,
     cancelled: &Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
 ) -> (Result<Bm25QueryResponse, Status>, bool, u64) {
-    let own_floor = Arc::new(AtomicU32::new(f32::NEG_INFINITY.to_bits()));
-    let mut hook = floor_hook(
-        service,
-        tx.clone(),
-        Arc::clone(cancelled),
-        floor_rx,
-        Arc::clone(&own_floor),
-    );
-    let mut batches = CandidateBatches::new(
-        tx,
-        cancelled,
-        service.config.slot_offset,
-        req.k as usize,
-        own_floor,
-    );
-    let response = service.run_bm25_query_live(req, Some(&mut hook), Some(&mut batches));
+    let mut hook = floor_hook(service, tx.clone(), Arc::clone(cancelled), floor_rx);
+    let offset = service.config.slot_offset;
+    let mut batches = CandidateBatches::new(tx, cancelled, offset, start.query().k as usize);
+    let response = service.run_bm25_start(start, Some(&mut hook), Some(&mut batches));
     let emitted = batches.emitted;
     let completed = !cancelled.load(AtomicOrdering::Acquire);
     (response, completed, emitted)
 }
 
 /// Run the scan on the blocking pool, once there is room for the answer that
-/// its client may leave unread, and send its terminal certificate. The scan certifies completion, and its response rides along, only when it
-/// finds `cancelled` clear after its last candidate is sent. The pump sets
-/// that flag concurrently, so a `Stop` the pump reads later changes nothing.
+/// its client may leave unread, and send its terminal certificate. The scan
+/// certifies completion, and its response rides along, only when it finds
+/// `cancelled` clear after its last candidate is sent. The pump sets that
+/// flag concurrently, so a `Stop` the pump reads later changes nothing.
 async fn scan_and_certify(
     service: NodeServiceImpl,
-    req: Bm25QueryRequest,
+    start: Bm25Start,
     tx: StreamTx,
     cancelled: Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
 ) {
-    let scoring_fingerprint = bm25_scoring_fingerprint(&req);
-    let Ok(room) = tx.make_room(u64::from(req.k) * RECORD as u64).await else {
+    let scoring_fingerprint = bm25_scoring_fingerprint(&start);
+    let unread = u64::from(start.query().k) * RECORD as u64;
+    let Ok(room) = tx.make_room(unread).await else {
         return;
     };
     let candidate_tx = tx.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _room = room;
-        scan_candidates(&service, req, &candidate_tx, &cancelled, floor_rx)
+        scan_candidates(&service, start, &candidate_tx, &cancelled, floor_rx)
     })
     .await
     .unwrap_or_else(|e| {
@@ -325,13 +332,17 @@ async fn run_query_stream(
     mut inbound: impl RequestLeg<Bm25QueryStreamRequest> + Send + 'static,
     tx: StreamTx,
 ) {
-    let Some(req) = await_start(&mut inbound, &tx).await else {
+    let Some(start) = await_start(&mut inbound, &tx).await else {
         return;
     };
     let (floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let cancelled = Arc::new(AtomicBool::new(false));
-    tokio::spawn(pump_floors(inbound, floor_tx, Arc::clone(&cancelled)));
-    scan_and_certify(service, req, tx.clone(), cancelled, floor_rx).await;
+    let pump = pump_floors(inbound, floor_tx, Arc::clone(&cancelled));
+    // The scan is polled first, so it is under way before anything else is.
+    tokio::join!(
+        scan_and_certify(service, start, tx.clone(), cancelled, floor_rx),
+        pump
+    );
     // The client may still have most of the answer to read.
     let _ = tx.read_out().await;
 }
@@ -344,7 +355,13 @@ impl NodeServiceImpl {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let inbound = ReadToEnd::new(request);
             let (tx, rx) = backlog(&self.config.stream_backlog);
-            tokio::spawn(run_query_stream(self.clone(), inbound, tx));
+            // The start message mostly comes right behind the call, so the scan
+            // can begin here, without another task to wake.
+            let mut run = Box::pin(run_query_stream(self.clone(), inbound, tx));
+            let begun = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
+            if begun.is_pending() {
+                tokio::spawn(run);
+            }
             Ok(Response::new(rx))
         })
         .await

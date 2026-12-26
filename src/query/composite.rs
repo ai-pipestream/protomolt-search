@@ -170,6 +170,7 @@ fn hybrid_request(
         patience_hops: knobs.patience_hops,
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
         pre_analyzed_terms: run.residual_terms(legs.lexical)?,
+        phrase: legs.lexical.phrase,
         ..Default::default()
     })
 }

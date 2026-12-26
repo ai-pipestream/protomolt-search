@@ -187,6 +187,11 @@ impl FaultyFleet {
         }
     }
 
+    /// Shard `shard`'s node, past the faults of shard 1's primary address.
+    pub(crate) fn node(&self, shard: usize) -> NodeLink {
+        self.links[[0, 2][shard]].clone()
+    }
+
     /// A coordinator over nodes of the fleet, given by address.
     pub(crate) fn coordinator_of(&self, nodes: &[&String]) -> CoordinatorServiceImpl {
         let nodes = nodes.iter().map(|node| node.to_string()).collect();

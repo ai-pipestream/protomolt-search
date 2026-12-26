@@ -5,7 +5,11 @@ mod candidates;
 #[cfg(feature = "net")]
 mod parent_collapse;
 
+#[cfg(feature = "net")]
+use super::lineage::LineageFailure;
 use super::*;
+#[cfg(feature = "net")]
+use crate::pb::QueryStage;
 
 #[cfg(feature = "net")]
 #[derive(Clone, Copy, Debug)]
@@ -56,7 +60,9 @@ impl CoordinatorServiceImpl {
     /// Open the clustered backend's candidate stream under the request's
     /// filter, resolved on the shards `mask` keeps. The backend is one
     /// index over the whole fleet, so every shard `mask` keeps stands
-    /// behind what it answers.
+    /// behind what it answers. The rows of a shard the request goes on
+    /// without are left out of the filter; `stage` names the read in the
+    /// issue of a shard that is lost here.
     #[cfg(feature = "net")]
     pub(super) async fn open_clustered_stream(
         &self,
@@ -64,7 +70,7 @@ impl CoordinatorServiceImpl {
         vector: &[f32],
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
-        initial_floor: Option<f32>,
+        (stage, initial_floor): (QueryStage, Option<f32>),
     ) -> Result<crate::clustered_turbovec::ClusteredCandidateStream, Status> {
         // Every clustered candidate stream opens here: no shard checks the
         // field or the model on this route, so check both before reading.
@@ -74,7 +80,7 @@ impl CoordinatorServiceImpl {
         })?;
         let mask = mask.filter(|_| self.document_visibility.is_none());
         let allowed = self
-            .clustered_labels_under(request_id, filters, mask)
+            .clustered_labels_under(request_id, filters, mask, stage)
             .await?;
         let stream = backend
             .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
@@ -84,20 +90,26 @@ impl CoordinatorServiceImpl {
     }
 
     /// Resolve a product filter into one packed stable-id bitmap per product
-    /// shard for a vector provider that does not own document columns. No
-    /// filter remains `None` and therefore costs no shard pass. An explicitly
-    /// present empty bitmap set is an intentional match-none set and stays
-    /// distinguishable at the provider boundary. `mask` is the caller's
-    /// reading of the skip mask, so a round that also fans out by it skips
-    /// the same shards in both.
+    /// shard for a vector provider that owns neither document columns nor
+    /// tombstones. No filter remains `None` while every row of the fleet is
+    /// live and every shard is asked. Otherwise the bitmaps carry the live
+    /// rows of the shards the request still asks, since the provider would
+    /// answer with the deleted rows and with those of a lost shard. An
+    /// explicitly present empty bitmap set is an intentional match-none set
+    /// and stays distinguishable at the provider boundary. `mask` is the
+    /// caller's reading of the skip mask, so a round that also fans out by
+    /// it skips the same shards in both.
     #[cfg(feature = "net")]
     async fn clustered_labels_under(
         &self,
         request_id: &str,
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
+        stage: QueryStage,
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
-        if filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none() {
+        let unfiltered =
+            filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none();
+        if unfiltered && !self.any_product_row_deleted(stage).await? && !self.any_shard_lost() {
             return Ok(None);
         }
 
@@ -106,7 +118,7 @@ impl CoordinatorServiceImpl {
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
-        let tasks = self.spawn_filter_bitmaps(filters, mask);
+        let tasks = self.spawn_filter_bitmaps(filters, mask)?;
         #[cfg(test)]
         open_hooks::record_opened(
             request_id,
@@ -120,9 +132,9 @@ impl CoordinatorServiceImpl {
         let mut known = Self::filter_known(filters, mask);
         let mut bitmaps = Vec::with_capacity(tasks.len());
         for (shard, task) in tasks {
-            let response = task.await.map_err(|error| {
-                Status::internal(format!("filter bitmap task failed: {error}"))
-            })??;
+            let Some(response) = self.kept_answer(shard, stage, task).await? else {
+                continue;
+            };
             known.merge_shard(
                 shard,
                 &response.geo_columns_known,
@@ -140,28 +152,79 @@ impl CoordinatorServiceImpl {
         Ok(Some(ClusteredLabelFilter::Bitmaps(bitmaps)))
     }
 
+    /// Whether any product shard holds a tombstoned row. A delete that lands
+    /// after this reading is concurrent with the search that made it.
     #[cfg(feature = "net")]
-    /// Product ownership ranges, independent of vector shard cuts. Hybrid
-    /// provenance, BM25 rescoring, and lineage lookup all route by this map;
-    /// the clustered provider remains unaware of product shard meaning.
-    pub(super) async fn product_label_ranges(&self) -> Result<Vec<ProductLabelRange>, Status> {
+    async fn any_product_row_deleted(&self, stage: QueryStage) -> Result<bool, Status> {
+        let reports = self.product_health("the deleted-row count", stage).await?;
+        Ok(reports.iter().any(|(_, health)| health.deleted_docs != 0))
+    }
+
+    /// The answer of one shard's task, or nothing for a shard the request
+    /// goes on without.
+    #[cfg(feature = "net")]
+    async fn kept_answer<T>(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+        task: ProductTask<T>,
+    ) -> Result<Option<T>, Status> {
+        let (elapsed, answer) = task
+            .await
+            .map_err(|error| Status::internal(format!("product shard task failed: {error}")))?;
+        match answer {
+            Ok(answer) => Ok(Some(answer)),
+            Err(error) if self.lose_shard(shard, stage, &error, elapsed) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// The health of each product shard the request still asks, in shard
+    /// order. `what` names the fact it is read for in the error of a shard
+    /// that does not answer.
+    #[cfg(feature = "net")]
+    async fn product_health(
+        &self,
+        what: &'static str,
+        stage: QueryStage,
+    ) -> Result<Vec<(usize, crate::pb::HealthResponse)>, Status> {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            let client = self.node_client(node);
+            if self.shard_lost(shard) {
+                continue;
+            }
+            let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard, deadline);
-            tasks.push(tokio::spawn(async move {
-                let mut client = client?;
-                let what = format!("the label range of shard {shard}");
-                let health = asked.answer(&what, client.health(HealthRequest {})).await?;
-                Ok::<_, Status>((shard as u32, health))
-            }));
+            let task = tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let what = format!("{what} of shard {shard}");
+                let answer = asked.answer(&what, client.health(HealthRequest {})).await;
+                (started.elapsed(), answer)
+            });
+            tasks.push((shard, task));
         }
-        let mut ranges = Vec::with_capacity(tasks.len());
-        for task in tasks {
-            let (shard, health) = task
-                .await
-                .map_err(|error| Status::internal(format!("health task failed: {error}")))??;
+        let mut reports = Vec::with_capacity(tasks.len());
+        for (shard, task) in tasks {
+            let report = self.kept_answer(shard, stage, task).await?;
+            reports.extend(report.map(|report| (shard, report)));
+        }
+        Ok(reports)
+    }
+
+    #[cfg(feature = "net")]
+    /// Product ownership ranges, independent of vector shard cuts. Hybrid
+    /// provenance, BM25 rescoring, and lineage lookup all route by this map;
+    /// the clustered provider remains unaware of product shard meaning. A
+    /// shard the request goes on without has no range.
+    pub(super) async fn product_label_ranges(
+        &self,
+        stage: QueryStage,
+    ) -> Result<Vec<ProductLabelRange>, Status> {
+        let reports = self.product_health("the label range", stage).await?;
+        let mut ranges = Vec::with_capacity(reports.len());
+        for (shard, health) in reports {
+            let shard = shard as u32;
             let count = health.num_vectors.max(health.bm25_docs);
             if count == 0 {
                 continue;
@@ -205,11 +268,13 @@ impl CoordinatorServiceImpl {
     /// Resolve lineage in compact batches on the owning product shards. A
     /// document without stored lineage parents itself under the same tagged
     /// domain as the embedded path; raw document text never crosses this seam.
+    /// A row deleted since its shard listed the live ones has no parent here.
+    /// None when the request goes on without a shard that failed the read.
     pub(super) async fn product_parent_ids(
         &self,
         ranges: &[ProductLabelRange],
         labels: &[u64],
-    ) -> Result<HashMap<u64, u64>, Status> {
+    ) -> Result<Option<HashMap<u64, u64>>, Status> {
         let mut by_shard: HashMap<usize, Vec<u64>> = HashMap::new();
         for &label in labels {
             by_shard
@@ -219,20 +284,22 @@ impl CoordinatorServiceImpl {
         }
         let selection =
             crate::lineage::LineageSelection::new(&[crate::pb::LineageField::ParentId as i32])?;
-        let parents: HashMap<u64, u64> = self
-            .read_lineage(labels, &selection, Some(&by_shard))
-            .await?
+        let read = self
+            .read_lineage_of(labels, &selection, Some(&by_shard))
+            .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(LineageFailure {
+                shard: Some((shard, elapsed)),
+                error,
+            }) if self.lose_shard(shard, QueryStage::Dense, &error, elapsed) => return Ok(None),
+            Err(failure) => return Err(failure.error),
+        };
+        let parents = read
             .into_iter()
             .map(|(id, (parent, _))| (id, parent))
             .collect();
-        for &label in labels {
-            if !parents.contains_key(&label) {
-                return Err(Status::failed_precondition(format!(
-                    "product shard did not resolve parent identity for clustered label {label}"
-                )));
-            }
-        }
-        Ok(parents)
+        Ok(Some(parents))
     }
 
     #[cfg(feature = "net")]
@@ -240,11 +307,11 @@ impl CoordinatorServiceImpl {
         &self,
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
-    ) -> Vec<(usize, FilterBitmapTask)> {
+    ) -> Result<Vec<(usize, FilterBitmapTask)>, Status> {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if mask.is_some_and(|m| m.skipped[shard]) {
+            if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let request = crate::pb::FilterBitmapRequest {
@@ -252,19 +319,18 @@ impl CoordinatorServiceImpl {
                 geo_filters: filters.geo.clone(),
                 filter: Self::shard_filter_tree(filters, mask, shard),
             };
-            let client = self.node_client(node);
+            let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard, deadline);
-            tasks.push((
-                shard,
-                tokio::spawn(async move {
-                    let mut client = client?;
-                    let what = format!("the filter bitmap of shard {shard}");
-                    let call = client.resolve_filter_bitmap(request);
-                    asked.answer(&what, call).await
-                }),
-            ));
+            let task = tokio::spawn(async move {
+                let started = std::time::Instant::now();
+                let what = format!("the filter bitmap of shard {shard}");
+                let call = client.resolve_filter_bitmap(request);
+                let answer = asked.answer(&what, call).await;
+                (started.elapsed(), answer)
+            });
+            tasks.push((shard, task));
         }
-        tasks
+        Ok(tasks)
     }
 }
 
@@ -322,4 +388,8 @@ fn refuse_overlapping_bitmaps(
 }
 
 #[cfg(feature = "net")]
-type FilterBitmapTask = tokio::task::JoinHandle<Result<crate::pb::FilterBitmapResponse, Status>>;
+type FilterBitmapTask = ProductTask<crate::pb::FilterBitmapResponse>;
+
+/// One call to one product shard, with the time its answer took.
+#[cfg(feature = "net")]
+type ProductTask<T> = tokio::task::JoinHandle<(Duration, Result<T, Status>)>;
