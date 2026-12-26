@@ -101,6 +101,10 @@ impl NodeServiceImpl {
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
                 (wal.generation(), wal.high_watermark(), true)
             });
+        let wal_log_id = guard
+            .wal
+            .as_ref()
+            .map_or_else(String::new, |wal| wal.log_id().to_string());
         let vector_embedding = guard.stated_embedding()?;
         Ok(Response::new(HealthResponse {
             vector_embedding,
@@ -127,6 +131,7 @@ impl NodeServiceImpl {
             wal_generation,
             wal_high_watermark,
             wal_clocked,
+            wal_log_id,
             document_slots,
             shard: Some(self.shard_identity()),
         }))
@@ -208,7 +213,11 @@ impl NodeServiceImpl {
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
-            while let Some(batch) = inbound.message().await? {
+            while let Some(mut batch) = inbound.message().await? {
+                if !batch.vectors.is_empty() {
+                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                }
+                batch.embedding_model.clear();
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
                 let _in_flight = self.vector_room(&batch).await?;

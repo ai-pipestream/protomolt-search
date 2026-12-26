@@ -10,7 +10,7 @@ use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBin
 use crate::pb::{HealthResponse, ReadWalRequest, ReadWalResponse, ShardIdentity};
 
 use super::child_tail::ChildTail;
-use super::{health_of, shard_client, vector_row, LiveChild, LiveReshardState};
+use super::{from_source_model, health_of, shard_client, vector_row, LiveChild, LiveReshardState};
 
 #[cfg(test)]
 #[path = "live_tests.rs"]
@@ -43,11 +43,16 @@ pub async fn initialize_live_reshard(
         source_slot_offset: None,
         source_wal_generation: source_cutoff.generation,
         source_clock: source_cutoff.high_watermark,
+        source_log_id: source_cutoff.log_id.clone(),
         old_topology_generation,
         new_topology_generation,
         children,
     };
     state.validate_child_ranges()?;
+    // The log id is not compared here: a source that restarted continues
+    // its log under a new id, and still holds the cutoff if the cutoff is
+    // within where the old id ended. The first read of the tail names the
+    // cutoff's id, and the source turns it down when it does not hold it.
     let source_health = health_of(&state.source, "source").await?;
     if source_health.wal_generation != source_cutoff.generation
         || source_health.wal_high_watermark < source_cutoff.high_watermark
@@ -107,12 +112,16 @@ struct LivePrefix {
     documents: u64,
     scoring: String,
     slot_offset: u64,
+    /// The log the prefix ends in.
+    log_id: String,
 }
 
 /// A live tail in progress: the children's connections, and the state at
 /// the last point of the log where no row lacked a part it still gets.
 struct LiveTail {
     updated: LiveReshardState,
+    /// The embedding the source declares, named on each vector batch.
+    source: Option<crate::pb::VectorEmbedding>,
     children: Vec<ChildTail>,
 }
 
@@ -129,7 +138,7 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
     let shard = source_shard(state, &source_health)?;
     if source_health.wal_generation != state.source_wal_generation {
         return Err(format!(
-            "source WAL rotated from generation {} to {}; install a new baseline",
+            "source WAL moved from generation {} to {}; install a new baseline",
             state.source_wal_generation, source_health.wal_generation
         ));
     }
@@ -139,11 +148,12 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
                 .to_string(),
         );
     }
-    let mut tail = LiveTail::open(state, &shard).await?;
+    let mut tail = LiveTail::open(state, &shard, source_health.vector_embedding.clone()).await?;
     let stream = shard_client(&state.source, &source_health, &shard)?
         .read_wal(ReadWalRequest {
             generation: state.source_wal_generation,
             after_clock: state.source_clock,
+            log_id: state.source_log_id.clone(),
         })
         .await
         .map_err(|error| format!("read live source WAL: {error}"))?
@@ -175,14 +185,22 @@ async fn verify_documents(state: &LiveReshardState, documents: u64) -> Result<()
 }
 
 impl LiveTail {
-    async fn open(state: &LiveReshardState, source: &ShardIdentity) -> Result<Self, String> {
+    async fn open(
+        state: &LiveReshardState,
+        shard: &ShardIdentity,
+        source: Option<crate::pb::VectorEmbedding>,
+    ) -> Result<Self, String> {
         let mut children = Vec::with_capacity(state.children.len());
         for child in &state.children {
-            children.push(ChildTail::open(child, &source.collection).await?);
+            children.push(ChildTail::open(child, &shard.collection).await?);
         }
         let mut updated = state.clone();
-        updated.source_slot_offset = Some(source.slot_offset);
-        Ok(Self { updated, children })
+        updated.source_slot_offset = Some(shard.slot_offset);
+        Ok(Self {
+            updated,
+            source,
+            children,
+        })
     }
 
     async fn apply_stream(
@@ -203,6 +221,7 @@ impl LiveTail {
                     documents: frame.document_slots,
                     scoring: frame.scoring_fingerprint,
                     slot_offset: frame.slot_offset,
+                    log_id: frame.log_id,
                 });
                 continue;
             }
@@ -280,7 +299,7 @@ impl LiveTail {
             .enumerate()
         {
             let child = &mut self.children[self.updated.route(key)?];
-            let row = vector_row(&batch, offset, vector);
+            let row = from_source_model(vector_row(&batch, offset, vector), self.source.as_ref())?;
             child
                 .take_vector(add.first_id + offset as u64, row, key)
                 .await?;
@@ -305,6 +324,7 @@ impl LiveTail {
     /// to its scoring fingerprint. Returns how many documents they hold.
     async fn finish(&mut self, high_watermark: u64, prefix: &LivePrefix) -> Result<u64, String> {
         self.record(high_watermark);
+        self.updated.source_log_id.clone_from(&prefix.log_id);
         let mut documents = 0u64;
         for child in &mut self.children {
             child.flush_every_row().await?;

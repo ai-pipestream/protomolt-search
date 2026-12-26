@@ -34,6 +34,17 @@ fn end_of_log(node: &NodeServiceImpl) -> u64 {
     guard.wal.as_ref().unwrap().high_watermark()
 }
 
+/// The identity of the node's live log.
+fn log_of(node: &NodeServiceImpl) -> String {
+    let guard = read_shard(&node.state);
+    guard
+        .wal
+        .as_ref()
+        .expect("a WAL shard")
+        .log_id()
+        .to_string()
+}
+
 fn flush_log(node: &NodeServiceImpl) {
     let mut guard = write_shard(&node.state);
     guard.wal.as_mut().unwrap().flush().unwrap();
@@ -45,6 +56,7 @@ async fn read_log(node: &NodeServiceImpl, after_clock: u64) -> (Vec<String>, Rea
     let request = Request::new(ReadWalRequest {
         generation: 0,
         after_clock,
+        log_id: log_of(node),
     });
     let mut feed = node.read_wal(request).await.unwrap().into_inner();
     let mut texts = Vec::new();
@@ -123,6 +135,7 @@ async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
     let request = ReadWalRequest {
         generation: 0,
         after_clock,
+        log_id: log_of(&fixture.node),
     };
     let refused = fixture.node.read_wal(Request::new(request)).await;
     let refused = refused.map(|_| ()).unwrap_err();

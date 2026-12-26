@@ -3,6 +3,7 @@
 //! seal and a flush.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// `request` carrying one stable routing key per row, `row-<i>` for
 /// `rows`: the form the live reshard tail routes by.
@@ -48,6 +49,7 @@ async fn ingest_keyed(
             vectors: fixture.vectors(i..i + 1),
             dim: DIM as u32,
             source_spans: vec![span(i)],
+            embedding_model: TEST_MODEL.into(),
         })
         .collect();
     let stream = tokio_stream::iter(batches);
@@ -98,7 +100,7 @@ async fn the_live_reshard_tail_sends_each_row_its_own_span() {
         addr: source_addr,
         hash_lo: 0,
         hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(source, 1, 2, children)
         .await

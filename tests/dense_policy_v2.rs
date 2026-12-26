@@ -4,6 +4,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -91,9 +92,13 @@ async fn populate_hnsw_shard(addr: &str, base_doc: usize, corpus: &[f32]) {
     drop(tx);
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
     let (vtx, vrx) = mpsc::channel(2);
-    vtx.send(AddVectorsRequest::vectors_only(corpus.to_vec(), DIM as u32))
-        .await
-        .unwrap();
+    vtx.send(AddVectorsRequest::vectors_only(
+        corpus.to_vec(),
+        DIM as u32,
+        TEST_MODEL,
+    ))
+    .await
+    .unwrap();
     drop(vtx);
     client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
@@ -108,10 +113,7 @@ async fn start_hnsw_fleet(shards: usize, per_shard: usize, seed: u64, persist: b
         let mut cfg = NodeConfig {
             slot_offset: (shard * per_shard) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         };
         if persist {
             let dir = TempDir::new("shard");
@@ -146,7 +148,7 @@ fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) -> QueryReque
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
                     ..Default::default()
@@ -196,7 +198,7 @@ fn graph_policy(
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "hnsw-v2".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,
@@ -411,6 +413,7 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
     vtx.send(AddVectorsRequest::vectors_only(
         unit_vectors(1, DIM, 0x4A5E_4099),
         DIM as u32,
+        TEST_MODEL,
     ))
     .await
     .unwrap();

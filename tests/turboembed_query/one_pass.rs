@@ -1,6 +1,7 @@
 //! Fixture and query helpers for the one-pass structured-filter test.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::QuerySort;
 
 mod filters_alone;
@@ -86,6 +87,7 @@ pub(super) async fn start_shard(
     link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus_vecs[start..start + 2 * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -104,7 +106,7 @@ pub(super) async fn composite_or_query(
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
@@ -191,7 +193,7 @@ pub(super) async fn dense_query_with_text(
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                        embedding_model: TEST_MODEL.into(),
                         vector: doc3_vec,
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,

@@ -90,6 +90,8 @@ pub struct LiveReshardState {
     pub source_slot_offset: Option<u64>,
     pub source_wal_generation: u64,
     pub source_clock: u64,
+    /// The identity of the source log the children follow.
+    pub source_log_id: String,
     pub old_topology_generation: u64,
     pub new_topology_generation: u64,
     pub children: Vec<LiveChild>,
@@ -195,6 +197,12 @@ pub struct ReplicaCursor {
     pub replica: String,
     pub wal_generation: u64,
     pub clock: u64,
+    /// The identity of the primary log the cursor is in
+    /// (`HealthResponse::wal_log_id`). Empty only before the first
+    /// catch-up of a cursor at clock 0, which adopts the primary's live
+    /// log.
+    #[serde(default)]
+    pub log_id: String,
 }
 
 /// Every replica cursor a process keeps.
@@ -271,6 +279,22 @@ fn shard_client(
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }
 
+/// Name the source's embedding model on a vector batch copied from its log.
+/// A receiver checks the model of each vector batch it is sent, and a copy
+/// carries the vectors the source took, of the model the source declares.
+fn from_source_model(
+    mut batch: crate::pb::AddVectorsRequest,
+    source: Option<&crate::pb::VectorEmbedding>,
+) -> Result<crate::pb::AddVectorsRequest, String> {
+    let embedding = source.ok_or_else(|| {
+        "the source declares no embedding, so the model of its vectors cannot be named to \
+         the receiver"
+            .to_string()
+    })?;
+    batch.embedding_model = embedding.model.clone();
+    Ok(batch)
+}
+
 async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
     Ok(client(addr)?
         .health(HealthRequest {})
@@ -338,5 +362,6 @@ fn vector_row(
             .cloned()
             .into_iter()
             .collect(),
+        embedding_model: String::new(),
     }
 }

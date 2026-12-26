@@ -192,6 +192,9 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
         ..Default::default()
     };
     plane.client.drain_node(leaving).await.unwrap();
+    // b's rows are its own log, not a copy of a's: the plane cannot show
+    // that b holds what a acknowledged, so the hand-over is forced.
+    plane.force_primary("s0", "b").await;
     plane.reconcile().await;
     (other, client)
 }

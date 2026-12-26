@@ -88,7 +88,7 @@ fn keyed<T>(row: usize, message: T) -> Request<tokio_stream::Iter<std::array::In
 }
 
 pub async fn add_vector(shard: &mut Client, row: usize) {
-    let vector = AddVectorsRequest::vectors_only(vector(row), DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(vector(row), DIM as u32, TEST_MODEL);
     shard.add_vectors(keyed(row, vector)).await.unwrap();
 }
 
@@ -288,7 +288,7 @@ impl Reshard {
             addr: source.addr.clone(),
             hash_lo: 0,
             hash_hi: u64::MAX,
-            cutoff: baseline.source_cutoffs[0],
+            cutoff: baseline.source_cutoffs[0].clone(),
         };
         let state = initialize_live_reshard(source, 1, 2, live).await.unwrap();
         Self {

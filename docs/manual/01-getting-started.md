@@ -60,7 +60,8 @@ lineage, and its typed column values.
 
 Vectors go in through `NodeService.AddVectors` in flat batches. Ids are assigned
 by the server and positional: the i-th vector of a shard is `slot_offset + i`.
-Document ids share that space.
+Document ids share that space. Each batch names the embedding model of its
+vectors (`embedding_model`), which must be the one the shard declares.
 
 For vectors the deployment order is fit, configure, ingest, search. Fit the
 provider state on a sample, push it to every shard with

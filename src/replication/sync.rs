@@ -19,6 +19,8 @@ struct PrefixHealth {
     deleted: u64,
     scoring: String,
     slot_offset: u64,
+    /// The log the prefix ends in.
+    log_id: String,
 }
 
 impl PrefixHealth {
@@ -30,6 +32,7 @@ impl PrefixHealth {
             deleted: frame.deleted_docs,
             scoring: frame.scoring_fingerprint,
             slot_offset: frame.slot_offset,
+            log_id: frame.log_id,
         }
     }
 }
@@ -39,6 +42,8 @@ impl PrefixHealth {
 pub(super) struct ReplicaWriter {
     pub(super) client: ShardClient,
     pub(super) target: HealthResponse,
+    /// The embedding the primary declares, named on each vector batch.
+    pub(super) source_embedding: Option<crate::pb::VectorEmbedding>,
     /// An earlier attempt may have applied a record but failed before
     /// flushing or acknowledging it. In-memory tips and already_bound do
     /// not prove durability, so retries must cross the flush boundary too.
@@ -66,6 +71,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             cursor.wal_generation
         ));
     }
+    let log_id = followed_log(cursor, &source)?;
     let target = health_of(&cursor.replica, "replica").await?;
     // The replica has to be the shard that the primary is.
     let shard = ShardIdentity {
@@ -83,6 +89,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         .read_wal(ReadWalRequest {
             generation,
             after_clock,
+            log_id,
         })
         .await
         .map_err(|error| format!("read primary WAL: {error}"))?
@@ -90,6 +97,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
     let mut writer = ReplicaWriter {
         client: replica,
         target,
+        source_embedding: source.vector_embedding.clone(),
         requires_flush: false,
         held: Held::Nothing,
         unsealed_documents: false,
@@ -106,7 +114,26 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         replica: cursor.replica.clone(),
         wal_generation: generation,
         clock: high_watermark,
+        log_id: prefix.log_id,
     })
+}
+
+/// The log the cursor's clock is in, for the primary to check against its
+/// own: after a promotion, after the primary's node is replaced under the
+/// same address and after its folder is restored from a backup, the live
+/// log's clocks number other records and `ReadWal` refuses the position.
+fn followed_log(cursor: &ReplicaCursor, source: &HealthResponse) -> Result<String, String> {
+    if !cursor.log_id.is_empty() {
+        return Ok(cursor.log_id.clone());
+    }
+    if cursor.clock == 0 {
+        return Ok(source.wal_log_id.clone());
+    }
+    Err(format!(
+        "the replica cursor at clock {} names no log: it was written before log identities; \
+         install a new base snapshot from {}",
+        cursor.clock, cursor.primary
+    ))
 }
 
 impl ReplicaWriter {

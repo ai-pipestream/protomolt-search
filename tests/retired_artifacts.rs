@@ -72,6 +72,7 @@ fn repository_manifest_refuses_the_retired_layout() {
         wal_generation: 0,
         wal_high_watermark: 0,
         wal_clocked: false,
+        wal_log_id: String::new(),
         artifacts: Vec::new(),
     };
     let error = manifest.validate().unwrap_err();

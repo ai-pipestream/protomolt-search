@@ -153,32 +153,7 @@ impl DurableControlPlane {
         if replica.shard_id.trim().is_empty() {
             return Err(Status::invalid_argument("shard report needs shard_id"));
         }
-        let role = match ShardReplicaRole::try_from(replica.role) {
-            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
-            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
-            _ => {
-                return Err(Status::invalid_argument(
-                    "shard report needs PRIMARY or REPLICA role",
-                ))
-            }
-        };
-        if replica.hash_lo > replica.hash_hi {
-            return Err(Status::invalid_argument(
-                "shard report hash range is inverted",
-            ));
-        }
-        if replica.tombstones > replica.rows {
-            return Err(Status::invalid_argument(
-                "shard tombstone count exceeds physical rows",
-            ));
-        }
-        crate::slot_range::check_reported(
-            &format!("shard {:?}", replica.shard_id),
-            replica.slot_offset,
-            replica.slot_limit,
-            replica.rows,
-        )
-        .map_err(Status::invalid_argument)?;
+        let role = Self::checked_report(&replica)?;
         let mut state = self.lock_state()?;
         let revision = state
             .revision
@@ -198,6 +173,7 @@ impl DurableControlPlane {
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
+        let role = Self::recorded_role(&state, &key, role);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -217,6 +193,7 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                log_position: replica.log_position.map(Into::into),
             },
         );
         state.revision = revision;
@@ -225,6 +202,64 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// The role a report states, after the checks that need no plane
+    /// state: a known role, an ordered hash range, tombstones
+    /// within the rows, and a slot range that holds the rows.
+    fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
+        let role = match ShardReplicaRole::try_from(replica.role) {
+            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
+            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "shard report needs PRIMARY or REPLICA role",
+                ))
+            }
+        };
+        if replica.hash_lo > replica.hash_hi {
+            return Err(Status::invalid_argument(
+                "shard report hash range is inverted",
+            ));
+        }
+        if (replica.log_position.as_ref()).is_some_and(|position| position.log_id.is_empty()) {
+            return Err(Status::invalid_argument(
+                "shard log position needs the log_id of the log it is in",
+            ));
+        }
+        if replica.tombstones > replica.rows {
+            return Err(Status::invalid_argument(
+                "shard tombstone count exceeds physical rows",
+            ));
+        }
+        crate::slot_range::check_reported(
+            &format!("shard {:?}", replica.shard_id),
+            replica.slot_offset,
+            replica.slot_limit,
+            replica.rows,
+        )
+        .map_err(Status::invalid_argument)?;
+        Ok(role)
+    }
+
+    /// The role to record for a report. The plane owns roles once it holds
+    /// a record: a node reporting from a plan older than a promotion keeps
+    /// the recorded role, and the rest of its report (rows, readiness,
+    /// position) is taken. Turning the report down would leave a node that
+    /// never learns the plan unable to report anything, a draining node
+    /// among them.
+    fn recorded_role(state: &StoredState, key: &str, role: StoredRole) -> StoredRole {
+        match state.replicas.get(key) {
+            Some(held) if held.role != role => {
+                eprintln!(
+                    "warning: control plane: shard {:?} on node {:?} reported as {:?}, \
+                     but the plane's record holds {:?}; the record stands",
+                    held.shard_id, held.node_id, role, held.role
+                );
+                held.role
+            }
+            _ => role,
+        }
     }
 
     /// Fail a report whose range overlaps another shard's recorded range

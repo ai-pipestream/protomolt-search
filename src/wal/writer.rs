@@ -14,8 +14,8 @@ use super::layout::{
     bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
 };
 use super::manifest::{
-    check_manifest_tables, check_version, read_manifest, validate_derived, write_manifest,
-    WalManifest,
+    check_manifest_tables, check_version, new_log_id, read_manifest, validate_derived,
+    write_manifest, WalManifest,
 };
 use super::recover::cut_to_durable_point;
 use super::sources;
@@ -189,6 +189,9 @@ pub struct WalWriter {
     pub(super) dirty: bool,
     pub(super) sources: Option<sources::Writer>,
     pub(super) fence: FenceLedger,
+    /// Whether the log was reopened and has taken no record since: the
+    /// first one goes under a new identity ([`WalManifest::log_id`]).
+    pub(super) reopened: bool,
 }
 
 impl WalWriter {
@@ -206,6 +209,8 @@ impl WalWriter {
         check_geometry(&manifest)?;
         validate_derived(&manifest)?;
         manifest.format_version = FORMAT_VERSION;
+        manifest.log_id = new_log_id()?;
+        manifest.earlier.clear();
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
         write_manifest(&dir, &manifest)?;
@@ -220,6 +225,7 @@ impl WalWriter {
             next_clock: 1,
             dirty: false,
             sources: None,
+            reopened: false,
         })
     }
 
@@ -266,6 +272,8 @@ impl WalWriter {
                             manifest.preexisting_documents
                         );
                     }
+                    manifest.log_id = new_log_id()?;
+                    manifest.earlier.clear();
                     write_manifest(&dir, &manifest)?;
                     return Ok(Self {
                         markers: BucketWriter::create(&markers_path(&dir))?,
@@ -278,6 +286,7 @@ impl WalWriter {
                         next_clock: 1,
                         dirty: false,
                         sources: None,
+                        reopened: false,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -334,6 +343,7 @@ impl WalWriter {
             dirty: false,
             sources: None,
             fence: FenceLedger::default(),
+            reopened: true,
         })
     }
 
@@ -343,6 +353,22 @@ impl WalWriter {
 
     pub fn generation(&self) -> u64 {
         self.manifest.generation
+    }
+
+    /// The log's identity ([`WalManifest::log_id`]).
+    pub fn log_id(&self) -> &str {
+        &self.manifest.log_id
+    }
+
+    /// Put the records after a reopening under a new identity, on disk
+    /// before the first of them is written.
+    pub(super) fn renew_log_id(&mut self) -> io::Result<()> {
+        let mut renewed = self.manifest.clone();
+        renewed.renew_log_id(self.high_watermark())?;
+        write_manifest(&self.dir, &renewed)?;
+        self.manifest = renewed;
+        self.reopened = false;
+        Ok(())
     }
 
     pub fn high_watermark(&self) -> u64 {

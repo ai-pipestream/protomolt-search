@@ -42,7 +42,11 @@ async fn write(shard: &mut Client, at: usize, with_document: bool) {
         };
         add_document(shard, document).await.unwrap();
     }
-    let vector = AddVectorsRequest::vectors_only(row.vector, DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(
+        row.vector,
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let vectors = tokio_stream::iter([vector]);
     shard.add_vectors(vectors).await.unwrap();
 }
@@ -178,8 +182,7 @@ async fn pair(directory: &Path) -> ([Client; 2], ReplicaCursor) {
     let cursor = ReplicaCursor {
         primary,
         replica,
-        wal_generation: 0,
-        clock: 0,
+        ..Default::default()
     };
     ([source, copy], cursor)
 }

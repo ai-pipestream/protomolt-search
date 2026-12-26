@@ -1,8 +1,9 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 
 use super::state::{
-    now_ms, StoredAction, StoredCapacity, StoredNode, StoredNodeState, StoredRefusal,
-    StoredReplaced, StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
+    now_ms, StoredAction, StoredCapacity, StoredForcedPromotion, StoredLogPosition, StoredNode,
+    StoredNodeState, StoredRefusal, StoredReplaced, StoredReplica, StoredRole, StoredRoute,
+    StoredState, StoredTopology,
 };
 
 use super::*;
@@ -60,6 +61,11 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-a".into(),
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
+        log_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
+            wal_generation: (1u64 << 53) + 7,
+            clock: (1u64 << 53) + 9,
+        }),
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -78,6 +84,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-b".into(),
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
+        log_position: None,
     };
     (replica_a, replica_b)
 }
@@ -160,6 +167,7 @@ fn complete_state() -> StoredState {
             kind: PlacementActionKind::SplitShard as i32,
             reason: "shard \"shard-c\" states no slot limit".into(),
         }],
+        forced_promotions: vec![complete_forced_promotion()],
         replaced: vec![StoredReplaced {
             shard_id: "shard-z".into(),
             generation: u64::MAX,
@@ -171,6 +179,23 @@ fn complete_state() -> StoredState {
     }
 }
 
+/// A forced promotion with every field set but the promoted position.
+fn complete_forced_promotion() -> StoredForcedPromotion {
+    StoredForcedPromotion {
+        shard_id: "shard-a".into(),
+        node_id: "node-b".into(),
+        replaced_node_id: "node-a".into(),
+        records_given_up: Some((1u64 << 53) + 11),
+        replaced_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
+            wal_generation: 3,
+            clock: (1u64 << 53) + 13,
+        }),
+        promoted_position: None,
+        unix_ms: 1_700_000_000_000,
+    }
+}
+
 fn assert_absent_fields_default_and_round_trip() {
     let mut old_value = serde_json::to_value(complete_state()).unwrap();
     old_value.as_object_mut().unwrap().remove("collection");
@@ -179,6 +204,10 @@ fn assert_absent_fields_default_and_round_trip() {
         .unwrap()
         .remove("completed_actions");
     old_value.as_object_mut().unwrap().remove("refused");
+    old_value
+        .as_object_mut()
+        .unwrap()
+        .remove("forced_promotions");
     old_value.as_object_mut().unwrap().remove("replaced");
     for node in old_value["nodes"].as_object_mut().unwrap().values_mut() {
         let capacity = node["capacity"].as_object_mut().unwrap();
@@ -213,6 +242,7 @@ fn assert_absent_fields_default_and_round_trip() {
     assert_eq!(old.actions[0].peer_source_generation, 0);
     assert!(old.actions[0].child_slot_ranges.is_empty());
     assert!(old.refused.is_empty());
+    assert!(old.forced_promotions.is_empty());
     assert!(old.replaced.is_empty());
     let restored: StoredState = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(

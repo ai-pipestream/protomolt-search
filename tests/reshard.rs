@@ -22,6 +22,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -46,6 +47,11 @@ use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Error as TransportError;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "reshard/reshard_refuses_a_log_with_preexisting_state.rs"]
+mod reshard_refuses_a_log_with_preexisting_state;
+
+#[path = "common/wal_manifest.rs"]
+mod wal_manifest;
 use dir::tempdir;
 
 const N: usize = 3_000;
@@ -79,6 +85,7 @@ async fn start_wal_node(
 ) {
     let index_path = dir.join(name);
     let (addr, handle) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset,
         index_path: Some(index_path.clone()),
         analysis_addr: Some(analysis_addr.to_string()),
@@ -166,9 +173,13 @@ async fn add_vector_rows(client: &mut NodeServiceClient<tonic::transport::Channe
     let count = rows.len() / DIM;
     tokio::spawn(async move {
         for chunk in rows.chunks(500 * DIM) {
-            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
-                .await
-                .unwrap();
+            tx.send(AddVectorsRequest::vectors_only(
+                chunk.to_vec(),
+                0,
+                TEST_MODEL,
+            ))
+            .await
+            .unwrap();
         }
     });
     let resp = client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
@@ -344,24 +355,7 @@ async fn split_reconstructs_parent_topk() {
 /// A full-history manifest at `DIM` with `bucket_count` buckets, generation
 /// 0 and no backend configuration yet.
 fn bare_manifest(bucket_count: u32) -> pipestream_search::wal::WalManifest {
-    pipestream_search::wal::WalManifest {
-        collection: String::new(),
-        dim: DIM as u32,
-        vector_backend: String::new(),
-        vector_config_format: String::new(),
-        vector_config_payload: Vec::new(),
-        slot_offset: 0,
-        generation: 0,
-        bucket_bits: bucket_count.trailing_zeros(),
-        bucket_count,
-        preexisting_vectors: 0,
-        preexisting_documents: 0,
-        format_version: pipestream_search::wal::FORMAT_VERSION,
-        derived_fingerprint: String::new(),
-        derived: Vec::new(),
-        columns: None,
-        vector_field: String::new(),
-    }
+    wal_manifest::wal_manifest(DIM as u32, bucket_count)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -643,45 +637,6 @@ async fn split_finer_than_buckets_repartitions() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A generation whose manifest records preexisting state (an installed
-/// snapshot image, or logging enabled on an already-populated shard) is
-/// not full history: both reshard entry points must refuse it before
-/// doing any work.
-#[test]
-fn reshard_refuses_a_log_with_preexisting_state() {
-    let dir = tempdir("preexisting");
-    let mut manifest = pipestream_search::wal::WalManifest {
-        generation: 1,
-        preexisting_vectors: 123,
-        ..bare_manifest(4)
-    };
-    manifest.set_backend_config(
-        pipestream_search::vector::embedded_turbovec_config(BIT_WIDTH, &[0.0; DIM], &[1.0; DIM])
-            .unwrap(),
-    );
-    let writer = pipestream_search::wal::WalWriter::create(&dir, manifest).unwrap();
-    let gen = writer.dir().to_path_buf();
-    drop(writer);
-
-    let mut analyze = |_docs: &[(
-        &str,
-        Option<&AnalysisSpec>,
-        pipestream_search::analyzer::SessionLayers,
-    )]|
-     -> Result<Vec<AnalyzedDoc>, String> {
-        unreachable!("reshard must refuse before analyzing anything")
-    };
-    let out_dir = dir.join("out");
-    let req =
-        reshard::SplitRequest::new(std::slice::from_ref(&gen), 2, &out_dir).slot_stride(25_000_000);
-    let err = reshard::split_logs_with(&req, &mut analyze)
-        .expect_err("split must refuse preexisting state");
-    assert!(err.contains("preexisting"), "{err}");
-    let err = reshard::merge(&[gen], &out_dir, None, false, None, &mut analyze)
-        .expect_err("merge must refuse preexisting state");
-    assert!(err.contains("preexisting"), "{err}");
-}
-
 #[test]
 fn segmented_replay_refuses_a_foreign_batch_that_straddles_buckets() {
     let dir = tempdir("straddled_bucket");
@@ -701,6 +656,7 @@ fn segmented_replay_refuses_a_foreign_batch_that_straddles_buckets() {
                 batch: Some(AddVectorsRequest::vectors_only(
                     unit_vectors(2, DIM, 0xBAD0_0001),
                     DIM as u32,
+                    TEST_MODEL,
                 )),
                 stable_routing_keys: Vec::new(),
             },
@@ -1034,6 +990,7 @@ async fn ingest_multifield_parent(
     calibration: (&[f32], &[f32]),
 ) {
     let cfg = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
         index_path: Some(index_path.to_path_buf()),
         analysis_addr: Some(analysis_addr.to_string()),
@@ -1070,7 +1027,7 @@ async fn ingest_multifield_parent(
     let flat = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in flat.chunks(500 * DIM) {
-            let req = AddVectorsRequest::vectors_only(chunk.to_vec(), 0);
+            let req = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
             tx.send(req).await.unwrap();
         }
     });

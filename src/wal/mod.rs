@@ -60,7 +60,8 @@ pub use layout::{
     bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
 };
 pub use manifest::{
-    check_manifest_tables, read_manifest, write_manifest, ColumnTable, WalManifest,
+    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
+    WalManifest,
 };
 pub use recover::durable_clock;
 #[cfg(test)]

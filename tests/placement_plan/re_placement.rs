@@ -49,6 +49,7 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &corpus[..DIM * 64]);
     let index_path = dir.join("archive.tv");
     let (addr, _handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.clone()),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         wal: true,
@@ -103,9 +104,8 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
     let vectors = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in vectors.chunks(50 * DIM) {
-            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
-                .await
-                .unwrap();
+            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
+            tx.send(batch).await.unwrap();
         }
     });
     let added = client

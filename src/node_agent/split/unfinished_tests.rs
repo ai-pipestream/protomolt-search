@@ -48,6 +48,18 @@ impl Plane {
         Self { addr, client }
     }
 
+    /// Make `node`'s copy of `shard` the primary, as an operator does for a
+    /// copy that a plane with no primary on record took for a replica.
+    pub(super) async fn force_primary(&mut self, shard: &str, node: &str) {
+        let request = crate::pb::ForcePromoteReplicaRequest {
+            collection: String::new(),
+            shard_id: shard.to_string(),
+            node_id: node.to_string(),
+            accept_record_loss: true,
+        };
+        self.client.force_promote_replica(request).await.unwrap();
+    }
+
     pub(super) async fn reconcile(&mut self) -> ClusterPlan {
         let request = ReconcileClusterRequest::default();
         let plan = self.client.reconcile_cluster(request).await.unwrap();

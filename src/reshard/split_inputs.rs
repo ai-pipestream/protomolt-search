@@ -198,6 +198,9 @@ pub(super) fn replay_clocked(
         cutoffs.push(WalCutoff {
             generation: current.generation,
             high_watermark,
+            // Read after the clock: a source that takes its first write since a
+            // restart changes its identity, and the new one covers the old clocks.
+            log_id: read_gen_manifest(gen)?.log_id,
         });
         #[cfg(test)]
         if let Some(step) = AFTER_CUTOFF.take() {

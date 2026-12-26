@@ -24,11 +24,20 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
     let ReadWalRequest {
         generation,
         after_clock,
+        ref log_id,
     } = *req;
     if generation != wal.generation() {
         return Err(Status::failed_precondition(format!(
             "WAL generation mismatch: requested {generation}, live {}",
             wal.generation()
+        )));
+    }
+    if !wal.manifest().holds_position(log_id, after_clock) {
+        return Err(Status::failed_precondition(format!(
+            "WAL log mismatch: the reader is at clock {after_clock} of log {log_id:?}, this \
+             shard's live log is {:?} and numbers other records there; the reader needs a new \
+             base snapshot",
+            wal.log_id()
         )));
     }
     if after_clock > wal.high_watermark() {
@@ -50,6 +59,7 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 /// The records after a requested clock plus the watermark they were read under.
 struct WalPrefix {
     generation: u64,
+    log_id: String,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,
@@ -61,6 +71,7 @@ fn spawn_wal_feed(
 ) -> ReceiverStream<Result<ReadWalResponse, Status>> {
     let WalPrefix {
         generation,
+        log_id,
         high_watermark,
         records,
         health,
@@ -94,6 +105,7 @@ fn spawn_wal_feed(
                 deleted_docs: health.rows.deleted,
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
+                log_id,
             }))
             .await;
     });
@@ -126,6 +138,7 @@ impl NodeServiceImpl {
             .map_err(|error| Status::failed_precondition(format!("read WAL: {error}")))?;
         Ok(WalPrefix {
             generation: wal.generation(),
+            log_id: wal.log_id().to_string(),
             high_watermark: wal.durable_clock(),
             records,
             health: PrefixHealth::of_sealed_rows(&guard, self.config.slot_offset),

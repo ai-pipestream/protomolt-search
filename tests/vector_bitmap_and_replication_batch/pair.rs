@@ -3,6 +3,7 @@
 
 use crate::common;
 use pipestream_search::derived::Declaration;
+use pipestream_search::harness::{test_embedding, TEST_MODEL};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::wal::{wal_record::Op, WalRecord};
 use pipestream_search::pb::{self, node_service_client::NodeServiceClient};
@@ -59,21 +60,32 @@ pub(crate) struct Pair {
 
 impl Pair {
     pub(crate) async fn start(tag: &str, vectors: bool) -> Self {
-        Self::open(tag, vectors, None).await
+        Self::open(tag, vectors, None, TEST_MODEL).await
     }
 
     /// A pair whose shards both declare `declaration` over a `money` map
     /// of numerics.
     pub(crate) async fn start_derived(tag: &str, declaration: Arc<Declaration>) -> Self {
-        Self::open(tag, false, Some(declaration)).await
+        Self::open(tag, false, Some(declaration), TEST_MODEL).await
     }
 
-    async fn open(tag: &str, vectors: bool, derived: Option<Arc<Declaration>>) -> Self {
+    /// A pair whose replica declares that its vector field holds `model`.
+    pub(crate) async fn start_replica_of(tag: &str, model: &str) -> Self {
+        Self::open(tag, true, None, model).await
+    }
+
+    async fn open(
+        tag: &str,
+        vectors: bool,
+        derived: Option<Arc<Declaration>>,
+        replica_model: &str,
+    ) -> Self {
         let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
             .join(format!("replication-batch-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let config = |name: &str| NodeConfig {
+            vector_embedding: test_embedding(DIM),
             index_path: Some(root.join(format!("{name}.tv"))),
             wal: true,
             analysis_addr: Some(pipestream_search::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
@@ -86,7 +98,16 @@ impl Pair {
         let replica = format!("http://{}", listener.local_addr().unwrap());
         let appends = Arc::new(Mutex::new(Vec::new()));
         let receiver = CountingReceiver {
-            node: NodeServiceImpl::new(None, config("receiver")),
+            node: NodeServiceImpl::new(
+                None,
+                NodeConfig {
+                    vector_embedding: test_embedding(DIM).map(|held| pb::VectorEmbedding {
+                        model: replica_model.to_string(),
+                        ..held
+                    }),
+                    ..config("receiver")
+                },
+            ),
             appends: appends.clone(),
         };
         tokio::spawn(
@@ -154,8 +175,11 @@ impl Pair {
     /// Append one logged record of `rows` vectors to the primary, under
     /// `key` when one is given.
     pub(crate) async fn vectors(&mut self, rows: usize, seed: u64, key: Option<&[u8]>) {
-        let batch =
-            pb::AddVectorsRequest::vectors_only(common::unit_vectors(rows, DIM, seed), DIM as u32);
+        let batch = pb::AddVectorsRequest::vectors_only(
+            common::unit_vectors(rows, DIM, seed),
+            DIM as u32,
+            TEST_MODEL,
+        );
         let mut request = tonic::Request::new(tokio_stream::iter([batch]));
         if let Some(key) = key {
             request.metadata_mut().insert_bin(
@@ -219,9 +243,11 @@ fn encoded(ops: &[Op]) -> Vec<Vec<u8>> {
 pub(crate) async fn appended(addr: &str) -> Vec<Op> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let health = client.health(pb::HealthRequest {}).await.unwrap();
+    let health = health.into_inner();
     let request = pb::ReadWalRequest {
-        generation: health.into_inner().wal_generation,
+        generation: health.wal_generation,
         after_clock: 0,
+        log_id: health.wal_log_id,
     };
     let mut stream = client.read_wal(request).await.unwrap().into_inner();
     let mut ops = Vec::new();

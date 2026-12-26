@@ -1,5 +1,6 @@
 #![cfg(feature = "net")]
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -47,7 +48,7 @@ fn config(path: &Path) -> NodeConfig {
 fn tier(tier_dim: u32) -> pipestream_search::node::MatryoshkaRead<'static> {
     pipestream_search::node::MatryoshkaRead {
         field: "vector",
-        model: pipestream_search::harness::TEST_MODEL,
+        model: TEST_MODEL,
         tier_dim,
     }
 }
@@ -82,6 +83,7 @@ async fn seed(cfg: &NodeConfig) -> Arc<NodeServiceImpl> {
     link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
         (0..3).flat_map(raw).collect(),
         16,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -167,6 +169,7 @@ async fn repository_install_replaces_retained_rows_instead_of_reusing_old_slots(
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             raw(3),
             16,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -228,6 +231,7 @@ async fn prefix_only_configuration_reopens_the_full_active_dimension() {
     link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
         raw(0),
         16,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();

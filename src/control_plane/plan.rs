@@ -58,6 +58,19 @@ impl DurableControlPlane {
                     reason: refusal.reason.clone(),
                 })
                 .collect(),
+            forced_promotions: state
+                .forced_promotions
+                .iter()
+                .map(|forced| crate::pb::ForcedPromotion {
+                    shard_id: forced.shard_id.clone(),
+                    node_id: forced.node_id.clone(),
+                    replaced_node_id: forced.replaced_node_id.clone(),
+                    records_given_up: forced.records_given_up,
+                    replaced_position: forced.replaced_position.clone().map(Into::into),
+                    promoted_position: forced.promoted_position.clone().map(Into::into),
+                    unix_ms: forced.unix_ms,
+                })
+                .collect(),
             topology_history: state
                 .history
                 .iter()
@@ -124,6 +137,7 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint.clone(),
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                log_position: replica.log_position.clone().map(Into::into),
             })
             .collect()
     }
