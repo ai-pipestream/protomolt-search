@@ -331,3 +331,37 @@ fn a_row_retired_twice_does_not_come_back() {
     drop(node);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The same after a delete by a client, which the catalog does not have yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_row_deleted_by_a_client_and_retired_does_not_come_back() {
+    let (root, config, old) = fixture("deleted-then-retired");
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let request = crate::pb::DeleteDocumentsRequest {
+        doc_ids: vec![node.config.slot_offset],
+        ..Default::default()
+    };
+    crate::pb::node_service_server::NodeService::delete_documents(
+        &node,
+        tonic::Request::new(request),
+    )
+    .await
+    .unwrap();
+    let named = read_shard(&node.state).rows_as_of().unwrap();
+    let gone = || {
+        let read = read_shard(&node.state).rows_for(Some(&named), 0, &[], 0);
+        read.unwrap().deleted.map(|words| words[0])
+    };
+    assert_eq!(gone(), Some(1));
+    let retire = SegmentRowRetirement {
+        segment_id: "old".into(),
+        rows: vec![0, 1],
+    };
+    let done = tokio::task::block_in_place(|| {
+        node.publish_segment_rows_blocking(claim(&node), old.epoch(), &[retire], vec![])
+    });
+    done.unwrap();
+    assert_eq!(gone(), Some(1), "the row came back");
+    drop(node);
+    std::fs::remove_dir_all(root).unwrap();
+}

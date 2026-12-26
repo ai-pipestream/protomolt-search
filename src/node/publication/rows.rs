@@ -72,23 +72,22 @@ pub(super) fn install_prepared_serving_state(
 }
 
 /// The ids of the rows `retirements` names, resolved against `set`, without
-/// those that are deleted in it already and so do not go now. A row
+/// those that `before` has as deleted already and so do not go now. A row
 /// update puts new segments after the rows of `set`, so all others keep theirs.
 fn retired_ids(
     set: &OpenedSegmentSet,
     retirements: &[SegmentRowRetirement],
     slot_offset: u64,
+    before: &ShardState,
 ) -> Vec<u64> {
     let mut ids = Vec::new();
     for i in 0..set.len() {
         let segment = set.metadata(i);
         for retirement in retirements {
             if retirement.segment_id == segment.segment_id {
-                let first = slot_offset + segment.base_label;
-                let deleted = set.live_docs(i);
-                let rows = retirement.rows.iter();
-                let live = rows.filter(|row| !deleted.is_deleted(**row as usize));
-                ids.extend(live.map(|row| first + row));
+                let rows = retirement.rows.iter().map(|row| segment.base_label + row);
+                let still_there = rows.filter(|row| !before.live_docs.is_deleted(*row as usize));
+                ids.extend(still_there.map(|row| slot_offset + row));
             }
         }
     }
@@ -292,7 +291,7 @@ impl NodeServiceImpl {
             }
             Status::failed_precondition(error)
         })?;
-        let retired = retired_ids(&old_set, retirements, self.config.slot_offset);
+        let retired = retired_ids(&old_set, retirements, self.config.slot_offset, &guard);
         install_prepared_serving_state(&mut guard, prepared, next_claim.epoch, Some(retired));
         if let Some(source) = projection {
             self.verify_projection_decision(source, &catalog, intent.as_ref())?;
