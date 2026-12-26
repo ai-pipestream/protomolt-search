@@ -549,13 +549,21 @@ follows the same rule with `INVALID_ARGUMENT`.
 `HEALTH_STATUS_WARN` or `HEALTH_STATUS_CRITICAL`.
 
 - A target the probe cannot reach is CRITICAL.
+- So is a target that answers but cannot be the shard it is listed as. It
+  serves another collection, it is a replica whose ids do not start where its
+  primary's do, or it holds ids that another shard holds too. An address that
+  names the wrong node, in the node list, in the shard map or after a node
+  moved, shows up this way. `error` says what the target reported and which
+  target contradicts it. When two shards hold the same ids, both are named,
+  since the reports do not show which of the two is wrong. A shard without
+  rows shares no ids yet and is not named.
 - A target is WARN when it answers the probe, but a query on this
   coordinator timed out on its shard, found it unavailable or was served by
   its replica. The issue stands until the shard's primary has answered both a
   health probe and a query cleanly since. `standing_issue` gives the reason.
 - The fleet takes the worst status among its targets, except that a shard
-  with one reachable and one unreachable target is WARN: its queries are
-  still answered.
+  with one CRITICAL target and one that is not is WARN: its queries are still
+  answered.
 
 A query marks a shard it went on without, a shard whose replica answered
 for it, and a shard whose timeout or unavailability failed it, whichever

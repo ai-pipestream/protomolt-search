@@ -10,7 +10,10 @@ use crate::wal::ClockedTail;
 
 use super::shadow::compacted_wal;
 use super::staged_commit::StagedCommit;
-use super::{Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, STALLED_TAIL_PASSES};
+use super::{
+    Analyze, Preflight, Shadow, CUTOVER_RETRIES, MAX_TAIL_PASSES, REPORT_TAIL_PASSES,
+    STALLED_TAIL_PASSES,
+};
 
 #[path = "cutover_install.rs"]
 mod install;
@@ -46,12 +49,9 @@ impl NodeServiceImpl {
         loop {
             attempt += 1;
             let watermark = self.sync_live_wal(pre)?;
-            let records = tail
-                .read_through(watermark)
-                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
             // Analysis may use asynchronous I/O. A live-state lock here
             // can block the runtime workers needed to complete that I/O.
-            self.apply_pass(shadow, records, analyze)?;
+            self.apply_tail(shadow, &mut tail, watermark, analyze)?;
             passes += 1;
             // The shadow is private and the mutation/seal fences still exclude
             // ordinary commits. Sync it without blocking live readers, then
@@ -78,6 +78,7 @@ impl NodeServiceImpl {
                 }
                 continue;
             };
+            self.check_ingest_fence()?;
             let previous = self.install(pre, shadow, commit, &mut guard)?;
             let held = started.elapsed().as_millis() as u64;
             drop(guard);
@@ -106,11 +107,7 @@ impl NodeServiceImpl {
                 )));
             }
             let watermark = self.sync_live_wal(pre)?;
-            let records = tail
-                .read_through(watermark)
-                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
-            let count = records.len();
-            self.apply_pass(shadow, records, analyze)?;
+            let count = self.apply_tail(shadow, &mut tail, watermark, analyze)?;
             if count < tail_bound {
                 break;
             }
@@ -127,6 +124,14 @@ impl NodeServiceImpl {
                          raise tail_bound"
                     )));
                 }
+            }
+            if passes.is_multiple_of(REPORT_TAIL_PASSES) {
+                eprintln!(
+                    "compaction of {}: still catching up with the writes after {passes} passes \
+                     over the log. The last one applied {count} records, the smallest \
+                     {smallest}, and one under {tail_bound} ends this",
+                    pre.index_path.display()
+                );
             }
         }
 

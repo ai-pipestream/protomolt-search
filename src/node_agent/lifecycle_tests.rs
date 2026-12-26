@@ -1,6 +1,7 @@
 //! The lease loop's schedule, read off a plane reached over an in-memory
 //! pipe under a paused clock: every wait is exact and nothing sleeps.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -30,8 +31,10 @@ use crate::pb::{
 /// `answer_after` and a plan read after `plan_after`, is unavailable to
 /// the first `unavailable` registrations, fails the renewal numbered in
 /// `failed` with the code beside it, and notes when each renewal arrived.
+/// Each plan read takes the next of `plans`, and an empty plan after them.
+/// It notes the actions that are `completed`.
 #[derive(Clone)]
-struct ScriptedPlane {
+pub(super) struct ScriptedPlane {
     ahead_ms: i64,
     lengths: Arc<[u64]>,
     register_after: Duration,
@@ -42,10 +45,12 @@ struct ScriptedPlane {
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
     renewed_at: Arc<Mutex<Vec<Instant>>>,
+    pub(super) plans: Arc<Mutex<VecDeque<ClusterPlan>>>,
+    pub(super) completed: Arc<Mutex<Vec<u64>>>,
 }
 
 impl ScriptedPlane {
-    fn new(ahead_ms: i64, lengths: &[u64]) -> Self {
+    pub(super) fn new(ahead_ms: i64, lengths: &[u64]) -> Self {
         ScriptedPlane {
             ahead_ms,
             lengths: lengths.into(),
@@ -57,6 +62,8 @@ impl ScriptedPlane {
             grants: Arc::default(),
             registrations: Arc::default(),
             renewed_at: Arc::default(),
+            plans: Arc::default(),
+            completed: Arc::default(),
         }
     }
 
@@ -115,7 +122,8 @@ impl ClusterControl for ScriptedPlane {
 
     async fn get_cluster_plan(&self, _: Request<GetClusterPlanRequest>) -> Plan {
         tokio::time::sleep(self.plan_after).await;
-        Ok(Response::new(ClusterPlan::default()))
+        let plan = self.plans.lock().unwrap().pop_front();
+        Ok(Response::new(plan.unwrap_or_default()))
     }
 
     async fn drain_node(&self, _: Request<DrainNodeRequest>) -> Plan {
@@ -126,8 +134,13 @@ impl ClusterControl for ScriptedPlane {
         not_served()
     }
 
-    async fn complete_placement_action(&self, _: Request<CompletePlacementActionRequest>) -> Plan {
-        not_served()
+    async fn complete_placement_action(
+        &self,
+        request: Request<CompletePlacementActionRequest>,
+    ) -> Plan {
+        let action_id = request.into_inner().action_id;
+        self.completed.lock().unwrap().push(action_id);
+        Ok(Response::new(ClusterPlan::default()))
     }
 
     async fn reconcile_cluster(&self, _: Request<ReconcileClusterRequest>) -> Plan {
@@ -147,7 +160,7 @@ impl ClusterControl for ScriptedPlane {
 }
 
 /// A channel to `plane` over an in-memory pipe.
-fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
+pub(super) fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
     let (near, far) = tokio::io::duplex(64 * 1024);
     tokio::spawn(
         Server::builder()
@@ -178,7 +191,7 @@ fn data_dir(tag: &str) -> PathBuf {
 
 /// An agent with no shards that asks for the plane's own lease length
 /// and whose report and worker timers stay out of the test's window.
-fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
+pub(super) fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
     let agent = NodeAgent::new(
         NodeAgentConfig {
             node_id: "a".into(),
@@ -198,6 +211,7 @@ fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
             phrase_index: None,
             tls: None,
             max_message_bytes: crate::MAX_MESSAGE_BYTES,
+            keepalive: Default::default(),
         },
         Vec::new(),
     );

@@ -38,9 +38,9 @@ pub(crate) fn open_child(path: &Path) -> Result<(SegmentSourceShard, SourceTable
             root.display()
         ));
     }
-    let tables = segment_tables(set.bm25(0));
+    let mut tables = segment_tables(set.bm25(0));
     for i in 1..set.len() {
-        if segment_tables(set.bm25(i)) != tables {
+        if !tables.admit(&segment_tables(set.bm25(i))) {
             return Err(format!(
                 "{} segment {}: declares tables that differ from the first segment's",
                 root.display(),
@@ -160,15 +160,9 @@ where
         let shard = self.shard;
         let meta = shard.set.metadata(i);
         let bm25 = shard.set.bm25(i);
-        let rows = bm25.next_doc_id();
         let context = || format!("{} segment {}", shard.root.display(), meta.segment_id);
-        if u64::from(rows) != meta.rows {
-            return Err(format!(
-                "{}: the store has {rows} rows, the metadata {}",
-                context(),
-                meta.rows
-            ));
-        }
+        let rows =
+            u32::try_from(meta.rows).map_err(|_| format!("{}: its rows exceed u32", context()))?;
         let exact = open_segment_exact(shard, i)?;
         for row in 0..rows {
             let label = meta.base_label + u64::from(row);
@@ -178,6 +172,13 @@ where
             }
             self.live.fetch_add(1, Ordering::Relaxed);
             let id = shard.slot_offset + label;
+            if !bm25.has_document(row) {
+                return Err(format!(
+                    "{}: live row {id} has a vector and no document, and the placement tree \
+                     gives a row its child by its document",
+                    context()
+                ));
+            }
             let doc = reconstruct_document(bm25, row, self.tables, true)
                 .map_err(|e| format!("{}: {e}", context()))?;
             let vector = exact

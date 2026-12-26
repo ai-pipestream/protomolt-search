@@ -127,6 +127,24 @@ pub fn floor_seed(kth_best: f32) -> f32 {
     }
 }
 
+/// The lowest `f64` score that is `floor` or more once rounded to `f32`.
+///
+/// Callers and coordinators know a score as `f32`, and the rounding can go
+/// up. A scan that compared its `f64` scores with the plain `floor` would
+/// drop the very hit the floor was read from.
+pub fn inclusive_floor(floor: f32) -> f64 {
+    if !floor.is_finite() {
+        return f64::from(floor);
+    }
+    // Halfway to the neighbor below, exact in f64, rounds to the even one.
+    let halfway = f64::midpoint(f64::from(floor.next_down()), f64::from(floor));
+    if floor.to_bits() & 1 == 0 {
+        halfway
+    } else {
+        halfway.next_up()
+    }
+}
+
 /// Score one posting for one query term.
 pub fn score_posting(
     params: Bm25Params,

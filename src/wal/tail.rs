@@ -3,6 +3,8 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use prost::Message;
+
 use super::frames::RecordReader;
 use super::layout::{markers_path, parse_bucket_name};
 use crate::pb::wal::WalRecord;
@@ -66,24 +68,51 @@ struct TailPosition {
     path: PathBuf,
     offset: u64,
     next_seq: u64,
+    /// The record read ahead of the pass that will return it.
+    ahead: Option<WalRecord>,
+}
+
+impl TailPosition {
+    /// Read the next record after clock `applied` into `ahead`, unless one
+    /// is there. At the end of the file, or at a frame still being written,
+    /// there is none, and the next pass looks again from there.
+    fn advance(&mut self, reader: &mut RecordReader, applied: u64) -> io::Result<()> {
+        while self.ahead.is_none() {
+            let Some(record) = reader.next_record()? else {
+                return Ok(());
+            };
+            self.offset = reader.offset();
+            self.next_seq = record.seq + 1;
+            if record.clock > applied {
+                self.ahead = Some(record);
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The most bytes of records that one read on this thread returned.
+    pub(crate) static LARGEST_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Incremental reader over one generation in clock order, for a tail loop
 /// that must not re-read the whole log on every pass (mutation
-/// tailing, compaction). Each [`Self::read_through`] scans only the frames appended
+/// tailing, compaction). Each read scans only the frames appended
 /// since the last call, across every bucket file and the markers file
 /// (bucket files appear lazily, so the directory is re-listed each pass),
-/// and returns the records with clocks in `(applied, upto]` in clock order.
+/// and returns the records after `applied` in clock order.
 ///
-/// A record past `upto` that was already complete on disk is held for the
-/// next pass; a torn frame at a file's end (an append in flight, or a
-/// buffer that flushed mid-frame) is left for the next pass too, at the
-/// offset it began. The caller fixes `upto` at a point it has fsynced, so
-/// every clock in the window is on disk and a gap is corruption, refused.
+/// Every file holds its records in clock order, so a read merges them and
+/// keeps no more in memory than it returns and one record of each file. A
+/// torn frame at a file's end (an append in flight, or a buffer that flushed
+/// mid-frame) is left for the next pass, at the offset it began. The caller
+/// fixes the end of a read at a point it has fsynced, so every clock in the
+/// window is on disk and a gap is corruption, refused.
 pub struct ClockedTail {
     gen_dir: PathBuf,
     files: Vec<TailPosition>,
-    pending: std::collections::BTreeMap<u64, WalRecord>,
     applied: u64,
 }
 
@@ -96,7 +125,6 @@ impl ClockedTail {
         Self {
             gen_dir: gen_dir.to_path_buf(),
             files: Vec::new(),
-            pending: std::collections::BTreeMap::new(),
             applied,
         }
     }
@@ -113,6 +141,7 @@ impl ClockedTail {
                     path,
                     offset: 0,
                     next_seq: 1,
+                    ahead: None,
                 });
             }
         }
@@ -122,6 +151,13 @@ impl ClockedTail {
     /// Records with clocks in `(applied, upto]`, in clock order, and
     /// advance `applied` to `upto`. Refuses a clock the window should hold but the files do not.
     pub fn read_through(&mut self, upto: u64) -> io::Result<Vec<WalRecord>> {
+        self.read_some(upto, u64::MAX)
+    }
+
+    /// The first of the records [`Self::read_through`] would return: enough
+    /// to reach `bytes` of them in their encoded size, and `applied` moves to
+    /// the last one. None are left once `applied` is `upto`.
+    pub fn read_some(&mut self, upto: u64, bytes: u64) -> io::Result<Vec<WalRecord>> {
         if upto < self.applied {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -132,49 +168,42 @@ impl ClockedTail {
             ));
         }
         self.refresh_files()?;
-        for held in &mut self.files {
+        let mut readers = Vec::with_capacity(self.files.len());
+        let mut next = std::collections::BTreeMap::new();
+        for (file, held) in self.files.iter_mut().enumerate() {
             let mut reader = RecordReader::open_at(&held.path, held.offset, held.next_seq)?;
-            loop {
-                let frame_start = reader.offset();
-                match reader.next_record()? {
-                    Some(record) => {
-                        held.offset = reader.offset();
-                        held.next_seq = record.seq + 1;
-                        if record.clock > self.applied {
-                            self.pending.insert(record.clock, record);
-                        }
-                    }
-                    None => {
-                        // A torn frame begins at `frame_start`; the next
-                        // pass retries from there. A clean end leaves the
-                        // offset where the reader stopped.
-                        if reader.offset() > frame_start {
-                            held.offset = frame_start;
-                        }
-                        break;
-                    }
-                }
+            held.advance(&mut reader, self.applied)?;
+            if let Some(record) = &held.ahead {
+                next.insert(record.clock, file);
             }
+            readers.push(reader);
         }
         let mut out = Vec::new();
-        let mut expected = self.applied + 1;
-        while expected <= upto {
-            match self.pending.remove(&expected) {
-                Some(record) => out.push(record),
-                None => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                        "WAL generation clock gap while tailing {}: clock {expected} is missing \
-                             below the flushed watermark {upto}",
+        let mut taken = 0u64;
+        while self.applied < upto && taken < bytes {
+            let clock = self.applied + 1;
+            let file = next.remove(&clock).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "WAL generation clock gap while tailing {}: clock {clock} is missing \
+                         below the flushed watermark {upto}",
                         self.gen_dir.display()
                     ),
-                    ))
-                }
+                )
+            })?;
+            let held = &mut self.files[file];
+            let record = held.ahead.take().expect("listed above");
+            self.applied = clock;
+            taken = taken.saturating_add(record.encoded_len() as u64);
+            out.push(record);
+            held.advance(&mut readers[file], clock)?;
+            if let Some(record) = &held.ahead {
+                next.insert(record.clock, file);
             }
-            expected += 1;
         }
-        self.applied = upto;
+        #[cfg(test)]
+        LARGEST_READ.with(|largest| largest.set(largest.get().max(taken)));
         Ok(out)
     }
 }

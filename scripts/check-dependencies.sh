@@ -2,12 +2,13 @@
 # Release dependency gate for the Rust product and isolated Rust experiments.
 #
 #   check-dependencies.sh                 the tree must hold the newest of everything
-#   check-dependencies.sh --against REV   judge what this branch changed since REV
+#   check-dependencies.sh --against REV   judge what changed here since REV
 #
 # Crates, branches and actions get newer without a commit here. With --against,
-# a stale item does not fail if it was just as stale in the commit where the
-# branch left REV. It is listed at the end instead, and fails the run without
-# --against, on main. Everything else fails either way.
+# a stale item does not fail if it was just as stale in the commit that this
+# tree and REV both come from. It is listed at the end instead, and fails the
+# daily run on main, which is the one without --against. Everything else fails
+# either way.
 
 set -euo pipefail
 
@@ -42,7 +43,7 @@ fi
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 
-# The tree this branch starts from.
+# The tree to compare with.
 base=
 base_dir=$scratch/base
 if [[ $# -gt 0 ]]; then
@@ -71,7 +72,7 @@ judge_stale() {
   fi
   echo "$message" >&2
   if [[ -n $base && -n $own ]]; then
-    printf 'this branch brings in: %s\n' "${own//$'\n'/, }" >&2
+    printf 'brought in here: %s\n' "${own//$'\n'/, }" >&2
   fi
   return 1
 }
@@ -288,8 +289,8 @@ fi
 cat <<EOF
 
 THIS TREE IS NOT UP TO DATE. What follows was as stale at $base,
-where this branch starts. It does not fail here, it fails on main, until main
-has the updates:
+which this run compares with. It does not fail here. It fails the daily run on
+main, until main has the updates:
 EOF
 printf '  %s\n' "${stale_at_base[@]}"
-echo "dependency gate passed for what this branch changed; ${#stale_at_base[@]} stale items are left to main"
+echo "dependency gate passed for what changed; ${#stale_at_base[@]} stale items are left to the daily run"

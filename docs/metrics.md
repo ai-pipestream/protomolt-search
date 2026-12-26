@@ -200,6 +200,15 @@ Folded in once per completed scan on every route through the scheduler
     turbovec_scan_active_nanoseconds_total   wall time inside the kernel calls
     turbovec_scan_batches_total              batched kernel passes
     turbovec_scan_batched_jobs_total         jobs that rode a batch
+    turbovec_scan_memory_used_bytes          memory holding sealed vectors ready to scan
+    turbovec_scan_memory_needed_bytes        what every open sealed image would take
+    turbovec_scan_memory_kept_total          pieces arranged once and kept
+    turbovec_scan_memory_repeated_total      pieces arranged for one scan, for want of room
+
+The `scan_memory` series cover the whole process, whichever shards it
+serves. A rising `scan_memory_repeated_total` means that full scans pay for
+arranging the same vectors over and over: the images need more than
+`--scan-memory-bytes` (`docs/mmap-vectors.md`).
 
 The offered/published split exists because they were once one counter
 and a knob that suppressed nine tenths of the broadcasts read as having
@@ -220,6 +229,16 @@ which the node's lease renewal reports in a bounded window
 
     turbovec_documents_added_total
     turbovec_vectors_added_total
+    turbovec_write_memory_limit_bytes        limit on rows in no segment yet
+    turbovec_write_memory_unsealed_bytes     rows in tails, and those a seal is writing out
+    turbovec_write_memory_in_flight_bytes    received and not yet applied
+    turbovec_write_memory_early_seals_total  tails sealed to make room
+    turbovec_write_memory_refused_total      writes refused for want of room
+
+The `write_memory` series cover the whole process, whichever shards it serves
+(`docs/immutable-segments.md`). Early seals are normal under a steady load.
+`write_memory_refused_total` rises when documents wait for vectors that do not
+come, or when a shard keeps its rows in memory for want of an index path.
 
 ### Dense fan-out passes
 

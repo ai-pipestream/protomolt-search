@@ -5,6 +5,11 @@ use super::ranking::HeapEntry;
 use super::request::{Controls, Flat, Hooks, TopK};
 use super::{exhaustive, passes, FieldQuery, FusedDoc, PruneStats, ScoredDoc};
 
+/// The most steps of the loop from one poll of the live hook to the next. A
+/// raised k-th best polls at once. A poll in every step cost a streamed
+/// query over a million rows 0.15 ms of 6; 64 steps take some 15 microseconds.
+const STEPS_PER_POLL: usize = 64;
+
 /// The block-max loop over every (field, term) pair, or `None` when
 /// pruning is unavailable and the caller must fall back.
 fn run(
@@ -19,13 +24,18 @@ fn run(
     let pairs = super::pruned_cursor::open(fields, prune)?;
     let count = fields.iter().map(|field| field.terms.len()).sum();
     let mut scan = Scan::new(pairs, count);
+    let (mut to_poll, mut told) = (0, None);
     while !scan.pairs.is_empty() {
         let kth = (scan.heap.len() >= controls.k)
             .then(|| super::ranking::wire_score(scan.heap.peek().expect("full heap").score));
-        if let Some(hook) = hooks.live.as_mut() {
+        let due = to_poll == 0 || kth != told;
+        to_poll = if due { STEPS_PER_POLL } else { to_poll } - 1;
+        told = kth;
+        if let Some(hook) = hooks.live.as_mut().filter(|_| due) {
             if let Some(external) = hook(kth.map(f32::next_down)) {
-                if f64::from(external) > controls.floor {
-                    controls.floor = f64::from(external);
+                let external = super::inclusive_floor(external);
+                if external > controls.floor {
+                    controls.floor = external;
                 }
             }
         }

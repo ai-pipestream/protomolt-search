@@ -12,6 +12,10 @@ pub(crate) struct StreamOpen<'a> {
     vector: &'a [f32],
     initial_floor: Option<f32>,
     candidate_depth: Option<u32>,
+    /// The most rows, or parents of a collapse, that the caller keeps of all
+    /// the shards send.
+    keep_rows: Option<u32>,
+    keep_parents: Option<u32>,
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
@@ -47,6 +51,8 @@ impl<'a> StreamOpen<'a> {
             vector,
             initial_floor,
             candidate_depth,
+            keep_rows: None,
+            keep_parents: None,
             collapse_parents,
             filters,
             identity_limits,
@@ -66,6 +72,14 @@ impl<'a> StreamOpen<'a> {
         }
         self.inline_identities = true;
         Ok(self)
+    }
+
+    /// Tell every shard that the caller keeps no more than `rows` rows, and
+    /// those that tie the last of them, or, of a collapse, `parents` parents.
+    pub(crate) fn keeping(mut self, rows: Option<u32>, parents: Option<u32>) -> Self {
+        self.keep_rows = rows;
+        self.keep_parents = parents;
+        self
     }
 
     /// Hold each shard's replica ready to answer for a primary that fails
@@ -102,6 +116,8 @@ impl<'a> StreamOpen<'a> {
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
+                keep_rows: self.keep_rows,
+                keep_parents: self.keep_parents,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,

@@ -10,7 +10,8 @@ use super::parent_routing::{
 };
 use super::replay::{read_gens_binding, replay_buckets, Replay};
 use super::split_inputs::{
-    create_out_dir, distribute, hash_range, replay_clocked, require_stable_keys, SplitInputs,
+    create_out_dir, distribute, durable_clock, hash_range, replay_clocked, require_stable_keys,
+    SplitInputs,
 };
 use super::{Analyzer, ChildImage, ReshardOutput, StableReshardOutput};
 
@@ -268,16 +269,22 @@ fn build_children(
 }
 
 /// Repartition full-history, generation-clocked WALs by their opaque stable
-/// product keys. This is the baseline-build half of a hitless reshard: it
-/// returns the exact source high watermarks included in the child images, so
-/// the live tail can resume without a gap before an atomic map publication.
+/// product keys. This is the baseline-build half of a hitless reshard: the
+/// child images hold the rows each source had sealed when its log was read,
+/// and the clocks returned with them are where the live tail goes on, which
+/// brings every later row before an atomic map publication.
 pub fn split_stable_logs_with(
     request: &SplitRequest<'_>,
     analyze: &mut Analyzer,
 ) -> Result<StableReshardOutput, String> {
     request.require_power_of_two("stable split")?;
     let mut inputs = SplitInputs::check(request.gens, "stable split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(&mut inputs, request.gens, request.vectors_only)?;
+    let (replay, source_cutoffs) = replay_clocked(
+        &mut inputs,
+        request.gens,
+        request.vectors_only,
+        durable_clock,
+    )?;
     require_stable_keys(&replay)?;
     create_out_dir(request.out_dir)?;
     let n = request.n;
@@ -321,7 +328,7 @@ pub fn split_stable_logs_ranged(
 ) -> Result<StableReshardOutput, String> {
     check_ranges(ranges, slot_offsets)?;
     let mut inputs = SplitInputs::check(gens, "a ranged split", false)?;
-    let (replay, source_cutoffs) = replay_clocked(&mut inputs, gens, vectors_only)?;
+    let (replay, source_cutoffs) = replay_clocked(&mut inputs, gens, vectors_only, durable_clock)?;
     require_stable_keys(&replay)?;
     create_out_dir(out_dir)?;
     let partitions = distribute(replay, ranges.len(), |_, key| {

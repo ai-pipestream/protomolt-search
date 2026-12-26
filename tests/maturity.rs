@@ -5,9 +5,10 @@
 
 mod common;
 
-use common::{monolithic_topk, Cluster, DIM};
+use common::{held_port, monolithic_topk, Cluster, DIM};
 use pipestream_search::coordinator::{CoordinatorServiceImpl, FanoutLimits};
 use pipestream_search::harness::unit_vectors;
+use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{ClusterHealthRequest, HealthRequest};
@@ -15,6 +16,11 @@ use tokio::net::TcpListener;
 use tonic::Request;
 
 const K: u32 = 25;
+
+/// An address that refuses every connection: a port no server listens on
+/// and the kernel gives to nobody who asks for a free one. A port that a
+/// test bound and let go would soon belong to a server of another test.
+const DEAD: &str = "http://127.0.0.1:1";
 
 fn fanout_hits(result: &pipestream_search::coordinator::FanoutResult) -> Vec<(u64, u32)> {
     result
@@ -61,13 +67,9 @@ async fn health_reports_shard_shape() {
 #[tokio::test]
 async fn cluster_health_reports_reachable_and_unreachable_targets() {
     let cluster = Cluster::start(3_000, 64, true).await;
-    // One live primary, one dead primary (bound then dropped: refused),
-    // and a live replica for the dead one.
-    let dead = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
-    let coordinator = CoordinatorServiceImpl::new(vec![cluster.node_addrs[0].clone(), dead])
+    // One live primary, one dead primary, and a live replica for the dead
+    // one.
+    let coordinator = CoordinatorServiceImpl::new(vec![cluster.node_addrs[0].clone(), DEAD.into()])
         .with_replicas(vec![None, Some(cluster.node_addrs[1].clone())])
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let report = coordinator
@@ -82,7 +84,10 @@ async fn cluster_health_reports_reachable_and_unreachable_targets() {
     assert!(primary_live.reachable && !primary_live.is_replica);
     assert!(primary_live.health.as_ref().unwrap().num_vectors > 0);
     let primary_dead = &report.targets[1];
-    assert!(!primary_dead.reachable);
+    assert!(
+        !primary_dead.reachable,
+        "something answers at the dead address: {primary_dead:?}"
+    );
     assert!(!primary_dead.error.is_empty());
     let replica = &report.targets[2];
     assert!(replica.reachable && replica.is_replica);
@@ -97,12 +102,8 @@ async fn replica_failover_returns_identical_results() {
     let expected = monolithic_topk(&cluster.monolithic, &query, K as usize);
 
     // Shard 1's primary refuses connections; its replica is the real node.
-    let dead = {
-        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        format!("http://{}", l.local_addr().unwrap())
-    };
     let mut addrs = cluster.node_addrs.clone();
-    let real = std::mem::replace(&mut addrs[1], dead);
+    let real = std::mem::replace(&mut addrs[1], DEAD.into());
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_replicas(vec![None, Some(real), None])
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
@@ -187,14 +188,31 @@ async fn hedge_counters_record_a_fired_leg() {
     cluster.shutdown().await;
 }
 
+/// Serve `node` at `addr`, as soon as an earlier server there has let go of
+/// the port.
+async fn serve_on(
+    addr: std::net::SocketAddr,
+    node: NodeServiceImpl,
+) -> tokio::task::JoinHandle<Result<(), tonic::transport::Error>> {
+    let listener = loop {
+        match TcpListener::bind(addr).await {
+            Ok(listener) => break listener,
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    };
+    tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(NodeServiceImpl::into_server(
+                node,
+                pipestream_search::MAX_MESSAGE_BYTES,
+            ))
+            .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
+    )
+}
+
 #[tokio::test]
 async fn pooled_channel_reconnects_after_node_restart() {
-    use pipestream_search::harness::{
-        build_monolithic, build_shards, fit_calibration, nodelay_incoming,
-    };
-    use pipestream_search::node::NodeServiceImpl;
-    use pipestream_search::MAX_MESSAGE_BYTES;
-    use tonic::transport::Server;
+    use pipestream_search::harness::{build_monolithic, build_shards, fit_calibration};
 
     let n = 3_000;
     let corpus = unit_vectors(n, DIM, 0x5EED_CA11);
@@ -211,17 +229,11 @@ async fn pooled_channel_reconnects_after_node_restart() {
         )
     };
 
-    // First incarnation on a fixed ephemeral port.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let first = tokio::spawn(
-        Server::builder()
-            .add_service(NodeServiceImpl::into_server(
-                build_node(),
-                MAX_MESSAGE_BYTES,
-            ))
-            .serve_with_incoming(nodelay_incoming(listener)),
-    );
+    // First incarnation on a port held until the test ends, so that no
+    // other server gets it between the two incarnations.
+    let held = held_port::hold();
+    let addr = held.addr;
+    let first = serve_on(addr, build_node()).await;
 
     let coordinator = CoordinatorServiceImpl::new(vec![format!("http://{addr}")])
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
@@ -239,20 +251,7 @@ async fn pooled_channel_reconnects_after_node_restart() {
     // without any reconstruction on the coordinator side.
     first.abort();
     let _ = first.await;
-    let listener = loop {
-        match TcpListener::bind(addr).await {
-            Ok(l) => break l,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-        }
-    };
-    let second = tokio::spawn(
-        Server::builder()
-            .add_service(NodeServiceImpl::into_server(
-                build_node(),
-                MAX_MESSAGE_BYTES,
-            ))
-            .serve_with_incoming(nodelay_incoming(listener)),
-    );
+    let second = serve_on(addr, build_node()).await;
 
     // The first attempt after a restart may catch the channel mid-reset;
     // the channel must recover on its own within a couple of tries.
