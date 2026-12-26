@@ -234,3 +234,44 @@ fn a_shard_only_host_serves_without_a_verifier_or_a_readiness_claim() {
         "a coordinator was started on a shard-only host"
     );
 }
+
+/// A node reopens its shards with the backend its settings name, so serve
+/// names the one they were set up with and never guesses: without
+/// VECTOR_BACKEND it stops before starting a node or a coordinator.
+#[test]
+fn serve_without_a_vector_backend_stops_before_anything_starts() {
+    let mut rig = Rig::new("no-vector-backend");
+    rig.ready_to_serve();
+    rig.stub("verify", "exit 0");
+    rig.unset("VECTOR_BACKEND");
+    let run = rig.run("serve");
+    assert!(!run.ok, "{}", run.transcript());
+    assert!(
+        run.stderr.contains(
+            "set VECTOR_BACKEND (hnsw or turbovec) to the backend the shards were set up with"
+        ),
+        "{}",
+        run.transcript()
+    );
+    assert!(rig.calls("bin").is_empty(), "a node or coordinator started");
+    assert!(!rig.recorded_pid("coordinator"));
+    assert!(!rig.recorded("serve"));
+}
+
+/// Each backend reaches the node by the node's own name for it.
+#[test]
+fn serve_starts_the_node_with_the_backend_by_the_nodes_name() {
+    for (named, node) in [("hnsw", "hnsw"), ("turbovec", "embedded-turbovec")] {
+        let mut rig = Rig::new(&format!("backend-{named}"));
+        rig.ready_to_serve();
+        rig.set("RUN_COORD", "0");
+        rig.set("VECTOR_BACKEND", named);
+        let run = rig.run("serve");
+        assert!(run.ok, "{}", run.transcript());
+        let started = rig.calls_once_recorded("bin", 1);
+        assert!(
+            started[0].contains(&format!("--vector-backend={node} ")),
+            "{started:?}"
+        );
+    }
+}

@@ -6,6 +6,8 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
+#[cfg(feature = "net")]
+pub(crate) use admin_ingest::StagedImage;
 pub(crate) use vector_search::{check_kept, check_widen_offer, collapse_conflict, BarSlot};
 pub(in crate::node) use vector_search::{PausedWalks, WalkBytes};
 

@@ -67,7 +67,8 @@ court_ingest \
   --nodes="$NODES" \
   --chunks="$WORK/chunks.ndjson" \
   --embeddings="$WORK/embeddings.bin" \
-  --analysis-addr="$ANALYSIS"
+  --analysis-addr="$ANALYSIS" \
+  --vector-backend=turbovec
 
 echo "== gate: end-to-end verification =="
 court_verify \

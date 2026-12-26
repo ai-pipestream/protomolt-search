@@ -72,6 +72,8 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::rpc::{check_kept, check_widen_offer, collapse_conflict, BarSlot};
 pub(in crate::node) use self::rpc::{PausedWalks, WalkBytes};
 pub(crate) use self::shard::{
@@ -128,7 +130,7 @@ pub(in crate::node) use self::shard::{
     AdmittedDocPass, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, SegmentPrune,
     ShardFilterInputs, ShardNumericRead, VectorRead,
 };
-pub(in crate::node) use self::snapshot::stream_file;
+pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
     refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,

@@ -31,6 +31,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "split_shard/closed_child.rs"]
+mod closed_child;
 #[path = "split_shard/left_copy.rs"]
 mod left_copy;
 #[path = "split_shard/partial_rows.rs"]

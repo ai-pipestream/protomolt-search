@@ -206,8 +206,8 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
-        let stopped = running.agent.run_once().await.unwrap_err();
-        assert!(stopped.contains("no primary record"), "{stopped}");
+        // The plane has taken the split back.
+        running.agent.run_once().await.unwrap();
         running.assert_source_is_closed("after the tick").await;
 
         add_document(&mut primary, ROWS + 1).await.unwrap();
