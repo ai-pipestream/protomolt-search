@@ -1,9 +1,10 @@
 //! The processor lanes that exact FP32 scoring runs on.
 //!
 //! A request waits for one lane, which it keeps until it has its result, and
-//! takes the lanes that nobody uses for each piece of rows it scores. Alone it
-//! scores on every lane; beside others each scores on its own, so requests run
-//! side by side and the threads that score never outnumber the lanes.
+//! takes lanes that nobody uses for each piece of rows it scores. Alone it
+//! scores on as many as those rows keep busy; beside others each scores on its
+//! own, so requests run side by side and the threads that score never
+//! outnumber the lanes.
 //!
 //! A request waits for its lane before it takes the shard's lock, never under
 //! it: the request holding the last lane may be waiting for that lock behind a
@@ -94,9 +95,14 @@ impl HeldLane {
         query: &[f32],
         slots: &[usize],
     ) -> io::Result<ScoredSlots> {
-        // Held until the scores are there.
+        self.with_lanes(|take| exact.score_slots_on(query, slots, self.pool.size, take))
+    }
+
+    /// Run `work`, which asks once for the lanes it keeps busy and is told how
+    /// many it got. They stay taken until `work` is done.
+    fn with_lanes<T>(&self, work: impl FnOnce(&mut dyn FnMut(usize) -> usize) -> T) -> T {
         let mut extra = None;
-        exact.score_slots_on(query, slots, self.pool.size, |useful| {
+        work(&mut |useful| {
             let (lanes, taken) = self.lanes_for(useful);
             extra = taken;
             lanes
