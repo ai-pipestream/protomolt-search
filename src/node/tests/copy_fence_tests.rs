@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::RwLockWriteGuard;
 
+use tonic::Code;
+
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 
@@ -199,6 +201,41 @@ fn a_shard_that_is_the_primary_again_is_no_copy() {
     for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
         let refused = node.check_fence_for(brings).expect_err(sent);
         assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
+/// Its client hears what the shard has, also when the shard closes as the call comes to
+/// its end. A call that goes on for longer is cut off, because the shard would never
+/// move, and a new one can be sent again.
+#[tokio::test]
+async fn a_call_has_a_round_to_end_before_its_shard_closes() {
+    let (node, _) = node("last-call");
+    let close = || node.close_after_open_rows(REASON);
+    let begin = || node.for_stream(Brings::Part(RowPart::Document));
+    for (closes, ends) in [(false, true), (true, true), (true, false)] {
+        let served = async {
+            let _call = node.claim_ingest().unwrap();
+            assert_eq!(close(), crate::node::Closing::WaitsForClients);
+            let too_late = begin().unless_fenced(async { Ok(()) }).await;
+            assert_eq!(too_late.unwrap_err().code(), Code::Unavailable);
+            if closes {
+                assert_eq!(close(), crate::node::Closing::Closed);
+            }
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        match begin().unless_fenced(served).await {
+            Ok(()) => assert!(ends),
+            Err(cut_off) => {
+                assert!(!ends, "{cut_off}");
+                assert_eq!(cut_off.code(), Code::FailedPrecondition);
+                assert!(cut_off.message().contains("so far is in the shard"));
+            }
+        }
+        assert_eq!(close(), crate::node::Closing::Closed);
+        node.lift_ingest_fence(REASON);
     }
 }
 

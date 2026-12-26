@@ -245,10 +245,10 @@ impl Cluster {
         let writes = node.writes.get(shard_id);
         let goes_on = writes.is_some_and(|writes| writes.goes_on_from(from, log));
         let held = node.disk.get_mut(shard_id);
-        let Some(held) = held.filter(|held| held.caught_up_for != 0 && !goes_on) else {
+        let Some(held) = held.filter(|held| held.asks_to_close_for != 0 && !goes_on) else {
             return Some(false);
         };
-        held.caught_up_for = 0;
+        held.asks_to_close_for = 0;
         self.report(at);
         self.tally.began_anew += 1;
         Some(true)
@@ -267,7 +267,7 @@ impl Cluster {
             addr: work::addr(&self.nodes[at].lease.node_id, shard_id),
             role: ShardReplicaRole::Replica as i32,
             closed_for: 0,
-            caught_up_for: action.action_id,
+            asks_to_close_for: action.action_id,
             configured: false,
             ..held.clone()
         };

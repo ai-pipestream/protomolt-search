@@ -11,6 +11,7 @@ pub(in crate::node) mod vector_state;
 mod wal;
 
 pub use self::last_flush::LastFlush;
+#[cfg(feature = "net")]
 pub(crate) use self::open_rows::told as open_rows_told;
 pub(crate) use self::paths::probe_path_exists;
 pub use self::paths::{

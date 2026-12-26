@@ -53,7 +53,7 @@ async fn nothing_long_begins_while_a_shard_waits_for_its_last_rows() {
         ("a", "b", MOVE, Primary, false),
     ];
     for kind in [CopyReplica, SplitShard] {
-        for (from, to, caught_up_for, old_role, waits) in cases {
+        for (from, to, asks_to_close_for, old_role, waits) in cases {
             let mut before = a_move("s0", from, to);
             let long = PlacementAction {
                 kind: kind as i32,
@@ -64,14 +64,14 @@ async fn nothing_long_begins_while_a_shard_waits_for_its_last_rows() {
             before.actions = vec![long.clone()];
             let mut now = a_move("s0", from, to);
             now.actions.push(long);
-            now.replicas[0].caught_up_for = caught_up_for;
+            now.replicas[0].asks_to_close_for = asks_to_close_for;
             now.replicas[1].role = old_role as i32;
             *plane.plans.lock().unwrap() = [before, now].into();
             let round = agent.run_once().await;
             assert_eq!(
                 round.is_ok(),
                 waits,
-                "{kind:?} {from} {to} {caught_up_for} {old_role:?}: {round:?}"
+                "{kind:?} {from} {to} {asks_to_close_for} {old_role:?}: {round:?}"
             );
         }
     }
@@ -100,7 +100,7 @@ fn a_move(shard_id: &str, from: &str, to: &str) -> ClusterPlan {
         }],
         replicas: vec![
             ShardReplicaState {
-                caught_up_for: MOVE,
+                asks_to_close_for: MOVE,
                 ..copy(to, ShardReplicaRole::Replica)
             },
             copy(from, ShardReplicaRole::Primary),
@@ -123,13 +123,13 @@ fn a_move(shard_id: &str, from: &str, to: &str) -> ClusterPlan {
 fn a_copy_is_closed_once_another_one_waits_for_it_or_has_replaced_it() {
     let changes: [(Change, u64); 6] = [
         (|_| (), MOVE),
-        (|plan| plan.replicas[0].caught_up_for = 0, 0),
+        (|plan| plan.replicas[0].asks_to_close_for = 0, 0),
         (|plan| plan.actions[0].hands_over = false, 0),
         (|plan| plan.actions[0].shard_id = "s1".into(), 0),
         // `a` was lost, and `c` is to compare the logs yet.
         (
             |plan| {
-                plan.replicas[0].caught_up_for = 0;
+                plan.replicas[0].asks_to_close_for = 0;
                 plan.replicas[1].role = ShardReplicaRole::Replica as i32;
             },
             MOVE,
@@ -182,7 +182,7 @@ async fn a_shard_is_closed_for_the_newest_move() {
     for action in [MOVE, MOVE + 1] {
         let mut plan = a_move("s0", "a", "c");
         plan.actions[0].action_id = action;
-        plan.replicas[0].caught_up_for = action;
+        plan.replicas[0].asks_to_close_for = action;
         agent.settle_moves(&plan).await.unwrap();
         assert_eq!(closed_for(), action);
     }
@@ -205,7 +205,7 @@ fn a_copy_is_awaited_once_its_node_is_there_and_has_caught_up() {
     assert!(!is_awaited(&is_copied, &plan));
     let changes: [Change; 4] = [
         |plan| plan.nodes[0].state = ClusterNodeState::Expired as i32,
-        |plan| plan.replicas[0].caught_up_for = MOVE - 1,
+        |plan| plan.replicas[0].asks_to_close_for = MOVE - 1,
         |plan| plan.replicas[0].node_id = "b".into(),
         |plan| plan.replicas[0].shard_id = "s1".into(),
     ];

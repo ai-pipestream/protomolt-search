@@ -395,7 +395,7 @@ async fn no_image_goes_over_a_ready_copy_once_the_plane_wants_another() {
     let after = scene.b.placed("s0").unwrap();
     // Its log goes on from nowhere, so it can take no shard over for now.
     let kept = PlacedShard {
-        caught_up_for: 0,
+        asks_to_close_for: 0,
         ..before
     };
     assert_eq!(after, kept);

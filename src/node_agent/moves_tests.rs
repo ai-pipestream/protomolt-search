@@ -44,7 +44,7 @@ pub(super) struct Move {
     pub(super) c: NodeAgent,
     writes: Writes,
     /// How many rows the client has tried to write.
-    tried: Mutex<u64>,
+    pub(super) tried: Mutex<u64>,
     /// The texts of the rows that a shard took.
     pub(super) taken: Mutex<Vec<String>>,
 }
@@ -108,10 +108,14 @@ impl Move {
 
     /// `a` is to be emptied. That ends when it registers again.
     pub(super) async fn empty_a(&self) {
+        self.empty(&self.a).await;
+    }
+
+    pub(super) async fn empty(&self, agent: &NodeAgent) {
         let mut control = self.control();
         let emptied = DrainNodeRequest {
-            node_id: "a".into(),
-            lease_token: self.a.lease().unwrap().lease_token,
+            node_id: agent.inner.config.node_id.clone(),
+            lease_token: agent.lease().unwrap().lease_token,
             collection: String::new(),
         };
         control.drain_node(emptied).await.unwrap();

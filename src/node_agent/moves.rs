@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{Closing, NodeServiceImpl};
 use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole,
     ShardReplicaState,
@@ -65,7 +65,7 @@ pub(super) fn restore_move_fence(
     let record = record_of_move(data_dir, collection, shard_id);
     // One that cannot be read counts as well.
     if record.is_ok_and(|record| !is_absent(&record)) {
-        node.fence_clients(MOVES.to_string());
+        node.close_for_a_move(MOVES);
     }
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn is_awaited(action: &PlacementAction, plan: &ClusterPlan) -> bool {
         && copies.any(|copy| {
             copy.shard_id == action.shard_id
                 && copy.node_id == action.target_node_id
-                && copy.caught_up_for == action.action_id
+                && copy.asks_to_close_for == action.action_id
         })
 }
 
@@ -120,21 +120,25 @@ fn holds_up_writes(action: &PlacementAction, plan: &ClusterPlan) -> bool {
     is_from_the_primary && is_awaited(action, plan)
 }
 
+/// Whether a node can be busy with `action` for longer than a round.
+pub(super) fn can_take_long(action: &PlacementAction, plan: &ClusterPlan) -> bool {
+    match action.kind() {
+        PlacementActionKind::CopyReplica => !holds_up_writes(action, plan),
+        PlacementActionKind::SplitShard => true,
+        _ => false,
+    }
+}
+
 impl NodeAgent {
     /// Whether `action` can take long, and a shard that moves to or from this
     /// node waits for its last rows by now. That shard takes no writes until
     /// this node has done its part, so the action has to wait.
     pub(super) fn waits_for_a_move(&self, action: &PlacementAction, plan: &ClusterPlan) -> bool {
-        let can_take_long = match action.kind() {
-            PlacementActionKind::CopyReplica => !holds_up_writes(action, plan),
-            PlacementActionKind::SplitShard => true,
-            _ => false,
-        };
         let node_id = &self.inner.config.node_id;
         let is_here =
             |it: &PlacementAction| [&it.source_node_id, &it.target_node_id].contains(&node_id);
         let mut actions = plan.actions.iter();
-        can_take_long && actions.any(|it| is_here(it) && holds_up_writes(it, plan))
+        can_take_long(action, plan) && actions.any(|it| is_here(it) && holds_up_writes(it, plan))
     }
 
     /// Close each shard that another node is ready to take over, and open one
@@ -157,6 +161,9 @@ impl NodeAgent {
     async fn settle_move(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
         let (node_id, shard_id) = (&self.inner.config.node_id, &shard.shard_id);
         if let Some(action) = closes_for(node_id, shard_id, plan) {
+            if self.is_primary_of(shard_id, plan) && !self.closes_behind_whole_rows(shard)? {
+                return Ok(());
+            }
             self.close(shard, action.action_id)?;
             return match action.kind() {
                 PlacementActionKind::DropReplica => Ok(()),
@@ -165,6 +172,7 @@ impl NodeAgent {
             };
         }
         if self.is_primary_of(shard_id, plan) {
+            shard.node.let_new_rows_in();
             if shard.node.keeps_clients_out(MOVES) {
                 self.open_again(shard, plan).await?;
             }
@@ -174,6 +182,34 @@ impl NodeAgent {
             shard.node.follow_a_primary();
         }
         Ok(())
+    }
+
+    /// Whether the primary is closed for clients now. While a row lacks its vector
+    /// or its document, or a call is under way, they bring that and begin nothing
+    /// new. When nothing comes for a row, they are let in again, and this fails.
+    fn closes_behind_whole_rows(&self, shard: &ServedShard) -> Result<bool, String> {
+        match shard.node.close_after_open_rows(MOVES) {
+            Closing::Closed => Ok(true),
+            Closing::WaitsForClients => Ok(false),
+            Closing::WaitsForItsRows => {
+                Err("its rows are on their way back from its log".to_string())
+            }
+            Closing::GivenUp => Err(
+                "a row lacks its vector or its document, and none has become whole for a round. \
+                 So the shard takes new rows again, and does not move yet"
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Let clients begin new rows wherever a shard still waited for open ones. The
+    /// plane has not heard of that and does not have to.
+    pub(super) fn let_new_rows_in(&self) {
+        for shard_id in self.shard_ids() {
+            if let Some(shard) = self.served(&shard_id) {
+                shard.node.let_new_rows_in();
+            }
+        }
     }
 
     /// The copy here is the primary one. From now on it can have rows that no other
@@ -220,7 +256,7 @@ impl NodeAgent {
         let text = toml::to_string(&Closed { action });
         let text = text.map_err(|error| format!("encode {}: {error}", record.display()))?;
         publish_toml(dir, &record, &text)?;
-        shard.node.fence_clients(MOVES.to_string());
+        shard.node.close_for_a_move(MOVES);
         Ok(())
     }
 

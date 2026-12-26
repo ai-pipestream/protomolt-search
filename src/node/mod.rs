@@ -48,7 +48,7 @@ pub use self::scan::{
     observe_scan, scan_batch_counters, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES,
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
-pub use self::service::NodeServiceImpl;
+pub use self::service::{Closing, NodeServiceImpl};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
@@ -81,8 +81,10 @@ pub(crate) use self::shard::{
     validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
     ShardState,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::storage::open_rows_told;
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, open_rows_told, wal_append_or_degrade, wal_manifest, RowPart,
+    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};

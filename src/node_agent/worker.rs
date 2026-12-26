@@ -2,6 +2,7 @@
 //! replicas kept caught up with their primaries.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use crate::pb::{
     ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
@@ -9,7 +10,16 @@ use crate::pb::{
 use crate::replication::{sync_once, ReplicaCursor};
 
 use super::host::node_health;
+use super::moves::can_take_long;
 use super::NodeAgent;
+
+/// What a copy lacks after a round of its catch-up.
+pub(super) struct Behind {
+    /// How far the primary's log is ahead of it, counted in the log's clock.
+    pub(super) clocks: u64,
+    /// How long ago the primary had no more than the copy has now.
+    pub(super) since: Duration,
+}
 
 impl NodeAgent {
     /// One worker pass: try the closed shards again, read the plan, end or
@@ -20,7 +30,8 @@ impl NodeAgent {
     /// the first failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
         self.reopen_closed().await;
-        let plan = self.plan().await?;
+        let plan = self.plan().await;
+        let plan = plan.inspect_err(|_| self.let_new_rows_in())?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
         let settled = [
@@ -63,11 +74,23 @@ impl NodeAgent {
     async fn execute(&self, action_id: u64) -> Result<(), String> {
         let plan = &self.plan().await?;
         let mut listed = plan.actions.iter();
-        let Some(action) = listed.find(|listed| listed.action_id == action_id) else {
-            return Ok(());
-        };
+        match listed.find(|listed| listed.action_id == action_id) {
+            Some(action) => self.carry_out(action, plan).await,
+            None => Ok(()),
+        }
+    }
+
+    pub(super) async fn carry_out(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         if self.waits_for_a_move(action, plan) {
             return Ok(());
+        }
+        if can_take_long(action, plan) {
+            // Nobody looks after them for as long as that.
+            self.let_new_rows_in();
         }
         match PlacementActionKind::try_from(action.kind) {
             Ok(PlacementActionKind::CopyReplica) => self.execute_copy(action, plan).await,
@@ -175,7 +198,10 @@ impl NodeAgent {
                 continue;
             };
             let followed = match placed.goes_on_from(&primary.node_id) {
-                true => self.catch_up(&shard_id, &primary.addr, 1).await,
+                true => {
+                    let caught_up = self.catch_up(&shard_id, &primary.addr, 1, Duration::ZERO);
+                    caught_up.await.map(drop)
+                }
                 false => Err("it has rows that are not from there, so it needs its image".into()),
             };
             if let Err(error) = followed {
@@ -190,14 +216,15 @@ impl NodeAgent {
     }
 
     /// Run `sync_once` from the persisted cursor until the primary's
-    /// watermark is within the lag bound, at most `rounds` times.
-    /// Returns the lag after the last round.
+    /// watermark is within the lag bound, or until a round took less than
+    /// `soon`, at most `rounds` times.
     pub(super) async fn catch_up(
         &self,
         shard_id: &str,
         primary_addr: &str,
         rounds: u32,
-    ) -> Result<u64, String> {
+        soon: Duration,
+    ) -> Result<Behind, String> {
         let shard = self
             .served(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
@@ -210,19 +237,26 @@ impl NodeAgent {
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
         };
-        let mut lag = u64::MAX;
+        let mut behind = Behind {
+            clocks: u64::MAX,
+            since: Duration::MAX,
+        };
         for _ in 0..rounds {
+            let began = Instant::now();
             cursor = sync_once(&cursor).await?;
             self.update_placed(shard_id, |placed| {
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
             })?;
             let source = node_health(primary_addr).await?;
-            lag = source.wal_high_watermark.saturating_sub(cursor.clock);
-            if lag <= self.inner.config.lag_bound {
+            behind = Behind {
+                clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
+                since: began.elapsed(),
+            };
+            if behind.clocks <= self.inner.config.lag_bound || behind.since < soon {
                 break;
             }
         }
-        Ok(lag)
+        Ok(behind)
     }
 }

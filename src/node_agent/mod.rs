@@ -25,6 +25,7 @@ pub(crate) mod gone;
 mod gone_tests;
 mod host;
 mod image;
+mod last_rows;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -34,6 +35,8 @@ mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 pub(crate) mod moves;
+#[cfg(test)]
+mod moves_open_row_tests;
 #[cfg(test)]
 mod moves_order_tests;
 #[cfg(test)]
@@ -231,6 +234,9 @@ struct Inner {
     closed: Mutex<BTreeMap<String, ClosedShard>>,
     /// The ports that the plan last read lists for this node's shards.
     plan_ports: Mutex<BTreeMap<u16, String>>,
+    /// How many whole rows the old node of each shard that moves here had at the last
+    /// look.
+    whole_rows: Mutex<BTreeMap<String, u64>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
 }
@@ -274,6 +280,7 @@ impl NodeAgent {
                 unranged: Mutex::new(BTreeSet::new()),
                 closed: Mutex::new(BTreeMap::new()),
                 plan_ports: Mutex::new(BTreeMap::new()),
+                whole_rows: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
             }),
         }
