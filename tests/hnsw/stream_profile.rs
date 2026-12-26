@@ -242,6 +242,12 @@ async fn start_fleet(data: &super::profile_data::ProfileData) -> Vec<String> {
                 Some(data.shard_index(shard)),
                 config.clone(),
             );
+            let exact = pipestream_search::exact_vectors::ExactVectorStore::from_values(
+                data.dim,
+                data.shard_rows(shard).to_vec(),
+            )
+            .unwrap();
+            let node = node.with_exact_vectors(Some(exact)).unwrap();
             node.flush_index().expect("seal the shard");
             drop(node);
             std::fs::write(&sealed, b"").unwrap();
@@ -358,7 +364,7 @@ async fn profile_k(
                     streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
                     streamed.scanned += r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
                     for w in r.summaries.iter() {
-                        let n = w.widening.clone().unwrap_or_default();
+                        let n = w.widening.unwrap_or_default();
                         let counts = [n.paused, n.went_on, n.skipped_wait_ended, n.at_once, 1];
                         for (sum, n) in streamed.walks.iter_mut().zip(counts) {
                             *sum += u64::from(n);
