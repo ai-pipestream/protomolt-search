@@ -8,7 +8,7 @@ use tonic::{Request, Response, Status};
 use crate::metrics::Route;
 
 use super::fanout::{fan_out, in_caller_order, read_metadata};
-use super::merge_util::{child_of_id, merge_known, route_ids};
+use super::merge_util::merge_known;
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
@@ -24,33 +24,34 @@ impl RelayService {
                     "identity fetch exceeds 1000000 input IDs",
                 ));
             }
-            let opened = self.open_children(
+            let opened = self.open_children_without(
                 "FetchValues",
                 req.visibility.as_ref(),
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
-            // Ids routed by slot range; every child answers, since the
+            // Ids routed by slot range; every child asked answers, since the
             // known flags the root's typo rule runs on come from every
             // shard, candidates or none.
-            let ranges = self
-                .ranges_of(&opened.frozen, &opened.children, timeout)
+            let by_child = self
+                .route_opened(&opened, &req.candidate_ids, timeout)
                 .await?;
-            let requests = route_ids(&ranges, &req.candidate_ids)?
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(candidate_ids, claim)| {
-                    Some(crate::pb::FetchValuesRequest {
-                        candidate_ids,
-                        include_identities: req.include_identities,
-                        projections: req.projections.clone(),
-                        stages: req.stages.clone(),
-                        visibility: req.visibility.clone(),
-                        expected_stats_epoch: claim.epoch,
-                        expected_stats_incarnation: claim.incarnation(),
-                    })
-                })
+            let requested = by_child
+                .iter()
+                .map(|ids| ids.iter().copied().collect())
                 .collect();
+            let requests = opened.requests(by_child, |candidate_ids, claim| {
+                crate::pb::FetchValuesRequest {
+                    candidate_ids,
+                    include_identities: req.include_identities,
+                    projections: req.projections.clone(),
+                    stages: req.stages.clone(),
+                    visibility: req.visibility.clone(),
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    left_out: req.left_out.clone(),
+                }
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,
@@ -60,7 +61,7 @@ impl RelayService {
                 |mut link, request| async move { link.fetch_values(request).await },
             )
             .await?;
-            let mut merged = merge_fetch_shares(&req, &ranges, shares)?;
+            let mut merged = merge_fetch_shares(&req, requested, shares)?;
             let receipt =
                 self.opened_receipt(&opened, req.visibility.as_ref(), &merged.receipts)?;
             merged.response.visibility_fingerprint = receipt.visibility_fingerprint;
@@ -85,7 +86,7 @@ struct FetchMerge {
 /// put back in the caller's order. The receipt fields are the caller's.
 fn merge_fetch_shares(
     req: &crate::pb::FetchValuesRequest,
-    ranges: &[(u64, u64)],
+    requested: Vec<HashSet<u64>>,
     shares: Vec<(usize, crate::pb::FetchValuesResponse)>,
 ) -> Result<FetchMerge, Status> {
     let mut receipts = Vec::with_capacity(shares.len());
@@ -94,7 +95,7 @@ fn merge_fetch_shares(
     let mut projection_types = vec![crate::pb::ScalarValueType::Unspecified; req.projections.len()];
     let mut rows = Vec::new();
     let mut identities = Vec::new();
-    let mut checker = IdentityCheck::new(req, ranges);
+    let mut checker = IdentityCheck::new(req, requested);
     for (shard, share) in shares {
         checker.check(shard, &share)?;
         merge_known(
@@ -132,22 +133,21 @@ fn merge_fetch_shares(
 
 /// The identity certificate rule of a fetch: each child's answer must
 /// match the request's `include_identities`, and every identity must be
-/// one requested, owned by that child, and seen once, within the byte
+/// one that child was asked for, and seen once, within the byte
 /// budget.
-struct IdentityCheck<'a> {
+struct IdentityCheck {
     include: bool,
-    requested: HashSet<u64>,
-    ranges: &'a [(u64, u64)],
+    /// The ids each child was asked for.
+    requested: Vec<HashSet<u64>>,
     seen: HashSet<u64>,
     bytes: usize,
 }
 
-impl<'a> IdentityCheck<'a> {
-    fn new(req: &crate::pb::FetchValuesRequest, ranges: &'a [(u64, u64)]) -> Self {
+impl IdentityCheck {
+    fn new(req: &crate::pb::FetchValuesRequest, requested: Vec<HashSet<u64>>) -> Self {
         IdentityCheck {
             include: req.include_identities,
-            requested: req.candidate_ids.iter().copied().collect(),
-            ranges,
+            requested,
             seen: HashSet::new(),
             bytes: 0,
         }
@@ -166,10 +166,7 @@ impl<'a> IdentityCheck<'a> {
             ));
         }
         for row in &share.identities {
-            if !self.requested.contains(&row.doc_id)
-                || child_of_id(self.ranges, row.doc_id) != Some(shard)
-                || !self.seen.insert(row.doc_id)
-            {
+            if !self.requested[shard].contains(&row.doc_id) || !self.seen.insert(row.doc_id) {
                 return Err(Status::failed_precondition(
                     "child returned an unrequested or duplicate identity",
                 ));

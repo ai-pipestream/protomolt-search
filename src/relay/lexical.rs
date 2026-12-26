@@ -9,9 +9,12 @@ use crate::pb::{
 };
 use crate::stats_identity::StatsClaim;
 
-use super::fanout::{echo_known, fan_out, fan_out_claimed, same_requests, shares_only};
+use super::fanout::{
+    claimed_requests, echo_known, fan_out, fan_out_claimed, same_requests, shares_only,
+};
 use super::merge_dictionary::{merge_prefix_expansions, merge_suggest_terms};
 use super::merge_lexical::{merge_bm25_responses, merge_term_stats, refuse_bm25_aggregates};
+use super::values::set_claim;
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
@@ -23,14 +26,17 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             crate::visibility::validate_stats_request(&req)?;
-            crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
-            let (pinned, frozen, children) = self.pin_children()?;
-            let requests = same_requests(&req, children.len());
+            let opened = self.open_children_without(
+                "TermStats",
+                req.visibility.as_ref(),
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
+            )?;
             let shares = shares_only(
                 fan_out(
-                    &frozen,
-                    &children,
-                    requests,
+                    &opened.frozen,
+                    &opened.children,
+                    claimed_requests(&req, &opened, set_claim!()),
                     timeout,
                     "term stats",
                     |mut link, request| async move { link.term_stats(request).await },
@@ -39,12 +45,14 @@ impl RelayService {
             );
             let mut merged = merge_term_stats(&req, &shares)?;
             merged.stats_incarnation = self.stats_incarnation.bytes()?;
-            self.still_current(&pinned, "TermStats")?;
-            let epochs = shares
-                .iter()
-                .map(|s| StatsClaim::required(s.stats_epoch, &s.stats_incarnation))
-                .collect::<Result<_, _>>()?;
-            merged.stats_epoch = self.allocate_token(&pinned, children, epochs)?;
+            self.still_current(&opened.pinned, "TermStats")?;
+            // A child left out keeps its version; the others give their own.
+            let mut epochs = opened.claims;
+            let asked = epochs.iter_mut().zip(&opened.left_out);
+            for ((claim, _), share) in asked.filter(|(_, left_out)| !**left_out).zip(&shares) {
+                *claim = StatsClaim::required(share.stats_epoch, &share.stats_incarnation)?;
+            }
+            merged.stats_epoch = self.allocate_token(&opened.pinned, opened.children, epochs)?;
             Ok(Response::new(merged))
         })
         .await

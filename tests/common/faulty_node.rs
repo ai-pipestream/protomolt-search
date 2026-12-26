@@ -78,6 +78,7 @@ enum AfterFloor {
 #[derive(Default)]
 struct Plan {
     every_call: Option<Fault>,
+    down_at: Option<(&'static str, Code)>,
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
@@ -147,6 +148,13 @@ impl Faults {
     /// Refuse every call with `code` until [`Faults::heal`].
     pub fn take_down(&self, code: Code) {
         self.plan().every_call = Some(Fault::Refuse(code));
+    }
+
+    /// Refuse the first call of the RPC named `rpc` and every call of any
+    /// RPC after it with `code`, until [`Faults::heal`]: a node that dies in
+    /// the middle of a query and stays away.
+    pub fn go_down_at(&self, rpc: &'static str, code: Code) {
+        self.plan().down_at = Some((rpc, code));
     }
 
     /// Refuse every call of the RPC named `rpc` with `code` until
@@ -314,6 +322,7 @@ impl Faults {
     pub fn heal(&self) {
         let mut plan = self.plan();
         plan.every_call = None;
+        plan.down_at = None;
         plan.by_rpc.clear();
         drop(plan);
         self.healed.notify_waiters();
@@ -355,6 +364,9 @@ impl Faults {
         let calls = plan.calls.entry(rpc.to_string()).or_default();
         *calls += 1;
         let calls = *calls;
+        if let Some((_, code)) = plan.down_at.filter(|(at, _)| *at == rpc) {
+            plan.every_call = Some(Fault::Refuse(code));
+        }
         let fault = plan.by_rpc.get(rpc).or(plan.every_call.as_ref()).cloned();
         drop(plan);
         self.arrived.notify_waiters();
@@ -422,6 +434,30 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
     const NAME: &'static str = S::NAME;
 }
 
+impl<S> Faulty<S>
+where
+    S: Service<http::Request<Body>, Response = http::Response<Body>> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    /// The node's answer to `request`: that of the node that came back in
+    /// its place, once one did.
+    fn pass(
+        &mut self,
+        request: http::Request<Body>,
+    ) -> Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>> {
+        let restarted = self.faults.plan().restarted.clone();
+        match restarted {
+            Some(mut restarted) => Box::pin(async move {
+                match restarted.call(request).await {
+                    Ok(answer) => Ok(answer),
+                    Err(never) => match never {},
+                }
+            }),
+            None => Box::pin(self.node.call(request)),
+        }
+    }
+}
+
 impl<S> Service<http::Request<Body>> for Faulty<S>
 where
     S: Service<http::Request<Body>, Response = http::Response<Body>> + Clone + Send + 'static,
@@ -462,7 +498,7 @@ where
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {
-                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                let (faults, answer) = (self.faults.clone(), self.pass(request));
                 Box::pin(async move {
                     faults.let_go(&rpc).await;
                     answer.await
@@ -471,47 +507,40 @@ where
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
             Some(Fault::StallAfterRows) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
             Some(Fault::RowsThenFail(cut, code)) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move {
                     tokio::time::sleep(delay).await;
                     answer.await
                 })
             }
             Some(Fault::SlowAnswer(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.pass(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
             None => {
-                let (faults, mut node) = (self.faults.clone(), self.node.clone());
-                let change = faults.due(&rpc);
+                let mut node = self.clone();
+                let change = node.faults.due(&rpc);
                 Box::pin(async move {
                     if let Some(change) = change {
                         change.work.await;
                     }
-                    let restarted = faults.plan().restarted.clone();
-                    match restarted {
-                        Some(mut restarted) => match restarted.call(request).await {
-                            Ok(answer) => Ok(answer),
-                            Err(never) => match never {},
-                        },
-                        None => node.call(request).await,
-                    }
+                    node.pass(request).await
                 })
             }
         }

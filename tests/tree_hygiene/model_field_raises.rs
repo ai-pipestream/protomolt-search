@@ -25,7 +25,6 @@ pub(crate) const MODEL_FIELD_RAISES: &[(&str, usize)] = &[
     ("tests/embedded.rs", 1),
     ("tests/explain.rs", 2),
     ("tests/ltr.rs", 2),
-    ("tests/multi_field_wire.rs", 3),
     ("tests/replay_from_segments.rs", 2),
     ("tests/review_adversarial.rs", 3),
     ("tests/segment_layout.rs", 1),

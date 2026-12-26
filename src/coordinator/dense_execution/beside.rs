@@ -23,7 +23,9 @@ impl CoordinatorServiceImpl {
     /// vector backends when the coordinator knows them all, and after it
     /// otherwise. It runs again when a shard's primary did not answer that
     /// read, as what the read says of such a shard decides who is asked, and
-    /// when the read names another transport than the shards did before.
+    /// when the read names another transport than the shards did before. A
+    /// relay that refused is asked once more without the nodes below it that
+    /// `scan` lost.
     pub(in crate::coordinator) async fn scan_checked<T, S>(
         &self,
         transport: impl Fn(bool) -> DenseTransport,
@@ -38,7 +40,7 @@ impl CoordinatorServiceImpl {
         };
         let mut early = Box::pin(scan(expected));
         let mut found = None;
-        let reads = {
+        let mut reads = {
             let mut reads = pin!(self.read_backends(true, self.request_deadline()));
             tokio::select! {
                 // The scan is polled first, so it is under way at once.
@@ -50,6 +52,12 @@ impl CoordinatorServiceImpl {
                 reads = &mut reads => reads?,
             }
         };
+        if self.scan_may_name_lost_nodes(&reads) {
+            if found.is_none() {
+                found = Some(early.as_mut().await);
+            }
+            reads = self.read_without_lost_nodes(reads).await?;
+        }
         // Without a failure, judging the answers records nothing that a
         // dropped run would take with it.
         let by_primaries = reads.iter().all(ShardRead::by_primary);

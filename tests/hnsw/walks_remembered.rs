@@ -29,7 +29,7 @@ use Kept::{Flat, Graph};
 /// A node with the rows of shard `shard`, kept as `kept` says.
 fn node(shard: usize, kept: Kept) -> NodeServiceImpl {
     let mut index = match kept {
-        Flat => VectorIndex::create("turbovec", DIM, 4).unwrap(),
+        Flat => VectorIndex::create("embedded-turbovec", DIM, 4).unwrap(),
         Graph => graph_index(),
     };
     let corpus = unit_vectors(2 * ROWS, DIM, 0x3A1C_0001);

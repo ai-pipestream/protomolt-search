@@ -8,13 +8,13 @@ use pipestream_search::pb::selection_score_strategy::Strategy;
 use pipestream_search::pb::{
     AddVectorsRequest, BlendScore, CascadeScore, CompositeSearchStrategy, DecomposedScore,
     DenseExecutionMode, FusionMode, HybridLegOptions, HybridSearchRequest, QueryResponse, RrfScore,
-    SelectionOperator, SelectionScoreStrategy, SynonymRule, TermPrefix,
+    SelectionOperator, SelectionScoreStrategy, TermPrefix,
 };
 
 use super::*;
 
 const DIM: usize = 16;
-const EXHAUSTIVE: i32 = DenseExecutionMode::Exhaustive as i32;
+pub(super) const EXHAUSTIVE: i32 = DenseExecutionMode::Exhaustive as i32;
 const RRF_K: f32 = 10.0;
 const DENSE_WEIGHT: f32 = 0.75;
 const LEXICAL_WEIGHT: f32 = 1.5;
@@ -25,24 +25,24 @@ const PHRASES: [(&str, u32); 4] = [
     ("dog city", 0),
 ];
 
-type Server = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
+pub(super) type Server = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 
 /// A two-shard fleet, the same shards behind a relay, and one node over the
 /// same corpus, each row with a vector.
-struct VectorFleet {
-    coordinators: Vec<(&'static str, CoordinatorServiceImpl)>,
+pub(super) struct VectorFleet {
+    pub(super) coordinators: Vec<(&'static str, CoordinatorServiceImpl)>,
     handles: Vec<Server>,
 }
 
 impl VectorFleet {
-    fn stop(self) {
+    pub(super) fn stop(self) {
         for handle in self.handles {
             handle.abort();
         }
     }
 }
 
-fn coordinator(addrs: Vec<String>) -> CoordinatorServiceImpl {
+pub(super) fn coordinator(addrs: Vec<String>) -> CoordinatorServiceImpl {
     CoordinatorServiceImpl::new(addrs).with_bm25(
         Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         Default::default(),
@@ -50,7 +50,10 @@ fn coordinator(addrs: Vec<String>) -> CoordinatorServiceImpl {
 }
 
 /// A node over documents `rows` and their vectors, with `config`'s payloads.
-async fn vector_node(rows: std::ops::Range<usize>, config: NodeConfig) -> (String, Server) {
+pub(super) async fn vector_node(
+    rows: std::ops::Range<usize>,
+    config: NodeConfig,
+) -> (String, Server) {
     let corpus = unit_vectors(CORPUS.len(), DIM, 0x0509_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let config = NodeConfig {
@@ -71,7 +74,7 @@ async fn vector_node(rows: std::ops::Range<usize>, config: NodeConfig) -> (Strin
     (addr, handle)
 }
 
-async fn vector_fleet() -> VectorFleet {
+pub(super) async fn vector_fleet() -> VectorFleet {
     let config = |offset: usize| proximity_config(offset as u64, NATIVE_ANALYSIS_BACKEND);
     let (a, ha) = vector_node(0..SPLIT, config(0)).await;
     let (b, hb) = vector_node(SPLIT..CORPUS.len(), config(SPLIT)).await;
@@ -87,7 +90,7 @@ async fn vector_fleet() -> VectorFleet {
     }
 }
 
-fn leaf(text: &str, slop: u32) -> LexicalQuery {
+pub(super) fn leaf(text: &str, slop: u32) -> LexicalQuery {
     LexicalQuery {
         text: text.into(),
         analysis: Some(body_spec()),
@@ -96,11 +99,11 @@ fn leaf(text: &str, slop: u32) -> LexicalQuery {
     }
 }
 
-fn query_vector() -> Vec<f32> {
+pub(super) fn query_vector() -> Vec<f32> {
     unit_vectors(1, DIM, 0x0509_0002)
 }
 
-fn strategies() -> [(&'static str, Strategy); 4] {
+pub(super) fn strategies() -> [(&'static str, Strategy); 4] {
     let (dense_weight, lexical_weight) = (Some(DENSE_WEIGHT), Some(LEXICAL_WEIGHT));
     [
         (
@@ -135,12 +138,8 @@ fn strategies() -> [(&'static str, Strategy); 4] {
     ]
 }
 
-async fn hybrid(
-    coordinator: &CoordinatorServiceImpl,
-    strategy: Strategy,
-    lexical: LexicalQuery,
-    k: u32,
-) -> Result<QueryResponse, tonic::Status> {
+/// `strategy` over the dense leaf and `lexical`.
+pub(super) fn composite(strategy: Strategy, lexical: LexicalQuery) -> CompositeSearchStrategy {
     let operator = match strategy {
         Strategy::Cascade(_) => SelectionOperator::Unspecified,
         _ => SelectionOperator::Or,
@@ -151,7 +150,7 @@ async fn hybrid(
             query: Some(search_query::Query::Lexical(lexical)),
         })),
     };
-    let composite = CompositeSearchStrategy {
+    CompositeSearchStrategy {
         operator: operator as i32,
         clauses: vec![
             common::dense_selection("dense", query_vector(), EXHAUSTIVE, 0),
@@ -160,7 +159,16 @@ async fn hybrid(
         scoring: Some(SelectionScoreStrategy {
             strategy: Some(strategy),
         }),
-    };
+    }
+}
+
+pub(super) async fn hybrid(
+    coordinator: &CoordinatorServiceImpl,
+    strategy: Strategy,
+    lexical: LexicalQuery,
+    k: u32,
+) -> Result<QueryResponse, tonic::Status> {
+    let composite = composite(strategy, lexical);
     let request = QueryRequest {
         k,
         selection: Some(SelectionQuery {
@@ -174,7 +182,7 @@ async fn hybrid(
 }
 
 /// Every document's vector score, best first, from the single dense leaf.
-async fn dense_leg(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, f64)> {
+pub(super) async fn dense_leg(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, f64)> {
     let k = CORPUS.len() as u32;
     let request = common::dense_query_request(k, "dense", query_vector(), EXHAUSTIVE);
     let response = SearchService::query(coordinator, Request::new(request)).await;
@@ -202,7 +210,11 @@ fn score_of(leg: &[(u64, f64)], doc: u64) -> Option<f64> {
 
 /// The full ranking a strategy defines over the two legs, or `None` for the
 /// blend, whose normalization its own tests hold to a formula.
-fn expected(name: &str, dense: &[(u64, f64)], phrase: &[(u64, f64)]) -> Option<Vec<(u64, f32)>> {
+pub(super) fn expected(
+    name: &str,
+    dense: &[(u64, f64)],
+    phrase: &[(u64, f64)],
+) -> Option<Vec<(u64, f32)>> {
     let (dense_weight, lexical_weight) = (f64::from(DENSE_WEIGHT), f64::from(LEXICAL_WEIGHT));
     let rank = |score: &dyn Fn(f64, f64) -> (f64, f64)| {
         let mut ranked: Vec<(u64, (f64, f64))> = dense
@@ -236,14 +248,14 @@ fn expected(name: &str, dense: &[(u64, f64)], phrase: &[(u64, f64)]) -> Option<V
     }
 }
 
-fn ranking(response: &QueryResponse) -> Vec<(u64, f32)> {
+pub(super) fn ranking(response: &QueryResponse) -> Vec<(u64, f32)> {
     let hits = response.hits.iter();
     hits.map(|hit| (hit.doc_id, hit.score)).collect()
 }
 
 /// A document's phrase score as the answer reports it: a cascade and the
 /// fused strategies' lexical signal.
-fn lexical_signals(response: &QueryResponse) -> Vec<(u64, f64)> {
+pub(super) fn lexical_signals(response: &QueryResponse) -> Vec<(u64, f64)> {
     let mut signals: Vec<(u64, f64)> = response
         .hits
         .iter()
@@ -380,7 +392,7 @@ async fn a_phrase_on_a_disabled_leg_scores_nothing() {
     fleet.stop();
 }
 
-fn assert_refused(refused: Result<impl std::fmt::Debug, tonic::Status>, names: &str) {
+pub(super) fn assert_refused(refused: Result<impl std::fmt::Debug, tonic::Status>, names: &str) {
     let refused = refused.unwrap_err();
     assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
     assert!(refused.message().contains(names), "{refused}");
@@ -390,25 +402,20 @@ fn assert_refused(refused: Result<impl std::fmt::Debug, tonic::Status>, names: &
 async fn what_a_hybrid_phrase_cannot_carry_is_refused_by_name() {
     let fleet = vector_fleet().await;
     let (_, coordinator) = &fleet.coordinators[0];
-    for (_, strategy) in strategies() {
-        let prefixed = LexicalQuery {
-            prefixes: vec![TermPrefix::default()],
-            ..leaf("new york", 0)
-        };
-        let refused = hybrid(coordinator, strategy.clone(), prefixed, 3).await;
-        assert_refused(refused, "prefix");
-        let expanded = LexicalQuery {
-            synonyms: vec![SynonymRule::default()],
-            ..leaf("new york", 0)
-        };
-        assert_refused(hybrid(coordinator, strategy, expanded, 3).await, "synonym");
-    }
     let request = HybridSearchRequest {
         pre_analyzed_terms: vec!["new".into(), "york".into()],
         ..hybrid_request("new york", 0, FusionMode::GlobalRank)
     };
     let refused = SearchService::hybrid_search(coordinator, Request::new(request)).await;
     assert_refused(refused, "pre_analyzed_terms");
+    let request = HybridSearchRequest {
+        pre_analyzed_terms: vec!["new".into(), "york".into()],
+        prefixes: vec![TermPrefix::default()],
+        phrase: None,
+        ..hybrid_request("new york", 0, FusionMode::GlobalRank)
+    };
+    let refused = SearchService::hybrid_search(coordinator, Request::new(request)).await;
+    assert_refused(refused, "whole term list");
     fleet.stop();
 }
 

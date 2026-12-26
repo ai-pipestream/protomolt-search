@@ -310,7 +310,7 @@ async fn an_unbound_node_holds_its_vectors_to_the_embedding_it_states_and_report
         .unwrap();
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let backend = client
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -333,7 +333,7 @@ async fn a_node_that_states_nothing_reports_the_bound_embedding() {
         let mut client = client.clone();
         async move {
             client
-                .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+                .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
                 .await
                 .unwrap()
                 .into_inner()

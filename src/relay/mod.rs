@@ -57,13 +57,15 @@ pub use self::merge_values::merge_aggregate_shares;
 pub use self::vector::merge_vector_backend;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tonic::Status;
+use tonic::{Response, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::node_service_server::NodeServiceServer;
+use crate::rows_coming_back::{beside, ToldByChildren};
 use crate::stats_identity::stale_stats_epoch_status;
 use crate::stats_identity::{StatsClaim, StatsIncarnation};
 
@@ -82,18 +84,6 @@ pub struct RelayInner {
 }
 
 impl RelayInner {
-    /// The current map reading and a coordinator frozen over exactly
-    /// its children: the pair every decision starts from.
-    fn pin(&self) -> (MapSnapshot, CoordinatorServiceImpl) {
-        let snapshot = self.map.current();
-        let frozen = self.base.frozen_over(
-            snapshot.topology_generation,
-            &snapshot.map.routes,
-            snapshot.map.placement.clone(),
-        );
-        (snapshot, frozen)
-    }
-
     /// Refuse by name when the map moved since `pinned` was taken.
     fn still_current(&self, pinned: &MapSnapshot, route: &str) -> Result<(), Status> {
         let now = self.map.current();
@@ -118,6 +108,9 @@ impl RelayInner {
 #[derive(Clone)]
 pub struct RelayService {
     inner: Arc<RelayInner>,
+    /// What the children have said, in the call this clone serves, of rows
+    /// they are still bringing back.
+    told: Arc<ToldByChildren>,
 }
 
 impl std::ops::Deref for RelayService {
@@ -129,6 +122,40 @@ impl std::ops::Deref for RelayService {
 }
 
 impl RelayService {
+    /// Serve one call that selects or counts rows on a clone of its own, and
+    /// pass on what the children say meanwhile of rows they lack.
+    async fn telling<T, Served>(
+        &self,
+        serve: impl FnOnce(Self) -> Served,
+    ) -> Result<Response<T>, Status>
+    where
+        Served: Future<Output = Result<Response<T>, Status>>,
+    {
+        let relay = Self {
+            inner: Arc::clone(&self.inner),
+            told: Arc::default(),
+        };
+        let told = Arc::clone(&relay.told);
+        let answer = serve(relay).await?;
+        beside(told.together(), async { Ok(answer) }).await
+    }
+
+    /// The current map reading and a coordinator frozen over exactly
+    /// its children: the pair every decision starts from. The call this
+    /// clone serves passes on what those children say of rows they lack.
+    fn pin(&self) -> (MapSnapshot, CoordinatorServiceImpl) {
+        let snapshot = self.map.current();
+        let frozen = self
+            .base
+            .frozen_over(
+                snapshot.topology_generation,
+                &snapshot.map.routes,
+                snapshot.map.placement.clone(),
+            )
+            .passing_on(Arc::clone(&self.told));
+        (snapshot, frozen)
+    }
+
     /// A relay over `coordinator`'s shard set. The coordinator supplies
     /// the child links, the UDP key, the placement mask, and the stream
     /// fan-out; the relay adds the node-facing surface.
@@ -156,6 +183,7 @@ impl RelayService {
                 stats_incarnation: Default::default(),
                 signals: Arc::new(Mutex::new(HashMap::new())),
             }),
+            told: Arc::default(),
         }
     }
 

@@ -7,11 +7,10 @@ use tonic::Status;
 
 use super::refuse;
 use super::selection::{filter_predicate, Predicate};
-use crate::coordinator::{CoordinatorServiceImpl, PhraseClause, RequestFilters};
+use crate::coordinator::{CoordinatorServiceImpl, Expansions, LeafClause, RequestFilters};
 use crate::pb::{
     search_query, selection_query, BooleanPlanGroup, BooleanPlanLeaf, BooleanPlanNode,
     BooleanQuery, DenseQuery, FilterQuery, LexicalQuery, SearchQuery, SelectionQuery,
-    SynonymExpansion,
 };
 
 /// One leaf of a compiled `BooleanQuery` as the coordinator names it:
@@ -29,8 +28,9 @@ pub(super) struct BooleanLeafMeta {
 pub(super) enum LexicalClause {
     /// Any of these analyzed terms, in the body.
     Terms(Vec<String>),
-    /// A phrase, whose field and terms the stats round resolves.
-    Phrase(Box<PhraseClause>),
+    /// Terms with a phrase, prefixes or synonym rules, whose field, terms
+    /// and window the stats round resolves.
+    Leaf(Box<LeafClause>),
 }
 
 /// A `BooleanQuery` compiled once: the wire tree over indexed leaves
@@ -63,17 +63,15 @@ impl CompiledBoolean {
         Ok(compiled)
     }
 
-    /// The synonym rules the phrase clauses expanded.
-    pub(super) fn synonym_expansions(&self) -> Vec<SynonymExpansion> {
-        self.meta
-            .iter()
-            .filter_map(|meta| match &meta.lexical {
-                Some(LexicalClause::Phrase(phrase)) => Some(&phrase.synonyms),
-                _ => None,
-            })
-            .flatten()
-            .cloned()
-            .collect()
+    /// What the clauses' prefixes and synonym rules added.
+    pub(super) fn expansions(&self) -> Expansions {
+        let mut all = Expansions::default();
+        for meta in &self.meta {
+            if let Some(LexicalClause::Leaf(clause)) = &meta.lexical {
+                all.extend(clause.expansions.clone());
+            }
+        }
+        all
     }
 
     fn push_leaf(&mut self, leaf: crate::pb::boolean_plan_leaf::Leaf, meta: BooleanLeafMeta) {
@@ -176,18 +174,12 @@ async fn lexical_clause(
     id: &str,
     query: &LexicalQuery,
 ) -> Result<LexicalClause, Status> {
-    if query.text.is_empty() {
+    if query.text.is_empty() && query.prefixes.is_empty() {
         return Err(refuse(format!("lexical clause {id:?} has empty text")));
     }
-    if !query.prefixes.is_empty() {
-        return Err(refuse(format!(
-            "lexical clause {id:?}: a prefix constraint is not served inside \
-             BooleanQuery yet; use a single lexical leaf selection for it"
-        )));
-    }
-    if query.phrase.is_some() {
-        let phrase = PhraseClause::analyze(coordinator, query).await?;
-        return Ok(LexicalClause::Phrase(Box::new(phrase)));
+    if LeafClause::needed(query) {
+        let clause = LeafClause::analyze(coordinator, query).await?;
+        return Ok(LexicalClause::Leaf(Box::new(clause)));
     }
     coordinator
         .analyze_terms(&query.text, query.analysis.as_ref())
@@ -196,7 +188,7 @@ async fn lexical_clause(
 }
 
 /// The lexical wire leaf. Its global statistics are zero here, and a
-/// phrase's field, terms and window unset; the stats round fills them on
+/// [`LeafClause`]'s field, terms and window unset; the stats round fills them on
 /// every attempt.
 fn lexical_leaf(
     coordinator: &CoordinatorServiceImpl,
@@ -208,7 +200,7 @@ fn lexical_leaf(
         analysis_fingerprint: crate::analyzer::analysis_fingerprint(query.analysis.as_ref()),
         terms: match clause {
             LexicalClause::Terms(terms) => terms.clone(),
-            LexicalClause::Phrase(_) => Vec::new(),
+            LexicalClause::Leaf(_) => Vec::new(),
         },
         global_doc_count: 0,
         global_total_doc_length: 0,

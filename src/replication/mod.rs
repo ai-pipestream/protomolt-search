@@ -25,6 +25,12 @@ mod half_row_tests;
 mod live;
 #[cfg(test)]
 mod live_fixture;
+#[cfg(test)]
+mod open_row_tests;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod restore_tests;
 mod sync;
 #[cfg(test)]
 mod tests;

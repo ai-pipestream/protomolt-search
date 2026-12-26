@@ -16,6 +16,7 @@ pub(crate) fn redact_execution(response: &mut QueryResponse) {
         aggregate: _,
         groups: _,
         synonym_expansions: _,
+        prefix_expansions: _,
         field_details_redacted: _,
         execution_details_redacted,
         // How complete the answer is, how many shards stand behind it and

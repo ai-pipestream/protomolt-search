@@ -75,7 +75,7 @@ pub(crate) fn fleet_corpus() -> Vec<f32> {
     unit_vectors(N_DOCS, DIM, 0xC0FE_0001)
 }
 
-fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
+pub(crate) fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
     let text = if id.is_multiple_of(2) {
         format!("zebra document {id}")
     } else {
@@ -185,6 +185,11 @@ impl FaultyFleet {
             links: [link_0, faulty_link, steady_link],
             _handles: [shard_0.into(), faulty.into(), steady.into()],
         }
+    }
+
+    /// Shard `shard`'s node, past the faults of shard 1's primary address.
+    pub(crate) fn node(&self, shard: usize) -> NodeLink {
+        self.links[[0, 2][shard]].clone()
     }
 
     /// A coordinator over nodes of the fleet, given by address.

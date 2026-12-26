@@ -42,6 +42,12 @@ pub struct Artifact {
     pub sha256: String,
 }
 
+/// A snapshot of every row writes no count of missing ones, so its
+/// manifest has the bytes and the digest that older builds give it.
+fn is_zero(rows: &u64) -> bool {
+    *rows == 0
+}
+
 /// The manifest as it is written to `snapshot-manifest.json`. Field
 /// order is the encoding order, so the same manifest always encodes to
 /// the same bytes and its SHA-256 pins it.
@@ -57,6 +63,10 @@ pub struct RepositoryManifest {
     pub vector_rows: u64,
     pub document_rows: u64,
     pub live_rows: u64,
+    /// Rows the shard held at the export that are not in the artifacts: a
+    /// row that waited for its vector, and the unsealed rows beside it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unsealed_rows: u64,
     pub analysis_fingerprints: Vec<u64>,
     pub wal_generation: u64,
     pub wal_high_watermark: u64,
@@ -139,6 +149,7 @@ impl RepositoryManifest {
             vector_rows: self.vector_rows,
             document_rows: self.document_rows,
             live_rows: self.live_rows,
+            unsealed_rows: self.unsealed_rows,
             analysis_fingerprints: self.analysis_fingerprints.clone(),
             wal_generation: self.wal_generation,
             wal_high_watermark: self.wal_high_watermark,
@@ -167,6 +178,7 @@ impl RepositoryManifest {
             vector_rows: manifest.vector_rows,
             document_rows: manifest.document_rows,
             live_rows: manifest.live_rows,
+            unsealed_rows: manifest.unsealed_rows,
             analysis_fingerprints: manifest.analysis_fingerprints.clone(),
             wal_generation: manifest.wal_generation,
             wal_high_watermark: manifest.wal_high_watermark,
