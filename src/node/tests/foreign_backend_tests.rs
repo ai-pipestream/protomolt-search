@@ -8,8 +8,7 @@ use crate::pb::VectorBackendConfig as WireVectorBackendConfig;
 const DIM: usize = 8;
 
 fn scratch(name: &str) -> PathBuf {
-    let root =
-        std::env::temp_dir().join(format!("foreign-backend-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("foreign-backend-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     root
@@ -92,6 +91,7 @@ fn a_snapshot_of_another_backend_is_refused_and_installs_nothing() {
     let source_path = root.join("source.tv");
     graph_shard(&source_path, 3);
     let source = NodeServiceImpl::open(config(&source_path, crate::hnsw::HNSW), None).unwrap();
+    source.flush_index().unwrap();
     let directory = root.join("repository");
     std::fs::create_dir_all(&directory).unwrap();
     let (manifest, _) = source
@@ -134,9 +134,15 @@ fn a_start_over_another_backends_shard_names_the_flag() {
         let refused = NodeServiceImpl::open(config(&path, EMBEDDED_TURBOVEC), None)
             .map(|_| ())
             .unwrap_err();
-        assert!(refused.contains("--vector-backend=hnsw"), "{rows} rows: {refused}");
+        assert!(
+            refused.contains("--vector-backend=hnsw"),
+            "{rows} rows: {refused}"
+        );
         let served = NodeServiceImpl::open(config(&path, crate::hnsw::HNSW), None).unwrap();
-        let len = read_shard(&served.state).index.as_ref().map_or(0, VectorIndex::len);
+        let len = read_shard(&served.state)
+            .index
+            .as_ref()
+            .map_or(0, VectorIndex::len);
         assert_eq!(len, rows);
     }
     std::fs::remove_dir_all(root).unwrap();
