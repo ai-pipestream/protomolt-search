@@ -177,6 +177,11 @@ fn maturity_knobs_parse_with_safe_defaults() {
         defaults.max_rerank_bytes,
         crate::coordinator::DEFAULT_MAX_RERANK_BYTES
     );
+    assert_eq!(
+        defaults.stream_backlog.limit(),
+        crate::node::DEFAULT_STREAM_BACKLOG_BYTES
+    );
+    assert_eq!(defaults.keepalive, crate::http2::Keepalive::default());
     let cfg = parse(&with(
         &node,
         &[
@@ -187,6 +192,9 @@ fn maturity_knobs_parse_with_safe_defaults() {
             "--hedge-delay-ms=200",
             "--rerank-parallel=8",
             "--max-rerank-mib=32",
+            "--stream-backlog-mib=64",
+            "--http2-keepalive-ms=2500",
+            "--http2-keepalive-timeout-ms=4000",
         ],
     ))
     .unwrap();
@@ -197,6 +205,11 @@ fn maturity_knobs_parse_with_safe_defaults() {
     assert_eq!(cfg.hedge_delay_ms, 200);
     assert_eq!(cfg.rerank_parallel, 8);
     assert_eq!(cfg.max_rerank_bytes, 32 * 1024 * 1024);
+    assert_eq!(cfg.stream_backlog.limit(), 64 * 1024 * 1024);
+    assert_eq!(
+        cfg.keepalive,
+        crate::http2::Keepalive::from_millis(2500, 4000)
+    );
     for refused in [
         "--floor-delta=-0.1",
         "--shard-timeout-ms=0",
@@ -205,6 +218,9 @@ fn maturity_knobs_parse_with_safe_defaults() {
         "--max-k=0",
         "--signal-batch=0",
         "--max-rerank-mib=0",
+        "--stream-backlog-mib=0",
+        "--http2-keepalive-ms=0",
+        "--http2-keepalive-timeout-ms=0",
         "--chunk-blocks=many",
     ] {
         assert!(parse(&with(&node, &[refused])).is_err(), "{refused}");
