@@ -198,14 +198,15 @@ impl CoordinatorServiceImpl {
     where
         Fut: Future<Output = Result<T, Status>>,
     {
+        #[cfg(feature = "net")]
         loop {
             let answer = Box::pin(search(self.clone())).await?;
-            #[cfg(feature = "net")]
-            if !self.backend_rows_confirmed().await? {
-                continue;
+            if self.backend_rows_confirmed().await? {
+                return Ok(answer);
             }
-            return Ok(answer);
         }
+        #[cfg(not(feature = "net"))]
+        Box::pin(search(self.clone())).await
     }
 
     /// The outcome as this request's response states it: a caller under a

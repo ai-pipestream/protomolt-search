@@ -18,16 +18,21 @@ pub(super) struct StoredFleet {
     _dir: dir::TestDir,
 }
 
+/// One of the fleet's shards, on disk in `dir` and with a log.
+pub(super) fn stored_shard_spec(shard: usize, dir: &dir::TestDir) -> ShardSpec {
+    let mut spec = fleet_shard_spec(shard, false, TURBO_ANALYSIS_BACKEND);
+    spec.config.index_path = Some(dir.join(format!("shard{shard}.tv")));
+    spec.config.wal = true;
+    spec.config.wal_buckets = 8;
+    spec
+}
+
 pub(super) async fn stored_fleet(tag: &str) -> StoredFleet {
     let dir = dir::tempdir(tag);
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     for shard in 0..2 {
-        let mut spec = fleet_shard_spec(shard, false, TURBO_ANALYSIS_BACKEND);
-        spec.config.index_path = Some(dir.join(format!("shard{shard}.tv")));
-        spec.config.wal = true;
-        spec.config.wal_buckets = 8;
-        let (addr, handle) = start_shard(spec).await;
+        let (addr, handle) = start_shard(stored_shard_spec(shard, &dir)).await;
         addrs.push(addr);
         handles.push(handle);
     }
@@ -368,35 +373,6 @@ async fn a_compaction_that_keeps_the_row_count_is_noticed() {
     let extent = |rows: &BackendRows| (rows.shards[0].first_id, rows.shards[0].rows);
     assert_eq!(extent(&now), extent(&built_from));
     assert!(!agrees(&addrs[0], &built_from).await);
-}
-
-/// The backend holds a row that was added after the shard's rows were
-/// recorded. Its id is not vouched for, so a search that meets it fails.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_backend_row_outside_the_record_fails_the_search_by_name() {
-    let dir = dir::tempdir("unrecorded");
-    let mut spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
-    spec.config.index_path = Some(dir.join("shard0.tv"));
-    let (first, _first) = start_shard(spec).await;
-    let mut spec = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
-    spec.config.index_path = Some(dir.join("shard1.tv"));
-    let last_document = spec.docs.split_off(SHARD_DOCS - 1);
-    let last_vector = spec.vectors.split_off((SHARD_DOCS - 1) * DIM);
-    let (second, _second) = start_shard(spec).await;
-    let addrs = [first, second];
-    let built_from = sealed_backend_rows_at(&addrs).await;
-    add(&addrs[1], last_document, &last_vector).await;
-    let refused = clustered(&addrs, &built_from)
-        .await
-        .search(Request::new(everything(None)))
-        .await
-        .unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    let named = format!("holds row {}, which its built_from", N_DOCS - 1);
-    assert!(refused.message().contains(&named), "{refused}");
-    let recorded = sealed_backend_rows_at(&addrs).await;
-    let whole = found(&clustered(&addrs, &recorded).await).await;
-    assert_eq!(whole, found(&embedded(&addrs)).await);
 }
 
 /// The provisional revisions of a streamed query are read at the versions it

@@ -41,6 +41,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_ahead.rs"]
+mod clustered_ahead;
 #[path = "query_api/clustered_deletes.rs"]
 mod clustered_deletes;
 #[path = "query_api/clustered_generation.rs"]

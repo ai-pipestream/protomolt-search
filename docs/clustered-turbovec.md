@@ -146,7 +146,11 @@ failure ([streaming query](streaming-query.md#completion-and-failure)).
 
 Rows added since the build are not in the backend, so a vector search does
 not find them until it is rebuilt. That is not a wrong row, and the check
-does not report it.
+does not report it. A backend that was given newer rows before `built_from`
+was updated answers the same way: rows outside every recorded range are left
+out, with or without a filter, and no search fails because of them. Only an
+FP32 `EXHAUSTIVE` query still refuses while the shards and the backend hold
+different numbers of rows, because it certifies every row.
 
 ## Configuration
 
@@ -186,8 +190,7 @@ the backend up, for each product shard:
    reports none.
 2. Build the vectors from that shard, only of the rows `first_id` up to but
    not including `first_id + rows`. Rows written meanwhile have higher ids:
-   leave them out, or stop writes during the build. A search that meets a row
-   outside every recorded range fails with `FAILED_PRECONDITION` and names it.
+   searches leave them out until they are recorded.
 3. Write the reading from step 1 into `built_from`; the shard above gives
    `"1048576 983040 <64 hex digits>"`. If the shard was renumbered during the
    build it no longer matches this reading: every search leaves it out by
