@@ -278,15 +278,13 @@ async fn a_vector_wider_than_the_reported_width_is_refused() {
 /// compare, and the shard's error, instead of passing.
 #[tokio::test]
 async fn no_answering_shard_is_not_a_pass() {
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
+    let dead = "http://127.0.0.1:1";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cluster = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(
         Server::builder()
             .add_service(CoordinatorServiceImpl::into_server(
-                CoordinatorServiceImpl::new(vec![addr.clone()]),
+                CoordinatorServiceImpl::new(vec![dead.into()]),
                 MAX_MESSAGE_BYTES,
             ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
@@ -294,7 +292,7 @@ async fn no_answering_shard_is_not_a_pass() {
     let console = console(&cluster, Some(provider(MODEL, DIM, DIM).await)).await;
     let error = console.check_embedder().await.unwrap_err();
     assert!(
-        error.contains("no shard answered") && error.contains(&addr),
+        error.contains("no shard answered") && error.contains(dead),
         "{error}"
     );
 }
