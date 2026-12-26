@@ -148,7 +148,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
 
     // 1. Lexical shape: inline `$5000 25 kg in 2024` filters out Docs 1 & 2 even though all three
     //    contain `"lithium batteries"`, leaving ONLY Doc 0!
-    let lex_resp = lexical_query(&coord).await;
+    let lex_resp = lexical_query(&coord, "lithium batteries $5000 25 kg in 2024", Vec::new()).await;
     assert_eq!(
         lex_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]

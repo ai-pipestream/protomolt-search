@@ -63,12 +63,12 @@ pub(super) async fn execute_sorted_lexical(
              relevance (a pool) or name the membership as a filter (a browse)",
         ));
     }
-    let pre_terms = run.residual_terms(query);
+    let pre_terms = run.residual_terms(query)?;
     let terms = if !pre_terms.is_empty() {
         pre_terms
     } else {
         base.coordinator
-            .analyze_terms(&query.text, query.analysis.as_ref())
+            .analyze_terms(&run.effective_text(query), query.analysis.as_ref())
             .await?
     };
     if terms.is_empty() {
