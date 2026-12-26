@@ -144,6 +144,9 @@ pub(crate) struct ShardState {
     /// next start has theirs, so nothing is written until then, neither to them
     /// nor to the one that goes.
     pub(crate) half_installed: Option<String>,
+    /// What the rows outside every segment count for under the node's
+    /// write memory.
+    pub(crate) unsealed: UnsealedRows,
 }
 
 #[derive(Clone)]

@@ -1,6 +1,8 @@
 //! Scan execution, floor publication, request limits, and streaming options.
 
 use crate::chunked::DEFAULT_CHUNK_BLOCKS;
+use crate::http2::{Keepalive, DEFAULT_KEEPALIVE_MS, DEFAULT_KEEPALIVE_TIMEOUT_MS};
+use crate::node::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 use crate::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
 
 use super::file::FileConfig;
@@ -34,6 +36,8 @@ pub(super) struct Limits {
     pub(super) max_message_bytes: usize,
     pub(super) max_search_message_bytes: usize,
     pub(super) max_concurrent_streams: u32,
+    pub(super) stream_backlog: StreamBacklog,
+    pub(super) keepalive: Keepalive,
     pub(super) max_k: u32,
     pub(super) signal_batch: u32,
     pub(super) max_rerank_bytes: u64,
@@ -138,6 +142,26 @@ fn search_message_bytes(mib: Option<usize>, max_message_bytes: usize) -> Result<
     Ok(bytes)
 }
 
+/// Both times of the listeners' keepalive. Zero is refused: it would close
+/// every connection, or ping without a pause.
+fn resolve_keepalive(o: Options, file: &FileConfig) -> Result<Keepalive, String> {
+    let positive = |flag: &str, file: Option<u32>, default: u32| {
+        positive_u32(flag, o.value_or(flag, file, default)?, "milliseconds")
+    };
+    Ok(Keepalive::from_millis(
+        positive(
+            "http2-keepalive-ms",
+            file.http2_keepalive_ms,
+            DEFAULT_KEEPALIVE_MS,
+        )?,
+        positive(
+            "http2-keepalive-timeout-ms",
+            file.http2_keepalive_timeout_ms,
+            DEFAULT_KEEPALIVE_TIMEOUT_MS,
+        )?,
+    ))
+}
+
 pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Result<Limits, String> {
     let max_message_bytes = match o.value::<usize>("max-message-mib", file.max_message_mib)? {
         Some(mib) => mib
@@ -166,10 +190,16 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
         Some(mib) => mib_to_bytes("max-rerank-mib", mib)?,
         None => crate::coordinator::DEFAULT_MAX_RERANK_BYTES,
     };
+    let stream_backlog = match o.value("stream-backlog-mib", file.stream_backlog_mib)? {
+        Some(mib) => mib_to_bytes("stream-backlog-mib", mib)?,
+        None => DEFAULT_STREAM_BACKLOG_BYTES,
+    };
     Ok(Limits {
         max_message_bytes,
         max_search_message_bytes,
         max_concurrent_streams,
+        stream_backlog: StreamBacklog::new(stream_backlog),
+        keepalive: resolve_keepalive(o, file)?,
         max_k,
         signal_batch,
         max_rerank_bytes,

@@ -232,7 +232,8 @@ fn held_views_share_images_across_retirements_and_keep_gaps_during_appends() {
     assert_eq!(exact.row_values(5, 8).unwrap(), fixture.vectors[5 * DIM..]);
     assert_eq!(before.exact_vectors(2).unwrap().len(), 2);
     exact.verify_payload().unwrap();
-    let many: Vec<usize> = slots.into_iter().cycle().take(2100).collect();
+    // Enough rows to give several threads something to do.
+    let many: Vec<usize> = slots.into_iter().cycle().take(50_000).collect();
     let scored = exact
         .score_slots_profiled(&fixture.vectors[..DIM], &many, 4)
         .unwrap();

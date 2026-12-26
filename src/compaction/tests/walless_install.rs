@@ -82,7 +82,7 @@ async fn a_half_installed_image_refuses_the_cutover() {
 /// The other side of the marker: a publication that fails once the marker
 /// is written rolls back at once (the manifest the cutover kept, the staged
 /// outputs removed, the marker removed), and the work directory stays for
-/// inspection, refused by name until it is removed.
+/// inspection until the next run clears it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publication_failed_after_the_marker_rolls_back_and_keeps_the_work_dir() {
     let (index_path, node) = walless_fixture("publish-after-marker", 120);
@@ -110,13 +110,6 @@ async fn a_publication_failed_after_the_marker_rolls_back_and_keeps_the_work_dir
     assert!(default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 120);
 
-    let status = compact_by_num(&node).await.unwrap_err();
-    assert!(
-        status.message().contains("compaction work directory")
-            && status.message().contains("is not empty"),
-        "{status}"
-    );
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (120, 120));
     assert_eq!(served_texts(&node).len(), 120);
@@ -210,9 +203,6 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     assert_eq!(kept.exists(), !rolled_back);
     if let Some(blocker) = blocker {
         std::fs::remove_dir(blocker).unwrap();
-    }
-    if rolled_back {
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     }
 
     seal_five_more_rows(&node);

@@ -101,6 +101,8 @@ pub struct NodeAgentConfig {
     /// Listener TLS for placed replicas (the node listeners' material).
     pub tls: Option<crate::security::ServerTls>,
     pub max_message_bytes: usize,
+    /// Keepalive of the placed replicas' listeners.
+    pub keepalive: crate::http2::Keepalive,
 }
 
 /// One shard this node serves and reports.

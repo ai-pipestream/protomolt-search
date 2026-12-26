@@ -54,8 +54,8 @@ child's summary yields `QUERY_STATUS_WARN`; nothing orders it against that
 summary, so a relay that reads it later may still answer
 `QUERY_STATUS_SUCCESS`, as a node may, and the parent discards what follows
 its `Stop`. The relay keeps no heap and raises no floor of its own. It passes
-the parent's `keep_rows` on to every child, so each leaf shard leaves out the
-rows under its own best that many.
+the parent's `keep_rows` or `keep_parents` on to every child, so each leaf
+shard leaves out the rows under its own best that many.
 
 When the parent's Start sets `allow_partial_results`, a child that cannot
 be reached, runs out of capacity or does not finish inside the relay's shard

@@ -7,10 +7,11 @@ use tonic::Status;
 
 use super::refuse;
 use super::selection::{filter_predicate, Predicate};
-use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
+use crate::coordinator::{CoordinatorServiceImpl, PhraseClause, RequestFilters};
 use crate::pb::{
     search_query, selection_query, BooleanPlanGroup, BooleanPlanLeaf, BooleanPlanNode,
     BooleanQuery, DenseQuery, FilterQuery, LexicalQuery, SearchQuery, SelectionQuery,
+    SynonymExpansion,
 };
 
 /// One leaf of a compiled `BooleanQuery` as the coordinator names it:
@@ -20,8 +21,16 @@ pub(super) struct BooleanLeafMeta {
     pub(super) id: String,
     pub(super) positive: bool,
     pub(super) filters: Option<RequestFilters>,
-    /// The analyzed terms of a lexical leaf, the stats round's input.
-    pub(super) terms: Option<Vec<String>>,
+    /// The stats round's input of a lexical leaf.
+    pub(super) lexical: Option<LexicalClause>,
+}
+
+/// What a lexical leaf looks up.
+pub(super) enum LexicalClause {
+    /// Any of these analyzed terms, in the body.
+    Terms(Vec<String>),
+    /// A phrase, whose field and terms the stats round resolves.
+    Phrase(Box<PhraseClause>),
 }
 
 /// A `BooleanQuery` compiled once: the wire tree over indexed leaves
@@ -52,6 +61,19 @@ impl CompiledBoolean {
         compiled.root =
             compile_boolean_group(coordinator, boolean, true, 1, &mut compiled, true).await?;
         Ok(compiled)
+    }
+
+    /// The synonym rules the phrase clauses expanded.
+    pub(super) fn synonym_expansions(&self) -> Vec<SynonymExpansion> {
+        self.meta
+            .iter()
+            .filter_map(|meta| match &meta.lexical {
+                Some(LexicalClause::Phrase(phrase)) => Some(&phrase.synonyms),
+                _ => None,
+            })
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     fn push_leaf(&mut self, leaf: crate::pb::boolean_plan_leaf::Leaf, meta: BooleanLeafMeta) {
@@ -126,13 +148,13 @@ async fn compile_search_leaf(
         id: search.id.clone(),
         positive,
         filters: None,
-        terms: None,
+        lexical: None,
     };
     let leaf = match search.query.as_ref() {
         Some(search_query::Query::Lexical(query)) => {
-            let terms = lexical_leaf_terms(coordinator, &search.id, query).await?;
-            let leaf = lexical_leaf(coordinator, query, terms.clone());
-            meta.terms = Some(terms);
+            let clause = lexical_clause(coordinator, &search.id, query).await?;
+            let leaf = lexical_leaf(coordinator, query, &clause);
+            meta.lexical = Some(clause);
             leaf
         }
         Some(search_query::Query::Dense(query)) => dense_leaf(&search.id, query)?,
@@ -147,46 +169,55 @@ async fn compile_search_leaf(
     Ok(())
 }
 
-/// Validate a lexical clause and analyze its text into the terms the
-/// shards resolve membership from.
-async fn lexical_leaf_terms(
+/// Validate a lexical clause and analyze its text into what the shards
+/// resolve membership from.
+async fn lexical_clause(
     coordinator: &CoordinatorServiceImpl,
     id: &str,
     query: &LexicalQuery,
-) -> Result<Vec<String>, Status> {
+) -> Result<LexicalClause, Status> {
     if query.text.is_empty() {
         return Err(refuse(format!("lexical clause {id:?} has empty text")));
     }
-    if query.phrase.is_some() || !query.prefixes.is_empty() {
+    if !query.prefixes.is_empty() {
         return Err(refuse(format!(
-            "lexical clause {id:?}: a phrase or prefix constraint is not served inside \
-             BooleanQuery yet (membership there is resolved from term \
-             bitmaps, which carry no positions); use a single lexical leaf \
-             selection for a phrase"
+            "lexical clause {id:?}: a prefix constraint is not served inside \
+             BooleanQuery yet; use a single lexical leaf selection for it"
         )));
+    }
+    if query.phrase.is_some() {
+        let phrase = PhraseClause::analyze(coordinator, query).await?;
+        return Ok(LexicalClause::Phrase(Box::new(phrase)));
     }
     coordinator
         .analyze_terms(&query.text, query.analysis.as_ref())
         .await
+        .map(LexicalClause::Terms)
 }
 
-/// The lexical wire leaf. Its global statistics are zero here; the
-/// stats round fills them on every attempt.
+/// The lexical wire leaf. Its global statistics are zero here, and a
+/// phrase's field, terms and window unset; the stats round fills them on
+/// every attempt.
 fn lexical_leaf(
     coordinator: &CoordinatorServiceImpl,
     query: &LexicalQuery,
-    terms: Vec<String>,
+    clause: &LexicalClause,
 ) -> crate::pb::boolean_plan_leaf::Leaf {
     let params = coordinator.bm25_params();
     crate::pb::boolean_plan_leaf::Leaf::Lexical(crate::pb::BooleanPlanLexical {
         analysis_fingerprint: crate::analyzer::analysis_fingerprint(query.analysis.as_ref()),
-        terms,
+        terms: match clause {
+            LexicalClause::Terms(terms) => terms.clone(),
+            LexicalClause::Phrase(_) => Vec::new(),
+        },
         global_doc_count: 0,
         global_total_doc_length: 0,
         global_doc_frequencies: Vec::new(),
         k1: params.k1 as f32,
         b: params.b as f32,
         score_stages: query.score_stages.clone(),
+        field: String::new(),
+        phrase: None,
     })
 }
 
@@ -237,15 +268,41 @@ fn compile_filter_leaf(
         id: filter.id.clone(),
         positive,
         filters: Some(filters),
-        terms: None,
+        lexical: None,
     };
     out.push_leaf(leaf, meta);
     Ok(())
 }
 
+/// The bounds on how many SHOULD clauses a document matches: the minimum
+/// resolved (zero is one with only SHOULD clauses, else zero), and the
+/// maximum as stated (zero is no upper limit).
+fn should_bounds(boolean: &BooleanQuery) -> Result<(u32, u32), Status> {
+    let clauses = boolean.should.len();
+    let (minimum, maximum) = (boolean.minimum_should_match, boolean.maximum_should_match);
+    for (name, bound) in [
+        ("minimum_should_match", minimum),
+        ("maximum_should_match", maximum),
+    ] {
+        if bound as usize > clauses {
+            return Err(refuse(format!(
+                "{name} {bound} exceeds {clauses} SHOULD clauses"
+            )));
+        }
+    }
+    let only_should = boolean.must.is_empty() && clauses > 0;
+    let minimum = if only_should { minimum.max(1) } else { minimum };
+    if maximum > 0 && maximum < minimum {
+        return Err(refuse(format!(
+            "maximum_should_match {maximum} is below minimum_should_match {minimum}: no \
+             document can match"
+        )));
+    }
+    Ok((minimum, maximum))
+}
+
 /// Compile one group: its clauses in MUST, SHOULD, MUST_NOT order, the
-/// SHOULD minimum resolved (zero is one with only SHOULD clauses, else
-/// zero). `root` marks the request's root group, whose MUST filter
+/// bounds of its SHOULD count resolved ([`should_bounds`]). `root` marks the request's root group, whose MUST filter
 /// leaves are the spine placement prunes shards by.
 fn compile_boolean_group<'a>(
     coordinator: &'a CoordinatorServiceImpl,
@@ -256,13 +313,7 @@ fn compile_boolean_group<'a>(
     root: bool,
 ) -> Compiling<'a, BooleanPlanGroup> {
     Box::pin(async move {
-        if boolean.minimum_should_match as usize > boolean.should.len() {
-            return Err(refuse(format!(
-                "minimum_should_match {} exceeds {} SHOULD clauses",
-                boolean.minimum_should_match,
-                boolean.should.len()
-            )));
-        }
+        let (minimum_should_match, maximum_should_match) = should_bounds(boolean)?;
         if boolean.must.is_empty() && boolean.should.is_empty() && boolean.must_not.is_empty() {
             return Err(refuse("an empty BooleanQuery has no membership rule"));
         }
@@ -288,19 +339,12 @@ fn compile_boolean_group<'a>(
         for clause in &boolean.must_not {
             must_not.push(compile_boolean_node(coordinator, clause, false, depth, out).await?);
         }
-        let minimum_should_match = if boolean.minimum_should_match == 0
-            && boolean.must.is_empty()
-            && !boolean.should.is_empty()
-        {
-            1
-        } else {
-            boolean.minimum_should_match
-        };
         Ok(BooleanPlanGroup {
             must,
             should,
             must_not,
             minimum_should_match,
+            maximum_should_match,
         })
     })
 }

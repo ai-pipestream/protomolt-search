@@ -147,7 +147,7 @@ pub(in crate::node_agent) fn agent_with(
         data_dir: dir.join("data"),
         node_addr: format!("http://{node_id}.invalid:1"),
         advertise_host: "127.0.0.1".to_string(),
-        replica_listen: "127.0.0.1:0".parse().unwrap(),
+        replica_listen: crate::harness::replica_listen(),
         lease_ms: 60_000,
         report_ms: 10_000,
         reconcile_ms: 10_000,
@@ -156,6 +156,7 @@ pub(in crate::node_agent) fn agent_with(
         template: shard_config(None),
         phrase_index: None,
         tls: None,
+        keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
     NodeAgent::new(config, configured)

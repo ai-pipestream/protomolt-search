@@ -14,6 +14,7 @@
 //! half-applied batch.
 
 mod aggregate;
+mod backlog;
 mod boolean;
 mod config;
 mod ingest;
@@ -31,7 +32,9 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod vectors;
+mod write_memory;
 
+pub use self::backlog::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 pub use self::boolean::BOOLEAN_MUST_SHORT_CIRCUIT_SKIPS;
 pub use self::config::{NodeConfig, LAYOUT_MEMORY, MAX_RERANK_PARALLEL};
 pub use self::projection::StagedDocumentCandidate;
@@ -52,6 +55,8 @@ pub use self::storage::{
     segments_root, unnamed_log,
 };
 pub use self::vectors::MatryoshkaRead;
+pub(crate) use self::write_memory::UnsealedRows;
+pub use self::write_memory::{WriteMemory, WriteMemoryUse};
 
 pub(crate) use self::aggregate::{agg_op_name, agg_op_of};
 pub(crate) use self::boolean::{evaluate_boolean_membership, EvaluatedBoolean};
@@ -68,7 +73,7 @@ pub(crate) use self::publication::{
 };
 #[cfg(feature = "net")]
 pub(crate) use self::rpc::StagedImage;
-pub(crate) use self::rpc::{check_keep_rows, collapse_conflict};
+pub(crate) use self::rpc::{check_kept, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
@@ -80,6 +85,9 @@ pub(crate) use self::storage::{
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
+#[cfg(test)]
+pub(in crate::node) use self::backlog::held_backlog;
+pub(in crate::node) use self::backlog::{backlog, BacklogRx, BacklogTx, STARTS_AT_ONCE};
 #[cfg(test)]
 pub(in crate::node) use self::boolean::filter_leaf_domains;
 #[cfg(test)]
@@ -109,7 +117,7 @@ pub(in crate::node) use self::scan::run_scan_batch;
 #[cfg(doc)]
 pub(in crate::node) use self::scan::MAX_COALESCE;
 pub(in crate::node) use self::scan::{
-    proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
+    drop_rows_under, proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
 };
 pub(in crate::node) use self::service::Brings;
 pub(in crate::node) use self::shard::{

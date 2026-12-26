@@ -32,6 +32,9 @@ use dir::tempdir;
 mod ingest;
 use ingest::ingest;
 
+#[path = "phrase_proximity/boolean_clauses.rs"]
+mod boolean_clauses;
+
 /// `(body, title)`. Under `body_spec` (whitespace tokens, STRIP_INVISIBLE,
 /// Porter): doc 2's soft hyphen is a token that normalizes to nothing, so
 /// `new` and `york` sit at ordinals 0 and 2 while their spans are one
@@ -441,11 +444,8 @@ async fn the_query_adapter_serves_the_single_lexical_leaf_and_refuses_the_rest()
     let lexical = |slop: u32| LexicalQuery {
         text: "new york".into(),
         analysis: Some(body_spec()),
-        score_stages: Vec::new(),
         phrase: Some(PhraseMatch { slop }),
-        prefixes: Vec::new(),
-        synonyms: Vec::new(),
-        synonyms_off: false,
+        ..Default::default()
     };
     let leaf = |slop: u32| SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
@@ -473,7 +473,7 @@ async fn the_query_adapter_serves_the_single_lexical_leaf_and_refuses_the_rest()
             .collect();
         assert_eq!(got, signature(&direct.hits), "slop {slop}");
     }
-    // Composite and boolean shapes refuse the constraint by name.
+    // Composite shapes refuse the constraint by name.
     let composite = SelectionQuery {
         node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
             operator: 0,

@@ -221,3 +221,40 @@ async fn a_scoped_stream_open_refuses_a_skip_mask() {
     assert_eq!(error.code(), tonic::Code::Internal);
     assert_eq!(error.message(), "a scoped vector scan takes no skip mask");
 }
+
+/// A scoped scan reads the rows of no shard before every shard has begun. So
+/// no shard may wait for memory that the unread rows of the others fill,
+/// however little there is for how many shards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scoped_stream_over_many_shards_needs_no_room_for_all_of_them() {
+    const ROWS: usize = 30_000;
+    let answer = ROWS as u64 * 12;
+    let backlog = crate::node::StreamBacklog::new(2 * answer);
+    let shards = (0..5).map(|shard| {
+        let config = crate::node::NodeConfig {
+            vector_field: "semantic".into(),
+            slot_offset: shard * ROWS as u64,
+            facet_fields: vec!["audience".into()],
+            stream_backlog: backlog.clone(),
+            ..crate::harness::stated_embedding("test-model", 16)
+        };
+        node_of(config, false, ROWS as u32, ROWS, 1)
+    });
+    let mut decision = access("semantic", FieldAction::Use);
+    decision.document_visibility = None;
+    let reader = CoordinatorServiceImpl::with_local_nodes(shards.collect())
+        .for_access(Some(&decision), "bm25_search")
+        .unwrap()
+        .for_vector_field("semantic", crate::harness::TEST_MODEL)
+        .unwrap();
+    let mut filters = RequestFilters::compile(&[], "").unwrap();
+    for exact in [false, true] {
+        filters.exact_fp32_scan = exact;
+        let search = reader.fanout_stream_search("many", &[0.25; 16], ROWS as u32, None, &filters);
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(60), search).await;
+        let answer = answer.expect("the shards wait for each other").unwrap();
+        assert_eq!(answer.hits.len(), ROWS, "exact: {exact}");
+        let ended = answer.summaries.iter().map(|summary| summary.end_reason());
+        assert!(ended.eq([StreamEndReason::Exhausted; 5]), "exact: {exact}");
+    }
+}
