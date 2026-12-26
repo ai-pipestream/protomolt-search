@@ -74,6 +74,7 @@ impl Bm25Store {
             None => Default::default(),
         };
         Ok(Self {
+            text_bytes: 0,
             fields,
             texts,
             lineages: crate::postings::parent_rows::LineageColumn::from_rows(lineages),
@@ -115,6 +116,7 @@ impl Bm25Store {
                 None => Vec::new(),
             };
             fields.push(FieldStore {
+                entry_bytes: 0,
                 name,
                 analysis_fingerprint: fingerprint,
                 postings,

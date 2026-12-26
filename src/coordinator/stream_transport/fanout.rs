@@ -1,5 +1,6 @@
 //! The open stream fan-out: signal lanes, cancellation and inbound messages.
 
+use super::CopyRole;
 use super::*;
 
 /// One open `StreamSearch` fan-out: a merged inbound lane plus the
@@ -16,8 +17,7 @@ pub(crate) struct StreamFanout {
     // completion all release the underlying RPC streams.
     pub(in crate::coordinator) readers: tokio::task::JoinSet<()>,
     pub(in crate::coordinator) reader_aborts: Vec<Option<tokio::task::AbortHandle>>,
-    pub(in crate::coordinator) merged_rx:
-        mpsc::Receiver<(usize, Result<Option<StreamSearchResponse>, Status>)>,
+    pub(in crate::coordinator) merged_rx: mpsc::Receiver<super::CopyDelivery>,
     pub(in crate::coordinator) floor_txs: Vec<Option<mpsc::Sender<StreamSearchRequest>>>,
     pub(in crate::coordinator) udp_lanes: Vec<Option<(u64, std::net::SocketAddr)>>,
     pub(in crate::coordinator) udp_socket: Option<Arc<std::net::UdpSocket>>,
@@ -28,6 +28,13 @@ pub(crate) struct StreamFanout {
     /// The request in whose health record a shard that fails or times out
     /// on this fan-out is marked.
     pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
+    /// Per shard, the copy to ask when the answering one fails, until the
+    /// fan-out asks it or no longer needs it (`failover.rs`).
+    pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
+    /// Per shard, its replica while it races the primary (`race.rs`).
+    pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
+    /// Per shard, the copies it opened and the one answering (`copy_tag.rs`).
+    pub(in crate::coordinator) copies: Vec<super::ShardCopies>,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -58,7 +65,7 @@ pub(crate) enum Inbound {
 }
 
 impl Inbound {
-    fn of((shard, item): (usize, Result<Option<StreamSearchResponse>, Status>)) -> Self {
+    pub(super) fn of(shard: usize, item: Result<Option<StreamSearchResponse>, Status>) -> Self {
         match item {
             Ok(Some(message)) => Self::Message(shard, Box::new(message)),
             Ok(None) => Self::Closed(shard),
@@ -117,8 +124,9 @@ impl StreamFanout {
     /// RPC instead of waiting forever. Neither path certifies completion.
     pub(crate) async fn cancel(&mut self) {
         self.send_udp_cancel();
-        let senders: Vec<mpsc::Sender<StreamSearchRequest>> =
+        let mut senders: Vec<mpsc::Sender<StreamSearchRequest>> =
             self.floor_txs.iter_mut().filter_map(Option::take).collect();
+        senders.extend(self.racing_senders());
         send_stream_stops(senders).await;
         self.readers.abort_all();
     }
@@ -128,9 +136,22 @@ impl StreamFanout {
         Err(status)
     }
 
+    /// Take the request lanes of every racing replica, cancelling each on
+    /// its signal lane.
+    fn racing_senders(&mut self) -> Vec<mpsc::Sender<StreamSearchRequest>> {
+        let races: Vec<_> = self.races.iter_mut().filter_map(Option::take).collect();
+        if let Some(socket) = self.udp_socket.as_deref() {
+            for (token, target) in races.iter().filter_map(|race| race.lane) {
+                self.send_signal(socket, target, crate::stream_signal::encode_cancel(token));
+            }
+        }
+        races.into_iter().map(|race| race.requests).collect()
+    }
+
     pub(crate) fn mark_completed(&mut self, shard: usize) {
         self.floor_txs[shard] = None;
         self.udp_lanes[shard] = None;
+        self.failovers[shard] = None;
     }
 
     /// Wait until the read barrier has settled: opened, or closed by a
@@ -156,17 +177,34 @@ impl StreamFanout {
             });
         }
         self.udp_lanes[shard] = None;
+        self.failovers[shard] = None;
         if let Some(reader) = self.reader_aborts[shard].take() {
             reader.abort();
         }
+        self.primary_won(shard);
     }
 
-    /// The next delivery of the merged lane, with a shard's failure as it
-    /// was received.
+    /// The next delivery of the merged lane from a copy that answers for
+    /// its shard or races for it, with what that copy is to the shard and
+    /// a shard's failure as it was received (`copy_tag.rs`).
+    pub(crate) async fn next_delivery(&mut self) -> Result<(CopyRole, Inbound), Status> {
+        loop {
+            let Some(delivery) = self.merged_rx.recv().await else {
+                return Err(Status::internal("stream fan-out ended without all shards"));
+            };
+            if let Some(admitted) = self.admit(delivery) {
+                return Ok(admitted);
+            }
+        }
+    }
+
+    /// The next delivery from a copy that answers for its shard, for a
+    /// consumer that races no copies.
     pub(crate) async fn next_inbound(&mut self) -> Result<Inbound, Status> {
-        match self.merged_rx.recv().await {
-            Some(delivery) => Ok(Inbound::of(delivery)),
-            None => Err(Status::internal("stream fan-out ended without all shards")),
+        loop {
+            if let (CopyRole::Answering, inbound) = self.next_delivery().await? {
+                return Ok(inbound);
+            }
         }
     }
 
@@ -175,9 +213,25 @@ impl StreamFanout {
         self.merged_rx.len()
     }
 
-    /// The next delivery, when one already waits on the merged lane.
+    /// [`Self::next_delivery`], when one already waits on the merged lane.
+    pub(crate) fn queued_delivery(&mut self) -> Option<(CopyRole, Inbound)> {
+        while let Ok(delivery) = self.merged_rx.try_recv() {
+            if let Some(admitted) = self.admit(delivery) {
+                return Some(admitted);
+            }
+        }
+        None
+    }
+
+    /// [`Self::next_inbound`], when one already waits on the merged lane.
+    #[cfg(any(test, feature = "net"))]
     pub(crate) fn queued_inbound(&mut self) -> Option<Inbound> {
-        self.merged_rx.try_recv().ok().map(Inbound::of)
+        while let Some((role, inbound)) = self.queued_delivery() {
+            if role == CopyRole::Answering {
+                return Some(inbound);
+            }
+        }
+        None
     }
 
     /// The next inbound message: `Ok(Some((shard, msg)))` for a payload,
@@ -320,12 +374,13 @@ pub(crate) fn closed_after_summary(
 
 impl Drop for StreamFanout {
     fn drop(&mut self) {
-        if self.floor_txs.iter().all(Option::is_none) {
+        if self.floor_txs.iter().all(Option::is_none) && self.races.iter().all(Option::is_none) {
             return;
         }
         self.send_udp_cancel();
-        let senders: Vec<mpsc::Sender<StreamSearchRequest>> =
+        let mut senders: Vec<mpsc::Sender<StreamSearchRequest>> =
             self.floor_txs.iter_mut().filter_map(Option::take).collect();
+        senders.extend(self.racing_senders());
         let readers = std::mem::take(&mut self.readers);
         let send_stops = async move {
             send_stream_stops(senders).await;

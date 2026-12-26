@@ -4,9 +4,11 @@ use std::collections::BTreeMap;
 
 use tonic::Status;
 
-use crate::node::{NodeServiceImpl, ShardState};
+use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors};
 use crate::pb::AddDocumentsRequest;
+
+use crate::wal::{ClockedTail, WalWriter};
 
 use super::super::{Analyze, Preflight, Shadow};
 
@@ -20,8 +22,49 @@ type RecordTextsBatch<'a> = (
 );
 
 impl NodeServiceImpl {
-    /// Batch-analyzes documents in `records` and applies the pass to `shadow` in clock order.
-    pub(in crate::compaction) fn apply_pass(
+    /// Apply the log through clock `watermark` to `shadow`, a piece of the log
+    /// at a time. The rows are written out into another output each time they
+    /// take their part of the write memory limit, so a compaction holds no
+    /// more of them than that however long it runs. Returns the number of
+    /// records.
+    pub(in crate::compaction) fn apply_tail(
+        &self,
+        shadow: &mut Shadow,
+        tail: &mut ClockedTail,
+        watermark: u64,
+        analyze: &mut Analyze<'_>,
+    ) -> Result<usize, Status> {
+        let mut count = 0;
+        while tail.applied() < watermark {
+            let records = tail
+                .read_some(watermark, self.replay_bytes())
+                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
+            count += records.len();
+            self.apply_pass(shadow, records, analyze)?;
+        }
+        Ok(count)
+    }
+
+    /// Write the shadow's tail into another staged output, unless documents
+    /// in it still wait for their vectors.
+    fn write_out_tail(&self, shadow: &mut Shadow) -> Result<(), Status> {
+        if !self.seal_shadow_tail(&mut shadow.state)? {
+            return Ok(());
+        }
+        let Some(Bm25Shard::Segmented(shard)) = shadow.state.bm25.as_ref() else {
+            return Err(Status::internal("the segmented shadow lost its catalog"));
+        };
+        shadow
+            .staged
+            .clone_from(&shard.snapshot().manifest().segments);
+        Ok(())
+    }
+
+    /// Batch-analyzes documents in `records` and applies the pass to `shadow`
+    /// in clock order. Looks after every record whether the tail is due to be
+    /// written out: with documents and vectors logged in turn, only a few
+    /// places in the log leave one that can be.
+    fn apply_pass(
         &self,
         shadow: &mut Shadow,
         records: Vec<crate::pb::wal::WalRecord>,
@@ -47,6 +90,9 @@ impl NodeServiceImpl {
                 shadow
                     .tailed_retirements
                     .push((source, wal.high_watermark()));
+            }
+            if self.copy_is_due(shadow.state.unsealed_bytes()) {
+                self.write_out_tail(shadow)?;
             }
         }
         if analyzed.next().is_some() {
@@ -279,32 +325,53 @@ impl NodeServiceImpl {
         Ok(out)
     }
 
-    /// Fsyncs the live WAL under the shard write lock and returns its high watermark.
-    pub(in crate::compaction) fn flush_live_wal(&self, pre: &Preflight) -> Result<u64, Status> {
+    /// Syncs the live WAL and returns the clock it is durable through. The
+    /// records are handed to the kernel under the shard's write lock and
+    /// synced without it, so readers do not wait for the disk.
+    pub(in crate::compaction) fn sync_live_wal(&self, pre: &Preflight) -> Result<u64, Status> {
+        let failed =
+            |e: std::io::Error| Status::internal(format!("wal fsync during compaction: {e}"));
+        let sync = {
+            let mut guard = crate::node::write_shard(&self.state);
+            compacted_wal(&mut guard, pre)?
+                .begin_sync()
+                .map_err(failed)?
+        };
+        #[cfg(test)]
+        crate::compaction::segment_staging_hook::run(
+            crate::compaction::segment_staging_hook::Point::LiveWalSyncing,
+            self,
+            &pre.index_path,
+        )
+        .map_err(|error| Status::internal(format!("live WAL sync hook: {error}")))?;
+        let synced = sync.finish().map_err(failed)?;
+        let through = synced.through();
         let mut guard = crate::node::write_shard(&self.state);
-        Self::flush_live_wal_locked(&mut guard, pre)
+        compacted_wal(&mut guard, pre)?.note_synced(synced);
+        Ok(through)
     }
+}
 
-    /// Fsyncs the live WAL on a caller-held write guard, aborting if a snapshot rotated it.
-    pub(in crate::compaction) fn flush_live_wal_locked(
-        guard: &mut ShardState,
-        pre: &Preflight,
-    ) -> Result<u64, Status> {
-        let wal = guard.wal.as_mut().ok_or_else(|| {
-            Status::failed_precondition("the shard lost its WAL during compaction")
-        })?;
-        if wal.generation() != pre.cutoff_generation {
-            return Err(Status::aborted(format!(
-                "a snapshot was installed on this shard during compaction (the WAL rotated from \
-                 generation {} to {}); the compaction is aborted and the live shard is untouched",
-                pre.cutoff_generation,
-                wal.generation()
-            )));
-        }
-        wal.flush()
-            .map_err(|e| Status::internal(format!("wal fsync during compaction: {e}")))?;
-        Ok(wal.high_watermark())
+/// The live WAL under the caller's write guard, while it is still the
+/// generation this run compacts: a snapshot install rotates it, and the run
+/// then has nothing left to cut over.
+pub(in crate::compaction) fn compacted_wal<'a>(
+    guard: &'a mut ShardState,
+    pre: &Preflight,
+) -> Result<&'a mut WalWriter, Status> {
+    let wal = guard
+        .wal
+        .as_mut()
+        .ok_or_else(|| Status::failed_precondition("the shard lost its WAL during compaction"))?;
+    if wal.generation() != pre.cutoff_generation {
+        return Err(Status::aborted(format!(
+            "a snapshot was installed on this shard during compaction (the WAL rotated from \
+             generation {} to {}); the compaction is aborted and the live shard is untouched",
+            pre.cutoff_generation,
+            wal.generation()
+        )));
     }
+    Ok(wal)
 }
 
 fn map_tailed(id_map: &mut BTreeMap<u64, u64>, old: u64, new: u64) -> Result<(), Status> {

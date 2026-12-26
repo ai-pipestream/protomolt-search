@@ -136,7 +136,31 @@ fn write_node_map_sections(
 /// store) or `store.links()` (when already linked); when neither carries an
 /// entry point (empty or below `MIN_GRAPH_ROWS`), writes a valid unlinked
 /// `PMHNSW01` image (`entry == NO_NODE`) with 0-byte link sections.
+///
+/// The image is written beside `path` and takes its place whole and synced,
+/// so whatever stops this leaves the image that was there.
 pub fn write_with_links(
+    store: &Store,
+    built: Option<&GraphLinks>,
+    config: &HnswConfig,
+    path: &Path,
+) -> Result<(), VectorError> {
+    let beside = crate::live_docs::unique_temp_path(path);
+    let placed = write_sections(store, built, config, &beside).and_then(|()| {
+        std::fs::rename(&beside, path)
+            .and_then(|()| crate::postings::fsync_parent(path))
+            .map_err(write_error(path))
+    });
+    placed.map_err(|error| match std::fs::remove_file(&beside) {
+        Err(left) if left.kind() != std::io::ErrorKind::NotFound => VectorError::new(format!(
+            "{error}; {} is left over: {left}",
+            beside.display()
+        )),
+        _ => error,
+    })
+}
+
+fn write_sections(
     store: &Store,
     built: Option<&GraphLinks>,
     config: &HnswConfig,

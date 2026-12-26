@@ -35,7 +35,7 @@ impl SegmentCatalog {
         let wanted: BTreeSet<&str> = input_ids.iter().map(String::as_str).collect();
         let expected_rows = compaction_input_rows(&current, &wanted, &sources)?;
         let sources = keep_input_colocation(&current, &wanted, sources);
-        let outputs = self.stage_compaction_outputs(sources, expected_rows)?;
+        let (outputs, _claims) = self.stage_compaction_outputs(sources, expected_rows)?;
         let mut manifest = current
             .published_manifest()
             .with_binding(current.binding())?;
@@ -62,11 +62,15 @@ impl SegmentCatalog {
         &self,
         sources: Vec<SegmentSource<'_>>,
         expected_rows: u64,
-    ) -> Result<Vec<SegmentMetadata>, String> {
+    ) -> Result<(Vec<SegmentMetadata>, Vec<StageClaim>), String> {
         let mut outputs = Vec::with_capacity(sources.len());
+        let mut claims = Vec::with_capacity(sources.len());
         for source in sources {
             match stage_segment(&self.root, source) {
-                Ok(metadata) => outputs.push(metadata),
+                Ok((metadata, claim)) => {
+                    outputs.push(metadata);
+                    claims.push(claim);
+                }
                 Err(error) => {
                     cleanup_staged(&self.root, &outputs);
                     return Err(error);
@@ -97,7 +101,7 @@ impl SegmentCatalog {
                 "compaction outputs have {output_rows} rows, expected {expected_rows} dense live rows"
             ));
         }
-        Ok(outputs)
+        Ok((outputs, claims))
     }
 
     /// Rebuild full-history WAL generations into bounded immutable segments

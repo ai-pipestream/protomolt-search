@@ -1,5 +1,6 @@
 //! Typed heap column stores, `ColumnSet`, metadata records, and mmapped column slices.
 
+mod heap;
 mod map_stores;
 mod metadata;
 mod set;

@@ -46,14 +46,14 @@ pub(super) fn resolve_advertise(
 /// The node configuration an agent opens assigned shards with: the
 /// process-wide settings, with the per-shard ones taken from the first
 /// configured shard.
-fn agent_template(
-    cfg: &Config,
-    turbo_handshake: Option<&turbo_client::IndexGenerationHandshake>,
-) -> NodeConfig {
+fn agent_template(startup: &Startup<'_>) -> NodeConfig {
+    let cfg = startup.cfg;
     NodeConfig {
         max_k: cfg.max_k,
         udp_hmac_key: cfg.udp_hmac_key.clone(),
         vector_mmap: cfg.vector_mmap,
+        scan_memory: startup.scan_memory.clone(),
+        write_memory: startup.write_memory.clone(),
         seal_tail_docs: cfg.seal_tail_docs,
         chunk_blocks: cfg.chunk_blocks,
         share_floors: cfg.share_floors,
@@ -62,6 +62,7 @@ fn agent_template(
         coalesce: cfg.coalesce,
         scan_parallel: cfg.scan_parallel,
         rerank_parallel: cfg.rerank_parallel,
+        stream_backlog: cfg.stream_backlog.clone(),
         floor_delta: cfg.floor_delta,
         floor_warmup_chunks: cfg.floor_warmup_chunks,
         floor_min_interval_ms: cfg.floor_min_interval_ms,
@@ -107,7 +108,7 @@ fn agent_template(
         wal_buckets: cfg.shards.first().map_or(64, |s| s.wal_buckets),
         vocab_window_docs: cfg.vocab_window_docs,
         vocab_top_k: cfg.vocab_top_k,
-        turbo_handshake: turbo_handshake.cloned(),
+        turbo_handshake: startup.turbo_handshake.clone(),
         matryoshka_prefix_dims: cfg
             .turbo_matryoshka_dims
             .iter()
@@ -158,6 +159,7 @@ fn agent_config(
         phrase_index: startup.phrase_index.clone(),
         tls: cfg.tls.clone(),
         max_message_bytes: cfg.max_message_bytes,
+        keepalive: cfg.keepalive,
     }
 }
 
@@ -168,9 +170,9 @@ pub(super) fn start_agents(
     startup: &Startup<'_>,
     served: Vec<(String, ServedShard)>,
     handles: &mut Vec<TaskHandle>,
-) {
+) -> Result<(), String> {
     let (Some(membership), Some(advertise)) = (&startup.cfg.membership, &startup.advertise) else {
-        return;
+        return Ok(());
     };
     let mut by_collection: BTreeMap<String, Vec<ServedShard>> = BTreeMap::new();
     for (collection, shard) in served {
@@ -179,7 +181,7 @@ pub(super) fn start_agents(
     if by_collection.is_empty() {
         by_collection.insert(String::new(), Vec::new());
     }
-    let template = agent_template(startup.cfg, startup.turbo_handshake.as_ref());
+    let template = agent_template(startup);
     for (collection, shards) in by_collection {
         let agent = NodeAgent::new(
             agent_config(startup, membership, advertise, &collection, &template),
@@ -201,11 +203,12 @@ pub(super) fn start_agents(
             collection,
             membership.data_dir.display()
         );
-        for handle in agent.start(startup.shutdown_rx.clone()) {
+        for handle in agent.start(startup.shutdown_rx.clone())? {
             handles.push(tokio::spawn(async move {
                 let _ = handle.await;
                 Ok(())
             }));
         }
     }
+    Ok(())
 }

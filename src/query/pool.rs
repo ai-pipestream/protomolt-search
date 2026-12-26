@@ -27,6 +27,9 @@ pub(super) enum Routed {
     Done(Box<QueryResponse>),
     /// The pool depth the entry point re-runs the request at.
     Deepen(u32),
+    /// A shard was lost after rows of it were selected: the entry point runs
+    /// the request again without it.
+    Again,
 }
 
 /// Reorder the selected pool, cut the page (or the page of collapse
@@ -64,7 +67,7 @@ pub(super) async fn answer_pool(
             Paged::Done(hits, groups, next, executed) => (hits, groups, next, executed),
         };
     if let Some(document) = &run.document {
-        expand_groups(coordinator, document, &mut groups).await?;
+        expand_groups(coordinator, document, &mut hits, &mut groups).await?;
     }
     fill_projected(coordinator, &run.projections, &mut hits, &mut run.prof).await?;
     fill_projected_groups(coordinator, &run.projections, &mut groups, &mut run.prof).await?;

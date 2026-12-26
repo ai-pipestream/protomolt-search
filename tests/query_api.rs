@@ -26,27 +26,33 @@ use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::Request;
 
-use common::faulty_node::{serve_faulty, Faults};
+use common::faulty_node::Faults;
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
-use cluster::{load_shard, start_shard, ShardGuard, ShardSpec};
+use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_leg_ties.rs"]
+mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
 #[path = "query_api/collapse.rs"]
 mod collapse;
+#[path = "query_api/collapse_shard_loss.rs"]
+mod collapse_shard_loss;
 #[path = "query_api/composites_and_validation.rs"]
 mod composites_and_validation;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
+#[path = "query_api/document_expansion_loss.rs"]
+mod document_expansion_loss;
 #[path = "query_api/document_identities.rs"]
 mod document_identities;
 #[path = "query_api/filter_limits.rs"]
@@ -57,6 +63,8 @@ mod health_marks;
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
+#[path = "query_api/listing_loss.rs"]
+mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]
@@ -71,3 +79,7 @@ mod shard_loss;
 mod should_bounds;
 #[path = "query_api/stack_depth.rs"]
 mod stack_depth;
+#[path = "query_api/streamed_failover.rs"]
+mod streamed_failover;
+#[path = "query_api/streamed_hedge.rs"]
+mod streamed_hedge;

@@ -44,11 +44,21 @@ pub struct VectorSearchResults {
     pub patience_stopped: u32,
     /// Layer-0 graph walks that pruned candidates via the active score floor.
     pub floor_pruned: u32,
+    /// One list per query of the opportunistic `(slot, score)` rows, best
+    /// first: rows a walk found past its deterministic end
+    /// (`VectorSearchOptions::opportunistic_hops`), none of them among the
+    /// query's deterministic rows. A list is empty when the walk did not go
+    /// past that end, and every list is empty for a provider without a walk.
+    pub opportunistic: Vec<Vec<(i64, f32)>>,
 }
 
 impl VectorSearchResults {
     pub fn scores_for_query(&self, query: usize) -> &[f32] {
         &self.scores[query * self.result_count..(query + 1) * self.result_count]
+    }
+
+    pub fn opportunistic_for_query(&self, query: usize) -> &[(i64, f32)] {
+        &self.opportunistic[query]
     }
 
     pub fn slots_for_query(&self, query: usize) -> &[i64] {
@@ -69,6 +79,10 @@ pub struct VectorStreamBatch<'a> {
     pub block_base: usize,
     pub scores: &'a [f32],
     pub slots: &'a [i64],
+    /// The rows were scored past the end of the walk's deterministic walk
+    /// (`VectorSearchOptions::opportunistic_hops`): they are reported apart
+    /// from the deterministic rows and never count in a local floor.
+    pub opportunistic: bool,
 }
 
 /// Control returned to a streaming provider.

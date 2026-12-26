@@ -40,6 +40,13 @@
 #                  and stops (default: all of them, the single-box case)
 #   NODE_LIST      the fleet-wide comma-separated node address list, in
 #                  shard order, when the nodes are not all on this box
+#   SCAN_MEMORY_BYTES  what each local node keeps of its sealed vectors
+#                  ready to scan (--scan-memory-bytes). A node's own default
+#                  is half of the machine; default here: that half shared
+#                  by the LOCAL_SHARDS nodes
+#   WRITE_MEMORY_BYTES  what each local node may hold of rows in no segment
+#                  yet (--write-memory-bytes); default here: a quarter of
+#                  the machine, shared the same way
 #   LISTEN_HOST    the address the local nodes bind (default 127.0.0.1);
 #                  off-loopback listeners get --allow-plaintext unless
 #                  TLS_ARGS carries the certificate flags
@@ -401,6 +408,8 @@ start_node() {
   # resident set grows by a tail per seal (measured 4 GB per million
   # rows on 2026-09-04). Two arenas keep it flat.
   export MALLOC_ARENA_MAX=${MALLOC_ARENA_MAX:-2}
+  local machine
+  machine=$(awk '/^MemTotal:/ { printf "%d", $2 * 1024 }' /proc/meminfo)
   for attempt in 1 2 3 4 5; do
     "${NICE_PREFIX[@]}" "$BIN" --role=node \
       --node-listen="$LISTEN_HOST:$port" \
@@ -412,6 +421,8 @@ start_node() {
       --vector-embedding-normalize="$EMBED_NORMALIZE" \
       --slot-offset="${OFFSETS[i]}" \
       --chunk-blocks="$CHUNK_BLOCKS" \
+      --scan-memory-bytes="${SCAN_MEMORY_BYTES:-$((machine / 2 / ${#LOCAL[@]}))}" \
+      --write-memory-bytes="${WRITE_MEMORY_BYTES:-$((machine / 4 / ${#LOCAL[@]}))}" \
       --dim="$DIM" --bit-width=4 \
       --bm25-fields="$FIELDS" \
       --stream-search \

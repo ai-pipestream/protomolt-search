@@ -108,6 +108,15 @@ impl CoordinatorServiceImpl {
         coordinator
     }
 
+    /// Reach the node at `addr` through `link` instead of dialing it.
+    pub fn with_link(self, addr: &str, link: crate::link::NodeLink) -> Self {
+        self.links
+            .lock()
+            .expect("node link cache mutex poisoned")
+            .insert(addr.to_string(), link);
+        self
+    }
+
     /// Serve plain vector `Search` over the streaming protocol: shards
     /// emit above the relayed floor and this coordinator holds the only
     /// top-k. Results are identical to the default fan-out; the modes
@@ -192,6 +201,11 @@ impl CoordinatorServiceImpl {
         self.analysis_addr = analysis_addr;
         self.bm25_params = params;
         self
+    }
+
+    /// Whether this coordinator has a backend to analyze query text with.
+    pub(crate) fn has_analysis_backend(&self) -> bool {
+        self.analysis_addr.is_some()
     }
 
     /// Attach the same immutable phrase vocabulary used by every shard.

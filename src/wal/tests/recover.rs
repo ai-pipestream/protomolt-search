@@ -329,3 +329,26 @@ fn a_bind_logged_after_a_row_is_no_durable_point() {
     assert_eq!((recovery.fence_clock, recovery.dropped), (0, 2));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// A split asks where a restart would go on, and many rows can lie behind
+/// that point. It has the answer at the last mark. A restart reads on,
+/// because it cuts those rows.
+#[test]
+fn the_durable_clock_is_found_without_the_rows_behind_it() {
+    let mut ops: Vec<_> = (0..4).map(add_op).collect();
+    ops.push(marker(4));
+    ops.extend((4..8).map(add_op));
+    let (dir, generation) = generation_of("clock_unread", manifest(1), ops);
+    let bucket = bucket_path(&generation, 0);
+    let mut bytes = std::fs::read(&bucket).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&bucket, bytes).unwrap();
+    let held = read_manifest(&generation).unwrap();
+    for sealed_rows in [Some(4), None] {
+        let clock = durable_clock(&generation, &held, sealed_rows).unwrap();
+        assert_eq!(clock, 5, "{sealed_rows:?}");
+    }
+    let refused = cut(&generation, 4).unwrap_err().to_string();
+    assert!(refused.contains("crc mismatch"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
+}

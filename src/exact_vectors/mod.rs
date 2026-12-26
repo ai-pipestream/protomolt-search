@@ -130,6 +130,15 @@ impl ExactVectorStore {
         }
     }
 
+    /// The heap this store's rows take: a store built on disk or read from
+    /// a file holds none.
+    pub(crate) fn heap_bytes(&self) -> u64 {
+        match &self.storage {
+            Storage::Building { values, .. } => crate::heap_size::vec_bytes(values),
+            _ => 0,
+        }
+    }
+
     /// An appendable empty store that builds on disk next to `target`
     /// (`<target>.building`; a stale one from an interrupted run is
     /// truncated). [`Self::write`] to `target` finalizes it in place.

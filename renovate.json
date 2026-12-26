@@ -1,5 +1,9 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": ["at any time"]
+  },
   "packageRules": [
     {
       "matchManagers": ["cargo"],
@@ -21,8 +25,7 @@
     },
     {
       "matchManagers": ["cargo"],
-      "matchFileNames": ["Cargo.toml", "benchmarks/ann/Cargo.toml"],
-      "matchDepNames": ["turbo-client", "turbo-glossary", "turbo-sha256"],
+      "matchPackageNames": ["https://github.com/ai-pipestream/turboembed.git"],
       "groupName": "turboembed"
     }
   ]

@@ -3,6 +3,7 @@
 mod query_stream;
 mod term_stats;
 
+use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
 impl NodeServiceImpl {
@@ -136,7 +137,7 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
-                let mut legs = service.compute_legs(LegCompute {
+                let legs = service.compute_legs(LegCompute {
                     vector: &req.vector,
                     terms: &req.terms,
                     bm25_field: &req.bm25_field,
@@ -146,7 +147,7 @@ impl NodeServiceImpl {
                     global_total_doc_length: req.global_total_doc_length,
                     global_doc_frequencies: &req.global_doc_frequencies,
                     params: params_from(req.k1, req.b)?,
-                    k: req.k as usize,
+                    cut: LegCut::raw(req.k as usize, req.tie_complete),
                     expected_stats_epoch: req.expected_stats_epoch,
                     expected_stats_incarnation: &req.expected_stats_incarnation,
                     filters: &LegFilters {
@@ -156,6 +157,7 @@ impl NodeServiceImpl {
                     },
                     vector_read: VectorRead::of_legs(&req),
                     include_rerank_candidate: req.include_rerank_candidate,
+                    max_answer_bytes: LegBudget::MESSAGE,
                     vector_controls: VectorLegControls {
                         enumerate_max_rows: req.enumerate_max_rows,
                         filter_strategy: req.filter_strategy,
@@ -168,30 +170,7 @@ impl NodeServiceImpl {
                         floor_clamp_min: req.floor_clamp_min,
                     },
                 })?;
-                Ok(ShardLegsResponse {
-                    vector_hits: legs
-                        .vector
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
-                        })
-                        .collect(),
-                    bm25_hits: legs
-                        .bm25
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.remove(&doc_id),
-                        })
-                        .collect(),
-                    geo_columns_known: legs.geo_columns_known,
-                    filter_columns_known: legs.filter_columns_known,
-                    read_receipt: legs.read_receipt,
-                    vector_scan: legs.vector_scan,
-                })
+                Ok(legs_response(legs))
             })
             .await
             .map_err(|e| Status::internal(format!("shard legs task failed: {e}")))?
@@ -212,5 +191,34 @@ impl NodeServiceImpl {
                 .map(Response::new)
         })
         .await
+    }
+}
+
+/// The two ranked legs as they go out, each row with its rerank candidate
+/// when the request asked for them.
+fn legs_response(mut legs: LegResults) -> ShardLegsResponse {
+    ShardLegsResponse {
+        vector_hits: legs
+            .vector
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
+            })
+            .collect(),
+        bm25_hits: legs
+            .bm25
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.remove(&doc_id),
+            })
+            .collect(),
+        geo_columns_known: legs.geo_columns_known,
+        filter_columns_known: legs.filter_columns_known,
+        read_receipt: legs.read_receipt,
+        vector_scan: legs.vector_scan,
     }
 }

@@ -54,6 +54,7 @@ mod request_scope;
 mod rerank_candidates;
 mod rescore;
 mod results;
+mod row_hash;
 mod rpc;
 mod rpc_hybrid;
 mod rpc_lexical;
@@ -170,7 +171,8 @@ pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
     clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
 };
-pub use expand_parents::ExpandedDocument;
+pub(crate) use expand_parents::ExpandMerge;
+pub use expand_parents::{ExpandedDocument, ExpandedPage};
 use filters::mark_known;
 pub(crate) use filters::BooleanFanout;
 pub(crate) use filters::BooleanFanoutPlan;
@@ -204,6 +206,7 @@ pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
+#[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;

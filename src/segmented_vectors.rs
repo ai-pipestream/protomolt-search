@@ -22,7 +22,9 @@ use crate::vector::{
     VectorSearchOptions, VectorSearchResults, VectorStreamBatch, VectorStreamControl,
     VectorStreamSummary,
 };
-use search::{collect_part_hits, segment_options, stream_segmented_parts, UnaryAccum};
+use search::{
+    collect_part_hits, refuse_opportunistic, segment_options, stream_segmented_parts, UnaryAccum,
+};
 
 /// One sealed part's rows, with its image when it has vectors.
 struct Part {
@@ -289,6 +291,12 @@ impl VectorProvider for SegmentedProvider {
         self.tail.backend_config()
     }
 
+    /// The tail's, and the frozen image's until its segment is published.
+    fn unsealed_bytes(&self) -> u64 {
+        let frozen = self.frozen.as_ref().map_or(0, |f| f.image.unsealed_bytes());
+        self.tail.unsealed_bytes() + frozen
+    }
+
     fn len(&self) -> usize {
         self.tail_base + self.tail.len()
     }
@@ -319,6 +327,7 @@ impl VectorProvider for SegmentedProvider {
         k: usize,
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
+        refuse_opportunistic(&options)?;
         let dim = self
             .dimension()
             .ok_or_else(|| VectorError::new("segmented index has no dimension yet"))?;

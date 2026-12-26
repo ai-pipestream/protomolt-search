@@ -14,6 +14,7 @@
 //! half-applied batch.
 
 mod aggregate;
+mod backlog;
 mod boolean;
 mod config;
 mod ingest;
@@ -31,7 +32,9 @@ mod storage;
 #[cfg(test)]
 mod tests;
 mod vectors;
+mod write_memory;
 
+pub use self::backlog::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 pub use self::boolean::BOOLEAN_MUST_SHORT_CIRCUIT_SKIPS;
 pub use self::config::{NodeConfig, LAYOUT_MEMORY, MAX_RERANK_PARALLEL};
 pub use self::projection::StagedDocumentCandidate;
@@ -48,9 +51,12 @@ pub use self::service::NodeServiceImpl;
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
-    exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, segments_root,
+    exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, refuse_unnamed_logs,
+    segments_root, unnamed_log,
 };
 pub use self::vectors::MatryoshkaRead;
+pub(crate) use self::write_memory::UnsealedRows;
+pub use self::write_memory::{WriteMemory, WriteMemoryUse};
 
 pub(crate) use self::aggregate::{agg_op_name, agg_op_of};
 pub(crate) use self::boolean::{evaluate_boolean_membership, EvaluatedBoolean};
@@ -65,7 +71,7 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
-pub(crate) use self::rpc::collapse_conflict;
+pub(crate) use self::rpc::{check_kept, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,
@@ -73,10 +79,13 @@ pub(crate) use self::shard::{
     ShardState,
 };
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest,
+    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
+#[cfg(test)]
+pub(in crate::node) use self::backlog::held_backlog;
+pub(in crate::node) use self::backlog::{backlog, BacklogRx, BacklogTx, STARTS_AT_ONCE};
 #[cfg(test)]
 pub(in crate::node) use self::boolean::filter_leaf_domains;
 #[cfg(test)]
@@ -97,7 +106,7 @@ pub(in crate::node) use self::ingest::{
 };
 pub(in crate::node) use self::lexical::{
     bm25_scoring_fingerprint, cut_snippets, explain_terms, highlight_plan, params_from, LegCompute,
-    LegFilters, VectorLegControls,
+    LegFilters, LegResults, VectorLegControls,
 };
 #[cfg(all(test, feature = "net"))]
 pub(in crate::node) use self::scan::apply_stream_datagram;
@@ -106,8 +115,9 @@ pub(in crate::node) use self::scan::run_scan_batch;
 #[cfg(doc)]
 pub(in crate::node) use self::scan::MAX_COALESCE;
 pub(in crate::node) use self::scan::{
-    proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
+    drop_rows_under, proto_scan_stats, raise_floor_cell, ScanJob, ScanOutcome, StreamSignals,
 };
+pub(in crate::node) use self::service::Brings;
 pub(in crate::node) use self::shard::{
     active_artifact_rows, filter_known_flags, int_min_max_as_f64, live_document_count,
     live_field_stats, projected_value, prune_segments, resolve_shard_filters,
@@ -116,12 +126,12 @@ pub(in crate::node) use self::shard::{
     ShardFilterInputs, ShardNumericRead, VectorRead,
 };
 pub(in crate::node) use self::snapshot::stream_file;
-pub(crate) use self::storage::probe_path_exists;
 pub(in crate::node) use self::storage::{
-    check_wal_tables, export_staging_dir, internal_backend_config, open_wal,
-    refuse_rows_without_manifest, sealed_row_tip, segments_old_dir, wire_backend_config,
-    wire_backend_descriptor,
+    check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
+    refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,
+    wire_backend_descriptor, SealedRows,
 };
+pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 
 pub(in crate::node) use std::collections::HashMap;
 pub(in crate::node) use std::path::{Path, PathBuf};

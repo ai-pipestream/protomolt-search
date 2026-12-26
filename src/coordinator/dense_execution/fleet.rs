@@ -118,11 +118,10 @@ impl CoordinatorServiceImpl {
     }
 
     /// The fleet's vector identity for a vector search. Every shard must be
-    /// configured. A replica answers for a primary that fails where the
-    /// search's own fan-out asks replicas too, which a streamed one does
-    /// not.
+    /// configured. A replica answers for a primary that fails, as it does
+    /// in the search's own fan-out, unary or streamed.
     pub(crate) async fn search_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
-        self.fleet_vector_identity(true, !self.stream_search).await
+        self.fleet_vector_identity(true, true).await
     }
 
     /// The fleet's vector identity for a routed write, which lands on

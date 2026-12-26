@@ -46,15 +46,16 @@ service NodeService {
   rpc SearchShard(stream SearchShardRequest) returns (stream SearchShardResponse);
 
   // Streaming scan: the shard emits EVERY candidate at or above the live
-  // floor as the scan passes each calibration block, holds no top-k, and
-  // never sees k. The client (the coordinator) owns k: it merges all
-  // shards' emissions into the only heap in the system, raises the floor
-  // as its global k-th best tightens, and may abandon the scan with
-  // `StopStreamSearch`. The terminal `StreamSearchSummary` with
+  // floor as the scan passes each calibration block. The client (the
+  // coordinator) owns the answer: it merges all shards' emissions into one
+  // heap, raises the floor as its global k-th best tightens, and may tell
+  // the shards how many rows it keeps (`keep_rows`, or `keep_parents` of a
+  // collapse), so that each leaves out rows under its own best that many. It
+  // may abandon the scan with `StopStreamSearch`. The terminal `StreamSearchSummary` with
   // `status = QUERY_STATUS_SUCCESS` is the exactness certificate: every live slot
   // scoring at or above the floor in effect when its block was scored
-  // was emitted. Without a floor this emits the whole shard; the relayed
-  // floor is the mechanism, not an optimization.
+  // was emitted, or has as many better rows or parents of its shard as the
+  // client keeps. Without a floor or such a number this emits the whole shard.
   rpc StreamSearch(stream StreamSearchRequest) returns (stream StreamSearchResponse);
 
   // Reports the active vector provider, scoring identity, quality contract,
@@ -255,13 +256,15 @@ service NodeService {
   // twin of StreamSearch (docs/block-max.md).
   // The first client message must be `start`; later messages raise the
   // shard's score floor, applied at the scorer's next loop iteration;
-  // Stop requests cancellation. The block-max scorer emits every fully
-  // evaluated candidate at or above the floor in compact batches; an
-  // exhaustive compatibility scorer may emit its complete local top-k
-  // frontier after scoring, which is sufficient for exact global top-k.
+  // Stop requests cancellation. The block-max scorer emits, in compact
+  // batches, every candidate that enters its own running top-k at or above
+  // the floor; an exhaustive scorer emits its local top-k after scoring,
+  // best first down to the floor. Either is sufficient for exact global
+  // top-k.
   // The coordinator owns the authoritative global heap and relays its
-  // emission-safe k-th floor back to every shard. The terminal completion carries the same
-  // local top-k detail response as unary Bm25Query, which supplies offsets,
+  // emission-safe k-th floor back to every shard. The terminal completion carries the
+  // local top-k detail response of unary Bm25Query, without the hits that are
+  // under the floor by the time it is put together. It supplies offsets,
   // projections, facets, and column handshakes without attaching those
   // large values to every transient candidate. A result is exact only when
   // every shard returns `status = QUERY_STATUS_SUCCESS` with the same
@@ -1696,6 +1699,13 @@ message SearchShardDone {
   QueryStatus status = 6;
   QueryCoverage coverage = 7;
   repeated QueryIssue issues = 8;
+  // Names the shard copy that answered and the state of its rows, read
+  // under the scan's own lock. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, between which no row was deleted,
+  // replaced or numbered anew; rows may have been appended. Opaque. A relay
+  // combines its children's, and leaves it empty when any child it asked
+  // gave none or was left out. Empty proves nothing.
+  bytes rows_version = 9;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -1808,8 +1818,9 @@ message StreamSearchRequest {
   reserved "finish";
 }
 
-// Opens a streaming scan. There is no k: the shard emits everything at
-// or above the floor and the client keeps what it wants.
+// Opens a streaming scan. The shard emits everything at or above the
+// floor, save what `keep_rows` and `keep_parents` let it leave out, and the
+// client keeps what it wants.
 message StartStreamSearch {
   // Coordinator-assigned id tying this scan to one logical query.
   // Opaque to the node; echoed in logs only.
@@ -1906,6 +1917,20 @@ message StartStreamSearch {
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
   bool allow_partial_results = 25;
+  // The most rows the caller keeps of all that the shards send, with the rows
+  // that tie the last of them. A shard may then leave out any row that scores
+  // below the `keep_rows`-th best it has found itself: as many better rows
+  // are in the same answer. Absent, a shard goes by the floor alone. At least
+  // 1, and refused with `collapse_parents`, whose caller keeps parents.
+  optional uint32 keep_rows = 29;
+  // With `collapse_parents`: the most parents the caller keeps. A shard may
+  // then go by a floor of its own, one float step under the best chunk of the
+  // `keep_parents`-th best parent it has found itself. As many parents of the
+  // same answer have a better chunk than those under it, so none of them
+  // brings in a parent, and the answer lists no chunk that low. Absent, a
+  // shard goes by the caller's floor alone. At least 1, and refused without
+  // `collapse_parents`.
+  optional uint32 keep_parents = 32;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -1917,7 +1942,8 @@ message StreamIdentityLimits {
   // framing within that protobuf message. At most 64 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
-  // Time from finishing the scan through delivering identities and Summary.
+  // Time for the exchange, through delivering identities and Summary. It
+  // begins once the scan is done and the client has read all its rows.
   // At most 3,600,000 ms. Expiry releases the metadata view and refuses.
   uint32 timeout_ms = 3;
 }
@@ -2036,7 +2062,8 @@ message StreamSearchSummary {
   // Node-issued exactness certificate. SUCCESS only when the node's engine
   // completed the scan: every sealed segment and the live tail ran to their
   // own end, so for this query every live slot scoring at or above the
-  // floor in effect when its block was scored was emitted. A coordinator
+  // floor in effect when its block was scored was emitted, or is one that
+  // `keep_rows` or `keep_parents` lets the shard leave out. A coordinator
   // cannot manufacture this value; StopStreamSearch or UDP CANCEL read
   // before the scan ends, or a broken client connection, produces WARN, and
   // so does a relay that left a failed child out (its `issues` then say
@@ -2062,7 +2089,9 @@ message StreamSearchSummary {
   repeated bool geo_columns_known = 5;
   repeated bool filter_columns_known = 6;
   // Provider score-space identity for this exact generation. Every shard in
-  // one successful stream must report the same non-empty fingerprint.
+  // one successful stream must report the same non-empty fingerprint. Empty
+  // only in a relay's WARN summary whose coverage has no complete shard: a
+  // finished scan names the score space, and there was none.
   string scoring_fingerprint = 7;
   // Sealed segments in this shard's snapshot, and how many of them the
   // request ruled out from their summaries without opening them
@@ -2102,6 +2131,8 @@ message StreamSearchSummary {
   // Collapse streams only: whether every row this scan could score carries
   // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
   bool parents_colocated = 25;
+  // As `SearchShardDone.rows_version`.
+  bytes rows_version = 29;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -2606,6 +2637,18 @@ message SearchResponse {
   repeated QueryIssue issues = 15;
   // Present when the request set `include_shard_stats`.
   repeated ShardQueryStats shard_stats = 16;
+  // The mode the returned rows were found under, for a request with
+  // `floor_prune = true`; UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
+  // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
+  // ran, not that it found the `k` rows a cap needs.
+  FloorPruneMode floor_prune_mode = 17;
+  // True when a SEEDED_CAP request ran its main pass again without the cap.
+  // The cap and the seed pass's rows hold for the shard copy and the rows
+  // they were read from (`SearchShardDone.rows_version`). When the main pass
+  // reads another copy of a shard, or a copy on which rows were deleted,
+  // replaced or numbered anew in between, or loses the shard, nothing of
+  // the seed pass is used.
+  bool seeded_cap_dropped = 18;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -4841,7 +4884,8 @@ enum FusionMode {
   // is EXACTLY the monolithic result for k <= leg_k: any doc in the true
   // global top-leg_k of a leg is in its shard's local top-leg_k (local
   // rank <= global rank), so the union of shard lists contains the exact
-  // global top-leg_k and merging by score reconstructs it.
+  // global top-leg_k and merging by score reconstructs it. Rows that tie
+  // where a leg is cut stay in ascending doc id, whichever shard holds them.
   FUSION_MODE_GLOBAL_RANK = 1;
 
   // Fallback for incomparable scores: each shard RRF-fuses its legs
@@ -4874,6 +4918,8 @@ enum FusionMode {
   // weighted by vector_weight/bm25_weight. Rank-free: score GAPS
   // survive fusion — a runaway leg leader stays far ahead where RRF
   // compresses every gap to the fixed distance between adjacent ranks.
+  // A shard sends every row that ties its leg_k-th, and refuses the search
+  // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
@@ -5322,8 +5368,8 @@ message HybridHit {
 message HybridSearchResponse {
   // Echoes the request id (or the assigned one).
   string request_id = 1;
-  // Global fused top-k: coordinator-level RRF score descending, ties by
-  // shard then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
+  // Global fused top-k: coordinator-level RRF score descending, ties by the
+  // number of legs that hold the doc, then doc id. Populated for FUSION_MODE_GLOBAL_RANK and
   // FUSION_MODE_TWO_LEVEL.
   repeated HybridHit hits = 2;
   // Cascade top-k (BM25 rerank order; pool beyond k is truncated here).
@@ -5399,13 +5445,20 @@ message ShardLegsRequest {
   optional uint32 floor_greediness_ppm = 23;
   optional uint32 floor_clamp_min = 24;
   bool staged_selection = 25;
+  // When true, each leg also carries every row that ties its `k`-th, so a
+  // leg may exceed `k` by the size of that tie, as with
+  // `StartShardSearch.tie_complete`. FUSION_MODE_SCORE_BLEND sets it: its cut
+  // is score-defined and must see every tied row of every shard. A shard
+  // where more than 1,048,576 rows tie the `k`-th refuses the call
+  // (FAILED_PRECONDITION naming the leg) instead of leaving any out.
+  bool tie_complete = 28;
   // The lexical field `terms` are looked up and scored in; empty is the
   // body. A two-term exact phrase may be one term of its bigram column.
-  string bm25_field = 28;
+  string bm25_field = 29;
   // Positional phrase constraint over `terms`, on the BM25 leg alone: that
   // leg lists only documents that hold the window. Same contract as
   // Bm25FieldLeg.phrase.
-  PhraseLeg phrase = 29;
+  PhraseLeg phrase = 30;
 }
 
 // One raw leg hit.
@@ -6595,23 +6648,29 @@ message QueryGroup {
   // Whether `hits` provably lists the group's best inner_hits: true
   // when the group holds at least inner_hits hits in the candidate
   // pool, or when the pool reached the end of the selection; false
-  // when a full pool was cut before the group could show more.
+  // when a full pool was cut before the group could show more. Always
+  // false in a partial answer: a missing shard may hold more of the group.
   bool complete = 3;
   // The group's hits in the candidate pool.
   uint32 pool_hits = 4;
-  // Document mode: the document's admitted chunks over every shard, which
-  // `hits` lists in full (`complete` is then always true).
+  // Document mode: the chunks `hits` lists. When every shard answered they
+  // are all of the document's admitted chunks and `complete` is true. In a
+  // partial answer they are those of the shards that answered, and
+  // `complete` is false: a missing shard may hold more.
   uint32 document_chunks = 5;
-  // Document mode: a chunk outside the candidate pool outscores the
-  // document's representative under the leaf's own scorer. Only an
-  // approximate selection can miss a chunk that way; the document keeps the
-  // rank its representative earned, and this says the pool missed better.
-  bool pool_missed_best_chunk = 6;
-  // Document mode: the best score any of the document's chunks has under
-  // the leaf, so a caller can re-sort documents by it. Above the
-  // representative's score exactly when `pool_missed_best_chunk` is set by
-  // a strictly better score.
-  float best_chunk_score = 7;
+  // Document mode on a single leaf: a chunk outside the candidate pool
+  // outscores the document's representative under the leaf's own scorer.
+  // Only an approximate selection can miss a chunk that way; the document
+  // keeps the rank its representative earned, and this says the pool missed
+  // better. Absent on a fused (hybrid) selection, where a chunk outside the
+  // pool has no fused score to compare, and outside document mode.
+  optional bool pool_missed_best_chunk = 6;
+  // Document mode on a single leaf: the best score any of the document's
+  // chunks has under the leaf, so a caller can re-sort documents by it.
+  // Above the representative's score exactly when `pool_missed_best_chunk`
+  // is set by a strictly better score. Absent when
+  // `pool_missed_best_chunk` is.
+  optional float best_chunk_score = 7;
 }
 
 // Describes the evidence used to choose a depth, not a per-query recall
@@ -7023,9 +7082,11 @@ message QueryHit {
   // disclosure is denied; doc_id remains a generation-local locator.
   DocumentIdentity identity = 12;
   // Document mode, on group hits: whether the chunk was in the selection's
-  // candidate pool. A chunk added by expansion is false; its score is the
-  // leaf's score for it, and 0 with no signal when the leaf cannot score it
-  // (no vector, or no matching term).
+  // candidate pool. A chunk added by expansion is false and carries one
+  // signal per leaf that can score it (none without a vector or a matching
+  // term). On a single leaf its score is that leaf's score, or 0 when the
+  // leaf cannot score it; on a fused (hybrid) selection its score is always
+  // 0, because fusion defines a score only inside the pool.
   bool in_pool = 13;
 }
 

@@ -167,7 +167,7 @@ impl NodeServiceImpl {
             .map_err(|error| {
                 Status::failed_precondition(format!("the snapshot does not fit: {error}"))
             })?;
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_unfenced(Brings::Image)?;
         guard.check_index_owned_write()?;
         check_pending_compaction(&guard)?;
         self.check_no_stranded_marker(&guard)?;

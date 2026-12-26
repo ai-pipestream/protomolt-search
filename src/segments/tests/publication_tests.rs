@@ -50,6 +50,29 @@ fn failed_compaction_publication_does_not_consume_the_requested_epoch() {
     assert_eq!(catalog.commit_current(2).unwrap().epoch(), 2);
 }
 
+/// A compaction writes its copy of new rows out in pieces. Each piece joins
+/// the ones before it as they are: opening them again would read and hash all
+/// of them for every piece.
+#[test]
+fn a_piece_of_a_shadow_joins_the_ones_before_it_as_they_are() {
+    let data = publication_fixture("shadow-pieces", &["one", "two"]);
+    let root = data.root.join("catalog");
+    let catalog = SegmentCatalog::open(&root).unwrap();
+    let shadow = catalog.into_shadow("cmp-000001-".into());
+    let first = source(&data, "cmp-000001-0000", 0);
+    let mut before = shadow.append(first).unwrap();
+    for (piece, id) in [(1, "cmp-000001-0001"), (2, "cmp-000001-0002")] {
+        let after = shadow.append(source(&data, id, 2 * piece as u64)).unwrap();
+        assert_eq!(after.len(), piece + 1);
+        for held in 0..piece {
+            assert!(after.shares_segment(held, &before, held), "{held} of {id}");
+        }
+        before = after;
+    }
+    let served = SegmentCatalog::read_manifest(&root).unwrap();
+    assert!(served.unwrap_or_default().segments.is_empty());
+}
+
 #[test]
 fn uncertain_append_keeps_published_artifacts_and_retries_without_duplicate_rows() {
     let data = publication_fixture("uncertain-append", &["one", "two"]);
@@ -173,7 +196,7 @@ fn staging_refuses_an_existing_private_directory_without_touching_its_files() {
     // Only its owner may remove the private directory. A later retry can
     // then stage normally, without publishing a manifest on its own.
     std::fs::remove_dir_all(&private).unwrap();
-    let staged = stage_segment(&root, source(&data, "output", 0)).unwrap();
+    let (staged, _claim) = stage_segment(&root, source(&data, "output", 0)).unwrap();
     assert_eq!(staged.rows, 2);
     assert_eq!(catalog.snapshot().epoch(), 0);
 }
@@ -183,12 +206,16 @@ fn cleanup_retains_artifacts_when_it_cannot_establish_the_committed_manifest() {
     let data = publication_fixture("uncertain-cleanup", &["one", "two"]);
     let root = data.root.join("catalog");
     let catalog = SegmentCatalog::open(&root).unwrap();
-    let metadata = stage_segment(&root, source(&data, "orphan", 0)).unwrap();
+    let (metadata, _claim) = stage_segment(&root, source(&data, "orphan", 0)).unwrap();
+    let begun = std::fs::read(SegmentCatalog::manifest_path(&root)).unwrap();
     std::fs::write(SegmentCatalog::manifest_path(&root), b"broken JSON").unwrap();
     cleanup_staged(&root, std::slice::from_ref(&metadata));
     assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
     assert!(catalog.append(source(&data, "orphan", 0)).is_err());
     std::fs::remove_file(SegmentCatalog::manifest_path(&root)).unwrap();
+    cleanup_staged(&root, std::slice::from_ref(&metadata));
+    assert!(SegmentCatalog::segment_dir(&root, "orphan").exists());
+    std::fs::write(SegmentCatalog::manifest_path(&root), &begun).unwrap();
     cleanup_staged(&root, &[metadata]);
     assert!(!SegmentCatalog::segment_dir(&root, "orphan").exists());
 }

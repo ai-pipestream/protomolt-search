@@ -9,18 +9,29 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+#[cfg(test)]
+mod collection_root_tests;
+mod connections;
 mod control;
 mod copy;
+mod files;
 mod host;
+mod layout;
+#[cfg(test)]
+mod layout_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
+#[cfg(test)]
+mod report_tests;
 mod split;
 mod state;
 mod worker;
+#[cfg(test)]
+mod worker_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -38,8 +49,12 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
-use self::state::retired_marker;
-pub use self::state::{set_placed_slot_limit, PlacedShard, SplitChild, SplitState};
+pub use self::layout::check_data_dir_layout;
+pub use self::split::restore_split_fence;
+use self::state::check_path_component;
+pub use self::state::{
+    collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
+};
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).
@@ -82,6 +97,8 @@ pub struct NodeAgentConfig {
     /// Listener TLS for placed replicas (the node listeners' material).
     pub tls: Option<crate::security::ServerTls>,
     pub max_message_bytes: usize,
+    /// Keepalive of the placed replicas' listeners.
+    pub keepalive: crate::http2::Keepalive,
 }
 
 /// One shard this node serves and reports.
@@ -97,6 +114,9 @@ pub struct ServedShard {
     /// The server task of a placed shard (a configured shard's server
     /// belongs to the binary).
     server: Option<tokio::task::JoinHandle<()>>,
+    /// Ends the placed shard's accepted connections; the server task
+    /// alone would close only its listener.
+    connections: Option<connections::ConnectionCloser>,
     /// The UDP signal lane of a placed shard, on its listener's port.
     signal_lane: Option<tokio::task::JoinHandle<()>>,
 }
@@ -116,6 +136,7 @@ impl ServedShard {
             hash_range,
             placed: None,
             server: None,
+            connections: None,
             signal_lane: None,
         }
     }
@@ -130,6 +151,7 @@ impl ServedShard {
             hash_range: self.hash_range,
             placed: self.placed.clone(),
             server: None,
+            connections: None,
             signal_lane: None,
         }
     }
@@ -187,8 +209,13 @@ const COMPLETION_ROUNDS: u32 = 4;
 
 impl NodeAgent {
     /// An agent over the configured shards. Placed shards under
-    /// `data_dir` are reopened and served by [`Self::open_placed`].
+    /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
+    /// whose shards serve already has called [`restore_split_fence`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
+        for shard in &shards {
+            let (data_dir, collection) = (&config.data_dir, &config.collection);
+            restore_split_fence(data_dir, collection, &shard.shard_id, &shard.node);
+        }
         let shards = shards
             .into_iter()
             .filter(|shard| !retired_by_split(&config, &shard.shard_id))
@@ -251,7 +278,9 @@ impl NodeAgent {
     }
 
     /// Stop the listeners and signal lanes of placed shards (the
-    /// configured shards' servers belong to the binary).
+    /// configured shards' servers belong to the binary). Accepted
+    /// connections are left to finish their calls, as the configured
+    /// shards' are; only a removal closes them.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
             let tasks = [shard.server.take(), shard.signal_lane.take()];
@@ -270,12 +299,19 @@ impl NodeAgent {
         self.shards().get(shard_id).map(ServedShard::snapshot)
     }
 
-    fn shard_dir(&self, shard_id: &str) -> PathBuf {
-        self.inner.config.data_dir.join(shard_id)
+    /// This agent's root under the data directory ([`collection_root`]).
+    fn root(&self) -> Result<PathBuf, String> {
+        collection_root(&self.inner.config.data_dir, &self.inner.config.collection)
     }
 
-    fn split_dir(&self, shard_id: &str) -> PathBuf {
-        self.inner.config.data_dir.join(format!("{shard_id}.split"))
+    fn shard_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
+        check_path_component("shard id", shard_id)?;
+        Ok(self.root()?.join(state::SHARDS_DIR).join(shard_id))
+    }
+
+    fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
+        let config = &self.inner.config;
+        state::split_dir(&config.data_dir, &config.collection, shard_id)
     }
 
     /// Await the test hook installed before completions, if any.
@@ -306,7 +342,7 @@ impl NodeAgent {
             .as_mut()
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
         update(placed);
-        placed.write(&self.inner.config.data_dir.join(shard_id))?;
+        placed.write(&self.shard_dir(shard_id)?)?;
         Ok(placed.clone())
     }
 }
@@ -315,15 +351,19 @@ impl NodeAgent {
 /// its rows live in its children now, and a report of it would
 /// re-register a range the children already tile.
 fn retired_by_split(config: &NodeAgentConfig, shard_id: &str) -> bool {
-    let marker = retired_marker(&config.data_dir, shard_id);
-    let retired = marker.exists();
-    if retired {
-        eprintln!(
-            "node {:?}: shard {shard_id:?} was retired by a split; not served or reported \
-             (remove it from the configuration and {} to forget it)",
-            config.node_id,
-            marker.display()
-        );
+    let reason = match state::retired_fence(&config.data_dir, &config.collection, shard_id) {
+        Ok(None) => return false,
+        Ok(Some(reason)) => reason,
+        Err(error) => error,
+    };
+    eprintln!(
+        "node {:?}: {reason}; not served or reported (remove it from the configuration and \
+         delete the marker to forget it)",
+        config.node_id
+    );
+    let ended = split::end_split_of_retired(&config.data_dir, &config.collection, shard_id);
+    if let Err(error) = ended {
+        eprintln!("node {:?}: {error}", config.node_id);
     }
-    retired
+    true
 }

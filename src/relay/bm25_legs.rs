@@ -75,6 +75,16 @@ impl ChildLegs {
         })
     }
 
+    /// Legs to these senders, with no reader behind them.
+    #[cfg(test)]
+    pub(super) fn over(legs: Vec<mpsc::Sender<Bm25QueryStreamRequest>>) -> Self {
+        ChildLegs {
+            children: (0..legs.len()).map(|n| format!("child {n}")).collect(),
+            legs: legs.into_iter().map(Some).collect(),
+            readers: Vec::new(),
+        }
+    }
+
     /// Tell every child still open to stop, and close their legs.
     pub(super) async fn stop(&mut self) {
         let stops: Vec<_> = self.legs.iter_mut().filter_map(Option::take).collect();
@@ -87,9 +97,11 @@ impl ChildLegs {
         }
     }
 
-    /// Forward a parent floor raise to every child still open.
-    pub(super) async fn raise(&self, floor: f32) {
-        for leg in self.legs.iter().flatten() {
+    /// Send a floor raise to every child still open, but for the one it came
+    /// `from`.
+    pub(super) async fn raise(&self, floor: f32, from: Option<usize>) {
+        let others = self.legs.iter().enumerate();
+        for leg in others.filter_map(|(child, leg)| leg.as_ref().filter(|_| Some(child) != from)) {
             let _ = leg
                 .send(leg_frame(bm25_query_stream_request::Payload::FloorUpdate(
                     FloorUpdate { floor },

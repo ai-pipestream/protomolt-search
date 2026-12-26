@@ -40,7 +40,7 @@ impl NodeAgent {
                 action.action_id, action.source_generation, source.generation
             ));
         }
-        let node = self.install_copy(action, source).await?;
+        let node = self.install_copy(action, source, plan).await?;
         let lag = self
             .catch_up(&action.shard_id, &source.addr, CATCH_UP_ROUNDS)
             .await?;
@@ -96,11 +96,19 @@ impl NodeAgent {
 
     /// Place the copy if it is new, and install the source's image when
     /// it has none for the action's generation. Returns the copy's node.
+    ///
+    /// A shard of that name can be here from a split that this node did not
+    /// finish and another one did, at the same generation: its rows have
+    /// other ids than those of the source, so it goes.
     async fn install_copy(
         &self,
         action: &PlacementAction,
         source: &ShardReplicaState,
+        plan: &ClusterPlan,
     ) -> Result<NodeServiceImpl, String> {
+        if self.awaits_its_split(&action.shard_id, plan) {
+            self.drop_placed(&action.shard_id).await?;
+        }
         let placed = match self.placed(&action.shard_id) {
             Some(placed) => placed,
             None => {
@@ -267,7 +275,10 @@ impl NodeAgent {
             }
         };
         match removed {
-            Some(shard) => self.remove_placed(shard, shard_id).await.map(Some),
+            Some(shard) => {
+                let dir = self.remove_placed(shard, shard_id).await?;
+                Ok(Some(dir))
+            }
             None => Ok(None),
         }
     }

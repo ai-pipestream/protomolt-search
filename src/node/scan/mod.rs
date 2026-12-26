@@ -3,9 +3,11 @@
 use crate::node::*;
 
 mod batch;
+mod packed;
 mod window;
 
 pub(in crate::node) use batch::run_scan_batch;
+pub(in crate::node) use packed::drop_rows_under;
 pub use window::{
     observe_scan, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES, SCAN_WINDOW_MS,
     SCAN_WINDOW_SAMPLES,
@@ -166,6 +168,8 @@ pub(in crate::node) struct ScanOutcome {
     pub(in crate::node) stats: ScanStats,
     pub(in crate::node) geo_columns_known: Vec<bool>,
     pub(in crate::node) filter_columns_known: Vec<bool>,
+    /// The scan's own guard's `ShardState::rows_version`.
+    pub(in crate::node) rows_version: Vec<u8>,
 }
 
 /// One shard scan queued for a batched kernel pass.
