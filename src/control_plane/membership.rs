@@ -153,32 +153,7 @@ impl DurableControlPlane {
         if replica.shard_id.trim().is_empty() {
             return Err(Status::invalid_argument("shard report needs shard_id"));
         }
-        let role = match ShardReplicaRole::try_from(replica.role) {
-            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
-            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
-            _ => {
-                return Err(Status::invalid_argument(
-                    "shard report needs PRIMARY or REPLICA role",
-                ))
-            }
-        };
-        if replica.hash_lo > replica.hash_hi {
-            return Err(Status::invalid_argument(
-                "shard report hash range is inverted",
-            ));
-        }
-        if replica.tombstones > replica.rows {
-            return Err(Status::invalid_argument(
-                "shard tombstone count exceeds physical rows",
-            ));
-        }
-        crate::slot_range::check_reported(
-            &format!("shard {:?}", replica.shard_id),
-            replica.slot_offset,
-            replica.slot_limit,
-            replica.rows,
-        )
-        .map_err(Status::invalid_argument)?;
+        let role = Self::checked_report(&replica)?;
         let mut state = self.lock_state()?;
         let revision = state
             .revision
@@ -198,6 +173,10 @@ impl DurableControlPlane {
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
+        // The plane gives the roles. A node reads its own from a plan, and
+        // another copy can have become the primary since.
+        let recorded = state.replicas.get(&key).map(|held| held.role);
+        let role = recorded.unwrap_or(role);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -225,6 +204,39 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// The role a report states, after the checks that need no plane state: a
+    /// known role, an ordered hash range, tombstones within the rows, and a
+    /// slot range that holds the rows.
+    fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
+        let role = match ShardReplicaRole::try_from(replica.role) {
+            Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
+            Ok(ShardReplicaRole::Replica) => StoredRole::Replica,
+            _ => {
+                return Err(Status::invalid_argument(
+                    "shard report needs PRIMARY or REPLICA role",
+                ))
+            }
+        };
+        if replica.hash_lo > replica.hash_hi {
+            return Err(Status::invalid_argument(
+                "shard report hash range is inverted",
+            ));
+        }
+        if replica.tombstones > replica.rows {
+            return Err(Status::invalid_argument(
+                "shard tombstone count exceeds physical rows",
+            ));
+        }
+        crate::slot_range::check_reported(
+            &format!("shard {:?}", replica.shard_id),
+            replica.slot_offset,
+            replica.slot_limit,
+            replica.rows,
+        )
+        .map_err(Status::invalid_argument)?;
+        Ok(role)
     }
 
     /// Fail a report whose range overlaps another shard's recorded range
