@@ -2311,7 +2311,7 @@ message GetVectorBackendResponse {
   // The shard this node is. A node that states it refuses every call that
   // names another one (ShardIdentity). Absent from a relay, and from a node
   // that does not check: no routed write goes to that one.
-  ShardIdentity shard = 13;
+  ShardIdentity shard = 15;
 }
 
 message ConfigureVectorBackendRequest {
