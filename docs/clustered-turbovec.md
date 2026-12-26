@@ -111,7 +111,7 @@ the image digests of each. The digest follows the rows and nothing else.
 | rows deleted | yes |
 | the node restarts | yes |
 | a copy made from this shard's snapshot takes over | yes |
-| compaction | no |
+| compaction, also one that drops no row | no |
 | split: the children have other first ids or other rows | no |
 | a snapshot of other rows is installed | no |
 
@@ -124,7 +124,13 @@ out like one that is away: the answer is partial, and names the shard with
 the backend. A request that refuses a partial answer, and a cascade, fail
 with `FAILED_PRECONDITION`. A shard that is renumbered while a search reads
 it fails that search with `UNAVAILABLE`; the next one leaves the shard out.
-A relay passes the record on to the shards below it.
+A relay passes the record on to the shards below it, and one shard with
+other rows leaves out all the shards of that relay.
+
+A streamed query shows no row of a shard that was renumbered under it: every
+provisional revision is read at the versions the query began with, and a
+renumbered shard is no longer at that version. The stream then ends in
+failure ([streaming query](streaming-query.md#completion-and-failure)).
 
 Rows added since the build are not in the backend, so a vector search does
 not find them until it is rebuilt. That is not a wrong row, and the check
@@ -143,11 +149,37 @@ built_from = [
 ]
 ```
 
-The three values are `sealed_rows` of the shard's `Health` response. Flush
-the shard, read `sealed_rows`, build the vectors from the shard, and read
-`sealed_rows` again: when the two readings differ the shard was renumbered
-or grew during the build, and the build has to be repeated. A shard that
-has sealed nothing reports none.
+The three values are `sealed_rows` of the shard's `Health` response. To set
+the backend up, for each product shard:
+
+1. Flush the shard and read `sealed_rows`:
+
+   ```bash
+   grpcurl -plaintext -d '{}' shard-a:50051 \
+     ai.protomolt.search.v1.NodeService/Flush
+   grpcurl -plaintext -d '{}' shard-a:50051 \
+     ai.protomolt.search.v1.NodeService/Health
+   ```
+
+   ```json
+   "sealedRows": {
+     "firstId": "1048576",
+     "rows": "983040",
+     "sha256": "<64 hex digits>"
+   }
+   ```
+
+   Ask each shard at its own address. A relay reports no `sealed_rows`, so
+   behind a relay ask every shard below it. A shard that has sealed nothing
+   reports none.
+2. Build the vectors from that shard, only of the rows `first_id` up to but
+   not including `first_id + rows`. Rows written meanwhile have higher ids:
+   leave them out, or stop writes during the build. A search that meets a row
+   outside every recorded range fails with `FAILED_PRECONDITION` and names it.
+3. Write the reading from step 1 into `built_from`; the shard above gives
+   `"1048576 983040 <64 hex digits>"`. If the shard was renumbered during the
+   build it no longer matches this reading: every search leaves it out by
+   name, and both steps have to be repeated for it.
 
 Exactly one transport may be configured.
 
@@ -181,7 +213,12 @@ coordinator = "http://vector-coordinator:50050"
 Equivalent CLI options are `--turbovec-cluster-built-from` and
 `--turbovec-cluster-nodes` (each one comma-separated list),
 `--turbovec-cluster-state`, `--allow-ephemeral-turbovec-cluster`, and
-`--turbovec-coordinator`.
+`--turbovec-coordinator`. In a list, commas separate the entries and spaces
+the parts of one:
+
+```bash
+--turbovec-cluster-built-from="0 1048576 <64 hex digits>,1048576 983040 <64 hex digits>"
+```
 
 A clustered backend holds one vector field for the whole process. The
 top-level `vector_field` (`--vector-field`) names it and is required. A vector

@@ -88,7 +88,7 @@ impl CoordinatorServiceImpl {
             .candidate_stream(request_id, vector.to_vec(), allowed, initial_floor)
             .await?;
         self.every_shard_answered(mask);
-        Ok(stream)
+        Ok(stream.recorded_in(&self.clustered_built_from))
     }
 
     /// Resolve a product filter into one packed stable-id bitmap per product

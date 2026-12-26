@@ -84,6 +84,15 @@ async fn delete(addr: &str, id: u64) {
     node(addr).await.delete_documents(request).await.unwrap();
 }
 
+async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors: &[f32]) {
+    let mut client = node(addr).await;
+    let documents = tokio_stream::iter(documents);
+    client.add_documents(documents).await.unwrap();
+    let vectors = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
+    let vectors = tokio_stream::iter([vectors]);
+    client.add_vectors(vectors).await.unwrap();
+}
+
 async fn compact(addr: &str) {
     let request = CompactShardRequest::default();
     node(addr).await.compact_shard(request).await.unwrap();
@@ -264,16 +273,7 @@ async fn appends_restarts_and_copies_keep_the_rows_and_a_snapshot_of_others_does
     let before = copy(export("before")).await;
     // Rows sealed later leave the recorded ones as they are.
     let later = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
-    let mut client = node(&addrs[0]).await;
-    client
-        .add_documents(tokio_stream::iter(later.docs))
-        .await
-        .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(later.vectors, DIM as u32);
-    client
-        .add_vectors(tokio_stream::iter([vectors]))
-        .await
-        .unwrap();
+    add(&addrs[0], later.docs, &later.vectors).await;
     let grown = sealed_backend_rows_at(&addrs).await;
     assert_ne!(grown, built_from);
     assert!(agrees(&addrs[0], &built_from).await && agrees(&addrs[0], &grown).await);
@@ -283,7 +283,6 @@ async fn appends_restarts_and_copies_keep_the_rows_and_a_snapshot_of_others_does
     assert!(!agrees(&addrs[0], &built_from).await && !agrees(&addrs[0], &grown).await);
     let after = copy(export("after")).await;
     let compacted = sealed_backend_rows_at(&addrs).await;
-    drop(client);
     drop(handle);
 
     let mut again = config.clone();
@@ -307,11 +306,9 @@ async fn appends_restarts_and_copies_keep_the_rows_and_a_snapshot_of_others_does
     again.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_compacted_while_a_search_reads_it_fails_the_search() {
-    let fleet = FaultyFleet::start().await;
-    let backend = ClusteredTurboVecBackend::in_process(clustered_service().await);
-    let coordinator = fleet.over(backend).await;
+/// Delete shard 0's first row now, and pack the others once the shard has
+/// answered `passed` more calls of the RPC `rpc`, before the next one.
+async fn compact_shard_0_after(fleet: &FaultyFleet, rpc: &'static str, passed: usize) {
     let pipestream_search::link::NodeLink::Remote(mut shard) = fleet.node(0) else {
         panic!("the fleet's shards are served");
     };
@@ -320,14 +317,21 @@ async fn a_shard_compacted_while_a_search_reads_it_fails_the_search() {
         ..Default::default()
     };
     shard.delete_documents(gone).await.unwrap();
+    let compact = async move {
+        let request = CompactShardRequest::default();
+        shard.compact_shard(request).await.unwrap();
+    };
+    fleet.shard_0_calls.change_after(rpc, passed, compact);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_compacted_while_a_search_reads_it_fails_the_search() {
+    let fleet = FaultyFleet::start().await;
+    let backend = ClusteredTurboVecBackend::in_process(clustered_service().await);
+    let coordinator = fleet.over(backend).await;
     // The search checks the shard before it asks the backend and once more
     // when it has its rows.
-    fleet
-        .shard_0_calls
-        .change_after("CheckBackendRows", 1, async move {
-            let request = CompactShardRequest::default();
-            shard.compact_shard(request).await.unwrap();
-        });
+    compact_shard_0_after(&fleet, "CheckBackendRows", 1).await;
     let overtaken = coordinator.search(Request::new(everything(None))).await;
     assert!(fleet.shard_0_calls.changed());
     let overtaken = overtaken.unwrap_err();
@@ -336,4 +340,93 @@ async fn a_shard_compacted_while_a_search_reads_it_fails_the_search() {
     assert!(overtaken.message().contains(named), "{overtaken}");
     let after = coordinator.search(Request::new(everything(None))).await;
     assert_eq!(after.unwrap().into_inner().coverage, coverage(2, 1, 1));
+}
+
+/// Row 0 goes, one row comes, and a compaction packs them: the shard has as
+/// many rows as recorded, in one segment from the same first id, and each id
+/// names another row. Only the content of the segments tells.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_compaction_that_keeps_the_row_count_is_noticed() {
+    let dir = dir::tempdir("same-count");
+    let mut spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+    spec.config.index_path = Some(dir.join("shard.tv"));
+    spec.config.wal = true;
+    // One bucket compacts into one segment, as the first flush made.
+    spec.config.wal_buckets = 1;
+    let (addr, _handle) = start_shard(spec).await;
+    let addrs = [addr];
+    let built_from = sealed_backend_rows_at(&addrs).await;
+    delete(&addrs[0], 0).await;
+    let more = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
+    add(&addrs[0], more.docs[..1].to_vec(), &more.vectors[..DIM]).await;
+    node(&addrs[0]).await.flush(FlushRequest {}).await.unwrap();
+    compact(&addrs[0]).await;
+    let now = sealed_backend_rows_at(&addrs).await;
+    let extent = |rows: &BackendRows| (rows.shards[0].first_id, rows.shards[0].rows);
+    assert_eq!(extent(&now), extent(&built_from));
+    assert!(!agrees(&addrs[0], &built_from).await);
+}
+
+/// The backend holds a row that was added after the shard's rows were
+/// recorded. Its id is not vouched for, so a search that meets it fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_backend_row_outside_the_record_fails_the_search_by_name() {
+    let dir = dir::tempdir("unrecorded");
+    let mut spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+    spec.config.index_path = Some(dir.join("shard0.tv"));
+    let (first, _first) = start_shard(spec).await;
+    let mut spec = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
+    spec.config.index_path = Some(dir.join("shard1.tv"));
+    let last_document = spec.docs.split_off(SHARD_DOCS - 1);
+    let last_vector = spec.vectors.split_off((SHARD_DOCS - 1) * DIM);
+    let (second, _second) = start_shard(spec).await;
+    let addrs = [first, second];
+    let built_from = sealed_backend_rows_at(&addrs).await;
+    add(&addrs[1], last_document, &last_vector).await;
+    let refused = clustered(&addrs, &built_from)
+        .await
+        .search(Request::new(everything(None)))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let named = format!("holds row {}, which its built_from", N_DOCS - 1);
+    assert!(refused.message().contains(&named), "{refused}");
+    let recorded = sealed_backend_rows_at(&addrs).await;
+    let whole = found(&clustered(&addrs, &recorded).await).await;
+    assert_eq!(whole, found(&embedded(&addrs)).await);
+}
+
+/// The provisional revisions of a streamed query are read at the versions it
+/// began with, so none shows a row under the id a compaction gave another.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_query_shows_no_row_of_a_shard_compacted_under_it() {
+    let fleet = FaultyFleet::start().await;
+    let backend = ClusteredTurboVecBackend::in_process(clustered_service().await);
+    let coordinator = fleet.over(backend).await;
+    let request = QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(common::dense_selection(
+            "dense",
+            fleet.qvec.clone(),
+            DenseExecutionMode::Balanced as i32,
+            DensePrecisionRequest::Quantized as i32,
+        )),
+        ..Default::default()
+    };
+    let shown = |events: &[QueryStreamResponse]| {
+        let (revisions, _) = stream_parts(events);
+        revisions.iter().filter(|r| !r.hits.is_empty()).count()
+    };
+    let undisturbed = streamed_query(&coordinator, Some(request.clone())).await;
+    assert!(shown(&undisturbed) > 1, "a provisional revision has rows");
+
+    // The backend has answered when the rows' identities are read for the
+    // first revision that shows them.
+    compact_shard_0_after(&fleet, "FetchValues", 0).await;
+    let overtaken = streamed_query(&coordinator, Some(request)).await;
+    assert!(fleet.shard_0_calls.changed());
+    assert_eq!(shown(&overtaken), 0);
+    let (_, completion) = stream_parts(&overtaken);
+    assert_eq!(completion.status, QueryStatus::Failed as i32);
+    assert!(completion.response.is_none());
 }

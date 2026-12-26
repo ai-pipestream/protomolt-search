@@ -97,9 +97,45 @@ mod imp {
         requests: watch::Sender<CollectionCandidateRequest>,
         last_floor: f32,
         terminal: bool,
+        recorded: Option<RecordedIds>,
+    }
+
+    /// The id ranges the backend's record covers, by first id.
+    struct RecordedIds(Vec<std::ops::Range<u64>>);
+
+    impl RecordedIds {
+        fn of(record: &crate::pb::BackendRows) -> Self {
+            let mut ranges: Vec<_> = record
+                .shards
+                .iter()
+                .map(|shard| shard.first_id..shard.first_id.saturating_add(shard.rows))
+                .collect();
+            ranges.sort_unstable_by_key(|range| range.start);
+            Self(ranges)
+        }
+
+        /// Refuse a row no shard is recorded with: nothing tells whether its
+        /// id still names the row the backend holds.
+        fn require(&self, label: u64) -> Result<(), Status> {
+            let after = self.0.partition_point(|range| range.start <= label);
+            if after > 0 && self.0[after - 1].contains(&label) {
+                return Ok(());
+            }
+            Err(Status::failed_precondition(format!(
+                "the clustered vector backend holds row {label}, which its built_from does not \
+                 record; build the backend from the recorded rows alone, or record the rows it \
+                 was built from"
+            )))
+        }
     }
 
     impl ClusteredCandidateStream {
+        /// Refuse every row that `record` does not cover.
+        pub(crate) fn recorded_in(mut self, record: &crate::pb::BackendRows) -> Self {
+            self.recorded = Some(RecordedIds::of(record));
+            self
+        }
+
         pub fn raise_floor(&mut self, floor: f32) -> Result<(), Status> {
             if floor.is_nan() {
                 return Err(Status::invalid_argument("candidate floor must not be NaN"));
@@ -143,7 +179,7 @@ mod imp {
                             batch.candidates.len()
                         )));
                     }
-                    let candidates = batch
+                    let candidates: Vec<_> = batch
                         .candidates
                         .as_chunks::<12>()
                         .0
@@ -157,6 +193,11 @@ mod imp {
                             ),
                         })
                         .collect();
+                    if let Some(recorded) = &self.recorded {
+                        candidates
+                            .iter()
+                            .try_for_each(|candidate| recorded.require(candidate.label))?;
+                    }
                     Ok(ClusteredCandidateEvent::Batch(candidates))
                 }
                 Some(collection_candidate_response::Payload::Completion(completion)) => {
@@ -312,6 +353,7 @@ mod imp {
                 requests,
                 last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
                 terminal: false,
+                recorded: None,
             })
         }
 
