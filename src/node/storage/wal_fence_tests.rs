@@ -211,12 +211,11 @@ async fn a_rotated_log_reopens_at_its_snapshot_marker() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("fence-rotated");
         flush_rows(&node, "row", 4);
-        {
-            let mut guard = write_shard(&node.state);
-            let counts = (4, guard.bm25.as_ref().unwrap().doc_count());
-            let path = config.index_path.as_ref().unwrap();
-            NodeServiceImpl::rotate_wal_after_install(&mut guard, &config, path, counts).unwrap();
-        }
+        // Its own image, so the rows stay the same.
+        let image = generation_tmp_dir(config.index_path.as_ref().unwrap());
+        let exported = node.export_snapshot_blocking(&image).unwrap();
+        let manifest = RepositoryManifest::from_pb(&exported.manifest.unwrap()).unwrap();
+        node.install_staged_repository(&image, &manifest).unwrap();
         delete_row(&node, 0);
         crash_with_a_synced_log(node);
 

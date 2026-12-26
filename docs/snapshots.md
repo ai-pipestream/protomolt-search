@@ -87,23 +87,33 @@ WAL cutoff the image contains. The streamed `InstallSnapshot` RPC carries
 a bare provider image and refuses `UNIMPLEMENTED` by name; repositories
 install through `InstallSnapshotFrom`.
 
-The install swaps catalogs: the staged catalog is opened and validated
-(the catalog verifies its own per-segment hashes and fingerprints), the
-provider identity is checked (a foreign backend kind or another scoring
-fingerprint refuses `FAILED_PRECONDITION` naming both), then
-under the write lock the live catalog is renamed to
-`<index>.segments.snap-old`, the staged one into `<index>.segments/`,
-the shard-level sidecars are moved after it, and the shard reopens over
-the new files exactly as it does at start. A crash between the two
-catalog renames is recovered at the next open (`recover_segments_swap`:
-old-without-live renames back, both-present deletes the old); a crash
-between the catalog rename and the sidecar moves leaves sidecars that
-disagree with the catalog, which the next open refuses by name rather
-than serving.
+The install swaps images as a whole. The staged catalog is opened and
+validated (the catalog verifies its own per-segment hashes and
+fingerprints), and the provider identity is checked: a foreign backend kind
+or another scoring fingerprint refuses `FAILED_PRECONDITION` naming both.
+Then, under the write lock:
 
-After any install the WAL rotates to a fresh generation with a snapshot
-marker, as it always has, so the installed image is recorded as
-preexisting state the log does not contain (`docs/resharding.md`).
+1. The log that the shard has from this image on is started in the staging
+   directory: a fresh generation with a snapshot marker, so the image is
+   recorded as preexisting state that the log does not contain
+   (`docs/resharding.md`). Everything in the directory is synced.
+2. The directory is renamed to `<index>.snap-install/`. This decides: before
+   it the shard has the old image, from here on the new one.
+3. The live catalog is renamed to `<index>.segments.snap-old` and the staged
+   one to `<index>.segments/`. The shard-level sidecars and the log's new
+   generation are moved after it, and a sidecar that the image does not have
+   is removed.
+4. The shard opens the new files exactly as it does at start, the moves are
+   synced, and `<index>.snap-install/` goes.
+
+A node that stops before step 2 comes back with the old image, and the staged
+one is removed at the next open. One that stops
+after it makes the moves that are left at the next open, before it reads
+anything of the shard (`end_interrupted_install`), and comes back with the
+new image. When the disk fails in between, this process still serves the old
+image, and it refuses writes, flushes and exports until the node starts again. A build
+without step 2 could leave a catalog renamed away with nothing in its place;
+`recover_segments_swap` still ends that at the next open.
 
 ### `StreamSnapshot`
 

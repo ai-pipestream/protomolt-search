@@ -160,6 +160,7 @@ impl NodeServiceImpl {
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,
+                half_installed: None,
             })),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),

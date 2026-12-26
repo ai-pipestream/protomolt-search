@@ -140,6 +140,10 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// Why the files are those of another image than the one served here. The
+    /// next start has theirs, so nothing is written until then, neither to them
+    /// nor to the one that goes.
+    pub(crate) half_installed: Option<String>,
 }
 
 #[derive(Clone)]
@@ -163,7 +167,19 @@ impl ShardState {
         Ok(())
     }
 
+    /// Refuse to write files that another image has the place of by now
+    /// ([`Self::half_installed`]).
+    pub(crate) fn check_not_half_installed(&self) -> Result<(), Status> {
+        self.half_installed.as_ref().map_or(Ok(()), |reason| {
+            Err(Status::failed_precondition(format!(
+                "the install of another image stopped half way ({reason}); a restart of the node \
+                 ends it"
+            )))
+        })
+    }
+
     pub(in crate::node) fn check_catalog_publication(&self) -> Result<(), Status> {
+        self.check_not_half_installed()?;
         if let Some(reason) = self
             .pending_compaction
             .as_ref()
