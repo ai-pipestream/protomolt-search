@@ -4,6 +4,8 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/held_port.rs"]
+mod held_port;
 #[path = "common/wal_manifest.rs"]
 mod wal_manifest;
 
@@ -190,11 +192,7 @@ fn the_binary_refuses_an_unnamed_log_on_a_node_of_several_collections() {
     let dir = tempdir("unnamed-wal-binary");
     let legacy = dir.join("a.tv");
     drop(wal::open_or_create(&wal::wal_dir(&legacy), 0, manifest("")).unwrap());
-    let port = |_| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
-    let ports: Vec<u16> = (0..2).map(port).collect();
+    let held = [held_port::hold(), held_port::hold()];
     let mut body = String::from("role = \"node\"\nallow_plaintext = true\n");
     for (i, (collection, index)) in [("a", legacy.clone()), ("b", dir.join("b.tv"))]
         .into_iter()
@@ -205,7 +203,7 @@ fn the_binary_refuses_an_unnamed_log_on_a_node_of_several_collections() {
              index = \"{}\"\nwal = true\nvector_field = \"body\"\n\
              [shards.vector_embedding]\nmodel = \"m\"\ndims = 8\n\
              similarity = \"dot_product\"\nnormalize = false\n",
-            ports[i],
+            held[i].addr.port(),
             index.display()
         ));
     }

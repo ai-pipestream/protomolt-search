@@ -3,9 +3,11 @@
 use crate::node::*;
 
 mod batch;
+mod packed;
 mod window;
 
 pub(in crate::node) use batch::run_scan_batch;
+pub(in crate::node) use packed::drop_rows_under;
 pub use window::{
     observe_scan, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES, SCAN_WINDOW_MS,
     SCAN_WINDOW_SAMPLES,

@@ -16,6 +16,7 @@ mod shadow;
 mod staged_commit;
 #[cfg(all(test, feature = "net"))]
 mod tests;
+mod work_dir;
 
 pub(crate) use self::recovery::retire_staged_markers;
 pub(crate) use self::recovery::PendingCommit;
@@ -38,6 +39,7 @@ use crate::vector::VectorIndex;
 use crate::wal;
 
 use self::preflight::{probe_hard_links, probe_same_filesystem};
+use self::work_dir::WorkDir;
 
 /// Tail-pass size below which cutover preparation starts by default.
 const DEFAULT_TAIL_BOUND: u32 = 256;
@@ -54,6 +56,9 @@ const CUTOVER_RETRIES: usize = 16;
 /// makes no progress and no later pass will: the refusal names it at
 /// once instead of after the pass cap.
 const STALLED_TAIL_PASSES: u64 = 8;
+/// Passes between two lines in the node's log, for an operator who sees a
+/// compaction take long because it gains only slowly on the writes.
+const REPORT_TAIL_PASSES: u64 = 4;
 /// Concurrent analysis streams the build and tail open per spec.
 const ANALYSIS_STREAMS: usize = 2;
 /// The commit marker's format, for a reader that finds a newer one.
@@ -206,13 +211,15 @@ struct Shadow {
     state: ShardState,
     /// Source global id -> shadow global id.
     id_map: BTreeMap<u64, u64>,
-    /// The staged outputs.
+    /// The staged outputs: the compacted images, then the tail's rows in the
+    /// pieces that were written out while it was replayed.
     staged: Vec<SegmentMetadata>,
     tail_records: u64,
-    epoch_at_open: u64,
     /// `(source clock, shadow clock)` of each delete and replacement the
     /// tail applied, in the order logged.
     tailed_retirements: Vec<(u64, u64)>,
+    /// Whether the cutover's commit marker reached disk, or may have.
+    marker_landed: bool,
 }
 
 /// The layout every compaction response reports.
@@ -267,28 +274,30 @@ impl NodeServiceImpl {
         // The prefix through the cutoff goes to disk before the replay
         // reads it; writes keep landing on the live shard meanwhile.
         self.sync_live_wal(&preflight)?;
-        std::fs::create_dir_all(&preflight.work_dir).map_err(|e| {
-            Status::internal(format!("mkdir {}: {e}", preflight.work_dir.display()))
-        })?;
+        let work_dir = self.clear_and_claim(&preflight.index_path, &preflight.work_dir)?;
         probe_same_filesystem(&preflight.work_dir, &wal::wal_dir(&preflight.index_path))?;
 
         let mut analyze = self.analyzer(&handle);
-        let outcome = self.build_and_cut_over(&preflight, tail_bound, &mut analyze);
-        match outcome {
-            Ok(response) => {
-                // Everything the work directory held was moved or copied
-                // into place; the closing flush wrote the images it
-                // still mapped from there.
-                if let Err(error) = std::fs::remove_dir_all(&preflight.work_dir) {
-                    eprintln!(
-                        "compaction: removing the work directory {} failed: {error}",
-                        preflight.work_dir.display()
-                    );
-                }
-                Ok(response)
-            }
-            Err(status) => Err(status),
+        let mut marker_landed = false;
+        let outcome =
+            self.build_and_cut_over(&preflight, tail_bound, &mut analyze, &mut marker_landed);
+        // After a success, everything the directory held was moved or copied
+        // into place, and the closing flush wrote the images it still mapped
+        // from there. A run that stopped before its commit marker published
+        // nothing and left nothing there to inspect.
+        if outcome.is_ok() || !marker_landed {
+            work_dir.remove();
         }
+        outcome
+    }
+
+    /// Clear what an earlier run left in the shard's catalog and in the work
+    /// directory, and claim that directory. The preflight has passed: no
+    /// cutover is pending or waits for a rollback that needs any of it.
+    fn clear_and_claim(&self, index_path: &Path, work_dir: &Path) -> Result<WorkDir, Status> {
+        crate::segments::clear_compaction_leftovers(&crate::node::segments_root(index_path))
+            .map_err(Status::failed_precondition)?;
+        WorkDir::claim(index_path, work_dir)
     }
 
     /// Claim the per-shard compaction gate, refusing a second concurrent run.

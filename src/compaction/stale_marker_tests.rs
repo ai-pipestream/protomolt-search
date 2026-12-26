@@ -48,9 +48,9 @@ fn strand_the_marker(fixture: &Fixture) {
     let index_path = fixture.config.index_path.as_ref().unwrap();
     assert!(marker_path(index_path).is_file());
     refuses_to_flush(fixture);
-    // A run with a WAL leaves its work directory after any failure past
-    // the preflight; an operator removes it as its refusal says.
-    std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
+    // A run whose closing flush failed leaves its work directory to the next
+    // run.
+    assert!(default_work_dir(index_path).exists());
 }
 
 /// The next open rolls back to the manifest the marker names, so no Flush
@@ -96,7 +96,7 @@ fn run_stale_marker() {
     refused_by_name(&fixture, true);
     assert_eq!(recovery_files(index_path), files);
     assert_eq!(segment_dirs(index_path), segments);
-    assert!(!default_work_dir(index_path).exists());
+    assert!(default_work_dir(index_path).exists());
     assert_eq!(sorted_texts(&fixture.node), texts);
 
     // The resolution the refusal names keeps every row, the rows written

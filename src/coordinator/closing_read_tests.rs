@@ -54,7 +54,9 @@ async fn an_answer_whose_data_moved_is_refused_whoever_may_see_the_keys() {
             fields.disclose_document_identity = discloses;
             let reader = owner.for_access(Some(&access), "query").unwrap();
             let (pinned, reads) = reader.pin_for_plan(false).await.unwrap();
-            let answer = crate::query::execute(&pinned, alpha()).await.unwrap();
+            let answer = crate::query::execute(&pinned, alpha(), pinned.query_moment())
+                .await
+                .unwrap();
             assert_eq!(answer.hits.len(), 2, "one public row on each shard");
             let result = || match fails {
                 true => Err(Status::resource_exhausted("the query's own error")),

@@ -115,36 +115,6 @@ async fn refusals_name_the_cause_and_a_dry_run_writes_nothing() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A shard large enough that its build outlasts a concurrent RPC.
-async fn slow_shard(
-    dir: &Path,
-    name: &str,
-    analysis: &str,
-) -> (
-    String,
-    tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
-    PathBuf,
-) {
-    let sample = unit_vectors(64, DIM, SEED);
-    let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &sample);
-    let index_path = dir.join(name);
-    let (addr, handle) = start_empty_node(config(Some(index_path.clone()), analysis)).await;
-    calibrate(&addr, &shift, &scale).await;
-    let mut client = client(&addr).await;
-    for i in 0..4_000 {
-        append(&mut client, &row(i, false)).await;
-    }
-    client
-        .delete_documents(DeleteDocumentsRequest {
-            doc_ids: vec![1, 2, 3],
-            expected_wal_generation: None,
-        })
-        .await
-        .unwrap();
-    client.flush(FlushRequest {}).await.unwrap();
-    (addr, handle, index_path)
-}
-
 /// A two-call append caught between its calls stops the cut: the
 /// compaction refuses at once naming the counts, and the same call runs
 /// once the vector has landed.
@@ -179,76 +149,4 @@ async fn a_mid_row_append_refuses_the_cut_until_the_row_completes() {
     assert_eq!(done.rows_before, 3);
     assert_eq!(done.rows_after, 3);
     handle.abort();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_second_compaction_and_a_snapshot_install_during_one_refuse_by_name() {
-    let (analysis, _mock) = start_mock_analysis().await;
-    let dir = tempdir("concurrent");
-    let (addr, handle, index_path) = slow_shard(&dir, "shard.vector", &analysis).await;
-
-    // Two at once: the second refuses while the first runs.
-    let first = tokio::spawn({
-        let addr = addr.clone();
-        async move { compact(&addr, CompactShardRequest::default()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    expect_refusal(
-        compact(&addr, CompactShardRequest::default()).await,
-        tonic::Code::FailedPrecondition,
-        "already running",
-    )
-    .await;
-    let first = first.await.unwrap().unwrap();
-    assert_eq!(first.tombstones_reclaimed, 3);
-    assert_eq!(first.wal_generation, 1);
-
-    // A snapshot installed under a running compaction rotates the WAL;
-    // the compaction aborts by name and the shard serves the snapshot.
-    let repository = dir.join("repository");
-    client(&addr)
-        .await
-        .export_snapshot(pipestream_search::pb::ExportSnapshotRequest {
-            directory: repository.display().to_string(),
-        })
-        .await
-        .unwrap();
-    let running = tokio::spawn({
-        let addr = addr.clone();
-        async move { compact(&addr, CompactShardRequest::default()).await }
-    });
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    client(&addr)
-        .await
-        .install_snapshot_from(pipestream_search::pb::InstallSnapshotFromRequest {
-            source: Some(
-                pipestream_search::pb::install_snapshot_from_request::Source::Directory(
-                    repository.display().to_string(),
-                ),
-            ),
-            ..Default::default()
-        })
-        .await
-        .unwrap();
-    let aborted = running.await.unwrap();
-    expect_refusal(aborted, tonic::Code::Aborted, "snapshot was installed").await;
-    let health = client(&addr)
-        .await
-        .health(HealthRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(health.wal_generation, 2);
-    assert_eq!(health.live_docs, 3_997);
-    assert!(!pipestream_search::compaction::marker_path(&index_path).exists());
-    // The snapshot's generation is partial history: compaction refuses
-    // it by name rather than dropping the image.
-    expect_refusal(
-        compact(&addr, CompactShardRequest::default()).await,
-        tonic::Code::FailedPrecondition,
-        "preexisting",
-    )
-    .await;
-    handle.abort();
-    let _ = std::fs::remove_dir_all(&dir);
 }

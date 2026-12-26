@@ -76,8 +76,9 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         floors => [floor_delta, floor_warmup_chunks, floor_min_interval_ms, shard_timeout_ms,
             query_timeout_ms, allow_partial_results, hedge_delay_ms];
         placement => [placement_column, placement_leaf, placement_tree, derived];
-        limits => [max_message_bytes, max_search_message_bytes, max_concurrent_streams, max_k,
-            signal_batch, max_rerank_bytes, demo_query, query_dim, save_on_shutdown];
+        limits => [max_message_bytes, max_search_message_bytes, max_concurrent_streams,
+            stream_backlog, keepalive, max_k, signal_batch, max_rerank_bytes, demo_query,
+            query_dim, save_on_shutdown];
         stream => [stream_search, relay, bm25_stream];
         lexical => [analysis_addr, bm25_k1, bm25_b, dense_quality_profile, synonyms,
             dense_execution_policy];
@@ -87,7 +88,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         phrases => [phrase_glossary, phrase_field, entity_map_field, phrase_ignore_case,
             phrase_ner, position_fields, bigram_fields, sentence_fields];
         security => [tls, client_tls, allow_plaintext, principals, udp_hmac_key];
-        storage => [seal_tail_docs, vector_mmap, scan_memory_bytes];
+        storage => [seal_tail_docs, vector_mmap, scan_memory_bytes, write_memory_bytes];
         turbo => [turbo_nlp_columns, turbo_one_pass_query, turbo_rerank_endpoint,
             turbo_rerank_model, turbo_matryoshka_dims, turbo_matryoshka_active_dim,
             turbo_vocab_endpoint, turbo_model_sha256, turbo_bearer_token];

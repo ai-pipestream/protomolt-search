@@ -213,3 +213,31 @@ async fn a_replica_that_answered_for_a_dropped_scan_is_told_once() {
         assert_eq!(answers[0], answers[1], "{scan}");
     }
 }
+
+/// A shard's primary fails the scan that is dropped and answers the one that
+/// replaces it. No row of the answer is a replica's, so only the read, which
+/// the replica did answer, is told of.
+#[tokio::test(start_paused = true)]
+async fn a_failover_of_a_dropped_scan_is_not_told_when_the_primary_answers_the_next() {
+    let fleet = FaultyFleet::start().await;
+    for (streamed, scan) in ROUTES {
+        let coordinator = fleet.replicated().with_stream_search(streamed);
+        search(&coordinator, &fleet).await.unwrap();
+        let late = std::time::Duration::from_millis(u64::from(SHARD_TIMEOUT_MS) / 4);
+        let (primary, replica) = (fleet.faults.calls(scan), fleet.steady_calls.calls(scan));
+        fleet.faults.refuse_next(scan, 1, Code::Unavailable);
+        fleet.faults.refuse_late(READ, late, Code::Unavailable);
+        let answer = search(&coordinator, &fleet).await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(fleet.faults.calls(scan) - primary, 2, "{scan}");
+        assert_eq!(fleet.steady_calls.calls(scan) - replica, 1, "{scan}");
+        let told: Vec<_> = answer
+            .issues
+            .iter()
+            .map(|issue| (issue.reason(), issue.stage(), issue.shard))
+            .collect();
+        let failover = pipestream_search::pb::QueryIssueReason::ReplicaFailover;
+        let admission = pipestream_search::pb::QueryStage::Admission;
+        assert_eq!(told, [(failover, admission, Some(1))], "{scan}");
+    }
+}

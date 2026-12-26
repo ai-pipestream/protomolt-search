@@ -120,7 +120,7 @@ impl CoordinatorServiceImpl {
                 .set(Arc::new(reader))
                 .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
         }
-        let result = crate::query::execute(&scoped, request).await;
+        let result = crate::query::execute(&scoped, request, cursor.moment()).await;
         let mut response = scoped.certify_reads(result, &reads).await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
@@ -397,6 +397,7 @@ impl CoordinatorServiceImpl {
                 topology_generation: self.topology_generation,
                 routes,
             },
+            self.query_moment(),
         )
     }
 }
