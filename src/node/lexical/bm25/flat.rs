@@ -102,19 +102,9 @@ impl FlatRun<'_> {
                  slop query needs --position-fields=body and a rebuilt generation",
             ));
         }
-        crate::proximity::validate_leg(constraint, self.req.terms.len())
-            .map_err(Status::invalid_argument)?;
-        Ok(vec![crate::filter::PhraseGate {
-            index,
-            terms: &self.req.terms,
-            sequence: constraint.sequence.iter().map(|&i| i as usize).collect(),
-            alternatives: constraint
-                .alternatives
-                .iter()
-                .map(|path| path.terms.iter().map(|&i| i as usize).collect())
-                .collect(),
-            slop: constraint.slop,
-        }])
+        crate::filter::PhraseGate::new(index, &self.req.terms, constraint)
+            .map(|gate| vec![gate])
+            .map_err(Status::invalid_argument)
     }
 
     fn facets(

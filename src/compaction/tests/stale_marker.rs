@@ -56,9 +56,8 @@ async fn cut_over_and_strand_the_marker(index_path: &Path, node: &NodeServiceImp
     drop(pending);
     assert!(marker_path(index_path).is_file());
     refuses_to_flush_past_the_marker(node).await;
-    // The closing flush that failed left the work directory; an operator
-    // removes it as its refusal says.
-    std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
+    // The closing flush that failed left the work directory to the next run.
+    assert!(default_work_dir(index_path).exists());
 }
 
 async fn refused_by_name(node: &NodeServiceImpl, index_path: &Path, dry_run: bool) {
@@ -96,7 +95,7 @@ async fn a_marker_with_no_pending_cutover_refuses_a_walless_run() {
     refused_by_name(&node, &index_path, true).await;
     assert_eq!(recovery_files(&index_path), files);
     assert_eq!(segment_dirs(&index_path), segments);
-    assert!(!default_work_dir(&index_path).exists());
+    assert!(default_work_dir(&index_path).exists());
     assert_eq!(sorted_texts(&node), texts);
 
     // The resolution the refusal names keeps every row, the rows written

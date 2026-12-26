@@ -110,10 +110,19 @@ stats round (`FieldStats.positions`, and a probe of the bigram column):
 A one-term phrase is the ordinary term query. A mixed fleet — positions on
 some shards only — refuses; the phrase is never matched on half the
 corpus. A phrase is served on `Bm25Search` (flat body, or per
-`QueryField`) and on the single lexical leaf of `Query`; the boolean
-planner, composite strategies, and boosts refuse it by name until their
-paths carry a gate. Score stages, stats, cardinality, and projections
-refuse alongside a phrase until certified with it.
+`QueryField`), on the single lexical leaf of `Query`, and on any lexical
+clause of a `BooleanQuery`; composite strategies and boosts refuse it by
+name until their paths carry a gate. Score stages, stats, cardinality, and
+projections refuse alongside a phrase on `Bm25Search` until certified with
+it.
+
+A phrase clause of a `BooleanQuery` takes the route above on its own, and
+stands in `must`, `should` or `must_not` at any depth, counted by
+`minimum_should_match` and `maximum_should_match` like every clause. A
+shard finds the documents that hold any of the clause's terms, keeps those
+that pass the window, and scores them as the single leaf would, so a lone
+phrase clause answers with the single leaf's documents and scores. Term
+prefixes stay refused in a Boolean clause.
 
 ## Cost
 

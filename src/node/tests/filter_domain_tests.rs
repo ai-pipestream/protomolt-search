@@ -32,6 +32,7 @@ fn group(
         should,
         must_not,
         minimum_should_match,
+        maximum_should_match: 0,
     }
 }
 

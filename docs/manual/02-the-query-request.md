@@ -40,6 +40,21 @@ combination. `minimum_should_match` of 0 resolves to 1 when there are SHOULD
 clauses and no MUST clause, and to 0 otherwise; a value above the SHOULD count
 is rejected.
 
+`maximum_should_match` is the upper side: the most SHOULD clauses a document may
+match, where 0 is no limit. The two together count clauses:
+
+| Wanted | `minimum_should_match` | `maximum_should_match` |
+|---|---|---|
+| any of them (OR) | 1 | 0 |
+| at least N | N | 0 |
+| exactly N | N | N |
+| exactly one of two (XOR) | 1 | 1 |
+| at most N, none included | 0, beside a MUST clause | N |
+
+A maximum above the SHOULD count, or below the resolved minimum, is rejected.
+The bounds decide membership only: a document that passes scores the sum of its
+matching clauses, as without them.
+
 ## Hybrid composites and their fusion modes
 
 A composite of one dense leaf and one lexical leaf under OR is the hybrid shape.

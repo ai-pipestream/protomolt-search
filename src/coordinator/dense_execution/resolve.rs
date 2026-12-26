@@ -106,7 +106,7 @@ pub(in crate::coordinator) struct FleetProfile {
 impl CoordinatorServiceImpl {
     /// The shard fleet's executable capabilities, identity and hardware.
     pub(in crate::coordinator) async fn dense_fleet_profile(&self) -> Result<FleetProfile, Status> {
-        let facts = self.shard_dense_facts().await?;
+        let facts = self.shard_dense_facts(false).await?;
         Ok(FleetProfile {
             caps: facts.caps(self.stream_search),
             identity: facts.live_identity(),
@@ -142,7 +142,7 @@ impl CoordinatorServiceImpl {
                 };
                 DenseProviderFacts::clustered(identity, fp32_sidecar, embedding)
             }
-            None => self.shard_dense_facts().await?,
+            None => self.shard_dense_facts(false).await?,
         };
         if facts.dimensions as usize != query_dim {
             return Err(Status::failed_precondition(format!(
@@ -217,30 +217,34 @@ impl CoordinatorServiceImpl {
     }
 
     /// Validate raw dense controls on a direct `Search` call and check peer
-    /// capabilities before dispatching to shards.
+    /// capabilities before dispatching to shards. A replica may answer for
+    /// its primary, as it may in the search that follows.
     pub(in crate::coordinator) async fn validate_raw_dense_controls(
         &self,
         raw: &RawDenseControls,
     ) -> Result<u64, Status> {
-        self.validate_raw_controls_for_route(raw, self.stream_search)
+        self.validate_raw_controls_for_route(raw, self.stream_search, true)
             .await
     }
 
     /// Validate raw dense controls on a direct `HybridSearch` call, classifying
     /// transport from the fusion mode (`Decomposed` streams; other modes run
-    /// unary leg rounds).
+    /// unary leg rounds). Primaries only, because the lexical calls that
+    /// follow ask no replica.
     pub(in crate::coordinator) async fn validate_hybrid_raw_dense_controls(
         &self,
         raw: &RawDenseControls,
         decomposed: bool,
     ) -> Result<u64, Status> {
-        self.validate_raw_controls_for_route(raw, decomposed).await
+        self.validate_raw_controls_for_route(raw, decomposed, false)
+            .await
     }
 
     async fn validate_raw_controls_for_route(
         &self,
         raw: &RawDenseControls,
         streaming: bool,
+        replicas: bool,
     ) -> Result<u64, Status> {
         crate::dense_execution::validate_raw_controls(raw, None).map_err(dense_status)?;
         if !raw.has_any() {
@@ -248,7 +252,7 @@ impl CoordinatorServiceImpl {
         }
         let facts = match self.clustered_quality_identity().await? {
             Some(identity) => DenseProviderFacts::clustered(identity, false, None),
-            None => self.shard_dense_facts().await?,
+            None => self.shard_dense_facts(replicas).await?,
         };
         let caps = facts.caps(streaming);
         crate::dense_execution::validate_raw_controls(raw, Some(&caps)).map_err(dense_status)?;
@@ -261,7 +265,7 @@ impl CoordinatorServiceImpl {
             Some(identity) => {
                 DenseProviderFacts::clustered(identity, false, self.product_embedding().await?)
             }
-            None => self.shard_dense_facts().await?,
+            None => self.shard_dense_facts(false).await?,
         };
         Ok(facts.live_identity())
     }

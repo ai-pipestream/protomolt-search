@@ -291,6 +291,8 @@ export async function buildRequest() {
     if (filter) boolean.must.push(filterLeaf('filter', filter));
     const msm = Number($('msm').value || 0);
     if (msm) boolean.minimum_should_match = msm;
+    const most = Number($('msm-max').value || 0);
+    if (most) boolean.maximum_should_match = most;
     const agg = aggregateSpec();
     if (agg) boolean.aggregate = agg;
     selection = { boolean };

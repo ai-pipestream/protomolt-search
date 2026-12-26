@@ -147,6 +147,9 @@ pub struct NodeConfig {
     /// Memory for keeping mapped images ready to scan. Every shard of a
     /// process is given the same one, so its limit covers them together.
     pub scan_memory: crate::vector::ScanMemory,
+    /// Memory for rows in no segment yet. Every shard of a process is given
+    /// the same one, so its limit covers them together.
+    pub write_memory: WriteMemory,
     /// On a segmented shard, seal the tail into a segment once it holds
     /// this many documents, so a bulk ingest stays bounded in heap
     /// without waiting for a flush. 0 seals only on flush.
@@ -185,6 +188,9 @@ pub struct NodeConfig {
     /// sizes from the machine, capped at four to avoid competing with vector
     /// scans by default.
     pub rerank_parallel: usize,
+    /// The memory for stream results that clients have not read. Shards whose
+    /// configurations hold clones of one budget share it.
+    pub stream_backlog: crate::node::StreamBacklog,
     /// Optional index-generation cryptographic handshake verified at shard
     /// startup/bind and during ingest.
     pub turbo_handshake: Option<turbo_client::IndexGenerationHandshake>,
@@ -284,6 +290,7 @@ impl Default for NodeConfig {
             udp_hmac_key: None,
             vector_mmap: true,
             scan_memory: crate::vector::ScanMemory::default(),
+            write_memory: WriteMemory::default(),
             seal_tail_docs: 500_000,
             bigram_fields: Vec::new(),
             wal: false,
@@ -294,6 +301,7 @@ impl Default for NodeConfig {
             coalesce: true,
             scan_parallel: 0,
             rerank_parallel: 0,
+            stream_backlog: Default::default(),
             turbo_handshake: None,
             matryoshka_prefix_dims: Vec::new(),
             matryoshka_active_dim: None,

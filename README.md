@@ -710,7 +710,8 @@ gets to a named collection only through a configured default. See
 
 Segments are the layout of every persisted shard
 (`docs/immutable-segments.md`): the catalog under `<index>.segments/` plus
-a heap tail that each flush (or `--seal-tail-docs`) seals into a new
+a heap tail that each flush (or `--seal-tail-docs`, or
+`--write-memory-bytes`, one limit over all shards) seals into a new
 immutable segment; queries read every segment and the tail as one shard
 with global statistics, chained block-max cursors, and union
 dictionaries.
