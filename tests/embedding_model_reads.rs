@@ -139,10 +139,7 @@ async fn a_read_naming_no_model_is_refused_before_any_shard_is_asked() {
     // The coordinator's only shard address has nothing listening, so a
     // read that reached a shard would fail UNAVAILABLE: INVALID_ARGUMENT
     // naming embedding_model can only come from the coordinator's check.
-    let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
-    let coordinator = CoordinatorServiceImpl::new(vec![addr])
+    let coordinator = CoordinatorServiceImpl::new(vec!["http://127.0.0.1:1".into()])
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default());
     let refused = reads(&coordinator, "").await;
     assert_eq!(refused.len(), 4, "{refused:?}");

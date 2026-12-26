@@ -656,7 +656,10 @@ Invalid or partial output leaves the action and live topology unchanged.
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.
 Only a complete gap-free topology is added to history and published to the
-live coordinator. Rollback restores a historical route set as a new, monotonic
+live coordinator. A shard on a draining node is routed to until another node
+has taken it over. A shard whose primary cannot be reached keeps the route it
+has: searches name it as lost, and the routes of the other shards go on to
+change. Rollback restores a historical route set as a new, monotonic
 topology generation.
 
 ## Embedded and mobile

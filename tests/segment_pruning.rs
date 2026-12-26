@@ -206,8 +206,7 @@ fn boolean(must: Vec<SelectionQuery>, must_not: Vec<SelectionQuery>) -> Selectio
             must,
             should: Vec::new(),
             must_not,
-            minimum_should_match: 0,
-            aggregate: None,
+            ..Default::default()
         })),
     }
 }

@@ -107,6 +107,7 @@ fn agent(shards: Vec<ServedShard>) -> NodeAgent {
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     };
     NodeAgent::new(config, shards)
 }

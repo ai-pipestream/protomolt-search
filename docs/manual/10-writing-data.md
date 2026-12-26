@@ -202,6 +202,10 @@ every hash and count before it can serve.
 Queries read every segment and the tail as one shard, with global statistics and
 chained block-max cursors. `--seal-tail-docs` (default 500,000) seals a full
 tail into a new immutable segment between documents; 0 seals on flush only.
+`--write-memory-bytes` (default a quarter of the machine's or container's
+memory) limits what the unsealed rows of all shards of a process take together:
+the largest tail is sealed to make room, and a write waits, or is refused when
+no tail can be sealed.
 Sealed vector images are memory-mapped by default (`--vector-mmap=false` loads
 them into memory instead).
 

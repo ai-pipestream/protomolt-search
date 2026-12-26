@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 use super::collections::build_collections;
 use super::corpus::{build_corpus, CorpusSpec};
 use super::raft_member::RaftSurfaces;
-use super::transport::{spawn_listener, windowed_server};
+use super::transport::{serving_server, spawn_listener};
 use super::{Startup, TaskHandle};
 
 fn shard_gauges(node_services: &[NodeServiceImpl]) -> Vec<GaugeProvider> {
@@ -75,7 +75,7 @@ pub(super) async fn serve_relay(
         health.bm25_docs
     );
     let max = cfg.max_message_bytes;
-    let relay_base = windowed_server(cfg.tls.as_ref(), true)?
+    let relay_base = serving_server(cfg, true)?
         .add_service(relay.clone().into_server(max))
         .add_service(relay.diagnostics_server(max));
     let relay_server = raft.on_write_listener(relay_base);
@@ -104,7 +104,7 @@ pub(super) async fn serve_coordinator(
     let search = search_set
         .into_server(max)
         .max_search_message_size(cfg.max_search_message_bytes);
-    let coord_base = windowed_server(cfg.tls.as_ref(), false)?
+    let coord_base = serving_server(cfg, false)?
         .max_concurrent_streams(cfg.max_concurrent_streams)
         .add_optional_service(control_set.map(|set| set.into_server(max)))
         .add_service(search)

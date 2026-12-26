@@ -93,7 +93,7 @@ A selection tree contains four node kinds:
 - `CompositeSearchStrategy`: `AND` or `OR` over child selection nodes plus an
   explicit strategy for the scoring leaves.
 - `BooleanQuery`: recursive `must`, `should`, and `must_not` clause lists plus
-  `minimum_should_match`.
+  `minimum_should_match` and `maximum_should_match`.
 
 `AND` and `OR` apply to membership:
 
@@ -130,8 +130,10 @@ truncated blend, or return a partial shard set.
 `BooleanQuery` is the exact recursive form. Every node in `must` must match,
 no node in `must_not` may match, and at least `minimum_should_match` nodes in
 `should` must match. A zero minimum resolves to one when there are only SHOULD
-clauses and to zero when a MUST clause already establishes membership. A value
-larger than the SHOULD list is invalid.
+clauses and to zero when a MUST clause already establishes membership. At most
+`maximum_should_match` of them may match, zero being no limit, so 1 and 1 over
+two clauses is XOR. Either value above the size of the SHOULD list, or a maximum
+below the resolved minimum, is invalid.
 
 The coordinator compiles the tree once and the shards evaluate it. Each
 lexical clause is analyzed once and its global statistics are read from the
@@ -708,6 +710,38 @@ separate type-consistency audit. Matching node/coordinator builds are
 required: missing type metadata refuses instead of implying a compatible type.
 Sorted lexical selections also fetch requested projections after selecting the
 page, exactly like filter-only browse.
+
+A browse that loses a shard follows the request's lost-shard policy
+(`allow_partial_results`), sorted or not. A partial answer lists the rows of the
+other shards in the same order, names the shard under `QUERY_STAGE_BROWSE` and
+mints no cursor. A sort column that only the lost shard declares refuses by name.
+
+## Filters read from the query text
+
+With `--turbo-one-pass-query` the coordinator reads filters in the text of a
+lexical leaf, and in `DenseQuery.query_text`: a date ("in 2024", "before
+March 1, 2024"), a place, an entity, an amount of money or a quantity, each
+where `--turbo-nlp-columns-json` names a column for it. The words a filter stands
+for leave the searched text, and every other word stays in it. A phrase that
+names no value to filter by stays too: "for 3 days" is no interval, and a time
+of day without a day ("3pm") no instant.
+
+Where the filters stand for the whole text, stop words aside ("in 2024",
+"from Berlin"), no word is left that a document has to contain, and every
+document the filters keep is an answer:
+
+- A lexical leaf in relevance order ranks the documents that contain words of
+  the text first, by BM25 over the whole text. The others follow by id with
+  `score = 0`, no signal and no leaf id in `matched`, and `executed` is
+  `bm25_search+browse`. Pages cross from the one to the other in that order. A
+  shard lost while the others are listed takes its scored documents along: the
+  query runs again without it.
+- A sorted lexical leaf is the browse of its filters, `executed = browse`.
+- A composite takes every document that has a vector from its dense leaf; its
+  lexical leaf searches the whole text.
+
+A leaf with a phrase or prefixes asks for more than its text, and a document
+still has to meet that.
 
 ## Collapse
 

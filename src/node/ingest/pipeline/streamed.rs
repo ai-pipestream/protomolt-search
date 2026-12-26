@@ -2,6 +2,7 @@
 
 use super::field_streams::MAX_PENDING;
 use super::{FieldEvent, FieldStreams, IngestDoc, IngestSource, PendingDoc};
+use crate::node::write_memory::Room;
 use crate::node::*;
 
 fn store_result(
@@ -44,6 +45,7 @@ fn store_field(
                     "field result for document {sequence}, which is no longer pending"
                 ))
             })?;
+            doc.in_flight.grow(analyzed.heap_bytes());
             if doc.extras[slot].1.replace(analyzed).is_none() {
                 doc.outstanding -= 1;
             }
@@ -125,6 +127,19 @@ struct StreamedIngest<'a> {
 }
 
 impl<'a> StreamedIngest<'a> {
+    /// Put one body result beside its document.
+    fn land(
+        &mut self,
+        item: Option<(u64, Result<crate::postings::AnalyzedDoc, Status>)>,
+    ) -> Result<(), Status> {
+        if let Some((sequence, Ok(analyzed))) = &item {
+            if let Some(doc) = self.pending.get_mut(sequence) {
+                doc.in_flight.grow(analyzed.heap_bytes());
+            }
+        }
+        store_result(&mut self.results, item)
+    }
+
     /// Submit the call's first document on the already-open body session.
     async fn start(
         node: &'a NodeServiceImpl,
@@ -132,6 +147,7 @@ impl<'a> StreamedIngest<'a> {
         first: IngestDoc,
         addr: &'a str,
     ) -> Result<Self, Status> {
+        let in_flight = node.config.write_memory.receive(first.heap_bytes());
         let IngestDoc {
             req: first,
             vector: first_vector,
@@ -169,6 +185,7 @@ impl<'a> StreamedIngest<'a> {
                 logged: first_logged,
                 outstanding: first_extras.len(),
                 extras: first_extras,
+                in_flight,
             },
         );
         Ok(run)
@@ -231,7 +248,8 @@ impl<'a> StreamedIngest<'a> {
         drop(self.submit.take());
         self.session.finish();
         while self.pending.len() > self.results.len() {
-            store_result(&mut self.results, self.session.next().await?)?;
+            let item = self.session.next().await?;
+            self.land(item)?;
         }
         // Every result is in hand; read the server's end
         // so the stream closes without a reset.
@@ -249,11 +267,38 @@ impl<'a> StreamedIngest<'a> {
         Ok(())
     }
 
+    /// Apply every document in flight before `next` joins them. Both kinds
+    /// of session close and open again, because a sidecar may hold a result
+    /// until more work arrives, and none does until these are applied.
+    async fn settle(
+        &mut self,
+        next: &AddDocumentsRequest,
+        applied: &mut Applied<'_>,
+    ) -> Result<(), Status> {
+        self.fields.finish();
+        while self.fields.pending() {
+            let event = self.fields.recv().await;
+            store_field(&mut self.pending, &mut self.route, event)?;
+        }
+        self.fields = FieldStreams::new(self.addr);
+        self.reopen_body_session(next, applied).await?;
+        while !self.pending.is_empty() {
+            self.node.seal_if_due().await?;
+            self.advance_apply(applied).await?;
+        }
+        Ok(())
+    }
+
     async fn accept_doc(
         &mut self,
         doc: IngestDoc,
         applied: &mut Applied<'_>,
     ) -> Result<(), Status> {
+        let at_limit = self.node.document_room().await? == Room::Apply;
+        if at_limit && !self.pending.is_empty() {
+            self.settle(&doc.req, applied).await?;
+        }
+        let in_flight = self.node.config.write_memory.receive(doc.heap_bytes());
         let IngestDoc {
             req: doc,
             vector: doc_vector,
@@ -284,6 +329,7 @@ impl<'a> StreamedIngest<'a> {
                 logged,
                 outstanding: extras.len(),
                 extras,
+                in_flight,
             },
         );
         self.next_seq += 1;
@@ -331,7 +377,7 @@ impl NodeServiceImpl {
             match run.next_step(source).await? {
                 Step::Doc(doc) => run.accept_doc(doc, &mut applied).await?,
                 Step::InboundClosed => run.close_inbound(),
-                Step::Result(item) => store_result(&mut run.results, item)?,
+                Step::Result(item) => run.land(item)?,
                 Step::Field(event) => store_field(&mut run.pending, &mut run.route, event)?,
             }
         }
