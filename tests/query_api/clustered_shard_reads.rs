@@ -250,3 +250,38 @@ async fn a_vector_boost_scores_no_row_of_a_compacted_shard() {
     assert_eq!(boosts(&of_shard_1), boosts(&whole));
     assert_eq!(of_shard_1.status, QueryStatus::Success as i32);
 }
+
+/// The scan of an exhaustive FP32 query runs on the shards, and keeps the
+/// rows a shard sent before it was lost. Nobody can say any more whether the
+/// backend knows those rows, so a vector boost for them is refused, as it is
+/// over the shards' own vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_boost_is_refused_for_rows_kept_from_a_lost_shard() {
+    let fleet = FaultyFleet::start_with_identities(true).await;
+    let clustered = fleet.over(clustered_backend().await).await;
+    let request = |boosts| QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(common::dense_selection(
+            "vec",
+            fleet.qvec.clone(),
+            DenseExecutionMode::Exhaustive as i32,
+            DensePrecisionRequest::Fp32 as i32,
+        )),
+        boosts,
+        ..Default::default()
+    };
+    let boost = common::dense_boost("boost", "vector", fleet.qvec.clone(), 0);
+    fleet.faults.rows_then_fail(tonic::Code::Unavailable);
+    for coordinator in [fleet.coordinator(), clustered] {
+        let coordinator = coordinator.with_stream_search(true);
+        let kept = query(&coordinator, request(Vec::new())).await.unwrap();
+        assert_eq!(kept.status, QueryStatus::Warn as i32);
+        assert_eq!(kept.issues[0].rows_retained, SHARD_DOCS as u64);
+        let boosted = query(&coordinator, request(vec![boost.clone()])).await;
+        let refused = boosted.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
+        let named = "dense boost needs row ";
+        assert!(refused.message().starts_with(named), "{refused}");
+    }
+    fleet.faults.heal();
+}
