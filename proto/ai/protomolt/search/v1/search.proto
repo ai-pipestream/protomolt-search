@@ -1667,6 +1667,11 @@ message StartShardSearch {
   // returning a tie-complete local top-k without streaming full-corpus
   // candidate lists to the coordinator.
   bool exact_fp32_scan = 21;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 28;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
 }
@@ -1939,6 +1944,11 @@ message StartStreamSearch {
   // rows, read from the same snapshot the scan scores (see
   // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
   bool inline_identities = 24;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 33;
   // Set by a parent that accepts a partial answer. A relay then leaves a
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
@@ -2251,7 +2261,12 @@ message VectorBackendDescriptor {
   repeated string capabilities = 9;
 }
 
-message GetVectorBackendRequest {}
+message GetVectorBackendRequest {
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`. The relay reports the vector state of
+  // the rest, and still counts the leaf shards of all.
+  repeated string left_out = 1;
+}
 
 message GetVectorBackendResponse {
   VectorBackendDescriptor descriptor = 1;
@@ -2285,7 +2300,8 @@ message GetVectorBackendResponse {
   // it: equal to the version a query pinned only when the answer stands for
   // that query. A node's is its stats_epoch and stats_incarnation. A relay's
   // is the token it gives for its children's versions, which a restart
-  // changes, so no fingerprint a policy keeps may cover it.
+  // changes, so no fingerprint a policy keeps may cover it. 0 and empty from
+  // a relay that was told to leave a node out.
   uint64 read_epoch = 13;
   bytes read_incarnation = 14;
 }
@@ -3230,6 +3246,14 @@ message TermStatsRequest {
   // fields must be empty. No corpus counts, lengths or posting scans are done;
   // the response must echo this mode and must never populate a stats cache.
   bool version_only = 4;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 5;
+  // The version the caller holds of the relay: the children left out keep
+  // their part of it in the answer's version. Set exactly when `left_out`
+  // is; the children asked answer at their current version.
+  uint64 expected_stats_epoch = 6;
+  bytes expected_stats_incarnation = 7;
 }
 
 // A typed document membership restriction supplied by a trusted planner.
@@ -3372,8 +3396,8 @@ message Bm25QueryRequest {
   // heap insertion: hits, `min_score`, and `kth_best` are all on the
   // FINAL scale. List order is the pinned evaluation order (IEEE math
   // is not associative), so the coordinator MUST send the same list to
-  // every shard. Currently the flat single-field route only; setting
-  // this with `fields` legs is refused. Empty = identity.
+  // every shard. With `fields` legs the chain applies to the weighted sum
+  // over the legs, a phrase group's maximum included. Empty = identity.
   repeated ScoreStage score_stages = 12;
   // Map-facet keys to count over the match set (as `facet_fields`
   // defines it, filters included; docs/map-columns.md): each entry
@@ -4071,7 +4095,7 @@ message Bm25Explain {
   // The BM25 sum before score stages. With a phrase leg this is the
   // base fields' sum plus the phrase group's maximum.
   double bm25 = 2;
-  // Score stages in evaluation order (flat route only).
+  // Score stages in evaluation order.
   repeated ScoreStageExplain stages = 3;
   // True when a phrase leg contributed by its maximum term rather than
   // a sum (docs/phrase-search.md); the phrase terms carry
@@ -4362,6 +4386,14 @@ message ResolveParentsRequest {
   uint64 expected_stats_epoch = 3;
   bytes expected_stats_incarnation = 4;
   repeated LineageField fields = 5;
+  // The nodes below a relay that the caller's request already goes on
+  // without, by the address an issue of an earlier scan named
+  // (`QueryIssue.target`). A relay asks no child named here, hands the list on
+  // to the relays below it, and answers over the rest: a row of a child left
+  // out is absent, as a row of another shard is. In the answer's version such
+  // a child keeps the version claimed for it, so naming any needs the
+  // expected version. A node has no shard below it and ignores the list.
+  repeated string left_out = 6;
 }
 
 enum LineageField {
@@ -4410,6 +4442,9 @@ message ExpandParentsRequest {
   // more admitted rows on this shard reports its exact count and no rows,
   // so the caller can refuse without receiving them.
   uint32 max_rows_per_parent = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One parent's admitted rows on one shard.
@@ -4485,9 +4520,9 @@ message Bm25SearchRequest {
   repeated string facet_fields = 6;
   // Score-function chain (docs/score-functions.md), forwarded verbatim
   // to every shard's Bm25QueryRequest.score_stages: hits, `min_score`,
-  // and `kth_best` are on the FINAL (chained) scale. Flat single-field
-  // route only for now; setting this with `fields` is refused. A stage
-  // column no shard knows is refused (INVALID_ARGUMENT).
+  // and `kth_best` are on the FINAL (chained) scale. With `fields`, the
+  // chain applies to the weighted sum over the fields. A stage column no
+  // shard knows is refused (INVALID_ARGUMENT).
   repeated ScoreStage score_stages = 7;
   // Map-facet keys to count over the full match set
   // (docs/map-columns.md), forwarded to every shard and summed like
@@ -4540,8 +4575,7 @@ message Bm25SearchRequest {
   // hit's own columns — compiled ONCE here at the coordinator into the
   // ValueExpr IR, resolved per shard against local tables, never
   // interpreted per document. Values ride each hit in request order.
-  // A projection never selects and never scores: it annotates. Flat
-  // (non-fused) route only, like stats_fields.
+  // A projection never selects and never scores: it annotates.
   repeated NamedProjection projections = 14;
   // Ordered-window constraint over `text`'s analyzed terms on the body
   // (docs/phrase-proximity.md). Flat route only; on the fused route
@@ -4780,9 +4814,9 @@ message BigramField {
 
 // Client-facing phrase-aware request. `base` supplies all ordinary BM25
 // field legs, filters, and facets. The coordinator appends its configured
-// phrase field and derives concept terms from the raw query text. Score stages,
-// stats, cardinality, and projections are refused until their max-group
-// interaction is certified.
+// phrase field and derives concept terms from the raw query text. A score stage
+// applies to the whole score, the phrase group's maximum included; stats,
+// cardinality, and projections read the matched documents as on Bm25Search.
 message PhraseSearchRequest {
   Bm25SearchRequest base = 1;
   PhraseSearchOptions options = 2;
@@ -5329,6 +5363,12 @@ message HybridSearchRequest {
   // leg found it. Cannot be combined with `pre_analyzed_terms`, which carry
   // no token positions.
   PhraseMatch phrase = 31;
+  // Term prefixes and synonym rules for the BM25 leg alone, as
+  // `Bm25SearchRequest.prefixes` and `synonyms`. `text` may be empty beside
+  // a prefix. Neither combines with `pre_analyzed_terms`, which are the
+  // whole term list.
+  repeated TermPrefix prefixes = 32;
+  repeated SynonymRule synonyms = 33;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5426,6 +5466,9 @@ message HybridSearchResponse {
   QueryCoverage coverage = 6;
   repeated QueryIssue issues = 7;
   repeated ShardQueryStats shard_stats = 8;
+  // What the request's prefixes and synonym rules added to the BM25 leg.
+  repeated PrefixExpansion prefix_expansions = 9;
+  repeated SynonymExpansion synonym_expansions = 10;
 }
 
 // A shard's raw per-leg lists for a hybrid query (FUSION_MODE_GLOBAL_RANK).
@@ -5600,6 +5643,9 @@ message Bm25RescoreRequest {
   // window is left out, as one that holds none of the terms is. Same
   // contract as Bm25FieldLeg.phrase.
   PhraseLeg phrase = 14;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 15;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -5642,6 +5688,9 @@ message FetchValuesRequest {
   // explicit absence for live vector-only rows. Limited to 1,000,000 input IDs
   // and 32 MiB of encoded identity records per node and combined at the root.
   bool include_identities = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One candidate's evaluated values.
@@ -5716,6 +5765,9 @@ message VectorRescoreRequest {
   // The node checks the claim under the scoring guard, even for empty results.
   uint64 expected_stats_epoch = 5;
   bytes expected_stats_incarnation = 6;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // Scores for the requested candidates present on this shard, score
@@ -5750,6 +5802,9 @@ message ExactVectorRescoreRequest {
   DocumentVisibility visibility = 5;
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 9;
 }
 
 message ExactVectorRescoreResponse {
@@ -6234,15 +6289,19 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, and on
-  // the lexical leaf of a composite, where it gates that leg alone; refused
-  // by name on a boost.
+  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, on the
+  // lexical leaf of a composite, where it gates that leg alone, and on a
+  // boost, where a candidate without the window gets no signal.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
-  // (docs/prefix-terms.md); served on the single lexical leaf.
+  // (docs/prefix-terms.md), wherever the query is served. `text` may be
+  // empty beside a prefix.
   repeated TermPrefix prefixes = 5;
-  // Query-time synonym rules for the leaf (docs/synonyms.md), on top
-  // of the coordinator's table unless `synonyms_off`.
+  // Query-time synonym rules (docs/synonyms.md), on top of the
+  // coordinator's table unless `synonyms_off`. The table expands the single
+  // lexical leaf, and a clause of BooleanQuery that carries a phrase; any
+  // other clause, a composite's leaf and a boost use only the rules given
+  // here.
   repeated SynonymRule synonyms = 6;
   bool synonyms_off = 7;
 }
@@ -6660,7 +6719,8 @@ message QueryResponse {
   // Collapsed queries only: one group per hit, parallel to `hits`
   // (hits[i] is groups[i]'s representative).
   repeated QueryGroup groups = 10;
-  // The synonym expansions of a lexical leaf (docs/synonyms.md).
+  // The synonym expansions of every lexical query of the request, a clause
+  // or a boost included (docs/synonyms.md).
   repeated SynonymExpansion synonym_expansions = 11;
   // Authority withheld automatic field details (identity, dictionary expansions
   // or stored-value scorer dimensions). Ranking is unchanged; omitted dimensions
@@ -6680,6 +6740,9 @@ message QueryResponse {
   QueryCoverage coverage = 15;
   repeated QueryIssue issues = 16;
   repeated ShardQueryStats shard_stats = 17;
+  // What each term prefix of the request expanded to, a prefix of a clause
+  // or a boost included (docs/prefix-terms.md).
+  repeated PrefixExpansion prefix_expansions = 18;
 }
 
 // One collapse group (QueryRequest.collapse).

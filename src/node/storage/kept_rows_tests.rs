@@ -304,7 +304,7 @@ async fn a_deleted_row_in_the_log_counts_as_deleted() {
             }
             let request = tonic::Request::new(HealthRequest {});
             let health = node.health(request).await.unwrap().into_inner();
-            let request = tonic::Request::new(GetVectorBackendRequest {});
+            let request = tonic::Request::new(GetVectorBackendRequest::default());
             let backend = node.get_vector_backend(request).await.unwrap().into_inner();
             let counts = (health.live_docs, health.deleted_docs, backend.deleted_docs);
             assert_eq!(counts, (2, 1, 1), "offset {offset}, restored {restored}");

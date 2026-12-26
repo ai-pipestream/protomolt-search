@@ -231,7 +231,7 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::BodyShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                if !self.shard_lost(i) {
+                if self.stats_are_shared(i) {
                     *share = self.stats_cache.lookup_body_scoped(i, terms, &scope);
                 }
             }
@@ -242,13 +242,16 @@ impl CoordinatorServiceImpl {
             visibility: self.document_visibility.clone(),
             terms: terms.to_vec(),
             fields: Vec::new(),
+            ..Default::default()
         };
         for (i, resp) in self.read_term_stats(&uncached, request).await? {
             if resp.doc_frequencies.len() != terms.len() {
                 return Err(Status::internal("shard stats df length mismatch"));
             }
-            self.stats_cache
-                .store_scoped(i, terms, &[], &scope, &resp)?;
+            if self.stats_are_shared(i) {
+                self.stats_cache
+                    .store_scoped(i, terms, &[], &scope, &resp)?;
+            }
             shares[i] = Some(crate::stats_cache::BodyShare {
                 visibility_columns_known: resp.visibility_columns_known.clone(),
                 epoch: StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?,
@@ -282,6 +285,32 @@ impl CoordinatorServiceImpl {
         Ok((global, epochs))
     }
 
+    /// Whether `shard`'s statistics are the same for every request, so the
+    /// cache may hold them: not when the request goes on without the shard,
+    /// or without a node below it.
+    fn stats_are_shared(&self, shard: usize) -> bool {
+        !self.shard_lost(shard) && self.left_out(shard).is_empty()
+    }
+
+    /// `request` as `shard` is sent it: with the nodes below it this request
+    /// goes on without, and the version held of it when there are any.
+    pub(in crate::coordinator) fn stats_request_of(
+        &self,
+        shard: usize,
+        mut request: TermStatsRequest,
+    ) -> TermStatsRequest {
+        request.left_out = self.left_out(shard);
+        if let Some(claims) = self
+            .query_read_versions
+            .as_ref()
+            .filter(|_| !request.left_out.is_empty())
+        {
+            request.expected_stats_epoch = claims[shard].epoch;
+            request.expected_stats_incarnation = claims[shard].incarnation();
+        }
+        request
+    }
+
     /// Read term statistics from each of `shards` the request still asks,
     /// in shard order.
     pub(super) async fn read_term_stats(
@@ -289,9 +318,9 @@ impl CoordinatorServiceImpl {
         shards: &[usize],
         request: TermStatsRequest,
     ) -> Result<Vec<(usize, crate::pb::TermStatsResponse)>, Status> {
-        let ask = |_, mut client: crate::link::NodeLink| {
+        let ask = |shard, mut client: crate::link::NodeLink| {
             self.stats_cache.note_fetch();
-            let request = request.clone();
+            let request = self.stats_request_of(shard, request.clone());
             async move { client.term_stats(request).await }
         };
         let shards = shards.iter().copied();

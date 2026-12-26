@@ -18,12 +18,34 @@ use super::RelayService;
 
 /// The children a composed route was opened over: the map reading they
 /// were pinned under, a coordinator frozen over them, their addresses,
-/// and the parent's claim translated per child.
+/// the parent's claim translated per child, and the children the parent's
+/// request already goes on without, which are asked nothing.
 pub(super) struct Opened {
     pub(super) pinned: MapSnapshot,
     pub(super) frozen: CoordinatorServiceImpl,
     pub(super) children: Vec<String>,
     pub(super) claims: Vec<StatsClaim>,
+    pub(super) left_out: Vec<bool>,
+    /// Whether the request names any node it goes on without, a child here
+    /// or a node below one.
+    pub(super) goes_without: bool,
+}
+
+impl Opened {
+    /// One request per child, `build` given what the child is asked for and
+    /// its claim; none for a child left out.
+    pub(super) fn requests<Item, Req>(
+        &self,
+        items: impl IntoIterator<Item = Item>,
+        mut build: impl FnMut(Item, &StatsClaim) -> Req,
+    ) -> Vec<Option<Req>> {
+        items
+            .into_iter()
+            .zip(&self.claims)
+            .zip(&self.left_out)
+            .map(|((item, claim), left_out)| (!left_out).then(|| build(item, claim)))
+            .collect()
+    }
 }
 
 /// One request per child (`None` asks that child nothing), the answers
@@ -80,21 +102,18 @@ pub(super) fn shares_only<Resp>(pairs: Vec<(usize, Resp)>) -> Vec<Resp> {
     pairs.into_iter().map(|(_, share)| share).collect()
 }
 
-/// The parent's request cloned once per child with that child's claim
+/// The parent's request cloned once per child asked with that child's claim
 /// written in by `set`.
 pub(super) fn claimed_requests<Req: Clone>(
     req: &Req,
-    claims: &[StatsClaim],
+    opened: &Opened,
     set: impl Fn(&mut Req, &StatsClaim),
 ) -> Vec<Option<Req>> {
-    claims
-        .iter()
-        .map(|claim| {
-            let mut child_req = req.clone();
-            set(&mut child_req, claim);
-            Some(child_req)
-        })
-        .collect()
+    opened.requests(std::iter::repeat(()), |(), claim| {
+        let mut child_req = req.clone();
+        set(&mut child_req, claim);
+        child_req
+    })
 }
 
 /// One request per child carrying that child's claim (written in by
@@ -114,7 +133,7 @@ where
     F: Fn(crate::link::NodeLink, Request<Req>) -> Fut + Clone + Send + 'static,
     Fut: std::future::Future<Output = Result<Response<Resp>, Status>> + Send + 'static,
 {
-    let requests = claimed_requests(req, &opened.claims, set);
+    let requests = claimed_requests(req, opened, set);
     let pairs = fan_out(
         &opened.frozen,
         &opened.children,
@@ -206,6 +225,19 @@ impl RelayService {
         epoch: u64,
         incarnation: &[u8],
     ) -> Result<Opened, Status> {
+        self.open_children_without(route, visibility, (epoch, incarnation), &[])
+    }
+
+    /// [`Self::open_children`] for a request that already goes on without
+    /// the nodes at `left_out`, whichever of them are children here. The
+    /// claim stands for the version of those, so there must be one.
+    pub(super) fn open_children_without(
+        &self,
+        route: &str,
+        visibility: Option<&crate::pb::DocumentVisibility>,
+        (epoch, incarnation): (u64, &[u8]),
+        left_out: &[String],
+    ) -> Result<Opened, Status> {
         crate::visibility::VisibilityScope::new(visibility)?;
         let (pinned, frozen) = self.pin();
         let children = frozen.node_addresses().to_vec();
@@ -214,13 +246,48 @@ impl RelayService {
                 "relay: a relay coordinator has no children ({route})"
             )));
         }
+        let goes_without = !left_out.is_empty();
+        if goes_without && epoch == 0 {
+            return Err(Status::invalid_argument(format!(
+                "relay: {route} names children to leave out and no expected version, which \
+                 their part of the answer's version is read from"
+            )));
+        }
         let claims = self.child_claims(epoch, incarnation, children.len())?;
+        let left_out: Vec<bool> = children.iter().map(|c| left_out.contains(c)).collect();
+        if left_out.iter().all(|left_out| *left_out) {
+            return Err(Status::invalid_argument(format!(
+                "relay: {route} leaves out every child, so there is nothing to answer from"
+            )));
+        }
         Ok(Opened {
             pinned,
             frozen,
             children,
             claims,
+            left_out,
+            goes_without,
         })
+    }
+
+    /// The ids each child of `opened` is asked for: those its slot range
+    /// holds, by its health. When the request goes on without a node, no
+    /// range is read, since a relay among the others may have lost the node
+    /// its own range needs: each child asked is sent every id and leaves out
+    /// those of another shard, as it does whenever it is sent one.
+    pub(super) async fn route_opened(
+        &self,
+        opened: &Opened,
+        ids: &[u64],
+        timeout: Option<Duration>,
+    ) -> Result<Vec<Vec<u64>>, Status> {
+        if opened.goes_without {
+            return Ok(vec![ids.to_vec(); opened.children.len()]);
+        }
+        let ranges = self
+            .ranges_of(&opened.frozen, &opened.children, timeout)
+            .await?;
+        super::merge_util::route_ids(&ranges, ids)
     }
 
     /// The slot range of each child under `frozen`, from their health.
@@ -277,29 +344,81 @@ impl RelayService {
         expected: Option<&[StatsClaim]>,
         shares: &[R],
     ) -> Result<crate::pb::VectorReadReceipt, Status> {
-        let scope = crate::visibility::VisibilityScope::new(visibility)?;
-        if shares.len() != children.len() || shares.is_empty() {
+        if shares.len() != children.len() {
             return Err(Status::failed_precondition(
                 "relay read receipt needs every child",
             ));
         }
+        let shares = shares.iter().map(Some).collect::<Vec<_>>();
+        self.receipt_over(pinned, children, visibility, expected, &shares)
+    }
+
+    /// The relay's receipt over the children `opened` asked, whose `shares`
+    /// come in child order. A child left out keeps the version the parent
+    /// holds of it, so the relay's own version stays the one it claimed.
+    pub(super) fn opened_receipt<R: crate::visibility::ScopedReadResponse>(
+        &self,
+        opened: &Opened,
+        visibility: Option<&crate::pb::DocumentVisibility>,
+        shares: &[R],
+    ) -> Result<crate::pb::VectorReadReceipt, Status> {
+        let asked = opened.left_out.iter().filter(|left_out| !**left_out);
+        if shares.len() != asked.count() {
+            return Err(Status::failed_precondition(
+                "relay read receipt needs every child it asked",
+            ));
+        }
+        let mut answered = shares.iter();
+        let shares: Vec<Option<&R>> = opened
+            .left_out
+            .iter()
+            .map(|left_out| if *left_out { None } else { answered.next() })
+            .collect();
+        self.receipt_over(
+            &opened.pinned,
+            opened.children.clone(),
+            visibility,
+            Some(&opened.claims),
+            &shares,
+        )
+    }
+
+    /// The receipt over one share per child, `None` for a child left out:
+    /// it stands under its expected claim.
+    fn receipt_over<R: crate::visibility::ScopedReadResponse>(
+        &self,
+        pinned: &MapSnapshot,
+        children: Vec<String>,
+        visibility: Option<&crate::pb::DocumentVisibility>,
+        expected: Option<&[StatsClaim]>,
+        shares: &[Option<&R>],
+    ) -> Result<crate::pb::VectorReadReceipt, Status> {
+        let scope = crate::visibility::VisibilityScope::new(visibility)?;
+        let changed = || Status::failed_precondition("relay child read version changed");
         let mut known = vec![false; scope.column_count()];
         let mut epochs = Vec::with_capacity(shares.len());
         for (child, share) in shares.iter().enumerate() {
+            let held = expected
+                .map(|claims| claims.get(child).copied().ok_or_else(changed))
+                .transpose()?
+                .filter(|claim| claim.epoch != 0);
+            let Some(share) = share else {
+                epochs.push(held.ok_or_else(changed)?);
+                continue;
+            };
             let view = share.read_view();
             scope.validate_echo(view.fingerprint, view.columns_known)?;
             let claim = StatsClaim::required(view.epoch, view.incarnation)?;
-            if expected.is_some_and(|claims| {
-                claims
-                    .get(child)
-                    .is_none_or(|expected| expected.epoch != 0 && *expected != claim)
-            }) {
-                return Err(Status::failed_precondition(
-                    "relay child read version changed",
-                ));
+            if held.is_some_and(|held| held != claim) {
+                return Err(changed());
             }
             super::merge_util::or_into(&mut known, view.columns_known);
             epochs.push(claim);
+        }
+        if epochs.is_empty() {
+            return Err(Status::failed_precondition(
+                "relay read receipt needs every child",
+            ));
         }
         self.still_current(pinned, "read receipt")?;
         let stats_epoch = self.allocate_token(pinned, children, epochs)?;

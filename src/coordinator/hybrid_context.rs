@@ -12,6 +12,8 @@ pub(super) struct HybridInput<'a> {
     k: u32,
     spec: Option<&'a crate::pb::AnalysisSpec>,
     phrase: Option<crate::pb::PhraseMatch>,
+    prefixes: &'a [crate::pb::TermPrefix],
+    synonyms: &'a [crate::pb::SynonymRule],
     filters: &'a RequestFilters,
 }
 
@@ -41,11 +43,14 @@ impl<'a> HybridInput<'a> {
             k,
             spec,
             phrase: None,
+            prefixes: &[],
+            synonyms: &[],
             filters,
         })
     }
 
-    /// The input of a hybrid request, with its pre-analyzed terms or phrase.
+    /// The input of a hybrid request, with its pre-analyzed terms, or with
+    /// the phrase, prefixes and synonym rules that text can carry.
     fn from_request(
         request_id: &'a str,
         request: &'a HybridSearchRequest,
@@ -58,6 +63,13 @@ impl<'a> HybridInput<'a> {
                  token positions to check the window by",
             ));
         }
+        let expands = !request.prefixes.is_empty() || !request.synonyms.is_empty();
+        if expands && !request.pre_analyzed_terms.is_empty() {
+            return Err(Status::invalid_argument(
+                "prefixes and synonyms do not combine with pre_analyzed_terms, which are \
+                 the whole term list",
+            ));
+        }
         let mut input = Self::new(
             request_id,
             &request.text,
@@ -68,6 +80,8 @@ impl<'a> HybridInput<'a> {
         )?;
         input.pre_analyzed_terms = &request.pre_analyzed_terms;
         input.phrase = request.phrase;
+        input.prefixes = &request.prefixes;
+        input.synonyms = &request.synonyms;
         Ok(input)
     }
     pub(super) fn request_id(self) -> &'a str {
@@ -88,8 +102,18 @@ impl<'a> HybridInput<'a> {
     pub(super) fn spec(self) -> Option<&'a crate::pb::AnalysisSpec> {
         self.spec
     }
-    pub(super) fn phrase(self) -> Option<crate::pb::PhraseMatch> {
-        self.phrase
+    /// The BM25 leg's query. The server's synonym table does not expand a
+    /// hybrid text; the request's own rules do.
+    pub(super) fn lexical(self) -> crate::pb::LexicalQuery {
+        crate::pb::LexicalQuery {
+            text: self.text.to_string(),
+            analysis: self.spec.cloned(),
+            phrase: self.phrase,
+            prefixes: self.prefixes.to_vec(),
+            synonyms: self.synonyms.to_vec(),
+            synonyms_off: true,
+            ..Default::default()
+        }
     }
     pub(super) fn filters(self) -> &'a RequestFilters {
         self.filters

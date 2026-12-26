@@ -7,7 +7,6 @@ use std::borrow::Cow;
 #[derive(Clone, Copy)]
 pub struct FlatLexicalQuery<'a> {
     options: ValidatedLexicalQuery<'a>,
-    projections: &'a [crate::pb::CompiledProjection],
 }
 
 /// A validated multi-field lexical search.
@@ -20,6 +19,7 @@ pub struct FusedLexicalQuery<'a> {
 pub(super) struct ValidatedLexicalQuery<'a> {
     input: &'a Bm25SearchRequest,
     k: u32,
+    projections: &'a [crate::pb::CompiledProjection],
     filter: Option<&'a crate::pb::FilterExpr>,
     highlight: bool,
 }
@@ -37,8 +37,7 @@ impl<'a> FlatLexicalQuery<'a> {
             ));
         }
         Ok(Self {
-            options: ValidatedLexicalQuery::new(request, k, filter)?,
-            projections,
+            options: ValidatedLexicalQuery::new(request, k, projections, filter)?,
         })
     }
 
@@ -50,14 +49,9 @@ impl<'a> FlatLexicalQuery<'a> {
         self.options
     }
 
-    pub(super) fn projections(self) -> &'a [crate::pb::CompiledProjection] {
-        self.projections
-    }
-
     pub(super) fn with_k(self, k: u32) -> Self {
         Self {
             options: self.options.with_k(k),
-            ..self
         }
     }
 }
@@ -66,13 +60,13 @@ impl<'a> FusedLexicalQuery<'a> {
     pub fn new(
         request: &'a Bm25SearchRequest,
         k: u32,
+        projections: &'a [crate::pb::CompiledProjection],
         filter: Option<&'a crate::pb::FilterExpr>,
     ) -> Result<Self, Status> {
-        validate_fused_outputs(request)?;
         if request.analysis.is_some() || request.phrase.is_some() || !request.prefixes.is_empty() {
             return Err(Status::invalid_argument("fused lexical context cannot carry flat-only analysis, terms, phrase, or expansions; put analysis and expansions on each query field"));
         }
-        let options = ValidatedLexicalQuery::new(request, k, filter)?;
+        let options = ValidatedLexicalQuery::new(request, k, projections, filter)?;
         validate_fields(&request.fields)?;
         Ok(Self {
             options,
@@ -80,18 +74,20 @@ impl<'a> FusedLexicalQuery<'a> {
         })
     }
 
-    pub(crate) fn body_phrase(
+    /// The body as the one fused field, which carries what the flat route
+    /// does not serve: a phrase, and expansions beside it.
+    pub(crate) fn body(
         request: &'a Bm25SearchRequest,
         k: u32,
+        projections: &'a [crate::pb::CompiledProjection],
         filter: Option<&'a crate::pb::FilterExpr>,
     ) -> Result<Self, Status> {
-        validate_fused_outputs(request)?;
-        if !request.fields.is_empty() || request.phrase.is_none() {
+        if !request.fields.is_empty() {
             return Err(Status::invalid_argument(
-                "body phrase context requires a flat phrase request",
+                "body lexical context cannot carry query fields",
             ));
         }
-        let options = ValidatedLexicalQuery::new(request, k, filter)?;
+        let options = ValidatedLexicalQuery::new(request, k, projections, filter)?;
         let field = crate::pb::QueryField {
             field: "body".into(),
             analysis: request.analysis.clone(),
@@ -121,19 +117,6 @@ impl<'a> FusedLexicalQuery<'a> {
     }
 }
 
-fn validate_fused_outputs(request: &Bm25SearchRequest) -> Result<(), Status> {
-    if !request.score_stages.is_empty()
-        || !request.projections.is_empty()
-        || !request.stats_fields.is_empty()
-        || !request.cardinality_fields.is_empty()
-    {
-        return Err(Status::invalid_argument(
-            "fused lexical context cannot carry score stages, projections, or aggregations",
-        ));
-    }
-    Ok(())
-}
-
 fn validate_fields(fields: &[crate::pb::QueryField]) -> Result<(), Status> {
     let mut seen = Vec::new();
     for field in fields {
@@ -161,6 +144,7 @@ impl<'a> ValidatedLexicalQuery<'a> {
     pub(super) fn new(
         request: &'a Bm25SearchRequest,
         k: u32,
+        projections: &'a [crate::pb::CompiledProjection],
         filter: Option<&'a crate::pb::FilterExpr>,
     ) -> Result<Self, Status> {
         if let Some(spec) = request.highlight.as_ref() {
@@ -179,6 +163,7 @@ impl<'a> ValidatedLexicalQuery<'a> {
         Ok(Self {
             input: request,
             k,
+            projections,
             filter,
             highlight: true,
         })
@@ -198,12 +183,37 @@ impl<'a> ValidatedLexicalQuery<'a> {
                 .then(|| self.input.highlight.clone())
                 .flatten(),
             explain: self.input.explain,
+            projections: self.projections.to_vec(),
+            score_stages: self.input.score_stages.clone(),
+            stats_fields: self.input.stats_fields.clone(),
+            cardinality_fields: self.input.cardinality_fields.clone(),
             ..Default::default()
         }
     }
 
     pub(super) fn k(self) -> u32 {
         self.k
+    }
+
+    /// Whether the query asks for more than its hits: something to count,
+    /// or a projection whose columns the shards still have to know.
+    pub(super) fn asks_beyond_hits(self) -> bool {
+        !self.projections.is_empty()
+            || !self.input.facet_fields.is_empty()
+            || !self.input.map_facet_fields.is_empty()
+            || !self.input.range_facet_fields.is_empty()
+            || !self.input.stats_fields.is_empty()
+            || !self.input.cardinality_fields.is_empty()
+    }
+
+    /// Refuse the outputs a [`FacetedHits`] cannot carry.
+    pub(super) fn faceted_only(self) -> Result<Self, Status> {
+        if self.input.stats_fields.is_empty() && self.input.cardinality_fields.is_empty() {
+            return Ok(self);
+        }
+        Err(Status::invalid_argument(
+            "faceted lexical context cannot return statistics or cardinality; use Bm25Search",
+        ))
     }
 
     pub(super) fn with_k(self, k: u32) -> Self {

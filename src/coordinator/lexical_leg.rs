@@ -28,17 +28,46 @@ impl LexicalLeg {
     }
 }
 
-/// An analyzed hybrid text. A phrase chooses its field and terms from what
-/// every shard holds, so each statistics round resolves the leg again.
+/// An analyzed hybrid text. A clause with a phrase chooses its field and
+/// terms from what every shard holds, so each statistics round resolves the
+/// leg again.
 pub(super) enum HybridText {
     Terms {
         terms: Vec<String>,
         analysis_fingerprint: u64,
     },
-    Phrase(Box<PhraseClause>),
+    Clause(Box<LeafClause>),
+}
+
+/// What a hybrid search found, and what its text expanded to.
+pub(super) struct HybridAnswer<Hit> {
+    pub(super) hits: Vec<Hit>,
+    pub(super) debug: Option<HybridDebug>,
+    pub(super) exec: DenseScanExecution,
+    pub(super) expansions: Expansions,
+}
+
+/// The answer of a search that asked for nothing.
+impl<Hit> Default for HybridAnswer<Hit> {
+    fn default() -> Self {
+        Self {
+            hits: Vec::new(),
+            debug: None,
+            exec: Default::default(),
+            expansions: Default::default(),
+        }
+    }
 }
 
 impl HybridText {
+    /// What the request's prefixes and synonym rules added.
+    pub(super) fn into_expansions(self) -> Expansions {
+        match self {
+            Self::Terms { .. } => Expansions::default(),
+            Self::Clause(clause) => clause.expansions,
+        }
+    }
+
     /// The leg under the fleet's current statistics, and the claims they
     /// were read under.
     pub(super) async fn resolve(
@@ -55,7 +84,7 @@ impl HybridText {
                 let leg = LexicalLeg::body(terms.clone(), *analysis_fingerprint, global);
                 Ok((leg, claims))
             }
-            Self::Phrase(phrase) => phrase.resolve(coordinator, fresh).await,
+            Self::Clause(clause) => clause.resolve(coordinator, fresh).await,
         }
     }
 }
@@ -69,26 +98,18 @@ impl CoordinatorServiceImpl {
         omit_empty: bool,
     ) -> Result<(HybridText, f32), Status> {
         let started = std::time::Instant::now();
-        let Some(phrase) = input.phrase() else {
+        let clause = input.lexical();
+        if !LeafClause::needed(&clause) {
             let (terms, ms) = self.analyze_hybrid_terms(input, omit_empty).await?;
             let text = HybridText::Terms {
                 terms,
                 analysis_fingerprint: crate::analyzer::analysis_fingerprint(input.spec()),
             };
             return Ok((text, ms));
-        };
-        // As on a leg without a phrase, the server's synonym table does not
-        // expand the text.
-        let clause = crate::pb::LexicalQuery {
-            text: input.text().to_string(),
-            analysis: input.spec().cloned(),
-            phrase: Some(phrase),
-            synonyms_off: true,
-            ..Default::default()
-        };
-        let clause = PhraseClause::analyze(self, &clause).await?;
+        }
+        let clause = LeafClause::analyze(self, &clause).await?;
         let ms = started.elapsed().as_secs_f32() * 1e3;
-        Ok((HybridText::Phrase(Box::new(clause)), ms))
+        Ok((HybridText::Clause(Box::new(clause)), ms))
     }
 
     async fn analyze_hybrid_terms(

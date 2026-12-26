@@ -164,9 +164,8 @@ The filter rules for missing columns carry over exactly:
   reported positionally over column-read leaves in expression order,
   depth-first within each expression).
 
-Projections are served on the flat (single-field) Bm25Search route;
-the fused multi-field route refuses them by name, like stats and
-cardinality. The public `Query` adapter (`docs/query-api.md`) carries
+Projections are served on every Bm25Search, with one field, several, or a
+phrase, and on PhraseSearch. The public `Query` adapter (`docs/query-api.md`) carries
 `QueryRequest.projections` on EVERY shape (2026-08-26): the
 single-lexical-leaf shape rides the Bm25Search delegate natively, and
 every other shape — dense, composite, browse — fetches the paged hits'
@@ -289,4 +288,4 @@ flat, one-level and nested relay topologies, with unary and streamed shard
 responses. It checks exact full-range uint values, missing columns, conflicting
 int/uint/double declarations even with empty match sets, and malformed child
 metadata and row widths. Candidate-scoped fetches use the same type and row
-validators. Fused multi-field projections remain explicitly unsupported.
+validators, and so do projections over several fields.

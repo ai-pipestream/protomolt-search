@@ -111,7 +111,7 @@ fn malformed_facets_are_rejected_before_empty_query_or_analysis_backend() {
     let flat = FlatLexicalQuery::new(&request, 0, &[], None)
         .err()
         .expect("invalid flat range");
-    let fused = FusedLexicalQuery::new(&request, 0, None)
+    let fused = FusedLexicalQuery::new(&request, 0, &[], None)
         .err()
         .expect("invalid fused range");
     assert_eq!(flat.code(), tonic::Code::InvalidArgument);
@@ -159,7 +159,7 @@ fn assert_invalid_contexts(
     let flat = FlatLexicalQuery::new(request, 0, &[], filter)
         .err()
         .expect("flat constructor must refuse");
-    let fused = FusedLexicalQuery::new(request, 0, filter)
+    let fused = FusedLexicalQuery::new(request, 0, &[], filter)
         .err()
         .expect("fused constructor must refuse");
     assert_eq!(flat.code(), tonic::Code::InvalidArgument);
@@ -181,22 +181,6 @@ fn flat_only_requests() -> Vec<Bm25SearchRequest> {
         },
         Bm25SearchRequest {
             prefixes: vec![Default::default()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            score_stages: vec![Default::default()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            projections: vec![Default::default()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            stats_fields: vec!["price".into()],
-            ..Default::default()
-        },
-        Bm25SearchRequest {
-            cardinality_fields: vec!["price".into()],
             ..Default::default()
         },
     ]
@@ -236,19 +220,20 @@ async fn public_contexts_refuse_options_their_route_cannot_serve() {
             ..Default::default()
         },
     ] {
-        let query = FlatLexicalQuery::new(&request, 0, &[], None).unwrap();
-        assert_eq!(
-            coordinator
-                .fanout_bm25_context(query)
-                .await
-                .unwrap_err()
-                .code(),
-            tonic::Code::InvalidArgument
-        );
+        let flat = FlatLexicalQuery::new(&request, 0, &[], None).unwrap();
+        let fused = FusedLexicalQuery::new(&request, 0, &[], None).unwrap();
+        for refused in [
+            coordinator.fanout_bm25_context(flat).await,
+            coordinator.fanout_bm25_fused_context(fused).await,
+        ] {
+            let refused = refused.unwrap_err();
+            assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+            assert!(refused.message().contains("statistics"), "{refused}");
+        }
     }
     for request in flat_only_requests() {
         assert_eq!(
-            FusedLexicalQuery::new(&request, 0, None)
+            FusedLexicalQuery::new(&request, 0, &[], None)
                 .err()
                 .expect("flat-only input")
                 .code(),
@@ -268,7 +253,7 @@ fn contexts_preserve_positive_infinity_and_normalize_ignored_fused_inputs() {
     };
     let flat = FlatLexicalQuery::new(&request, 3, &[], None).unwrap();
     assert_eq!(flat.options().request().min_score, f32::INFINITY);
-    let fused = FusedLexicalQuery::new(&request, 3, None).unwrap();
+    let fused = FusedLexicalQuery::new(&request, 3, &[], None).unwrap();
     let expected = Bm25QueryRequest {
         k: 3,
         min_score: f32::INFINITY,
@@ -289,7 +274,7 @@ fn body_phrase_context_preserves_field_analysis_and_expansion_inputs() {
         pre_analyzed_terms: vec!["ignored in positioned query".into()],
         ..Default::default()
     };
-    let query = FusedLexicalQuery::body_phrase(&request, 4, None).unwrap();
+    let query = FusedLexicalQuery::body(&request, 4, &[], None).unwrap();
     assert_eq!(query.fields().len(), 1);
     let field = &query.fields()[0];
     assert_eq!(field.field, "body");

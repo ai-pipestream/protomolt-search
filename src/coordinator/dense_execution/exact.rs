@@ -161,6 +161,7 @@ impl CoordinatorServiceImpl {
                 vector: vector.to_vec(),
                 candidate_ids: requested.to_vec(),
                 max_logical_bytes: self.max_rerank_bytes,
+                left_out: self.left_out(shard),
             };
             let mut client = self.node_client(addr)?;
             let asked = self.shard_call(shard, self.fanout_deadline());

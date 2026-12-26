@@ -112,17 +112,16 @@ some shards only — refuses; the phrase is never matched on half the
 corpus. A phrase is served on `Bm25Search` (flat body, or per
 `QueryField`), on the single lexical leaf of `Query`, on any lexical
 clause of a `BooleanQuery`, on the lexical leaf of every composite
-strategy, and on `HybridSearch`; a boost refuses it by name. Score stages,
-stats, cardinality, and projections refuse alongside a phrase on
-`Bm25Search` until certified with it.
+strategy, on a boost, and on `HybridSearch`. Score stages,
+stats, cardinality, and projections are served beside a phrase on
+`Bm25Search`, over the documents that hold the window.
 
 A phrase clause of a `BooleanQuery` takes the route above on its own, and
 stands in `must`, `should` or `must_not` at any depth, counted by
 `minimum_should_match` and `maximum_should_match` like every clause. A
 shard finds the documents that hold any of the clause's terms, keeps those
 that pass the window, and scores them as the single leaf would, so a lone
-phrase clause answers with the single leaf's documents and scores. Term
-prefixes stay refused in a Boolean clause.
+phrase clause answers with the single leaf's documents and scores.
 
 In a hybrid search the phrase gates the lexical leg alone. That leg holds
 the documents and scores the single leaf would answer with, and a document
@@ -138,9 +137,22 @@ depends on the strategy:
 To keep only documents that hold the window, put the phrase in the `must`
 of a `BooleanQuery`. The candidate rescore that `decomposed` and `cascade`
 run carries the same field and window as the leg, through a relay too.
-Term prefixes, and synonym rules beside a phrase, stay refused on a
-composite's lexical leaf; `HybridSearch` refuses `pre_analyzed_terms`
-beside a phrase, because they carry no token positions.
+`HybridSearch` refuses `pre_analyzed_terms` beside a phrase, because they
+carry no token positions.
+
+A boost scores the candidates the selection found and admits none, and its
+phrase gates that score alone: a candidate that holds the window gets the
+score the single leaf would give it, and one without the window gets no
+signal and keeps its place in the pool. A boost with a phrase, prefixes or
+synonym rules is one the coordinator scores itself, as a dense boost is, so
+on a composite without a scorer it reorders the fused pool after the
+hybrid search instead of inside it.
+
+Term prefixes and synonym rules go wherever a phrase does. The terms they
+add score, and never open the window. The bigram column scores a pair as one
+term and has no place for more, so a phrase with prefixes or rules of its
+own takes the positions route. The coordinator's synonym table does not
+move a phrase off the bigram column, and adds nothing to its score there.
 
 ## Cost
 

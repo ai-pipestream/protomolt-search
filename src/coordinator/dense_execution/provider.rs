@@ -330,10 +330,7 @@ impl CoordinatorServiceImpl {
                     "dense execution preflight found an unconfigured vector shard",
                 )
             })?;
-            self.shard_vector_rows
-                .lock()
-                .expect("shard vector row cache poisoned")
-                .insert(addr.clone(), backend.num_vectors);
+            self.note_vector_rows(shard, backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }

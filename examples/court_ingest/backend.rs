@@ -132,7 +132,7 @@ async fn check_shards(
     for addr in addrs {
         let mut client = NodeServiceClient::new(security.connect(addr).await?);
         let reported = client
-            .get_vector_backend(GetVectorBackendRequest {})
+            .get_vector_backend(GetVectorBackendRequest::default())
             .await?
             .into_inner()
             .config;

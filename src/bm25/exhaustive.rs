@@ -152,8 +152,8 @@ impl<M: Members> FusedAccum<M> {
 
 /// The fused exhaustive scorer: a weighted per-field sum, accumulated in
 /// field-id then term-index order. With a [`Phrase`] group, that field
-/// contributes only its strongest weighted term instead of a sum. A finite
-/// floor drops documents below it before ranking.
+/// contributes only its strongest weighted term instead of a sum. The chain
+/// applies to the whole sum, and a finite floor drops documents below it before ranking.
 pub(super) fn fused(
     fields: &[FieldQuery<'_>],
     controls: &Controls<'_>,
@@ -210,7 +210,7 @@ fn fused_with<M: Members>(
         .into_iter()
         .filter(|&(doc_id, _)| passes(controls.filter, doc_id))
         .map(|(doc_id, accum)| {
-            let score = accum.finish_score(phrase);
+            let score = controls.finish(accum.finish_score(phrase), doc_id);
             (doc_id, score, accum.members)
         })
         .filter(|(_, score, _)| !floor.is_finite() || *score >= floor)

@@ -18,7 +18,7 @@ impl CoordinatorServiceImpl {
             min_score,
             ..Default::default()
         };
-        self.fanout_bm25_fused_context(FusedLexicalQuery::new(&request, k, None)?)
+        self.fanout_bm25_fused_context(FusedLexicalQuery::new(&request, k, &[], None)?)
             .await
             .map(|(hits, _, _)| hits)
     }
@@ -27,24 +27,17 @@ impl CoordinatorServiceImpl {
         &self,
         query: FusedLexicalQuery<'_>,
         expansions: LexicalExpansions<'_>,
-    ) -> Result<((FacetedHits, RoundPrune), Vec<crate::pb::PhraseRouting>), Status> {
+    ) -> Result<(AggregatedHits, Vec<crate::pb::PhraseRouting>), Status> {
         let trace = std::env::var_os("PIPESTREAM_SEARCH_TRACE_BM25").is_some();
         let started = std::time::Instant::now();
         let analyzed = self.analyze_fused_query(&query, expansions).await?;
         let analyzed_time = started.elapsed();
-        let input = query.input();
-        if (query.options().k() == 0 || analyzed.is_empty())
-            && input.facet_fields.is_empty()
-            && input.map_facet_fields.is_empty()
-            && input.range_facet_fields.is_empty()
-        {
+        let options = query.options();
+        if (options.k() == 0 || analyzed.is_empty()) && !options.asks_beyond_hits() {
             if self.document_visibility.is_some() {
                 self.body_stats(&[], false).await?;
             }
-            return Ok((
-                ((Vec::new(), Vec::new(), Vec::new()), Default::default()),
-                Vec::new(),
-            ));
+            return Ok(Default::default());
         }
         let probe = FusedProbe::new(self, &query, analyzed);
         let mut fresh = false;
@@ -87,6 +80,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: FusedLexicalQuery<'_>,
     ) -> Result<FacetedHits, Status> {
+        query.options().faceted_only()?;
         self.fanout_bm25_fused_routed(
             query,
             LexicalExpansions {
@@ -95,6 +89,6 @@ impl CoordinatorServiceImpl {
             },
         )
         .await
-        .map(|((hits, _), _)| hits)
+        .map(|((hits, facets, ranges, ..), _)| (hits, facets, ranges))
     }
 }

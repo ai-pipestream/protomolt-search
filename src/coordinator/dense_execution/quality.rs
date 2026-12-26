@@ -221,7 +221,7 @@ impl CoordinatorServiceImpl {
             let mut client = self.node_client(addr)?;
             let asked = self.shard_call(shard, deadline);
             tasks.push(tokio::spawn(async move {
-                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
+                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest::default());
                 let backend = asked.answer("quality backend preflight", call).await?;
                 let call = client.health(HealthRequest {});
                 let health = asked.answer("quality health preflight", call).await?;

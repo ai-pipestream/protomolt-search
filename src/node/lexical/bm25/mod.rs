@@ -4,6 +4,7 @@ use super::{leg_field_index, leg_field_name, leg_phrase_gate};
 use crate::bm25_start::Bm25Start;
 use crate::node::*;
 
+mod columns;
 mod dictionary;
 mod explain;
 mod flat;
@@ -174,12 +175,6 @@ impl NodeServiceImpl {
     ) -> Result<Bm25QueryResponse, Status> {
         check_min_score(&req)?;
         if !req.fields.is_empty() {
-            if !req.score_stages.is_empty() {
-                return Err(Status::invalid_argument(
-                    "score stages are not yet supported on the fused multi-field route; \
-                     drop `fields` to use the flat route, or drop `score_stages`",
-                ));
-            }
             return self.bm25_query_fused(&req, None, live, candidate);
         }
         FlatRun::new(self, &req)?.execute(live, candidate)

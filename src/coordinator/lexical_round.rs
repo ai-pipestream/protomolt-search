@@ -8,7 +8,6 @@ struct PreparedRound<'a> {
     request: Bm25QueryRequest,
     claims: &'a [StatsClaim],
     phrase: Option<(usize, &'a [f32], u64)>,
-    flat: bool,
     timing: Option<FusedTiming>,
 }
 
@@ -37,11 +36,6 @@ impl CoordinatorServiceImpl {
             global,
             claims,
         } = round;
-        let input = query.input();
-        let score_stages = &input.score_stages;
-        let stats_fields = &input.stats_fields;
-        let cardinality_fields = &input.cardinality_fields;
-        let projections = query.projections();
         if self.node_addrs.is_empty() {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
@@ -53,17 +47,12 @@ impl CoordinatorServiceImpl {
             global_doc_frequencies: global.dfs.clone(),
             k1: self.bm25_params.k1 as f32,
             b: self.bm25_params.b as f32,
-            projections: projections.to_vec(),
-            score_stages: score_stages.to_vec(),
-            stats_fields: stats_fields.to_vec(),
-            cardinality_fields: cardinality_fields.to_vec(),
             ..query.options().request()
         };
         self.execute_bm25_round(PreparedRound {
             request,
             claims,
             phrase: None,
-            flat: true,
             timing: None,
         })
         .await
@@ -100,7 +89,7 @@ impl CoordinatorServiceImpl {
     pub(super) async fn bm25_fused_round(
         &self,
         round: FusedRound<'_>,
-    ) -> Result<(FacetedHits, RoundPrune), Status> {
+    ) -> Result<AggregatedHits, Status> {
         let legs = self.build_fused_legs(&round);
         let FusedRound {
             query,
@@ -135,20 +124,17 @@ impl CoordinatorServiceImpl {
             fields: legs,
             ..query.request()
         };
-        let result = self
-            .execute_bm25_round(PreparedRound {
-                request,
-                claims,
-                phrase,
-                flat: false,
-                timing: Some(FusedTiming {
-                    timing,
-                    fields: fields.len(),
-                    terms: field_terms.iter().map(Vec::len).sum(),
-                }),
-            })
-            .await?;
-        Ok(((result.0, result.1, result.2), result.5))
+        self.execute_bm25_round(PreparedRound {
+            request,
+            claims,
+            phrase,
+            timing: Some(FusedTiming {
+                timing,
+                fields: fields.len(),
+                terms: field_terms.iter().map(Vec::len).sum(),
+            }),
+        })
+        .await
     }
     /// Score one round on every shard the request still asks, under the
     /// statistics the round was prepared with. A shard that fails is left
@@ -201,7 +187,7 @@ impl CoordinatorServiceImpl {
             self.require_an_answer()?;
         }
         replies.sort_by_key(|(_, reply)| reply.shard);
-        let mut merged = super::lexical_reduce::RoundMerge::new(&round.request, round.flat);
+        let mut merged = super::lexical_reduce::RoundMerge::new(&round.request);
         for (elapsed, reply) in replies {
             self.shard_answered(ShardReport {
                 shard: reply.shard as usize,

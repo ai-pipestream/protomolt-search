@@ -48,7 +48,7 @@ pub(super) async fn execute_recursive_boolean(
         ..
     } = request;
     let scored = scorer.is_some();
-    apply_boosts(coordinator, &boosts, &mut hits, scored, &mut profile).await?;
+    let boosted = apply_boosts(coordinator, &boosts, &mut hits, scored, &mut profile).await?;
     let executed = apply_scorer(
         coordinator,
         &scorer,
@@ -72,7 +72,10 @@ pub(super) async fn execute_recursive_boolean(
         finish_prof(profile, t_total),
     );
     response.aggregate = fanout.aggregate;
-    response.synonym_expansions = compiled.synonym_expansions();
+    let mut expansions = compiled.expansions();
+    expansions.extend(boosted);
+    response.prefix_expansions = expansions.prefixes;
+    response.synonym_expansions = expansions.synonyms;
     Ok(response)
 }
 
@@ -142,8 +145,8 @@ async fn boolean_stats_round(
                     lexical.global_doc_frequencies = global.dfs;
                     epochs
                 }
-                LexicalClause::Phrase(phrase) => {
-                    let (leg, epochs) = phrase.resolve(coordinator, *fresh).await?;
+                LexicalClause::Leaf(clause) => {
+                    let (leg, epochs) = clause.resolve(coordinator, *fresh).await?;
                     lexical.field = leg.field;
                     lexical.terms = leg.terms;
                     lexical.phrase = leg.phrase;

@@ -143,6 +143,11 @@ impl FusedProbe {
             if phrase.slop != 0 || phrase.sequence.len() != 2 || !phrase.alternatives.is_empty() {
                 continue;
             }
+            // A pair looked up in the bigram column scores as that one term.
+            // Terms the query asks to add score in the field itself.
+            if !field.prefixes.is_empty() || !field.synonyms.is_empty() {
+                continue;
+            }
             let column = crate::proximity::bigram_field_name(&field.field);
             if coordinator
                 .field_permissions

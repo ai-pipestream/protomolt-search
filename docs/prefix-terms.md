@@ -49,9 +49,11 @@ one. Wildcard matching remains deliberately absent; fuzzy matching is
 served as did-you-mean over the same bounded scan (`docs/synonyms.md`),
 never as a query term.
 
-Prefixes on a composite strategy, a boolean clause, a boost, or a
-`PhraseSearch` field refuse by name, as does a top-level prefix list on a
-fused request (put it on the `QueryField` it expands in).
+Prefixes are also served on a lexical clause of a `BooleanQuery`, on the
+lexical leaf of a composite strategy, on a boost, and on `HybridSearch`,
+with a text or without one, and `QueryResponse.prefix_expansions` reports
+them. A `PhraseSearch` field refuses them by name, as does a top-level
+prefix list on a fused request (put it on the `QueryField` it expands in).
 
 The same lower bound and bounded scan serve autocomplete:
 `SearchService.Suggest` (`docs/suggest.md`) returns the terms under a

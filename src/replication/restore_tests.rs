@@ -53,7 +53,9 @@ async fn a_shard_without_its_analysis_server_keeps_the_rows_and_takes_no_write()
     assert_eq!(shard.counts().await, (2, 3, 3, 0));
     assert_eq!(health(&shard).await.wal_high_watermark, end);
     assert!(!shard.node.has_its_rows(), "a split of the shard waits");
-    let backend = shard.client.get_vector_backend(GetVectorBackendRequest {});
+    let backend = shard
+        .client
+        .get_vector_backend(GetVectorBackendRequest::default());
     assert_eq!(backend.await.unwrap().into_inner().num_vectors, 2);
     let mut limited = shard.node.clone();
     limited.config.slot_limit = Some(2);

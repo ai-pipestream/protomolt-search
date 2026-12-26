@@ -146,6 +146,8 @@ impl CoordinatorServiceImpl {
         for (shard, resp) in responses {
             fold.fold_shard(shard, resp)?;
         }
+        // With every shard lost no column is known, and none is misspelled.
+        self.require_an_answer()?;
         self.check_visibility_columns(&fold.visibility_known)?;
         fold.finish()
     }
@@ -178,6 +180,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                left_out: self.left_out(shard),
             };
             let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard, deadline);

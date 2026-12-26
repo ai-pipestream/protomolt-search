@@ -206,7 +206,7 @@ async fn assert_restored(addr: &str, shift: &[f32], earlier_pid: u32) {
     let cal = NodeServiceClient::connect(format!("http://{addr}"))
         .await
         .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();

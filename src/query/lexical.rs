@@ -58,7 +58,8 @@ pub(super) async fn execute_lexical(
         Answer::Paged(response) => *response,
     };
     answer.field_details_redacted = response.field_details_redacted;
-    answer.synonym_expansions = synonym_expansions;
+    answer.prefix_expansions.extend(response.prefix_expansions);
+    answer.synonym_expansions.extend(synonym_expansions);
     Ok(Routed::Done(Box::new(answer)))
 }
 

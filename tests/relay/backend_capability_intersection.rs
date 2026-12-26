@@ -57,7 +57,7 @@ async fn relay_intersects_staged_capability_across_40k_and_2k_children() {
     let merged = NodeServiceClient::connect(relay_addr.clone())
         .await
         .unwrap()
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();

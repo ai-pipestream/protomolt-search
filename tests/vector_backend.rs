@@ -42,7 +42,7 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
     assert!(retry.already_configured);
 
     let report = client
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();

@@ -158,20 +158,7 @@ fn parse_boolean_boosts(
         let query = boost_query(boost)?;
         let kind = match boost_leaf(query)? {
             search_query::Query::Lexical(lexical) => {
-                if lexical.text.is_empty()
-                    || !lexical.score_stages.is_empty()
-                    || lexical.phrase.is_some()
-                    || !lexical.prefixes.is_empty()
-                {
-                    return Err(refuse(
-                        "a boolean lexical boost needs text and carries neither score_stages \
-                         nor a phrase or prefix constraint",
-                    ));
-                }
-                BoostKind::Lexical {
-                    text: &lexical.text,
-                    analysis: lexical.analysis.clone(),
-                }
+                super::boosts::lexical_boost(&query.id, lexical, lexical.analysis.clone())?
             }
             search_query::Query::Dense(dense) => {
                 if dense.vector.is_empty() {

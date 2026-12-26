@@ -21,7 +21,7 @@ fn hnsw_args() -> Vec<String> {
 async fn assert_hnsw(addr: &str) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let config = client
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner()

@@ -230,7 +230,11 @@ impl CoordinatorServiceImpl {
     /// shard scores the rows it owns and ignores the rest. A shard the
     /// request went on without owns none of the rows, unless the answer
     /// kept some from it, and those `signal` cannot be served for.
-    fn signal_shards(&self, ids: &[u64], signal: &str) -> Result<HashMap<u32, Vec<u64>>, Status> {
+    pub(super) fn signal_shards(
+        &self,
+        ids: &[u64],
+        signal: &str,
+    ) -> Result<HashMap<u32, Vec<u64>>, Status> {
         self.refuse_kept_rows(ids, signal)?;
         Ok((0..self.node_addrs.len())
             .filter(|shard| !self.shard_lost(*shard))

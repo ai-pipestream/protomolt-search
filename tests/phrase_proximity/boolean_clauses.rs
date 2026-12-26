@@ -9,7 +9,7 @@ use super::*;
 
 /// Every document's tokens at the ordinals `body_spec` gives them: the soft
 /// hyphen of document 2 is a token of no text.
-fn tokens(doc: usize) -> Vec<String> {
+pub(super) fn tokens(doc: usize) -> Vec<String> {
     let words = CORPUS[doc].0.split_whitespace();
     words
         .map(|word| word.replace('\u{AD}', "").to_lowercase())
@@ -18,7 +18,7 @@ fn tokens(doc: usize) -> Vec<String> {
 
 /// Whether `doc` holds the phrase in order with at most `slop` extra
 /// positions between its first token and its last.
-fn holds(doc: usize, phrase: &str, slop: usize) -> bool {
+pub(super) fn holds(doc: usize, phrase: &str, slop: usize) -> bool {
     let tokens = tokens(doc);
     let words: Vec<&str> = phrase.split(' ').collect();
     (0..tokens.len()).any(|start| {
@@ -31,7 +31,7 @@ fn holds(doc: usize, phrase: &str, slop: usize) -> bool {
     })
 }
 
-fn documents(admit: impl Fn(usize) -> bool) -> Vec<u64> {
+pub(super) fn documents(admit: impl Fn(usize) -> bool) -> Vec<u64> {
     let admitted = (0..CORPUS.len()).filter(|&doc| admit(doc));
     admitted.map(|doc| doc as u64).collect()
 }
@@ -62,7 +62,7 @@ fn word(text: &str) -> SelectionQuery {
     lexical(text, None)
 }
 
-fn select(boolean: BooleanQuery) -> SelectionQuery {
+pub(super) fn select(boolean: BooleanQuery) -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Boolean(boolean)),
     }
@@ -221,32 +221,5 @@ async fn a_phrase_clause_needs_its_payload_on_every_shard() {
         }
         ha.abort();
         hb.abort();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_prefix_beside_a_phrase_clause_is_refused_by_name() {
-    let fleet = native_fleet().await;
-    let mut clause = phrase("new york", 0);
-    if let Some(selection_query::Node::Search(SearchQuery {
-        query: Some(search_query::Query::Lexical(lexical)),
-        ..
-    })) = &mut clause.node
-    {
-        lexical.prefixes = vec![Default::default()];
-    }
-    let boolean = BooleanQuery {
-        must: vec![clause],
-        ..Default::default()
-    };
-    let refused = query(&fleet.coordinator, boolean).await.unwrap_err();
-    assert_eq!(refused.code(), Code::InvalidArgument);
-    assert!(
-        refused.message().contains("prefix"),
-        "{}",
-        refused.message()
-    );
-    for handle in fleet.handles {
-        handle.abort();
     }
 }

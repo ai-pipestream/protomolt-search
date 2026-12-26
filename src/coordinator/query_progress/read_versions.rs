@@ -9,17 +9,9 @@ type VersionRead = (String, crate::pb::TermStatsResponse);
 
 async fn read_version(
     (address, mut client): (String, crate::link::NodeLink),
-    visibility: Option<crate::pb::DocumentVisibility>,
+    request: TermStatsRequest,
 ) -> Result<VersionRead, Status> {
-    let response = client
-        .term_stats(TermStatsRequest {
-            version_only: true,
-            terms: Vec::new(),
-            fields: Vec::new(),
-            visibility,
-        })
-        .await?
-        .into_inner();
+    let response = client.term_stats(request).await?.into_inner();
     Ok((address, response))
 }
 
@@ -57,28 +49,26 @@ async fn read_version_hedged(
     (shard, failed): (usize, &FailedCopy),
     primary: (String, crate::link::NodeLink),
     replica: Option<(String, crate::link::NodeLink)>,
-    visibility: Option<crate::pb::DocumentVisibility>,
+    request: TermStatsRequest,
     hedge_delay: Option<Duration>,
 ) -> Result<HedgedRead, Status> {
     let pair = (shard, failed);
-    let mut primary = Box::pin(read_version(primary, visibility.clone()));
+    let mut primary = Box::pin(read_version(primary, request.clone()));
     let Some(replica) = replica else {
         return Ok((primary.await?, None));
     };
     let Some(delay) = hedge_delay else {
         return match primary.await {
             Ok(read) => Ok((read, None)),
-            Err(error) => replica_read(pair, read_version(replica, visibility), error).await,
+            Err(error) => replica_read(pair, read_version(replica, request), error).await,
         };
     };
     match tokio::time::timeout(delay, &mut primary).await {
         Ok(Ok(read)) => return Ok((read, None)),
-        Ok(Err(error)) => {
-            return replica_read(pair, read_version(replica, visibility), error).await
-        }
+        Ok(Err(error)) => return replica_read(pair, read_version(replica, request), error).await,
         Err(_) => {}
     }
-    let mut replica = Box::pin(read_version(replica, visibility));
+    let mut replica = Box::pin(read_version(replica, request));
     tokio::select! {
         result = &mut primary => match result {
             Ok(read) => Ok((read, None)),
@@ -121,14 +111,19 @@ impl CoordinatorServiceImpl {
             } else {
                 None
             };
-            let visibility = self.document_visibility.clone();
+            let request = TermStatsRequest {
+                version_only: true,
+                visibility: self.document_visibility.clone(),
+                ..Default::default()
+            };
+            let request = self.stats_request_of(shard, request);
             let hedge_delay = self.knobs.hedge_delay();
             tasks.spawn(async move {
                 let started = std::time::Instant::now();
                 // The shard's two copies have this one clock.
                 let failed = FailedCopy::default();
                 let pair = (shard, &failed);
-                let attempt = read_version_hedged(pair, primary, replica, visibility, hedge_delay);
+                let attempt = read_version_hedged(pair, primary, replica, request, hedge_delay);
                 let late = || failed.timed_out(shard as u32, version_read_timed_out());
                 let result = by_deadline(deadline, attempt, late).await;
                 (shard, started.elapsed(), result)
