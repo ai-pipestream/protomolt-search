@@ -6,9 +6,9 @@
 //! shard that reports another setup stops the run: a resumed shard keeps the
 //! setup it was first given, and that must be this run's.
 
-use pipestream_search::hnsw::HnswConfig;
+use pipestream_search::hnsw::{HnswConfig, HNSW};
 use pipestream_search::pb::{GetVectorBackendRequest, VectorBackendConfig};
-use pipestream_search::vector::embedded_turbovec_config;
+use pipestream_search::vector::{embedded_turbovec_config, EMBEDDED_TURBOVEC};
 
 use super::*;
 
@@ -71,6 +71,14 @@ impl Backend {
         })
     }
 
+    /// The backend's name, as a node's `--vector-backend` takes it.
+    pub(crate) fn kind(&self) -> &'static str {
+        match self {
+            Self::TurboVec { .. } => EMBEDDED_TURBOVEC,
+            Self::Hnsw(_) => HNSW,
+        }
+    }
+
     /// The backend and its settings, for the reports.
     pub(crate) fn describe(&self) -> String {
         match self {
@@ -94,6 +102,32 @@ pub(crate) async fn check_reported(
     addrs: &[String],
     backend: &Backend,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    check_shards(security, addrs, backend, false).await?;
+    eprintln!(
+        "vector backend on {} shards: {}",
+        addrs.len(),
+        backend.describe()
+    );
+    Ok(())
+}
+
+/// Before a resumed run sends its setup: a shard that already holds another
+/// setup stops the run by name, before anything is sent to it. A shard that
+/// holds none is set up as usual.
+pub(crate) async fn check_held(
+    security: &ToolClient,
+    addrs: &[String],
+    backend: &Backend,
+) -> Result<(), Box<dyn std::error::Error>> {
+    check_shards(security, addrs, backend, true).await
+}
+
+async fn check_shards(
+    security: &ToolClient,
+    addrs: &[String],
+    backend: &Backend,
+    none_is_ok: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let expected = backend.config()?;
     for addr in addrs {
         let mut client = NodeServiceClient::new(security.connect(addr).await?);
@@ -102,19 +136,15 @@ pub(crate) async fn check_reported(
             .await?
             .into_inner()
             .config;
-        if reported.as_ref() != Some(&expected) {
-            let held = reported.map_or_else(|| "no backend".to_string(), |c| c.backend_kind);
-            return Err(format!(
-                "shard at {addr} reports {held} with other settings; this run sets up {}",
-                backend.describe()
-            )
-            .into());
+        if reported.as_ref() == Some(&expected) || (none_is_ok && reported.is_none()) {
+            continue;
         }
+        let held = reported.map_or_else(|| "no backend".to_string(), |c| c.backend_kind);
+        return Err(format!(
+            "shard at {addr} reports {held} with other settings; this run sets up {}",
+            backend.describe()
+        )
+        .into());
     }
-    eprintln!(
-        "vector backend on {} shards: {}",
-        addrs.len(),
-        backend.describe()
-    );
     Ok(())
 }

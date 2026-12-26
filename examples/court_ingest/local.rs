@@ -35,8 +35,15 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     let embedding = pipestream_search::security::embedding_flags(dim)?;
     court::check_model(record.as_ref(), &embedding.model, "each in-process node")?;
     let per = m / n_shards;
-    let (node_addrs, node_handles) =
-        start_shards(n_shards, per, &embedding, &out_dir, &analysis_addr).await;
+    let (node_addrs, node_handles) = start_shards(
+        n_shards,
+        per,
+        &embedding,
+        &out_dir,
+        &analysis_addr,
+        backend.kind(),
+    )
+    .await;
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
         .with_bm25(Some(analysis_addr), Default::default())
         .with_vector_field(
@@ -230,6 +237,7 @@ async fn start_shards(
     embedding: &pipestream_search::pb::VectorEmbedding,
     out_dir: &str,
     analysis_addr: &str,
+    vector_backend: &str,
 ) -> (Vec<String>, Vec<NodeHandle>) {
     let mut node_addrs = Vec::new();
     let mut node_handles = Vec::new();
@@ -240,6 +248,7 @@ async fn start_shards(
             slot_offset: start as u64,
             index_path: Some(PathBuf::from(out_dir).join(format!("shard-{shard}.tv"))),
             analysis_addr: Some(analysis_addr.to_string()),
+            vector_backend: vector_backend.to_string(),
             ..Default::default()
         })
         .await;

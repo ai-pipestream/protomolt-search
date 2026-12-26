@@ -51,7 +51,11 @@ async fn the_remote_path_sets_up_the_named_graph() {
     let mut nodes = Vec::new();
     for (shard, first) in [0u64, 160].into_iter().enumerate() {
         let path = dir.join(format!("shard-{shard}.tv"));
-        nodes.push(harness::start_empty_node(shard_config(&analysis, first, path)).await);
+        let config = NodeConfig {
+            vector_backend: HNSW.to_string(),
+            ..shard_config(&analysis, first, path)
+        };
+        nodes.push(harness::start_empty_node(config).await);
     }
     let list: Vec<&str> = nodes
         .iter()

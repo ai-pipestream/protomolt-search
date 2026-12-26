@@ -52,7 +52,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 #[path = "court_ingest/backend.rs"]
 mod backend;
-use backend::{check_reported, Backend};
+use backend::{check_held, check_reported, Backend};
 #[path = "court_ingest/corpus.rs"]
 mod corpus;
 use corpus::{report_totals, skip_list_arg};
@@ -504,6 +504,10 @@ async fn configure_backends(
     backend: &Backend,
     dim: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let resume = std::env::args().any(|a| a == "--resume");
+    if resume {
+        check_held(security, addrs, backend).await?;
+    }
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {
             collection: String::new(),
@@ -511,7 +515,6 @@ async fn configure_backends(
             config: Some(backend.config()?),
         })
         .await;
-    let resume = std::env::args().any(|a| a == "--resume");
     for r in &results {
         if !r.ok && resume && r.error.contains("locked for the generation") {
             eprintln!("vector backend already configured on {} (resuming)", r.node);
