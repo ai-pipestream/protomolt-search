@@ -315,6 +315,33 @@ async fn a_shard_that_breaks_the_protocol_fails_the_query() {
     }
 }
 
+/// A shard that was told the bar and gives up on its wider walk has still
+/// given the answer of its first beam.
+#[tokio::test(start_paused = true)]
+async fn the_answer_of_a_shard_that_abandons_its_wider_walk_stands() {
+    let filters = RequestFilters::default();
+    for partial in [false, true] {
+        let coordinator = scoped(partial);
+        let (mut run, shards) = two_shard_run(query(&filters));
+        send(&shards, A, from_a()).await;
+        send(&shards, B, from_b()).await;
+        take(&mut run, &coordinator).await.unwrap();
+        let gave_up = StreamSearchSummary {
+            status: QueryStatus::Warn as i32,
+            end_reason: crate::pb::StreamEndReason::Abandoned as i32,
+            ..scan(1, &[0.9, 0.5], 1)
+        };
+        let gave_up = StreamSearchResponse {
+            payload: Some(stream_search_response::Payload::Summary(gave_up)),
+        };
+        send(&shards, A, vec![gave_up]).await;
+        send(&shards, B, vec![settled(1, &[0.8, 0.4], 1)]).await;
+        run.collect(&coordinator).await.unwrap();
+        let result = run.finish(&coordinator).await.unwrap();
+        assert_eq!((ids(&result), skipped(&result)), (vec![1, 11], 1));
+    }
+}
+
 #[test]
 fn a_query_whose_scores_depend_on_timing_or_whose_rows_wait_does_not_widen_together() {
     let plain = RequestFilters::default();

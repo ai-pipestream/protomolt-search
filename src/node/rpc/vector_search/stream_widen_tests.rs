@@ -201,6 +201,32 @@ async fn a_walk_that_goes_on_for_a_caller_that_does_not_read_ends_at_the_timeout
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A caller that has said the bar and does not read what the wider walk
+/// finds holds the walk's images no longer than one that never says it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_whose_caller_does_not_read_ends_once_its_images_are_outdated() {
+    let (dir, node) = sealed_shard("unread-outdated");
+    let mut unread = Stream::waiting_with(&node, 600_000, 1).await;
+    unread.bar(None).await;
+    let mut past = vec![images(&node)];
+    let mut later = Vec::new();
+    for round in 0..2 {
+        delete(&node, round).await;
+        compact(&node).await;
+        past.push(images(&node));
+        later.push(Stream::waiting(&node).await);
+    }
+    held(&past, &[1, 2]).await;
+    let Outbound::Summary(summary) = unread.next().await else {
+        panic!("a walk that ends says so");
+    };
+    assert!(!summary.certified());
+    let abandoned = crate::pb::StreamEndReason::Abandoned as i32;
+    assert_eq!(summary.end_reason, abandoned);
+    drop(later);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Every compaction replaces the shard's one image, and streams that never
 /// hear a bar keep coming. They hold on to the last two images that walks
 /// paused on, and to none when their callers are gone.
