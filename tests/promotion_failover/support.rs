@@ -108,6 +108,7 @@ pub fn agent_config(
         phrase_index: None,
         tls: None,
         max_message_bytes: pipestream_search::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     }
 }
 

@@ -341,9 +341,17 @@ fn a_promotion_is_published_while_another_shard_is_refused_one() {
     let a = register(&plane, "a", "http://a", "az-a", 100);
     let b = register(&plane, "b", "http://b", "az-b", 100);
     for (shard, range, behind) in [("s0", 0..=half, 0), ("s1", half + 1..=u64::MAX, 5)] {
-        let primary = replica_state(shard, ShardReplicaRole::Primary, 15, 1, range.clone());
+        // Each shard has a listener of its own: a map that sends two shards
+        // to one address is not one the coordinator takes.
+        let primary = ShardReplicaState {
+            addr: format!("http://a-{shard}"),
+            ..replica_state(shard, ShardReplicaRole::Primary, 15, 1, range.clone())
+        };
         report_replica(&plane, &a, primary, 100);
-        let replica = replica_state(shard, ShardReplicaRole::Replica, 15 - behind, 1, range);
+        let replica = ShardReplicaState {
+            addr: format!("http://b-{shard}"),
+            ..replica_state(shard, ShardReplicaRole::Replica, 15 - behind, 1, range)
+        };
         report_replica(&plane, &b, replica, 100);
     }
     let (before, _) = plane.reconcile(false, 100).unwrap();
@@ -353,12 +361,12 @@ fn a_promotion_is_published_while_another_shard_is_refused_one() {
             .map(|route| route.addr.clone())
             .collect()
     };
-    assert_eq!(addrs(&before), ["http://a", "http://a"]);
+    assert_eq!(addrs(&before), ["http://a-s0", "http://a-s1"]);
     renew(&plane, &b, 5_000);
     let (plan, changed) = plane.reconcile(false, AFTER_PRIMARY_LEASE).unwrap();
     assert!(promote_refusal(&plan).contains("\"s1\""));
     assert!(changed);
-    assert_eq!(addrs(&plan), ["http://b", "http://a"]);
+    assert_eq!(addrs(&plan), ["http://b-s0", "http://a-s1"]);
 }
 
 /// While the plane is down no node can renew or report, and the primary
