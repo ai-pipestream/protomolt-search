@@ -58,9 +58,9 @@ Two consequences worth naming:
   kernel's own all-masked block short-circuit.
 - **The completion certificate still means what it meant.** A
   streaming node certifies that every live slot at or above the floor
-  was emitted, save rows under the shard's own best `keep_rows`. With an
-  allowlist "live" ranges over the survivors, so the certificate covers
-  the filtered corpus exactly.
+  was emitted, save rows under the shard's own best `keep_rows` or
+  `keep_parents`. With an allowlist "live" ranges over the survivors, so the
+  certificate covers the filtered corpus exactly.
 
 ## Absence, typos, and the heterogeneous fleet
 

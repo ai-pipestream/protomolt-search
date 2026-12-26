@@ -188,7 +188,9 @@ fn run_compaction(change: Change) {
             ))
             .map_err(|error| error.to_string())
     };
-    let result = fixture.node.build_and_cut_over(&pre, 256, &mut analyze);
+    let result = fixture
+        .node
+        .build_and_cut_over(&pre, 256, &mut analyze, &mut false);
     assert_eq!(calls, 2, "second pass replays the row after shadow open");
     verify_cutover(&fixture, &pre, change, result, before_cutover);
 }

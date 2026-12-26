@@ -62,6 +62,15 @@ pub fn dense(id: &str, score: f32, estimate: Option<f32>) -> Explanation {
     }
 }
 
+/// The tree of a document that only the query's filters found.
+pub fn filters_alone() -> Explanation {
+    leaf(
+        0.0,
+        "every word of the query stands for a filter, and this document contains none of \
+         them: the filters keep it, unscored",
+    )
+}
+
 /// A boolean root's tree: the sum of its positive scoring clauses'
 /// relevance, each clause a leaf under its id.
 pub fn boolean(hit: &QueryHit) -> Explanation {

@@ -49,13 +49,13 @@ service NodeService {
   // floor as the scan passes each calibration block. The client (the
   // coordinator) owns the answer: it merges all shards' emissions into one
   // heap, raises the floor as its global k-th best tightens, and may tell
-  // the shards how many rows it keeps (`keep_rows`), so that each leaves out
-  // rows under its own best that many. It may abandon the scan with
-  // `StopStreamSearch`. The terminal `StreamSearchSummary` with
+  // the shards how many rows it keeps (`keep_rows`, or `keep_parents` of a
+  // collapse), so that each leaves out rows under its own best that many. It
+  // may abandon the scan with `StopStreamSearch`. The terminal `StreamSearchSummary` with
   // `status = QUERY_STATUS_SUCCESS` is the exactness certificate: every live slot
   // scoring at or above the floor in effect when its block was scored
-  // was emitted, or had `keep_rows` better rows of its shard before it.
-  // Without a floor or `keep_rows` this emits the whole shard.
+  // was emitted, or has as many better rows or parents of its shard as the
+  // client keeps. Without a floor or such a number this emits the whole shard.
   rpc StreamSearch(stream StreamSearchRequest) returns (stream StreamSearchResponse);
 
   // Reports the active vector provider, scoring identity, quality contract,
@@ -402,7 +402,8 @@ service NodeService {
   // minutes, not seconds. Refuses by name when the shard has no WAL and
   // its catalog does not qualify for compaction from its sealed segments,
   // the log carries unclocked records, a compaction or bulk BM25 build
-  // is already running, or the work directory is not empty. A row caught
+  // is already running, or the work directory is in use or holds files that
+  // no compaction of this shard left. A row caught
   // between AddDocuments and AddVectors also refuses by name
   // (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
   // boundary, and a shard without a WAL needs one at every later seal of
@@ -1270,10 +1271,12 @@ message ApplyWalBindingResponse {
 
 message CompactShardRequest {
   // Scratch directory for the build. Empty = `<index path>.compact`,
-  // beside the index. Must be empty (or absent) and on the same
+  // beside the index. Must be empty, absent or left by an
+  // earlier compaction of this shard (which this one clears), and on the same
   // filesystem as the index: the finished generation is renamed into
-  // place, never copied. Removed on success; left for inspection on
-  // failure, and a retry then refuses it by name.
+  // place, never copied. Removed on success and when the run
+  // stops before its commit marker; left for inspection after a later
+  // failure, until the next compaction clears it.
   string work_dir = 1;
   // The tail loop keeps applying the live log to the shadow with no
   // lock held until a pass consumes fewer than this many records, then
@@ -1434,13 +1437,17 @@ message ShardHealth {
   bool is_replica = 3;
   // Whether the probe got an answer; `error` says why not.
   bool reachable = 4;
+  // Set on a target that answered too, when it cannot be the shard it is
+  // listed as: it serves another collection, a replica's ids do not start
+  // where its primary's do, or two shards hold the same ids.
   string error = 5;
   // The target's own report, when reachable.
   HealthResponse health = 6;
-  // CRITICAL when the probe got no answer. WARN when it did, but a query
-  // on this coordinator timed out on the shard, found it unavailable or
-  // was served by its replica, and the shard's primary has not answered
-  // both a health probe and a query cleanly since. OK otherwise.
+  // CRITICAL when `error` is set: the probe got no answer, or one that
+  // cannot be this shard's. WARN when a query on this coordinator timed out
+  // on the shard, found it unavailable or was served by its replica, and
+  // the shard's primary has not answered both a health probe and a query
+  // cleanly since. OK otherwise.
   HealthStatus status = 7;
   // The reason of the query issue that stands against the shard; unset
   // when none does.
@@ -1470,8 +1477,8 @@ message ClusterHealthResponse {
   // collections (each CollectionHealth carries its own).
   uint64 topology_generation = 5;
   // The worst status among `targets`, except that a shard with one
-  // reachable target and one unreachable target is WARN: its queries are
-  // still answered. On the listing of named collections, the worst status
+  // CRITICAL target and one that is not is WARN: its queries are still
+  // answered. On the listing of named collections, the worst status
   // among the collections.
   HealthStatus status = 6;
 }
@@ -1819,8 +1826,8 @@ message StreamSearchRequest {
 }
 
 // Opens a streaming scan. The shard emits everything at or above the
-// floor, save what `keep_rows` lets it leave out, and the client keeps what it
-// wants.
+// floor, save what `keep_rows` and `keep_parents` let it leave out, and the
+// client keeps what it wants.
 message StartStreamSearch {
   // Coordinator-assigned id tying this scan to one logical query.
   // Opaque to the node; echoed in logs only.
@@ -1923,6 +1930,14 @@ message StartStreamSearch {
   // are in the same answer. Absent, a shard goes by the floor alone. At least
   // 1, and refused with `collapse_parents`, whose caller keeps parents.
   optional uint32 keep_rows = 29;
+  // With `collapse_parents`: the most parents the caller keeps. A shard may
+  // then go by a floor of its own, one float step under the best chunk of the
+  // `keep_parents`-th best parent it has found itself. As many parents of the
+  // same answer have a better chunk than those under it, so none of them
+  // brings in a parent, and the answer lists no chunk that low. Absent, a
+  // shard goes by the caller's floor alone. At least 1, and refused without
+  // `collapse_parents`.
+  optional uint32 keep_parents = 32;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -1934,7 +1949,8 @@ message StreamIdentityLimits {
   // framing within that protobuf message. At most 64 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
-  // Time from finishing the scan through delivering identities and Summary.
+  // Time for the exchange, through delivering identities and Summary. It
+  // begins once the scan is done and the client has read all its rows.
   // At most 3,600,000 ms. Expiry releases the metadata view and refuses.
   uint32 timeout_ms = 3;
 }
@@ -2053,8 +2069,8 @@ message StreamSearchSummary {
   // Node-issued exactness certificate. SUCCESS only when the node's engine
   // completed the scan: every sealed segment and the live tail ran to their
   // own end, so for this query every live slot scoring at or above the
-  // floor in effect when its block was scored was emitted, or scored below
-  // the `keep_rows`-th best of the rows the scan had found. A coordinator
+  // floor in effect when its block was scored was emitted, or is one that
+  // `keep_rows` or `keep_parents` lets the shard leave out. A coordinator
   // cannot manufacture this value; StopStreamSearch or UDP CANCEL read
   // before the scan ends, or a broken client connection, produces WARN, and
   // so does a relay that left a failed child out (its `issues` then say
@@ -6102,7 +6118,8 @@ message SelectionQuery {
 // may appear in any clause list. Dense and lexical search clauses provide the
 // hybrid signal set; CompositeSearchStrategy carries the fused RRF, blend,
 // decomposed and cascade scoring strategies. Membership follows
-// must/should/must_not/minimum_should_match; relevance is the sum of matching
+// must/should/must_not and the bounds on how many SHOULD clauses match
+// (minimum_should_match, maximum_should_match); relevance is the sum of matching
 // positive scoring clauses unless QueryRequest.scorer explicitly replaces the
 // combination. Evaluation resolves exact shard membership bitmaps, applies
 // boolean set algebra, then scores only the surviving candidates.
@@ -6116,6 +6133,11 @@ message BooleanQuery {
   // Optional exact aggregation over the final boolean match set. Its own
   // filter/geo fields must be empty because selection already owns membership.
   AggregateRequest aggregate = 5;
+  // The most SHOULD clauses a document may match; zero is no upper limit. A
+  // value above should.size, or below the resolved minimum_should_match, is
+  // refused. Exactly N clauses is minimum N with maximum N, so XOR of two is
+  // 1 and 1. A bound of zero clauses is spelled with must_not.
+  uint32 maximum_should_match = 6;
 }
 
 // A scoring leaf. Its raw relevance is a named signal, reported per
@@ -6143,7 +6165,8 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route, refused by name elsewhere until certified.
+  // Bm25Search's phrase route and on a lexical clause of BooleanQuery,
+  // refused by name elsewhere until certified.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
   // (docs/prefix-terms.md); served on the single lexical leaf.
@@ -8967,6 +8990,12 @@ message BooleanPlanLexical {
   float k1 = 5;
   float b = 6;
   repeated ScoreStage score_stages = 7;
+  // The lexical field the terms are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string field = 9;
+  // Positional phrase constraint over `terms`: a member holds one of the
+  // terms and passes the window. Same contract as Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 10;
 }
 
 // A dense clause: the universe of rows with a vector. Scored with the
@@ -8999,12 +9028,14 @@ message BooleanPlanNode {
   }
 }
 
-// A group with the resolved minimum_should_match.
+// A group with the resolved minimum_should_match, and maximum_should_match
+// as the query states it (zero is no upper limit).
 message BooleanPlanGroup {
   repeated BooleanPlanNode must = 1;
   repeated BooleanPlanNode should = 2;
   repeated BooleanPlanNode must_not = 3;
   uint32 minimum_should_match = 4;
+  uint32 maximum_should_match = 5;
 }
 
 // The fold a shard runs over its match set (AggregateShardRequest

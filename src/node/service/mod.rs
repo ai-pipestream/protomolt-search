@@ -1,5 +1,6 @@
 //! Shard service state container, startup initialization, and runtime diagnostics.
 
+use crate::node::storage::TailSealer;
 use crate::node::*;
 
 mod attach;
@@ -54,6 +55,8 @@ pub struct NodeServiceImpl {
     pub(crate) phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Mutex serializing tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+    /// Writes the tail out, over the same state and lock.
+    pub(in crate::node) sealer: Arc<TailSealer>,
     /// Single-compaction gate per shard; concurrent `CompactShard` calls refuse.
     pub(crate) compacting: Arc<std::sync::atomic::AtomicBool>,
     /// Notification fired after each flush so the node agent reports to the control plane.
@@ -141,32 +144,29 @@ impl NodeServiceImpl {
         let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
-        Ok(Self {
-            knobs,
+        let sealer = Arc::new(TailSealer {
             state: Arc::new(RwLock::new(ShardState {
                 index,
-                empty_image: Default::default(),
-                exact_vectors: None,
-                multi_res_vectors: Default::default(),
-                bm25: None,
-                live_docs: LiveDocs::default(),
                 wal,
-                parents: None,
                 mapped_binding,
                 vector_field: config.vector_field.clone(),
                 vector_embedding: config.vector_embedding.clone(),
                 stats_epoch: 1,
-                rows_revision: 0,
-                files_current: false,
-                stats_incarnation: Default::default(),
-                pending_compaction: None,
-                half_installed: None,
+                ..ShardState::default()
             })),
+            config: config.clone(),
+            seal_lock: Arc::default(),
+        });
+        config.write_memory.cover(&sealer);
+        Ok(Self {
+            knobs,
+            state: Arc::clone(&sealer.state),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
             stream_brings: fence::Brings::Other,
-            seal_lock: Arc::new(std::sync::Mutex::new(())),
+            seal_lock: Arc::clone(&sealer.seal_lock),
+            sealer,
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
             principals: None,
