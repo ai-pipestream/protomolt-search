@@ -3,6 +3,7 @@
 //! collapse seeds resumed cursor pages directly at `(cursor.rank + k).min(max_k)`.
 #![cfg(feature = "net")]
 
+use pipestream_search::harness::TEST_MODEL;
 use std::{
     convert::Infallible,
     pin::Pin,
@@ -214,7 +215,7 @@ async fn start_fleet() -> Fleet {
         depths.push(log);
     }
     let coord = CoordinatorServiceImpl::new(addrs)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default());
     Fleet {
         coord,
@@ -265,7 +266,7 @@ async fn build_shard_node(shard: usize, corpus: &[f32], cal: (&[f32], &[f32])) -
     });
     link.add_documents(tokio_stream::iter(docs)).await.unwrap();
     let vectors = corpus[shard * TIERS * DIM..(shard + 1) * TIERS * DIM].to_vec();
-    let vecs = pb::AddVectorsRequest::vectors_only(vectors, DIM as u32);
+    let vecs = pb::AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     link.add_vectors(tokio_stream::iter([vecs])).await.unwrap();
     (*node).clone()
 }
@@ -292,7 +293,7 @@ fn lexical_leaf() -> pb::SelectionQuery {
 fn dense_leaf(vector: &[f32], query_text: &str) -> pb::SelectionQuery {
     let q = pb::DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: vector.to_vec(),
         execution_mode: pb::DenseExecutionMode::Exhaustive as i32,
         query_text: query_text.into(),

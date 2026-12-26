@@ -144,6 +144,30 @@ impl ShardState {
         }
     }
 
+    /// An `AddVectors` batch names the model its vectors came from, and it
+    /// must be the one this shard's vector field holds.
+    pub(crate) fn check_write_model(&self, model: &str) -> Result<(), Status> {
+        if model.is_empty() {
+            return Err(Status::invalid_argument(
+                "an AddVectorsRequest with vectors requires an embedding_model",
+            ));
+        }
+        match self.stated_embedding()? {
+            Some(held) if held.model == model => Ok(()),
+            Some(held) => Err(Status::failed_precondition(format!(
+                "the vectors came from embedding model {model:?}, but vector field {:?} \
+                 holds {}",
+                self.vector_field,
+                crate::mapped_vector::describe(&held)
+            ))),
+            None => Err(Status::failed_precondition(format!(
+                "vector field {:?} declares no embedding, so vectors of model {model:?} \
+                 cannot be confirmed; start the node with --vector-embedding-*",
+                self.vector_field
+            ))),
+        }
+    }
+
     /// The embedding the shard's vector field holds: the binding's when the
     /// shard is bound, else the one the node states.
     pub(crate) fn stated_embedding(&self) -> Result<Option<crate::pb::VectorEmbedding>, Status> {

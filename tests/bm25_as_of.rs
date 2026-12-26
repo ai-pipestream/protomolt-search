@@ -266,7 +266,7 @@ async fn a_version_that_ended_is_refused_by_name() {
     link.configure_vector_backend(backend).await.unwrap();
     add(&node, &TEXTS).await;
     let vectors = vec![0.5; TEXTS.len() * DIM];
-    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     link.add_vectors(tokio_stream::iter([vectors]))
         .await
         .unwrap();

@@ -21,6 +21,7 @@ use pipestream_search::dense_policy::{
     fleet_fingerprint, local_host_profile, DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES,
 };
 use pipestream_search::harness::start_relay;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::hnsw::HNSW;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -45,7 +46,7 @@ pub(crate) async fn send_vectors(addr: &str, vectors: Vec<f32>, dim: usize, flus
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = vectors
         .chunks(10_000 * dim)
-        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), dim as u32))
+        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), dim as u32, TEST_MODEL))
         .collect();
     client
         .add_vectors(tokio_stream::iter(batches))
@@ -64,10 +65,7 @@ async fn graph_fleet() -> (Vec<String>, Vec<NodeTask>) {
         let index = VectorIndex::create(HNSW, DIM, 8).unwrap();
         let config = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         };
         let (addr, handle) = start_node(index, config).await;
         let rows = corpus[shard * PER_SHARD * DIM..(shard + 1) * PER_SHARD * DIM].to_vec();
@@ -82,7 +80,7 @@ pub(crate) fn optimize_request(install: bool) -> OptimizeDensePolicyRequest {
     OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "graph-optimized".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         target_recall_ppm: 900_000,
         k: vec![10, 100, 10],
         query_vectors: unit_vectors(SAMPLE, DIM, 0x0971_0002),
@@ -100,7 +98,7 @@ pub(crate) fn auto_query(k: u32, dim: usize, precision: DensePrecisionRequest) -
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: unit_vectors(1, dim, 0x0971_0003),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -274,10 +272,7 @@ async fn topology_scale_out_fails_auto_closed_on_corpus_fingerprint_while_host_s
         VectorIndex::create(HNSW, DIM, 8).unwrap(),
         NodeConfig {
             slot_offset: (2 * PER_SHARD) as u64,
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         },
     )
     .await;

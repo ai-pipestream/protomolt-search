@@ -98,6 +98,7 @@ mod tests {
             vectors,
             materialized_rows: vec![encoded],
             source_spans: Vec::new(),
+            embedding_model: String::new(),
         }
     }
 

@@ -1,6 +1,7 @@
 //! Post-reshard keyed appends, the parent-id collision, vectors-only.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// The child a parent's key hash names under the online routing rule:
 /// the child whose hash range holds the key's stable routing hash.
@@ -159,7 +160,7 @@ async fn seed_aligned_parent_gen(dir: &std::path::Path) -> PathBuf {
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tokio::spawn(async move {
         tx.send(pipestream_search::pb::AddVectorsRequest::vectors_only(
-            corpus, 8,
+            corpus, 8, TEST_MODEL,
         ))
         .await
         .unwrap();

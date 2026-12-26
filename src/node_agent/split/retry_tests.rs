@@ -109,6 +109,7 @@ pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, S
     let vectors = (0..ROWS).map(|i| AddVectorsRequest {
         vectors: unit_vectors(1, DIM, i),
         dim: DIM as u32,
+        embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
     let vectors: Vec<_> = vectors.collect();

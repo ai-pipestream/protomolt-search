@@ -48,7 +48,11 @@ async fn seal_files(path: &Path) -> Vec<f32> {
         .await
         .unwrap();
     for file in rows.chunks(ROWS * DIM) {
-        let batch = AddVectorsRequest::vectors_only(file.to_vec(), DIM as u32);
+        let batch = AddVectorsRequest::vectors_only(
+            file.to_vec(),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
         client
             .add_vectors(tokio_stream::iter(vec![batch]))
             .await
