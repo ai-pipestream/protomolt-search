@@ -142,7 +142,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        self.handle_health(request).await
+        beside(self.rows_coming_back(), self.handle_health(request)).await
     }
 
     async fn stream_search(
@@ -350,7 +350,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ResolveParentsRequest>,
     ) -> Result<Response<ResolveParentsResponse>, Status> {
-        self.handle_resolve_parents(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_parents(request),
+        )
+        .await
     }
 
     async fn expand_parents(

@@ -7,9 +7,9 @@ use pipestream_search::pb::{
     stream_search_request, stream_search_response, AggregateShardRequest, Bm25FieldLeg,
     Bm25PhraseQueryRequest, BooleanPlanFilter, BooleanPlanGroup, BooleanPlanLeaf, BooleanPlanNode,
     BooleanShardRequest, CompiledAggregation, CompiledPercentile, ExpandParentsRequest,
-    ExpandTermPrefixRequest, FilterBitmapRequest, LexicalBitmapRequest, QuantileCountsRequest,
-    QuantileTarget, SearchShardRequest, StartShardSearch, StartStreamSearch, StreamSearchRequest,
-    VectorBitmapRequest,
+    ExpandTermPrefixRequest, FilterBitmapRequest, HealthRequest, LexicalBitmapRequest,
+    LineageField, QuantileCountsRequest, QuantileTarget, ResolveParentsRequest, SearchShardRequest,
+    StartShardSearch, StartStreamSearch, StreamSearchRequest, VectorBitmapRequest,
 };
 use pipestream_search::phrases::GlossaryEntry;
 use tokio_stream::StreamExt;
@@ -75,12 +75,18 @@ async fn told_beside_sets(client: &mut Client) -> Notes {
         max_rows_per_parent: 10,
         ..Default::default()
     };
+    let own_parents = ResolveParentsRequest {
+        doc_ids: vec![SHARD_DOCS as u64],
+        fields: vec![LineageField::ParentId as i32],
+        ..Default::default()
+    };
     vec![
         told!(client, resolve_filter_bitmap, filter),
         told!(client, resolve_lexical_bitmap, terms),
         told!(client, resolve_vector_bitmap, vectors),
         told!(client, evaluate_boolean, boolean),
         told!(client, expand_parents, parents),
+        told!(client, resolve_parents, own_parents),
     ]
 }
 
@@ -123,6 +129,7 @@ async fn told_beside_counts(client: &mut Client) -> Notes {
         ("aggregate_shard", beside_the_count),
         told!(client, quantile_counts, below),
         told!(client, expand_term_prefix, words),
+        told!(client, health, HealthRequest {}),
     ]
 }
 
