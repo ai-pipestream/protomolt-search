@@ -10,8 +10,8 @@ mod stream_widen;
 
 pub(crate) use own_top::check_keep_rows;
 pub(crate) use search_shard::collapse_conflict;
-pub(in crate::node) use stream_widen::{PausedWalks, WalkBytes};
 pub(crate) use stream_widen::{check_widen_offer, BarSlot};
+pub(in crate::node) use stream_widen::{PausedWalks, WalkBytes};
 
 use crate::node::*;
 

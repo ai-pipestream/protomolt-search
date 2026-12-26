@@ -297,17 +297,12 @@ impl RunToRun {
     }
 }
 
-/// Every query twice at `k`, unary and streamed as `route` asks; the
-/// second pass is measured.
-async fn profile_k(
-    coordinator: &CoordinatorServiceImpl,
-    data: &super::profile_data::ProfileData,
-    route: &str,
-    k: usize,
-) {
+/// The request `PROFILE_FLOOR_PRUNE`, `PROFILE_MODE`, `PROFILE_WIDEN_ALONE`
+/// and `PROFILE_CLAMP_MIN` describe for an answer of `k` rows.
+fn profile_filters(k: usize) -> RequestFilters {
     // PROFILE_FLOOR_PRUNE=0 asks as a request that names no pruning does.
     let prune = std::env::var("PROFILE_FLOOR_PRUNE").as_deref() != Ok("0");
-    let filters = RequestFilters {
+    RequestFilters {
         floor_prune: prune.then_some(true),
         floor_k: prune.then_some(k as u32),
         floor_prune_mode: match (prune, std::env::var("PROFILE_MODE").as_deref()) {
@@ -320,7 +315,18 @@ async fn profile_k(
             .ok()
             .and_then(|v| v.parse().ok()),
         ..Default::default()
-    };
+    }
+}
+
+/// Every query twice at `k`, unary and streamed as `route` asks; the
+/// second pass is measured.
+async fn profile_k(
+    coordinator: &CoordinatorServiceImpl,
+    data: &super::profile_data::ProfileData,
+    route: &str,
+    k: usize,
+) {
+    let filters = profile_filters(k);
     let (mut unary, mut streamed) = (RouteCase::default(), RouteCase::default());
     let (mut same, mut runs) = (0, RunToRun::default());
     let exacts: Vec<HashSet<u64>> = data

@@ -114,6 +114,9 @@ impl WalkBytes {
     }
 
     /// Count `bytes` in if they fit in what is left.
+    // fetch_update is deprecated in favor of try_update from Rust 1.99, but the
+    // Pi binaries are built on 1.97, which lacks try_update.
+    #[allow(deprecated)]
     fn take(&self, bytes: usize) -> bool {
         let fits = |held: usize| held.checked_add(bytes).filter(|&sum| sum <= self.most);
         let taken = self
