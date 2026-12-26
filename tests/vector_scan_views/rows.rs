@@ -1,6 +1,7 @@
 //! The binding and the rows of the vector scan view fixture.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// The `vector_binding.Named` fixture bound to a 16-dimension test model.
 pub(super) fn named_binding() -> MappedVectorBinding {
@@ -46,6 +47,7 @@ pub(super) async fn write_rows(client: &mut NodeServiceClient<Channel>, vectors:
                 .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                     vectors[..32].to_vec(),
                     16,
+                    TEST_MODEL,
                 )]))
                 .await
                 .unwrap();
@@ -55,6 +57,7 @@ pub(super) async fn write_rows(client: &mut NodeServiceClient<Channel>, vectors:
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors[32..].to_vec(),
             16,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();

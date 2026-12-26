@@ -44,6 +44,7 @@ pub(crate) async fn ingest_range(addr: &str, from: usize, to: usize) {
             .send(AddVectorsRequest::vectors_only(
                 corpus[from * DIM..to * DIM].to_vec(),
                 DIM as u32,
+                pipestream_search::harness::TEST_MODEL,
             ))
             .await;
     });

@@ -2,6 +2,7 @@
 //! shard through each scan RPC.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 use pipestream_search::pb::{
     search_shard_request, search_shard_response, stream_search_request, stream_search_response,
@@ -106,6 +107,7 @@ impl Shard {
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 chunk_vector(row),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -122,7 +124,7 @@ pub(super) async fn stream_scan(
 ) -> tonic::Streaming<StreamSearchResponse> {
     let start = stream_search_request::Payload::Start(StartStreamSearch {
         vector_field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: chunk_vector(0),
         collapse_parents: collapse,
         exact_fp32_scan: exact,
@@ -154,7 +156,7 @@ pub(super) async fn shard_answers(
 ) -> [bool; 3] {
     let start = search_shard_request::Payload::Start(StartShardSearch {
         vector_field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: chunk_vector(0),
         k: K,
         collapse_parents: collapse,

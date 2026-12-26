@@ -36,7 +36,7 @@ async fn round(
     records: Vec<wal_record::Op>,
     rows: u64,
 ) -> Result<LiveReshardState, String> {
-    let mut tail = LiveTail::open(state).await?;
+    let mut tail = LiveTail::open(state, crate::harness::test_embedding(8)).await?;
     let mut clock = state.source_clock;
     for op in records {
         clock += 1;

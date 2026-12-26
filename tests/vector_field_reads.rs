@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     mapping::derive_plan,
@@ -67,6 +68,7 @@ async fn load_shard(
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors.to_vec(),
             16,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -136,7 +138,7 @@ async fn check_unbound_fields(
             client
                 .resolve_vector_bitmap(VectorBitmapRequest {
                     field: field.into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     visibility: None
                 })
                 .await
@@ -148,7 +150,7 @@ async fn check_unbound_fields(
             client
                 .vector_rescore(VectorRescoreRequest {
                     field: field.into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     candidate_ids: vec![],
                     ..native.clone()
                 })
@@ -161,7 +163,7 @@ async fn check_unbound_fields(
             client
                 .exact_vector_rescore(ExactVectorRescoreRequest {
                     field: field.into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     candidate_ids: vec![],
                     ..exact.clone()
                 })
@@ -185,7 +187,7 @@ fn rescore_requests(
         vector: query.to_vec(),
         candidate_ids: ids.clone(),
         field: "semantic".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         visibility: Some(visibility.clone()),
         expected_stats_epoch: membership.stats_epoch,
         expected_stats_incarnation: membership.stats_incarnation.clone(),
@@ -194,7 +196,7 @@ fn rescore_requests(
         vector: query.to_vec(),
         candidate_ids: ids,
         field: "semantic".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         visibility: Some(visibility.clone()),
         expected_stats_epoch: membership.stats_epoch,
         expected_stats_incarnation: membership.stats_incarnation.clone(),
@@ -289,7 +291,7 @@ async fn node_vector_reads_bind_fields_filter_before_scoring_and_fence_even_empt
     let membership = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "semantic".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             visibility: Some(visibility.clone()),
         })
         .await

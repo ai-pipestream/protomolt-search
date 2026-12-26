@@ -93,6 +93,7 @@ fn append_compacted_row(
                     vectors: vector.to_vec(),
                     dim,
                     source_spans: row.span.into_iter().collect(),
+                    embedding_model: String::new(),
                 }),
                 stable_routing_keys: keys,
             }))
