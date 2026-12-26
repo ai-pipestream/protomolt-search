@@ -46,8 +46,9 @@ fn registered(node: &NodeServiceImpl, other: Option<&Registered>) -> Option<Regi
 /// opened again when the primary failed.
 ///
 /// An FP32 scan waits for the node's rerank slots before it starts, first
-/// come first served, so the slots held here keep both streams open. The
-/// test and the node share one thread: a stream the node has registered is
+/// come first served, so the slots held here keep both streams open. A scan
+/// whose caller keeps few rows waits for nothing before that, and the test
+/// and the node share one thread: a stream the node has registered is
 /// already in the queue.
 struct RacedShard {
     node: NodeServiceImpl,
@@ -81,6 +82,7 @@ impl RacedShard {
         let vector = crate::harness::unit_vectors(1, DIM, 0x202);
         let open = StreamOpen::new("raced", &vector, None, Some(4), false, &filters, None)
             .unwrap()
+            .keeping(Some(4), None)
             .with_replica_failover();
         let mut fanout = coordinator.open_stream_context(open, None).unwrap();
         assert!(fanout.hedge(0, f32::NEG_INFINITY));
