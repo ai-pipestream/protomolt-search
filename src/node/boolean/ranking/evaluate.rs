@@ -13,6 +13,8 @@ struct Evaluation<'a> {
     /// coordinator's traversal order and the order the signals sum in.
     scoring: Vec<usize>,
     depth: usize,
+    /// What an exact FP32 leaf scores on.
+    lane: Option<&'a HeldLane>,
 }
 
 /// One accumulator per member, in member order (slot ascending), not one
@@ -205,6 +207,7 @@ impl<'a> Evaluation<'a> {
             dense,
             &candidates,
             self.req,
+            self.lane,
             |slot, score| match candidates.binary_search(&slot) {
                 Ok(position) => {
                     acc[at[position]] += score;
@@ -271,6 +274,7 @@ impl<'a> Evaluation<'a> {
                         dense,
                         &in_leaf,
                         self.req,
+                        self.lane,
                         |slot, score| {
                             if let Ok(position) = candidate_slots.binary_search(&slot) {
                                 spread[position] = Some(score);
@@ -374,6 +378,7 @@ impl NodeServiceImpl {
     pub(in crate::node) fn run_evaluate_boolean(
         &self,
         req: crate::pb::BooleanShardRequest,
+        lane: Option<&HeldLane>,
     ) -> Result<crate::pb::BooleanShardResponse, Status> {
         if req.depth == 0 {
             return Err(Status::invalid_argument(
@@ -401,6 +406,7 @@ impl NodeServiceImpl {
             evaluated: &evaluated,
             scoring: scoring_leaves(&req, &evaluated),
             depth,
+            lane,
         };
         let mut stages_known: Vec<crate::pb::BooleanStagesKnown> = req
             .leaves

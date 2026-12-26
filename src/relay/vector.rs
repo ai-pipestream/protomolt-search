@@ -3,6 +3,7 @@
 use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
+use crate::stats_identity::StatsClaim;
 
 use super::fanout::{fan_out, fan_out_claimed, same_requests, shares_only};
 use super::merge_util::{by_score_then_id, merge_known, route_ids};
@@ -65,6 +66,9 @@ pub fn merge_vector_backend(
         stats_incarnation: state_hash.finish().0.to_vec(),
         leaf_shards: summed_leaf_shards(children, reports)?,
         vector_embedding: uniform_embedding(children, reports)?,
+        // The token is the relay's to give, not the children's.
+        read_epoch: 0,
+        read_incarnation: Vec::new(),
     })
 }
 
@@ -267,11 +271,17 @@ impl RelayService {
             )
             .await?,
         );
-        let merged = merge_vector_backend(&children, &reports)?;
+        let mut merged = merge_vector_backend(&children, &reports)?;
         for (child, report) in reports.iter().enumerate() {
             frozen.note_leaf_shards(child, report)?;
         }
         self.still_current(&pinned, "GetVectorBackend")?;
+        let reads = reports
+            .iter()
+            .map(|report| StatsClaim::required(report.read_epoch, &report.read_incarnation))
+            .collect::<Result<_, _>>()?;
+        merged.read_epoch = self.allocate_token(&pinned, children, reads)?;
+        merged.read_incarnation = self.stats_incarnation.bytes()?;
         Ok(Response::new(merged))
     }
 

@@ -39,8 +39,9 @@ pub struct NodeServiceImpl {
     /// Shared scan queue for coalesced searches; the scheduler task is
     /// spawned on first use (shared across service clones).
     pub(in crate::node) scan_jobs: Arc<std::sync::OnceLock<mpsc::Sender<ScanJob>>>,
-    /// Lane budget shared by every exact-rerank request on this node.
-    pub(in crate::node) rerank_slots: Arc<tokio::sync::Semaphore>,
+    /// The lanes exact FP32 scoring runs on, shared with the process's other
+    /// shards.
+    pub(in crate::node) exact_lanes: ExactLanes,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -72,6 +73,11 @@ pub struct NodeServiceImpl {
     /// Automatically pinned first-document lexical handshake on this shard.
     pub(in crate::node) auto_turbo_handshake:
         Arc<std::sync::Mutex<Option<turbo_client::IndexGenerationHandshake>>>,
+    /// Set on the clone that brings the rows back which the last stop kept in
+    /// the log. The shard takes no write from any other until they are.
+    pub(in crate::node) restores_rows: bool,
+    /// How many rows the last stop kept in the log, until they are back.
+    pub(in crate::node) kept_rows: std::sync::Weak<u64>,
 }
 
 /// Open the shard's vocabulary listener at `<index path>.vocab/`,
@@ -140,8 +146,12 @@ impl NodeServiceImpl {
             crate::reshard::read_generation_binding(wal.dir())
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
         });
+        let kept_rows = wal
+            .as_ref()
+            .and_then(|wal| wal.kept_rows())
+            .map_or_else(Default::default, |kept| kept.watch());
         let vocab = open_vocab(&config);
-        let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
+        let exact_lanes = ExactLanes::shared(resolved_rerank_parallel(config.rerank_parallel));
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
         let sealer = Arc::new(TailSealer {
@@ -171,7 +181,7 @@ impl NodeServiceImpl {
             config,
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
-            rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
+            exact_lanes,
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
@@ -181,6 +191,8 @@ impl NodeServiceImpl {
             nlp_columns: None,
             turbo_handshake: configured_handshake,
             auto_turbo_handshake: Arc::new(std::sync::Mutex::new(None)),
+            restores_rows: false,
+            kept_rows,
         })
     }
 
@@ -208,12 +220,7 @@ impl NodeServiceImpl {
     /// Refuse a shard whose configured slot limit is at or below its
     /// offset, or below the ids it already holds.
     pub fn check_slot_limit(&self) -> Result<(), String> {
-        let guard = crate::node::read_shard(&self.state);
-        let vectors = guard.index.as_ref().map_or(0, |index| index.len() as u64);
-        let documents = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |shard| u64::from(shard.next_doc_id()));
+        let (vectors, documents) = crate::node::read_shard(&self.state).vector_and_document_slots();
         self.config.check_slot_limit(vectors.max(documents))
     }
 

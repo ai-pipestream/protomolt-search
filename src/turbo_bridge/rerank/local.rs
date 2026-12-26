@@ -23,6 +23,9 @@ pub(super) async fn rerank(
     .await?
 }
 
+/// Two requests at a time: the engine scores one at a time, on every processor,
+/// and a second can cut its snippets meanwhile. More would only wait for the
+/// engine, each with a copy of its shortlist.
 fn blocking_limit() -> &'static Arc<tokio::sync::Semaphore> {
     static LIMIT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
     LIMIT.get_or_init(|| {

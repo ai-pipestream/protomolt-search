@@ -289,10 +289,27 @@ What the profile does not promise:
   rejects the profile until it is remeasured.
 
 `--max-rerank-mib` (256 MiB by default) bounds the pool's row bytes before
-fan-out, and `--rerank-parallel` bounds the worker pool. Each dot product keeps
-scalar accumulation order, so parallel and serial score bits match. The query
-profile reports rows, logical bytes, mapped pages, and tasks, which is how you
-see that a resolved depth did not silently fall back to `k`.
+fan-out. Each dot product keeps scalar accumulation order, so parallel and
+serial score bits match. The query profile reports rows, logical bytes, mapped
+pages, and tasks, which is how you see that a resolved depth did not silently
+fall back to `k`.
+
+`--rerank-parallel` sets how many processor lanes exact scoring has in the
+whole process, for reranking and for exact scans. The default is half the
+processors, rounded up. More lanes make many exact scans at once faster and the
+quantized searches beside them slower. On 4 processors, with a shard of 200,000
+rows of 384 dimensions:
+
+| lanes | 8 clients with exact scans | 1 client with quantized searches beside them |
+|---|---|---|
+| 2 (default) | 20 a second | 35 a second, 95th percentile 36 to 47 ms |
+| 3 | 30 a second | 20 to 23 a second, 95th percentile 107 to 115 ms |
+| 4 | 37 a second | 18 a second, 95th percentile 117 to 130 ms |
+
+One exact scan alone takes as long with 2 lanes as with 4. On a machine with 2
+processors the default is one lane, and there it takes a quarter longer than
+with two. Raise the setting to the number of processors where a machine does
+little but exact scans.
 
 Reference: `docs/score-functions.md`, `docs/query-api.md`,
 `docs/dense-quality-profile.md`.

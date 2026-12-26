@@ -385,8 +385,8 @@ service NodeService {
   rpc EvaluateBoolean(BooleanShardRequest) returns (BooleanShardResponse);
 
   // Export one durable WAL generation in generation-clock order for replica
-  // or child catch-up. The node flushes before taking the high watermark;
-  // every emitted record is therefore part of a complete durability point.
+  // or child catch-up, up to the flush that the call begins with. A document
+  // whose vector may still come waits for a later call, as do rows beside it.
   rpc ReadWal(ReadWalRequest) returns (stream ReadWalResponse);
 
   // Replica-only replay of the durable mapped-plan identity carried by a WAL
@@ -1418,6 +1418,25 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The last rows of the shard, when they lack a part that can still come.
+  // A copy or a split of the shard waits for it. Each parallel append leaves
+  // some for a moment; rows that stay here were given up by their client, and
+  // a Flush call seals them without their vectors. Unset on a relay.
+  OpenRows open_rows = 31;
+}
+
+// Rows that have only their document or only their vector.
+message OpenRows {
+  // The global id of the first one. The others follow it, to the last row.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  RowPart awaited = 3;
+}
+
+enum RowPart {
+  ROW_PART_UNSPECIFIED = 0;
+  ROW_PART_DOCUMENT = 1;
+  ROW_PART_VECTOR = 2;
 }
 
 message ClusterHealthRequest {
@@ -2262,6 +2281,13 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The version of the rows this answer describes, as TermStatsResponse names
+  // it: equal to the version a query pinned only when the answer stands for
+  // that query. A node's is its stats_epoch and stats_incarnation. A relay's
+  // is the token it gives for its children's versions, which a restart
+  // changes, so no fingerprint a policy keeps may cover it.
+  uint64 read_epoch = 13;
+  bytes read_incarnation = 14;
 }
 
 message ConfigureVectorBackendRequest {
@@ -2417,14 +2443,14 @@ message SnapshotRepositoryManifest {
   uint64 live_rows = 10;
   // Per-BM25-field analysis fingerprints, in field-table order.
   repeated uint64 analysis_fingerprints = 11;
-  // The WAL cutoff the image contains: every record at or before
-  // `wal_high_watermark` of `wal_generation` is in the artifacts, so
-  // replication catch-up resumes from exactly this clock. Zero with
-  // `wal_clocked=false` when the shard has no catch-up-capable WAL.
+  // The WAL cutoff: the artifacts hold every record of `wal_generation` up to
+  // `wal_high_watermark`, where catch-up resumes. `wal_clocked` is false without.
   uint64 wal_generation = 12;
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // Rows the shard held at the export that the artifacts lack.
+  uint64 unsealed_rows = 16;
 }
 
 message ExportSnapshotRequest {
@@ -4171,10 +4197,15 @@ message Bm25QueryResponse {
 // One message on the client-to-shard leg of `Bm25QueryStream`.
 message Bm25QueryStreamRequest {
   oneof payload {
-    // Opens the scan. Exactly one per stream, first message; the same
-    // request the unary Bm25Query takes, `min_score` included (the
-    // relay's floors arrive on top of it, never instead of it).
+    // Opens the scan with the request the unary Bm25Query takes,
+    // `min_score` included (the relay's floors arrive on top of it, never
+    // instead of it). Exactly one of `start` and `phrase_start` per
+    // stream, as the first message; one sent later is ignored.
     Bm25QueryRequest start = 1;
+    // Opens the scan with the request the unary Bm25PhraseQuery takes, for
+    // a PhraseSearch. Its candidates and floors carry the phrase leg's
+    // evidence, and its completion's response is the unary one.
+    Bm25PhraseQueryRequest phrase_start = 4;
     // Raises the shard's score floor mid-scan. Same monotone contract
     // as the vector relay: senders only raise, receivers ignore
     // non-raises. Values are emission-safe seeds (one f32 ULP below a
@@ -4214,13 +4245,17 @@ message Bm25StreamCompletion {
   // projections, facets, and known-column flags.
   Bm25QueryResponse response = 2;
   // SHA-256 identity of the BM25 score space: analyzed terms/field order,
-  // global statistics, k1/b, field weights/fingerprints, and score stages.
+  // global statistics, k1/b, field weights/fingerprints, score stages, and a
+  // `phrase_start`'s leg and term weights.
   // k, min_score, filters, projections, and stats epochs do not change a
   // score and are deliberately excluded. Every shard must report the same
   // non-empty value.
   string scoring_fingerprint = 3;
   // Number of packed candidate records emitted on this stream.
   uint64 candidates_emitted = 4;
+  // From a relay, what its children said during this call of rows they are
+  // still bringing back. A node says it in the response metadata.
+  RowsComingBack rows_coming_back = 6;
 }
 
 // One message on the shard-to-client leg of `Bm25QueryStream`.
@@ -5123,6 +5158,13 @@ message HybridShardRequest {
   optional uint32 floor_greediness_ppm = 26;
   optional uint32 floor_clamp_min = 27;
   bool staged_selection = 28;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string bm25_field = 31;
+  // Positional phrase constraint over `terms`, on the BM25 leg alone: that
+  // leg lists only documents that hold the window. Same contract as
+  // Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 32;
 }
 
 // One fused hit in a shard's hybrid result, with per-leg provenance.
@@ -5274,6 +5316,12 @@ message HybridSearchRequest {
   // field is read; each shard refuses a model other than the one its field
   // holds, and a shard that declares no embedding refuses every model.
   string embedding_model = 30;
+  // Phrase or proximity constraint on `text`, as `Bm25SearchRequest.phrase`
+  // (docs/phrase-proximity.md). It gates the BM25 leg alone: a document
+  // without the window has no BM25 score, and stays a hit where the vector
+  // leg found it. Cannot be combined with `pre_analyzed_terms`, which carry
+  // no token positions.
+  PhraseMatch phrase = 31;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5441,6 +5489,13 @@ message ShardLegsRequest {
   // where more than 1,048,576 rows tie the `k`-th refuses the call
   // (FAILED_PRECONDITION naming the leg) instead of leaving any out.
   bool tie_complete = 28;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string bm25_field = 29;
+  // Positional phrase constraint over `terms`, on the BM25 leg alone: that
+  // leg lists only documents that hold the window. Same contract as
+  // Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 30;
 }
 
 // One raw leg hit.
@@ -5531,6 +5586,13 @@ message Bm25RescoreRequest {
   bytes expected_stats_incarnation = 11;
   // Mandatory trusted-planner view, applied before candidate scoring.
   DocumentVisibility visibility = 12;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string field = 13;
+  // Positional phrase constraint over `terms`: a candidate without the
+  // window is left out, as one that holds none of the terms is. Same
+  // contract as Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 14;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -6165,8 +6227,9 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route and on a lexical clause of BooleanQuery,
-  // refused by name elsewhere until certified.
+  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, and on
+  // the lexical leaf of a composite, where it gates that leg alone; refused
+  // by name on a boost.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
   // (docs/prefix-terms.md); served on the single lexical leaf.

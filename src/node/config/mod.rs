@@ -18,14 +18,20 @@ pub const MAX_RERANK_PARALLEL: usize = 64;
 /// heap store never reaches disk.
 pub const LAYOUT_MEMORY: &str = "memory";
 
+/// The lanes `--rerank-parallel` asks for: zero is half the processors.
 pub(in crate::node) fn resolved_rerank_parallel(configured: usize) -> usize {
     if configured == 0 {
-        std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .min(4)
+        half_the_processors(std::thread::available_parallelism().map_or(1, usize::from))
     } else {
         configured.min(MAX_RERANK_PARALLEL)
     }
+}
+
+/// Half of the processors, rounded up, so at least one: the share that the
+/// quantized scans have as well ([`NodeConfig::scan_parallel`]). Many exact
+/// scans at once on every processor would leave those too few.
+pub(in crate::node) fn half_the_processors(processors: usize) -> usize {
+    processors.div_ceil(2)
 }
 
 /// How a node scans and whether it participates in floor sharing.
@@ -184,9 +190,9 @@ pub struct NodeConfig {
     /// Concurrent batched scans (blocking threads). 0 sizes from the
     /// machine: half the available cores, at least one.
     pub scan_parallel: usize,
-    /// Bounded worker lanes for page-local FP32 candidate reranking. Zero
-    /// sizes from the machine, capped at four to avoid competing with vector
-    /// scans by default.
+    /// Processor lanes for exact FP32 scans and candidate reranking. Zero is
+    /// half the processors, rounded up. The shards of a process that ask for
+    /// the same number share one pool.
     pub rerank_parallel: usize,
     /// The memory for stream results that clients have not read. Shards whose
     /// configurations hold clones of one budget share it.
@@ -213,6 +219,21 @@ impl NodeConfig {
         } else {
             crate::segments::VectorLoad::Heap
         }
+    }
+
+    /// Refuse vectors of a backend this node does not run. The node's
+    /// settings are the only source of its backend: a shard, a wire
+    /// request or a copy that names another is refused by name, with the
+    /// flag that would serve it, before anything is written.
+    pub(crate) fn check_vector_backend(&self, found: &str, what: &str) -> Result<(), String> {
+        if found == self.vector_backend {
+            return Ok(());
+        }
+        Err(format!(
+            "{what} uses the {found:?} vector backend, but this node runs {:?}; a shard set up \
+             with {found:?} is served by a node started with --vector-backend={found}",
+            self.vector_backend
+        ))
     }
 }
 

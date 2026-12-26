@@ -143,7 +143,15 @@ async fn boolean_stats_round(
                     epochs
                 }
                 LexicalClause::Phrase(phrase) => {
-                    phrase.resolve(coordinator, *fresh, lexical).await?
+                    let (leg, epochs) = phrase.resolve(coordinator, *fresh).await?;
+                    lexical.field = leg.field;
+                    lexical.terms = leg.terms;
+                    lexical.phrase = leg.phrase;
+                    lexical.analysis_fingerprint = leg.analysis_fingerprint;
+                    lexical.global_doc_count = leg.global.doc_count;
+                    lexical.global_total_doc_length = leg.global.total_doc_length;
+                    lexical.global_doc_frequencies = leg.global.dfs;
+                    epochs
                 }
             };
             match claims.as_ref() {

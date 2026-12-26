@@ -143,8 +143,8 @@ pub struct Config {
     pub coalesce: bool,
     /// Concurrent batched scans per node (0 = half the cores).
     pub scan_parallel: usize,
-    /// Bounded worker lanes per shard for page-local FP32 reranking. Zero
-    /// auto-sizes and caps itself at four.
+    /// Processor lanes for exact FP32 scoring in the whole process (0 = half
+    /// the processors).
     pub rerank_parallel: usize,
     /// Minimum score improvement before a node publishes its next floor
     /// (0.0 = publish every raise).
