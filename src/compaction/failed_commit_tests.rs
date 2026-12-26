@@ -427,20 +427,72 @@ fn run_settle_closes_the_cutover() {
     fixture.append(1);
     fixture.node.flush_index().unwrap();
     compact_failing_the_removal(&fixture);
-    fixture.node.settle_log_for_copy().unwrap();
+    let settled = fixture.node.settle_log_for_copy().unwrap();
     let pending = crate::node::read_shard(&fixture.node.state)
         .pending_compaction
         .is_some();
     assert!(!pending, "the closing flush ran");
-    let on_disk = generation_of(&newest_generation(&fixture));
+    assert_eq!(settled, newest_generation(&fixture));
     let config = stop(&mut fixture);
     fixture.node = NodeServiceImpl::open(config, None).unwrap();
-    assert_eq!(on_disk, live_generation(&fixture));
+    assert_eq!(generation_of(&settled), live_generation(&fixture));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn settling_the_log_for_a_split_closes_a_pending_cutover() {
     tokio::task::spawn_blocking(run_settle_closes_the_cutover)
+        .await
+        .unwrap();
+}
+
+/// A compaction that cuts over after the settle step and is rolled back
+/// by a restart: the split reads the generation the step named, which the
+/// restart keeps. After the next compaction, a tail of that generation is
+/// refused, not answered from the new log under the same number.
+fn run_cutover_after_settle() {
+    let mut fixture = Fixture::new();
+    fixture.append(0);
+    fixture.node.flush_index().unwrap();
+    let settled = fixture.node.settle_log_for_copy().unwrap();
+    let generation = generation_of(&settled);
+    fixture.append(0);
+    fixture.append(0);
+    compact_failing_the_removal(&fixture);
+    assert_ne!(
+        newest_generation(&fixture),
+        settled,
+        "the cutover made a newer one"
+    );
+    let config = stop(&mut fixture);
+    fixture.node = NodeServiceImpl::open(config, None).unwrap();
+    assert_eq!(live_generation(&fixture), generation);
+    fixture.append(1);
+    fixture.append(1);
+    fixture.node.flush_index().unwrap();
+    let mut work = fixture.config.index_path.clone().unwrap().into_os_string();
+    work.push(".compact");
+    let _ = std::fs::remove_dir_all(&work);
+    fixture
+        .node
+        .compact_shard(&CompactShardRequest::default())
+        .unwrap();
+    assert_ne!(live_generation(&fixture), generation);
+    let request = crate::pb::ReadWalRequest {
+        generation,
+        after_clock: 0,
+        ..Default::default()
+    };
+    let status = fixture
+        .node
+        .read_wal_prefix(&request)
+        .err()
+        .expect("a tail of the settled generation is refused");
+    assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cutover_after_the_settle_step_is_not_followed() {
+    tokio::task::spawn_blocking(run_cutover_after_settle)
         .await
         .unwrap();
 }

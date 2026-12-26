@@ -48,7 +48,7 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 }
 
 /// The records after a requested clock plus the watermark they were read under.
-struct WalPrefix {
+pub(crate) struct WalPrefix {
     generation: u64,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
@@ -106,7 +106,12 @@ impl NodeServiceImpl {
     /// closing flush has a newer generation on disk that a restart rolls
     /// back, so its closing flush runs now (an idle shard has no writer to
     /// run it), and a stranded marker is refused as a WAL read refuses it.
-    pub(crate) fn settle_log_for_copy(&self) -> Result<(), Status> {
+    /// Returns the directory of the generation the log is in, read under
+    /// the same lock: the split reads that one, not the newest on disk, so
+    /// a compaction that cuts over after this step is not followed. A later
+    /// compaction makes a new generation number, and the split's cursor on
+    /// this one is then refused, never answered from another log.
+    pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
         let pending = read_shard(&self.state).pending_compaction.is_some();
         if pending {
             self.flush_index()?;
@@ -117,14 +122,18 @@ impl NodeServiceImpl {
                 "a compaction cutover is still pending its closing flush on this shard",
             ));
         }
-        self.check_no_stranded_marker(&guard)
+        self.check_no_stranded_marker(&guard)?;
+        let wal = guard.wal.as_ref().ok_or_else(|| {
+            Status::failed_precondition("this shard has no WAL; a split reads the log")
+        })?;
+        Ok(wal.dir().to_path_buf())
     }
 
     /// Read the WAL records after `req.after_clock` up to the flush marker
     /// in force, and the health of the rows they describe, under one read
     /// lock. A crash now would cut the log back to that marker, so a reader
     /// never gets a record that its shard can lose.
-    fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
+    pub(crate) fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let guard = read_shard(&self.state);
         let wal = guard.wal.as_ref().ok_or_else(|| {
             Status::failed_precondition("this shard has no WAL; live catch-up is unavailable")
