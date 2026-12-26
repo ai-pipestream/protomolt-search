@@ -22,6 +22,10 @@ use crate::vector::{QualityContract, VectorError, VectorStreamBatch};
 
 type Answer = Result<StreamSearchResponse, Status>;
 
+#[cfg(test)]
+#[path = "stream_widen_budget_tests.rs"]
+mod budget_tests;
+
 /// Refuse an offer to widen together that this stream cannot serve.
 pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status> {
     let Some(offer) = &start.widen_together else {
@@ -89,38 +93,70 @@ impl BarSlot {
     }
 }
 
-/// The memory a node's paused walks may hold together.
-pub(in crate::node) struct PausedWalks {
+/// The memory paused walks may hold together, and what they hold now.
+pub(in crate::node) struct WalkBytes {
     most: usize,
     held: AtomicUsize,
+}
+
+impl WalkBytes {
+    pub(in crate::node) fn new(most: usize) -> Arc<Self> {
+        Arc::new(Self {
+            most,
+            held: AtomicUsize::new(0),
+        })
+    }
+
+    /// The [`PAUSED_WALK_BYTES`] every shard service of this process shares.
+    pub(in crate::node) fn of_process() -> Arc<Self> {
+        static PROCESS: std::sync::OnceLock<Arc<WalkBytes>> = std::sync::OnceLock::new();
+        Arc::clone(PROCESS.get_or_init(|| WalkBytes::new(PAUSED_WALK_BYTES)))
+    }
+
+    /// Count `bytes` in if they fit in what is left.
+    fn take(&self, bytes: usize) -> bool {
+        let fits = |held: usize| held.checked_add(bytes).filter(|&sum| sum <= self.most);
+        let taken = self
+            .held
+            .fetch_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, fits);
+        taken.is_ok()
+    }
+}
+
+/// A shard service's paused walks: the memory they count against, which
+/// the shards of a process share, and the sets of segments they paused on,
+/// which are the shard's own.
+pub(in crate::node) struct PausedWalks {
+    bytes: Arc<WalkBytes>,
     /// The set of segments the last walk paused on, and how many sets walks
     /// have paused on so far.
     last: watch::Sender<(Weak<OpenedSegmentSet>, u64)>,
 }
 
 impl PausedWalks {
-    pub(in crate::node) fn new(most: usize) -> Self {
+    pub(in crate::node) fn new(bytes: Arc<WalkBytes>) -> Self {
         Self {
-            most,
-            held: AtomicUsize::new(0),
+            bytes,
             last: watch::Sender::new((Weak::new(), 0)),
         }
     }
 
     /// Count `bytes` of walks over `set` in until what comes back is
-    /// dropped, unless they are more than is left.
+    /// dropped, if they fit in what is left. Walks that do not fit are not
+    /// counted, so they take no room from others.
     pub(super) fn hold(
         self: &Arc<Self>,
         bytes: usize,
         set: &Arc<OpenedSegmentSet>,
     ) -> Option<Held> {
-        let before = self.held.fetch_add(bytes, AtomicOrdering::AcqRel);
-        let held = Held {
+        if !self.bytes.take(bytes) {
+            return None;
+        }
+        Some(Held {
             walks: Arc::clone(self),
             bytes,
             segments: self.note(set),
-        };
-        (before.saturating_add(bytes) <= self.most).then_some(held)
+        })
     }
 
     /// A walk paused on `set`.
@@ -170,6 +206,7 @@ impl Segments {
 impl Drop for Held {
     fn drop(&mut self) {
         self.walks
+            .bytes
             .held
             .fetch_sub(self.bytes, AtomicOrdering::AcqRel);
     }

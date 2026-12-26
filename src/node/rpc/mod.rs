@@ -6,7 +6,7 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
-pub(in crate::node) use vector_search::PausedWalks;
+pub(in crate::node) use vector_search::{PausedWalks, WalkBytes};
 pub(crate) use vector_search::{check_keep_rows, check_widen_offer, collapse_conflict, BarSlot};
 
 use crate::node::*;

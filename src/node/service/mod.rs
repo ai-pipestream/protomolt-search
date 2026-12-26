@@ -10,9 +10,10 @@ mod open;
 
 pub(in crate::node) use self::fence::Brings;
 
-/// The memory a node's paused graph walks may hold together. One walk of a
-/// million-row graph takes some hundred kilobytes; a walk that finds no room
-/// is not kept, it widens at once.
+/// The memory the paused graph walks of a node process may hold together,
+/// over all the shards it serves. One walk of a million-row graph takes some
+/// hundred kilobytes; a walk that finds no room is not kept, it widens at
+/// once.
 pub const PAUSED_WALK_BYTES: usize = 64 << 20;
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
@@ -178,7 +179,7 @@ impl NodeServiceImpl {
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
             rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
-            paused_walks: Arc::new(PausedWalks::new(PAUSED_WALK_BYTES)),
+            paused_walks: Arc::new(PausedWalks::new(WalkBytes::of_process())),
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
@@ -197,10 +198,10 @@ impl NodeServiceImpl {
         self
     }
 
-    /// Let paused graph walks hold `bytes` together instead of
-    /// [`PAUSED_WALK_BYTES`].
+    /// Let this shard's paused graph walks hold `bytes` together, on their
+    /// own, instead of sharing the process's [`PAUSED_WALK_BYTES`].
     pub fn with_paused_walk_bytes(mut self, bytes: usize) -> Self {
-        self.paused_walks = Arc::new(PausedWalks::new(bytes));
+        self.paused_walks = Arc::new(PausedWalks::new(WalkBytes::new(bytes)));
         self
     }
 
