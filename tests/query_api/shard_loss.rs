@@ -42,8 +42,9 @@ async fn fleets() -> Fleets {
     }
 }
 
-fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 4] {
     [
+        ("browse", cel_filter("f", "year >= 2")),
         ("dense", dense_leaf("vec", qvec)),
         ("lexical", lexical_leaf("lex", "zebra")),
         ("fp32", fp32_dense_leaf("vec", qvec)),
@@ -244,14 +245,13 @@ async fn shard_stats_list_every_shard_asked_when_the_request_wants_them() {
 
 /// Routes whose answers are exact sets, each with the start of the name it
 /// executes under.
-fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 2] {
     let both_legs = vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
     let must = vec![
         lexical_leaf("body", "document"),
         cel_filter("adult", "year >= 1"),
     ];
     [
-        ("browse", cel_filter("f", "year >= 2")),
         ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
         (
             "hybrid_search:decomposed",

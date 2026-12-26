@@ -2,10 +2,11 @@
 //! refuses: it never leaves a Stage-1 score among tier scores, and the
 //! shard layout (in-process, remote, behind a relay) never moves a score.
 
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::tap::{Tap, PATIENCE};
+use common::stalled_peer::{expires_after, until_one_has_asked};
 use common::{fit_calibration, unit_vectors};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{serve_node, start_relay};
@@ -270,7 +271,7 @@ async fn each_shard_call_carries_the_time_left_direct_or_through_a_relay() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn a_passed_deadline_refuses_as_deadline_exceeded_direct_or_through_a_relay() {
     let fleet = HeldShard::start().await;
     for (layout, coordinator) in &fleet.layouts {
@@ -289,25 +290,18 @@ async fn a_passed_deadline_refuses_as_deadline_exceeded_direct_or_through_a_rela
         0,
         "an expired deadline asks no shard"
     );
-    for (layout, coordinator) in &fleet.layouts {
-        let started = Instant::now();
-        let refused = coordinator
-            .rescore_matryoshka_shortlist(
-                &shortlist(),
-                &query(),
-                FULL_DIM as u32,
-                deadline_us(300_000),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(
-            refused.code(),
-            Code::DeadlineExceeded,
-            "{layout}: {refused:?}"
-        );
-        assert!(
-            started.elapsed() < PATIENCE,
-            "{layout} waited out the held shard"
-        );
+    for (_, coordinator) in &fleet.layouts {
+        until_one_has_asked(async |limit| {
+            let before = fleet.held.calls().arrived;
+            expires_after(limit, async |deadline| {
+                let (rows, query) = (shortlist(), query());
+                coordinator
+                    .rescore_matryoshka_shortlist(&rows, &query, FULL_DIM as u32, deadline)
+                    .await
+            })
+            .await;
+            fleet.held.calls().arrived > before
+        })
+        .await;
     }
 }

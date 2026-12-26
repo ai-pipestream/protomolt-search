@@ -344,6 +344,34 @@ pub struct PhraseGate<'a> {
     pub slop: u32,
 }
 
+impl<'a> PhraseGate<'a> {
+    /// The gate of a validated wire leg over the leg's `terms`.
+    pub fn new(
+        index: &'a dyn crate::postings::Bm25Index,
+        terms: &'a [String],
+        leg: &crate::pb::PhraseLeg,
+    ) -> Result<Self, String> {
+        crate::proximity::validate_leg(leg, terms.len())?;
+        let path = |terms: &[u32]| terms.iter().map(|&i| i as usize).collect();
+        Ok(Self {
+            index,
+            terms,
+            sequence: path(&leg.sequence),
+            alternatives: leg.alternatives.iter().map(|p| path(&p.terms)).collect(),
+            slop: leg.slop,
+        })
+    }
+
+    /// Whether the document holds the window of any of the phrase's paths.
+    pub fn passes(&self, doc_id: u32) -> bool {
+        std::iter::once(&self.sequence)
+            .chain(&self.alternatives)
+            .any(|path| {
+                crate::proximity::phrase_matches(self.index, self.terms, path, self.slop, doc_id)
+            })
+    }
+}
+
 impl std::fmt::Debug for PhraseGate<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PhraseGate")
@@ -371,14 +399,6 @@ impl DocFilter<'_> {
                 .pred
                 .as_ref()
                 .is_none_or(|p| p.eval(doc_id, cols) == Tri::True)
-            && self.phrase.iter().all(|gate| {
-                std::iter::once(&gate.sequence)
-                    .chain(&gate.alternatives)
-                    .any(|sequence| {
-                        crate::proximity::phrase_matches(
-                            gate.index, gate.terms, sequence, gate.slop, doc_id,
-                        )
-                    })
-            })
+            && self.phrase.iter().all(|gate| gate.passes(doc_id))
     }
 }

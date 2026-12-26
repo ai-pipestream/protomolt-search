@@ -7,6 +7,14 @@
 #   PIPESTREAM_RUSTC_SLOTS     slots per host (default 12)
 #   PIPESTREAM_RUSTC_SLOT_DIR  lock directory (default /tmp/rustc-slots)
 #
+# Builds on a host and the CI jobs there share the slots only if both name
+# the same directory, and a CI container has its own /tmp. So CI keeps them
+# under its mount from the host; AGENTS.md says where that is on each host.
+#
+# A caller takes the highest free slot. So builds that ask for fewer slots
+# than others leave them the rest: a host at 8 never takes 9 to 12, where the
+# four compile jobs of a CI job at 12 then always find room and never wait.
+#
 # Cargo calls it as `rustc-slot.sh <rustc> <args...>`. The slot lock is an
 # flock on an inherited descriptor, so it is released when rustc and every
 # linker it spawned have exited, including on a crash or kill. The cap is
@@ -38,9 +46,9 @@ open_slot() {
 } 2>/dev/null
 
 opened=0
-# Take the first free slot; when every slot is busy, poll until one frees.
+# Take the highest free slot; when every slot is busy, poll until one frees.
 while :; do
-  for ((i = 1; i <= slots; i++)); do
+  for ((i = slots; i >= 1; i--)); do
     open_slot "$i" || continue
     opened=1
     if flock -n "$slot_fd"; then

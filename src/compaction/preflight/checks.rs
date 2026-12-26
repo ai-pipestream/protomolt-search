@@ -8,7 +8,7 @@ use crate::node::{Bm25Shard, ShardState};
 use crate::pb::CompactShardRequest;
 use crate::vector::VectorIndex;
 
-use super::super::{default_work_dir, manifest_backup_path, marker_path, MidRow};
+use super::super::{manifest_backup_path, marker_path, MidRow};
 
 pub(super) fn shard_field_fingerprints(shard: &Bm25Shard) -> (Vec<String>, Vec<u64>) {
     (0..shard.field_count())
@@ -141,30 +141,6 @@ pub(super) fn provider_descriptor(guard: &ShardState) -> (String, String) {
         .unwrap_or_default()
 }
 
-pub(super) fn resolve_empty_work_dir(
-    index_path: &Path,
-    requested: &str,
-) -> Result<PathBuf, Status> {
-    let work_dir = if requested.is_empty() {
-        default_work_dir(index_path)
-    } else {
-        PathBuf::from(requested)
-    };
-    if work_dir.exists()
-        && std::fs::read_dir(&work_dir)
-            .map_err(|e| Status::internal(format!("read {}: {e}", work_dir.display())))?
-            .next()
-            .is_some()
-    {
-        return Err(Status::failed_precondition(format!(
-            "compaction work directory {} is not empty; a previous compaction left it — \
-             inspect and remove it",
-            work_dir.display()
-        )));
-    }
-    Ok(work_dir)
-}
-
 /// Refuse a stale commit marker: one on disk while no cutover is pending its
 /// closing flush. The shard serves what its catalog published and no Flush
 /// acks a row while the marker is there; a run would write its own manifest
@@ -191,29 +167,6 @@ pub(super) fn check_no_stranded_marker(index_path: &Path) -> Result<(), Status> 
         marker.display(),
         manifest_backup_path(&root).display()
     )))
-}
-
-pub(super) fn check_unclaimed_staged_segments<F>(
-    index_path: &Path,
-    mut is_leftover: F,
-) -> Result<(), Status>
-where
-    F: FnMut(&str) -> bool,
-{
-    let root = crate::node::segments_root(index_path);
-    if let Ok(entries) = std::fs::read_dir(root.join("segments")) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if is_leftover(&name) {
-                return Err(Status::failed_precondition(format!(
-                    "staged segment directory {} exists; a previous compaction left it \
-                     — remove it before retrying",
-                    entry.path().display()
-                )));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub(super) fn check_tail_row_alignment(

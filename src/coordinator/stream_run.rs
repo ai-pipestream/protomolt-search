@@ -366,9 +366,9 @@ impl StreamQuery<'_> {
         )?
         .with_replica_failover();
         if self.collapse {
-            Ok(open)
+            Ok(open.keeping(None, Some(self.k)))
         } else {
-            open.with_keep_rows(Some(self.k)).with_inline_identities()
+            open.keeping(Some(self.k), None).with_inline_identities()
         }
     }
 }
