@@ -26,6 +26,8 @@ async fn a_dense_query_over_relays_reads_each_backend_as_often_as_over_nodes() {
         vec![l[0].clone(), outer],
     ] {
         let root = CoordinatorServiceImpl::new(shards);
+        // A relay's first scan asks its children for their row counts too.
+        run_request(&root, dense.clone()).await.unwrap();
         let before = faults.calls("GetVectorBackend");
         let answer = run_request(&root, dense.clone()).await.unwrap();
         assert_eq!(answer.status, QueryStatus::Success as i32);
