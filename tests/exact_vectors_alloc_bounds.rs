@@ -26,7 +26,8 @@ mod scratch;
 mod fixtures;
 use fixtures::{build_segmented_store, deterministic_values, fresh_dir};
 
-const DIM: usize = 64;
+/// Rows long enough that half of them give every worker something to do.
+const DIM: usize = 1104;
 const ROWS: usize = 2048;
 const WORKERS: usize = 4;
 
@@ -60,12 +61,13 @@ fn count_allocs<T>(f: impl FnOnce() -> T) -> (T, usize) {
     (out, after - before)
 }
 
-/// What the standard library allocates to start and join `WORKERS` scoped
-/// threads that do nothing, and to list their handles.
+/// What the standard library allocates to start and join the scoped threads
+/// of `WORKERS` workers, one of which is the calling thread, and to list their
+/// handles.
 fn worker_thread_allocs() -> usize {
     let start_and_join = || {
         std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..WORKERS).map(|_| scope.spawn(|| ())).collect();
+            let handles: Vec<_> = (1..WORKERS).map(|_| scope.spawn(|| ())).collect();
             for handle in handles {
                 handle.join().unwrap();
             }
