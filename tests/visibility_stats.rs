@@ -29,6 +29,7 @@ fn request(view: Option<WireVisibility>) -> TermStatsRequest {
         visibility: view.map(|view| DocumentVisibility {
             filter: view.filter,
         }),
+        ..Default::default()
     }
 }
 

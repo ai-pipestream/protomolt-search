@@ -206,7 +206,7 @@ async fn assert_restored(addr: &str, shift: &[f32], earlier_pid: u32) {
     let cal = NodeServiceClient::connect(format!("http://{addr}"))
         .await
         .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -476,7 +476,8 @@ async fn add_vectors_in_one_call(
     client: &mut NodeServiceClient<tonic::transport::Channel>,
     vectors: Vec<f32>,
 ) -> u64 {
-    let request = AddVectorsRequest::vectors_only(vectors, 0);
+    // The model the nodes of this file state (`node_args`).
+    let request = AddVectorsRequest::vectors_only(vectors, 0, "multiprocess-unit-vectors");
     let added = client.add_vectors(tokio_stream::iter([request])).await;
     added.unwrap().into_inner().first_id
 }

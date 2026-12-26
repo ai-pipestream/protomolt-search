@@ -136,12 +136,9 @@ fn decay_stage(origin: f64, scale: f64) -> ScoreStage {
     ScoreStage {
         op: ScoreOp::MultExpDecay as i32,
         column: "date".to_string(),
-        weight: 0.0,
         origin,
         scale,
-        origin_lat: 0.0,
-        origin_lon: 0.0,
-        map_key: None,
+        ..Default::default()
     }
 }
 
@@ -430,37 +427,15 @@ async fn distributed_chain_matches_monolith_and_reorders() {
     );
 
     // The public RPC carries stages end to end.
-    let resp = SearchService::bm25_search(
-        &distributed,
-        Request::new(Bm25SearchRequest {
-            explain: false,
-            collection: String::new(),
-            highlight: None,
-            projections: Vec::new(),
-            filter: String::new(),
-            map_facet_fields: Vec::new(),
-            text: "rust".to_string(),
-            k: 6,
-            analysis: None,
-            min_score: 0.0,
-            fields: Vec::new(),
-            facet_fields: Vec::new(),
-            score_stages: stages.clone(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
-    assert_eq!(hit_signature(&resp.hits), hit_signature(&chained));
+    let request = Bm25SearchRequest {
+        text: "rust".to_string(),
+        k: 6,
+        score_stages: stages,
+        ..Default::default()
+    };
+    let served = SearchService::bm25_search(&distributed, Request::new(request)).await;
+    let served = served.unwrap().into_inner();
+    assert_eq!(hit_signature(&served.hits), hit_signature(&chained));
 
     for h in handles {
         h.abort();
@@ -469,10 +444,9 @@ async fn distributed_chain_matches_monolith_and_reorders() {
     mock.abort();
 }
 
-/// Refusals: a column no shard knows, inadmissible parameters, the
-/// fused route, and non-finite ingest values.
+/// Refusals: a column no shard knows and inadmissible parameters.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stage_and_ingest_refusals_are_loud() {
+async fn stage_refusals_are_loud() {
     let (analysis, mock) = start_mock_analysis().await;
     let (addrs, handles) = start_numeric_shards(&analysis).await;
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
@@ -507,11 +481,7 @@ async fn stage_and_ingest_refusals_are_loud() {
                 op: ScoreOp::MultLog as i32,
                 column: "date".to_string(),
                 weight: -1.0,
-                origin: 0.0,
-                scale: 0.0,
-                origin_lat: 0.0,
-                origin_lon: 0.0,
-                map_key: None,
+                ..Default::default()
             },
             "weight >= 0",
         ),
@@ -519,12 +489,7 @@ async fn stage_and_ingest_refusals_are_loud() {
             ScoreStage {
                 op: ScoreOp::Unspecified as i32,
                 column: "date".to_string(),
-                weight: 0.0,
-                origin: 0.0,
-                scale: 0.0,
-                origin_lat: 0.0,
-                origin_lon: 0.0,
-                map_key: None,
+                ..Default::default()
             },
             "unknown op",
         ),
@@ -540,51 +505,61 @@ async fn stage_and_ingest_refusals_are_loud() {
         );
     }
 
-    // The fused route refuses stages rather than dropping them.
-    let err = SearchService::bm25_search(
-        &coordinator,
-        Request::new(Bm25SearchRequest {
-            explain: false,
-            collection: String::new(),
-            highlight: None,
-            projections: Vec::new(),
-            filter: String::new(),
-            map_facet_fields: Vec::new(),
-            text: "rust".to_string(),
-            k: 6,
-            analysis: None,
-            min_score: 0.0,
-            fields: vec![QueryField {
-                field: "body".to_string(),
-                analysis: None,
-                weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
-                phrase: None,
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
-            }],
-            facet_fields: Vec::new(),
-            score_stages: vec![decay_stage(300.0, 100.0)],
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err.message().contains("fused"));
+    for h in handles {
+        h.abort();
+    }
+    mock.abort();
+}
 
-    // Ingest: unknown field, repeats, and non-finite values refuse
-    // before anything mutates.
+/// On named fields too: a column no shard knows is refused, and the body
+/// named as a field scores as the body does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stage_on_named_fields_scores_as_on_the_body() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addrs, handles) = start_numeric_shards(&analysis).await;
+    let coordinator = CoordinatorServiceImpl::new(addrs.clone())
+        .with_bm25(Some(analysis.clone()), Default::default());
+    let named = |stage| Bm25SearchRequest {
+        text: "rust".to_string(),
+        k: 6,
+        fields: vec![QueryField {
+            field: "body".to_string(),
+            weight: 1.0,
+            ..Default::default()
+        }],
+        score_stages: vec![stage],
+        ..Default::default()
+    };
+    let search = |request| SearchService::bm25_search(&coordinator, Request::new(request));
+    let mut typo = decay_stage(300.0, 100.0);
+    typo.column = "daet".into();
+    let err = search(named(typo)).await.unwrap_err();
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert!(err.message().contains("daet"), "{err}");
+    let fused = search(named(decay_stage(300.0, 100.0))).await.unwrap();
+    let flat = Bm25SearchRequest {
+        fields: Vec::new(),
+        ..named(decay_stage(300.0, 100.0))
+    };
+    let flat = search(flat).await.unwrap();
+    assert!(!flat.get_ref().hits.is_empty());
+    assert_eq!(
+        hit_signature(&fused.get_ref().hits),
+        hit_signature(&flat.get_ref().hits)
+    );
+
+    for h in handles {
+        h.abort();
+    }
+    mock.abort();
+}
+
+/// An unknown field, a repeat and a non-finite value refuse before anything
+/// mutates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn numeric_ingest_refusals_are_loud() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addrs, handles) = start_numeric_shards(&analysis).await;
     let cases: &[(Numerics, &str)] = &[
         (&[("bogus", 1.0)], "unknown numeric field"),
         (&[("date", 1.0), ("date", 2.0)], "repeats"),

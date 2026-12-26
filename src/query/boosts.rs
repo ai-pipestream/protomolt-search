@@ -6,10 +6,10 @@ use tonic::Status;
 use super::refuse;
 use super::response::ms;
 use super::selection::Shape;
-use crate::coordinator::CoordinatorServiceImpl;
+use crate::coordinator::{CoordinatorServiceImpl, Expansions, LeafClause};
 use crate::pb::{
-    search_query, BoostQuery, BoostRescore, DenseQuery, LexicalQuery, QueryHit, QuerySignal,
-    SearchQuery,
+    search_query, AnalysisSpec, BoostQuery, BoostRescore, DenseQuery, LexicalQuery, QueryHit,
+    QuerySignal, SearchQuery,
 };
 
 /// One validated boost query, ready to score adapter-side through the
@@ -43,6 +43,9 @@ pub(super) enum BoostKind<'a> {
         text: &'a str,
         analysis: Option<crate::pb::AnalysisSpec>,
     },
+    /// A lexical boost with a phrase, prefixes or synonym rules, under the
+    /// analysis it resolves to.
+    Clause(Box<LexicalQuery>),
     Dense {
         field: &'a str,
         model: &'a str,
@@ -147,7 +150,10 @@ pub(super) fn parse_boosts<'a>(
             ));
         }
         let kind = match boost_leaf(query)? {
-            search_query::Query::Lexical(lexical) => lexical_boost(&query.id, lexical, shape)?,
+            search_query::Query::Lexical(lexical) => {
+                let analysis = boost_analysis(lexical, shape)?;
+                lexical_boost(&query.id, lexical, analysis)?
+            }
             search_query::Query::Dense(dense) => dense_boost(&query.id, dense)?,
         };
         parsed.push(ParsedBoost::new(&query.id, kind, boost));
@@ -168,25 +174,18 @@ pub(super) fn parse_boosts<'a>(
     Ok(BoostPlan::Adapter(parsed))
 }
 
-fn lexical_boost<'a>(
-    id: &str,
-    lexical: &'a LexicalQuery,
+/// The analysis a boost's text gets: the selection's lexical leaf's, or its
+/// own where the selection has none.
+fn boost_analysis(
+    lexical: &LexicalQuery,
     shape: &Shape<'_>,
-) -> Result<BoostKind<'a>, Status> {
-    if lexical.phrase.is_some() || !lexical.prefixes.is_empty() {
-        return Err(refuse(
-            "a phrase or prefix constraint on a boost query is not served; a boost scores \
-             a fixed candidate set, and the phrase gate belongs to selection",
-        ));
-    }
-    if !lexical.score_stages.is_empty() {
-        return Err(refuse(
-            "score_stages on a boost query are not served; stages ride the \
-             selection's lexical leaf only",
-        ));
-    }
-    let has_lexical_leaf = matches!(shape, Shape::Lexical { .. } | Shape::Composite { .. });
-    if lexical.analysis.is_some() && has_lexical_leaf {
+) -> Result<Option<AnalysisSpec>, Status> {
+    let leaf = match shape {
+        Shape::Lexical { query: leaf, .. } | Shape::Composite { lexical: leaf, .. } => leaf,
+        Shape::Dense { .. } => return Ok(lexical.analysis.clone()),
+        Shape::Browse => unreachable!("refused above"),
+    };
+    if lexical.analysis.is_some() {
         return Err(refuse(
             "a boost query carries no analysis of its own when the selection \
              has a lexical leaf: the boost text is analyzed under that leaf's \
@@ -194,19 +193,37 @@ fn lexical_boost<'a>(
              searched), so a differing spec here would be silently ignored",
         ));
     }
-    if lexical.text.is_empty() {
+    Ok(leaf.analysis.clone())
+}
+
+/// A lexical boost. A phrase gates the boost alone: a candidate without the
+/// window gets no signal from it and stays in the pool. As on a plain boost,
+/// the server's synonym table does not expand the text; its own rules do.
+pub(super) fn lexical_boost<'a>(
+    id: &str,
+    lexical: &'a LexicalQuery,
+    analysis: Option<AnalysisSpec>,
+) -> Result<BoostKind<'a>, Status> {
+    if !lexical.score_stages.is_empty() {
+        return Err(refuse(
+            "score_stages on a boost query are not served; stages ride the \
+             selection's lexical leaf only",
+        ));
+    }
+    if lexical.text.is_empty() && lexical.prefixes.is_empty() {
         return Err(refuse(format!("boost {id:?} has empty text")));
     }
-    let analysis = match shape {
-        Shape::Lexical { query: leaf, .. } => leaf.analysis.clone(),
-        Shape::Composite { lexical: leaf, .. } => leaf.analysis.clone(),
-        Shape::Dense { .. } => lexical.analysis.clone(),
-        Shape::Browse => unreachable!("refused above"),
-    };
-    Ok(BoostKind::Lexical {
-        text: &lexical.text,
+    if !LeafClause::needed(lexical) {
+        return Ok(BoostKind::Lexical {
+            text: &lexical.text,
+            analysis,
+        });
+    }
+    Ok(BoostKind::Clause(Box::new(LexicalQuery {
         analysis,
-    })
+        synonyms_off: true,
+        ..lexical.clone()
+    })))
 }
 
 fn dense_boost<'a>(id: &str, dense: &'a DenseQuery) -> Result<BoostKind<'a>, Status> {
@@ -229,16 +246,18 @@ fn dense_boost<'a>(id: &str, dense: &'a DenseQuery) -> Result<BoostKind<'a>, Sta
 /// (0 = 1.0, the BoostRescore convention), ties by doc id; hits beyond
 /// the window keep their order after it. The reported score stays the
 /// BASE score — exactly the legacy boost surface: the boost's own
-/// relevance rides provenance, never the score field.
+/// relevance rides provenance, never the score field. Returns what the
+/// boosts' prefixes and synonym rules added.
 pub(super) async fn apply_boosts(
     coordinator: &CoordinatorServiceImpl,
     plan: &BoostPlan<'_>,
     hits: &mut [QueryHit],
     scorer_present: bool,
     prof: &mut Option<crate::pb::QueryProfile>,
-) -> Result<(), Status> {
+) -> Result<Expansions, Status> {
+    let mut expansions = Expansions::default();
     let BoostPlan::Adapter(list) = plan else {
-        return Ok(());
+        return Ok(expansions);
     };
     let t0 = std::time::Instant::now();
     for b in list {
@@ -253,6 +272,12 @@ pub(super) async fn apply_boosts(
                 coordinator
                     .lexical_signal(text, analysis.as_ref(), &ids)
                     .await?
+            }
+            BoostKind::Clause(query) => {
+                let clause = LeafClause::analyze(coordinator, query).await?;
+                let scores = clause.signal(coordinator, &ids).await?;
+                expansions.extend(clause.expansions);
+                scores
             }
             BoostKind::Dense {
                 field,
@@ -276,7 +301,7 @@ pub(super) async fn apply_boosts(
     if let Some(p) = prof.as_mut() {
         p.boost_ms = ms(t0);
     }
-    Ok(())
+    Ok(expansions)
 }
 
 /// Reorder a boost's window by its weighted base-plus-boost key, ties by

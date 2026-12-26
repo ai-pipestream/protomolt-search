@@ -336,7 +336,7 @@ async fn foreign_hardware_drifts_auto_closed_and_mixed_relay_children_clear_host
 
     let mut c0 = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     let r0 = c0
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();

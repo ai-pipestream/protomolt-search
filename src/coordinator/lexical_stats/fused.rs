@@ -173,7 +173,7 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::FusedShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                if !self.shard_lost(i) {
+                if self.stats_are_shared(i) {
                     *share = self.stats_cache.lookup_fused_scoped(i, stats_fields, scope);
                 }
             }
@@ -184,11 +184,14 @@ impl CoordinatorServiceImpl {
             visibility: self.document_visibility.clone(),
             terms: Vec::new(),
             fields: stats_fields.to_vec(),
+            ..Default::default()
         };
         for (i, resp) in self.read_term_stats(&uncached, request).await? {
             validate_field_stats(&resp, stats_fields)?;
-            self.stats_cache
-                .store_scoped(i, &[], stats_fields, scope, &resp)?;
+            if self.stats_are_shared(i) {
+                self.stats_cache
+                    .store_scoped(i, &[], stats_fields, scope, &resp)?;
+            }
             shares[i] = Some(fused_share_of(&resp)?);
         }
         Ok(shares)

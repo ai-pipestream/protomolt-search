@@ -76,7 +76,7 @@ async fn calibration_lifecycle_and_ingest_rules() {
 
     // Fresh empty node: no calibration, no dim.
     let cal = client
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -175,7 +175,7 @@ async fn unseeded_from_scratch_add_constructs_index() {
     .unwrap();
     assert_eq!(resp.added, 2_000);
     let cal = client
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();

@@ -16,11 +16,11 @@ impl CoordinatorServiceImpl {
         &self,
         base: &Bm25SearchRequest,
         k: u32,
-        weight_per_token: f32,
-        max_weight: f32,
+        (weight_per_token, max_weight): (f32, f32),
+        projections: &[crate::pb::CompiledProjection],
         filter: Option<&crate::pb::FilterExpr>,
-    ) -> Result<FacetedHits, Status> {
-        let query = ValidatedLexicalQuery::new(base, k, filter)?.without_highlight();
+    ) -> Result<AggregatedHits, Status> {
+        let query = ValidatedLexicalQuery::new(base, k, projections, filter)?.without_highlight();
         let index = self.phrase_index.as_ref().ok_or_else(|| {
             Status::failed_precondition("this coordinator has no phrase glossary configured")
         })?;
@@ -33,12 +33,8 @@ impl CoordinatorServiceImpl {
         let started = std::time::Instant::now();
         let plan =
             PhrasePlan::analyze(fields, base, index, &addr, weight_per_token, max_weight).await?;
-        if (k == 0 || plan.terms.iter().all(Vec::is_empty))
-            && base.facet_fields.is_empty()
-            && base.map_facet_fields.is_empty()
-            && base.range_facet_fields.is_empty()
-        {
-            return Ok((Vec::new(), Vec::new(), Vec::new()));
+        if (k == 0 || plan.terms.iter().all(Vec::is_empty)) && !query.asks_beyond_hits() {
+            return Ok(Default::default());
         }
         let timing = RoundTiming {
             trace,
@@ -55,7 +51,7 @@ impl CoordinatorServiceImpl {
         plan: PhrasePlan,
         index: &crate::phrases::PhraseIndex,
         timing: RoundTiming,
-    ) -> Result<FacetedHits, Status> {
+    ) -> Result<AggregatedHits, Status> {
         let mut fresh = false;
         loop {
             let globals = self.fused_stats(&plan.stats_fields, fresh).await?;
@@ -86,7 +82,7 @@ impl CoordinatorServiceImpl {
                     self.stats_cache.invalidate_all();
                     fresh = true;
                 }
-                other => return other.map(|(hits, _)| hits),
+                other => return other,
             }
         }
     }

@@ -338,3 +338,78 @@ async fn numeric_use_does_not_grant_explanation_or_projection_and_network_bypass
         Code::FailedPrecondition
     );
 }
+
+/// A prefix answers with the index's own terms, so wherever a query puts
+/// one its field must be disclosed to the caller, not only usable.
+#[tokio::test]
+async fn a_prefix_needs_disclosure_wherever_a_query_puts_it() {
+    let coordinator = cluster(false).await;
+    let lexical = |prefixes: Vec<TermPrefix>| SearchQuery {
+        id: "lex".into(),
+        query: Some(search_query::Query::Lexical(LexicalQuery {
+            text: "alpha".into(),
+            analysis: Some(body_spec()),
+            prefixes,
+            ..Default::default()
+        })),
+    };
+    let leaf = |search: SearchQuery| SelectionQuery {
+        node: Some(selection_query::Node::Search(search)),
+    };
+    let ask = |selection: SelectionQuery, boosts: Vec<BoostQuery>| QueryRequest {
+        k: 4,
+        selection: Some(selection),
+        boosts,
+        ..Default::default()
+    };
+    let prefixed = lexical(vec![TermPrefix {
+        prefix: "be".into(),
+        max_expansions: 10,
+    }]);
+    let clause = SelectionQuery {
+        node: Some(selection_query::Node::Boolean(BooleanQuery {
+            must: vec![leaf(prefixed.clone())],
+            ..Default::default()
+        })),
+    };
+    let boost = BoostQuery {
+        query: Some(SearchQuery {
+            id: "boost".into(),
+            query: prefixed.query.clone().map(|query| match query {
+                // A boost inherits the selection leaf's analysis.
+                search_query::Query::Lexical(query) => search_query::Query::Lexical(LexicalQuery {
+                    analysis: None,
+                    ..query
+                }),
+                dense => dense,
+            }),
+        }),
+        ..Default::default()
+    };
+    let queries = [
+        ("the selection", ask(leaf(prefixed), Vec::new())),
+        ("a Boolean clause", ask(clause, Vec::new())),
+        ("a boost", ask(leaf(lexical(Vec::new())), vec![boost])),
+    ];
+    let usable = permissions(&[("body", &[FieldAction::Use])], false);
+    let disclosed = permissions(
+        &[("body", &[FieldAction::Use, FieldAction::Disclose])],
+        false,
+    );
+    let usable = field_reader(coordinator.clone(), usable);
+    let disclosed = field_reader(coordinator, disclosed);
+    for (place, query) in queries {
+        let refusal = SearchService::query(&usable, request(query.clone())).await;
+        assert_eq!(
+            refusal.unwrap_err().code(),
+            Code::PermissionDenied,
+            "{place}"
+        );
+        let told = SearchService::query(&disclosed, request(query)).await;
+        let told = told
+            .unwrap_or_else(|error| panic!("{place}: {error}"))
+            .into_inner();
+        let terms = told.prefix_expansions.iter().map(|told| &told.terms);
+        assert_eq!(terms.collect::<Vec<_>>(), [&["beta"]], "{place}");
+    }
+}

@@ -29,7 +29,7 @@ pub async fn bm25_fused_req(
     k: u32,
     filter: Option<&FilterExpr>,
 ) -> Result<LexicalHits, Status> {
-    let query = FusedLexicalQuery::new(&req, k, filter)?;
+    let query = FusedLexicalQuery::new(&req, k, &[], filter)?;
     coord.fanout_bm25_fused_context(query).await
 }
 

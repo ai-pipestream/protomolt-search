@@ -191,6 +191,7 @@ fn rescore_requests(
         visibility: Some(visibility.clone()),
         expected_stats_epoch: membership.stats_epoch,
         expected_stats_incarnation: membership.stats_incarnation.clone(),
+        ..Default::default()
     };
     let exact = ExactVectorRescoreRequest {
         vector: query.to_vec(),
@@ -201,6 +202,7 @@ fn rescore_requests(
         expected_stats_epoch: membership.stats_epoch,
         expected_stats_incarnation: membership.stats_incarnation.clone(),
         max_logical_bytes: 64,
+        ..Default::default()
     };
     (native, exact)
 }
