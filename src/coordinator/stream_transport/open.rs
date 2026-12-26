@@ -229,6 +229,7 @@ impl CoordinatorServiceImpl {
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
             failovers,
+            broke_after_scan: None,
         })
     }
 }

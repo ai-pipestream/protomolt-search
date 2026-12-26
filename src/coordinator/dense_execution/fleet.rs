@@ -149,16 +149,22 @@ impl CoordinatorServiceImpl {
         require_configured: bool,
         replicas: bool,
     ) -> Result<FleetVectorIdentity, Status> {
-        let reads = self.read_backends(replicas).await?;
+        let reads = self
+            .read_backends(replicas, self.request_deadline())
+            .await?;
         self.agreed_identity(reads, require_configured)
     }
 
-    /// What every shard the request still asks says of its vector backend.
-    /// With `replicas`, a replica answers for a primary that fails on its
-    /// own. Records nothing about the shards.
-    pub(super) async fn read_backends(&self, replicas: bool) -> Result<Vec<ShardRead>, Status> {
+    /// What every shard the request still asks says of its vector backend by
+    /// `deadline`. With `replicas`, a replica answers for a primary that
+    /// fails on its own. Records nothing about the shards.
+    pub(super) async fn read_backends(
+        &self,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<ShardRead>, Status> {
         let mut reads = Vec::with_capacity(self.node_addrs.len());
-        for (shard, task) in self.spawn_backend_reads(replicas)? {
+        for (shard, task) in self.spawn_backend_reads(replicas, deadline)? {
             let (elapsed, backend) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
@@ -184,20 +190,8 @@ impl CoordinatorServiceImpl {
         let mut agreement = FleetAgreement::default();
         for read in reads {
             let shard = read.shard;
-            let backend = match read.backend {
-                Ok((backend, None)) => backend,
-                Ok((backend, Some(primary_error))) => {
-                    self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
-                    backend
-                }
-                // A scan beside the read went on without it already.
-                Err(_) if self.shard_lost(shard) => continue,
-                Err(error)
-                    if self.lose_shard(shard, QueryStage::Admission, &error, read.elapsed) =>
-                {
-                    continue;
-                }
-                Err(error) => return Err(error),
+            let Some(backend) = self.backend_answer(read)? else {
+                continue;
             };
             let addr = &self.node_addrs[shard];
             self.note_leaf_shards(shard, &backend)?;
@@ -225,12 +219,37 @@ impl CoordinatorServiceImpl {
         Ok(agreement.identity.unwrap_or_default())
     }
 
+    /// What a backend read brought, or `None` for a shard the request goes
+    /// on without. A replica that answered is reported.
+    pub(super) fn backend_answer(
+        &self,
+        read: ShardRead,
+    ) -> Result<Option<crate::pb::GetVectorBackendResponse>, Status> {
+        let shard = read.shard;
+        match read.backend {
+            Ok((backend, None)) => Ok(Some(backend)),
+            Ok((backend, Some(primary_error))) => {
+                self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
+                Ok(Some(backend))
+            }
+            // A scan beside the read went on without it already.
+            Err(_) if self.shard_lost(shard) => Ok(None),
+            Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, read.elapsed) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// One backend read per shard the request still asks, each bounded by
-    /// the request's shard timeout. With `replicas`, a replica answers for
-    /// a primary that fails on its own.
-    fn spawn_backend_reads(&self, replicas: bool) -> Result<Vec<(usize, BackendRead)>, Status> {
+    /// `deadline`. With `replicas`, a replica answers for a primary that
+    /// fails on its own.
+    fn spawn_backend_reads(
+        &self,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<(usize, BackendRead)>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        let deadline = self.request_deadline();
         for (shard, addr) in self.node_addrs.iter().enumerate() {
             if self.shard_lost(shard) {
                 continue;
