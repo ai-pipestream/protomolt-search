@@ -63,9 +63,10 @@ product-owned too: the provider holds no tombstones, so its collection keeps a
 deleted row until the vectors are rebuilt. Before a read without a filter the
 coordinator asks every product shard for its deleted-row count (one
 `CheckBackendRows` call each, which also makes the check
-[below](#a-backend-that-is-out-of-date)). While all are zero, and
-the shards answer for every entry of the record, the read carries no filter. Otherwise it
-carries each shard's live rows as bitmaps, one bit per row. The rows of a
+[below](#a-backend-that-is-out-of-date)). While all are zero, every shard has
+all its rows, and the shards answer for every entry of the record, the read
+carries no filter. Otherwise it carries each shard's live rows as bitmaps,
+one bit per row, and none past the rows recorded for the shard. The rows of a
 product shard that does not answer are left out, because which of them are
 live is unknown; the answer is then partial, or fails when the request refuses
 a partial one ([query status](query-status.md)).

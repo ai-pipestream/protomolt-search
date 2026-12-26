@@ -1231,7 +1231,7 @@ async fn empty_declared_generation_reopens_with_schema_analysis_and_vector_state
         match change {
             0 => wrong.unsigned_integer_fields.push("extra-column".into()),
             1 => wrong.derived = None,
-            2 => wrong.vector_backend = "different-provider".into(),
+            2 => wrong.vector_backend = pipestream_search::hnsw::HNSW.into(),
             _ => unreachable!(),
         }
         let error = NodeServiceImpl::open(wrong, None)

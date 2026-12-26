@@ -70,11 +70,12 @@ impl NodeServiceImpl {
             let guard = read_shard(&self.state);
             let first_id = self.config.slot_offset;
             let recorded = check_built_from(&guard, first_id, &built_from)?;
-            let rows = physical_rows(&guard);
+            // The ids of rows still in the log are the shard's as well.
+            let rows = guard.rows_with_the_log();
             Ok(Response::new(CheckBackendRowsResponse {
                 first_id,
                 rows,
-                deleted_rows: guard.live_docs.deleted_count().min(rows),
+                deleted_rows: guard.deleted_with_the_log(),
                 recorded_first_ids: recorded.map(|_| first_id).into_iter().collect(),
             }))
         })

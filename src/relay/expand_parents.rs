@@ -7,16 +7,17 @@ use crate::coordinator::{ExpandMerge, RequestFilters};
 use crate::metrics::Route;
 use crate::pb::{ExpandParentsRequest, ExpandParentsResponse};
 
-use super::fanout::fan_out_claimed;
-use super::health::contiguous_order;
+use super::fanout::{claimed_requests, fan_out, read_metadata};
+use super::health::slot_order;
 use super::merge_util::KnownFlags;
 use super::stream_search::child_error;
 use super::values::set_claim;
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
-    /// Every child is asked for every parent: a document's chunks can lie
-    /// on any of them, and the receipt needs every child's version.
+    /// Every child is asked for every parent, except those the request goes
+    /// on without: a document's chunks can lie on any of them, and the
+    /// receipt needs the version of each.
     pub(super) async fn handle_expand_parents(
         &self,
         request: Request<ExpandParentsRequest>,
@@ -24,23 +25,24 @@ impl RelayService {
         crate::metrics::timed(Route::ExpandParents, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let opened = self.open_children(
+            let opened = self.open_children_without(
                 "ExpandParents",
                 req.visibility.as_ref(),
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
-            let shares = fan_out_claimed(
-                &opened,
-                &req,
-                set_claim!(),
+            let shares = fan_out(
+                &opened.frozen,
+                &opened.children,
+                claimed_requests(&req, &opened, set_claim!()),
                 timeout,
                 "expand parents",
                 |mut link, request| async move { link.expand_parents(request).await },
             )
             .await?;
             let mut merged = merge_expansions(&req, &opened.children, &shares)?;
-            let receipt = self.opened_receipt(&opened, req.visibility.as_ref(), &shares)?;
+            let receipts: Vec<_> = shares.iter().map(|(_, s)| read_metadata(s)).collect();
+            let receipt = self.opened_receipt(&opened, req.visibility.as_ref(), &receipts)?;
             merged.stats_epoch = receipt.stats_epoch;
             merged.stats_incarnation = receipt.stats_incarnation;
             merged.visibility_fingerprint = receipt.visibility_fingerprint;
@@ -51,14 +53,16 @@ impl RelayService {
     }
 }
 
-/// The children's replies, one per child in child order, as one shard's:
-/// each checked as the coordinator checks a shard's, counts summed, rows
-/// joined, known columns ORed, over the children's one contiguous slot
-/// range. The receipt fields are the caller's.
+/// The children's replies, each with its child's index and in child order, as
+/// one shard's: each checked as the coordinator checks a shard's, counts
+/// summed, rows joined, known columns ORed, over the children's one
+/// contiguous slot range. A child left out has no reply, and the range then
+/// reaches from the first child asked to the last. The receipt fields are
+/// the caller's.
 pub(super) fn merge_expansions(
     req: &ExpandParentsRequest,
     children: &[String],
-    shares: &[ExpandParentsResponse],
+    shares: &[(usize, ExpandParentsResponse)],
 ) -> Result<ExpandParentsResponse, Status> {
     let filters = RequestFilters {
         geo: req.geo_filters.clone(),
@@ -67,7 +71,9 @@ pub(super) fn merge_expansions(
     };
     let mut known = KnownFlags::new(&filters, None);
     let mut merge = ExpandMerge::new(&req.parent_ids, req.max_rows_per_parent);
-    for (child, share) in shares.iter().enumerate() {
+    let mut ranges = vec![None; children.len()];
+    for (child, share) in shares {
+        let child = *child;
         let addr = children.get(child).map_or("", String::as_str);
         merge
             .add(child, share)
@@ -78,13 +84,11 @@ pub(super) fn merge_expansions(
             &share.geo_columns_known,
             &share.filter_columns_known,
         )?;
+        ranges[child] = Some((share.slot_offset, share.document_slots));
     }
-    let ranges: Vec<(u64, u64)> = shares
-        .iter()
-        .map(|share| (share.slot_offset, share.document_slots))
-        .collect();
-    let order = contiguous_order(children, &ranges)?;
-    let (Some(&first), Some(&last)) = (order.first(), order.last()) else {
+    let order = slot_order(children, &ranges, !req.left_out.is_empty())?;
+    let held = |child: Option<&usize>| child.and_then(|&child| ranges[child]);
+    let (Some((start, _)), Some((last, span))) = (held(order.first()), held(order.last())) else {
         return Err(Status::failed_precondition(
             "relay: a relay coordinator has no children",
         ));
@@ -93,8 +97,8 @@ pub(super) fn merge_expansions(
         parents: merge.into_reply(&req.parent_ids)?,
         filter_columns_known: known.tree,
         geo_columns_known: known.geo,
-        slot_offset: ranges[first].0,
-        document_slots: ranges[last].0 - ranges[first].0 + ranges[last].1,
+        slot_offset: start,
+        document_slots: last - start + span,
         ..Default::default()
     })
 }

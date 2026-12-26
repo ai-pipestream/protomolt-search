@@ -7,7 +7,7 @@ use crate::metrics::Route;
 use crate::pb::{CheckBackendRowsRequest, CheckBackendRowsResponse};
 
 use super::fanout::{fan_out, same_requests, shares_only};
-use super::health::contiguous_order;
+use super::health::slot_order;
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
@@ -33,11 +33,11 @@ impl RelayService {
                 )
                 .await?,
             );
-            let ranges: Vec<_> = shares.iter().map(|s| (s.first_id, s.rows)).collect();
-            let order = contiguous_order(&children, &ranges)?;
+            let ranges: Vec<_> = shares.iter().map(|s| Some((s.first_id, s.rows))).collect();
+            let order = slot_order(&children, &ranges, false)?;
             self.still_current(&pinned, "CheckBackendRows")?;
             Ok(Response::new(CheckBackendRowsResponse {
-                first_id: ranges[order[0]].0,
+                first_id: shares[order[0]].first_id,
                 rows: shares.iter().map(|share| share.rows).sum(),
                 deleted_rows: shares.iter().map(|share| share.deleted_rows).sum(),
                 recorded_first_ids: shares

@@ -14,7 +14,7 @@ fn collection_shard(index_path: PathBuf, collection: &str) -> NodeConfig {
     }
 }
 
-async fn reconcile_collection(addr: &str, collection: &str) -> ClusterPlan {
+pub(super) async fn reconcile_collection(addr: &str, collection: &str) -> ClusterPlan {
     ClusterControlClient::connect(addr.to_string())
         .await
         .unwrap()
@@ -28,10 +28,10 @@ async fn reconcile_collection(addr: &str, collection: &str) -> ClusterPlan {
 }
 
 /// A source shard behind a plane that plans its split.
-struct Ready {
-    agent: NodeAgent,
-    coordinator: CoordinatorServiceImpl,
-    control: String,
+pub(super) struct Ready {
+    pub(super) agent: NodeAgent,
+    pub(super) coordinator: CoordinatorServiceImpl,
+    pub(super) control: String,
     /// What a restarted agent is built from.
     config: NodeAgentConfig,
     node: NodeServiceImpl,
@@ -41,7 +41,7 @@ struct Ready {
 impl Ready {
     /// A new agent over the same source and data directory, as after a
     /// restart of the node.
-    fn agent_again(&self) -> NodeAgent {
+    pub(super) fn agent_again(&self) -> NodeAgent {
         let source = ServedShard::configured(
             "s0",
             self.node.clone(),
@@ -54,7 +54,11 @@ impl Ready {
 
 /// The source shard of `collection`, loaded and flushed, behind a plane
 /// that plans its split, and an agent over the shared data directory.
-async fn split_ready(dir: &std::path::Path, data_dir: &std::path::Path, collection: &str) -> Ready {
+pub(super) async fn split_ready(
+    dir: &std::path::Path,
+    data_dir: &std::path::Path,
+    collection: &str,
+) -> Ready {
     let node =
         NodeServiceImpl::open(collection_shard(dir.join("shard"), collection), None).unwrap();
     let (addr, _handle) = serve_node(node.clone()).await;

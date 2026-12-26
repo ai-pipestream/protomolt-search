@@ -6,7 +6,7 @@
 use super::profile::{composite, dense, profiled, shard_counts};
 use super::*;
 use crate::clustered_turbovec::ClusteredTurboVecBackend;
-use crate::link::NodeLink;
+use crate::link::{NodeLink, NodeWay};
 use crate::pb::selection_score_strategy::Strategy;
 use crate::pb::{
     AddDocumentsRequest, AddVectorsRequest, CascadeScore, DecomposedScore, IntegerValue, RrfScore,
@@ -55,7 +55,7 @@ async fn kept_shard(dir: &Path, first: u64, years: [i64; 2], columns: &[&str]) -
         vector_embedding: crate::harness::test_embedding(DIM),
         ..Default::default()
     };
-    let mut link = NodeLink::Local(Arc::new(NodeServiceImpl::open(config, None).unwrap()));
+    let mut link = NodeLink::local(Arc::new(NodeServiceImpl::open(config, None).unwrap()));
     let backend = crate::harness::embedded_backend_request(DIM, 4, &[0.0; DIM], &[1.0; DIM]);
     link.configure_vector_backend(backend).await.unwrap();
     let documents = years.map(|year| AddDocumentsRequest {
@@ -100,9 +100,9 @@ async fn clustered(id: &str, pruning: bool, stale: bool) -> CoordinatorServiceIm
     if stale {
         built_from.shards[0].sha256 = "0".repeat(64);
     }
-    let nodes = links.map(|link| match link {
-        NodeLink::Local(node) => node,
-        NodeLink::Remote(_) => unreachable!("opened in this process"),
+    let nodes = links.map(|link| match link.way() {
+        NodeWay::Local(node) => Arc::clone(node),
+        NodeWay::Remote(_) => unreachable!("opened in this process"),
     });
     let coordinator = CoordinatorServiceImpl::with_local_nodes(nodes.to_vec())
         .with_clustered_turbovec(

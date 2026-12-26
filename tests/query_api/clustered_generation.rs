@@ -312,7 +312,7 @@ async fn appends_restarts_and_copies_keep_the_rows_and_a_snapshot_of_others_does
 /// Delete shard 0's first row now, and pack the others once the shard has
 /// answered `passed` more calls of the RPC `rpc`, before the next one.
 async fn compact_shard_0_after(fleet: &FaultyFleet, rpc: &'static str, passed: usize) {
-    let pipestream_search::link::NodeLink::Remote(mut shard) = fleet.node(0) else {
+    let pipestream_search::link::NodeWay::Remote(mut shard) = fleet.node(0).way().clone() else {
         panic!("the fleet's shards are served");
     };
     let gone = DeleteDocumentsRequest {

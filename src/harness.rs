@@ -370,10 +370,9 @@ pub async fn sealed_backend_rows(links: Vec<crate::link::NodeLink>) -> crate::pb
 pub async fn sealed_backend_rows_at(addrs: &[String]) -> crate::pb::BackendRows {
     let mut links = Vec::with_capacity(addrs.len());
     for addr in addrs {
-        let client = crate::pb::node_service_client::NodeServiceClient::connect(addr.clone());
-        links.push(crate::link::NodeLink::Remote(
-            client.await.expect("connect"),
-        ));
+        let endpoint = tonic::transport::Endpoint::from_shared(addr.clone()).expect("address");
+        let channel = endpoint.connect().await.expect("connect");
+        links.push(crate::link::NodeLink::remote(channel));
     }
     sealed_backend_rows(links).await
 }

@@ -33,7 +33,7 @@ pub(crate) async fn configure_backend(args: &[String]) -> Result<(), Box<dyn std
 
     let mut source = NodeServiceClient::new(secure_channel(&fit_from).await?);
     let backend = source
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await?
         .into_inner();
     let descriptor = backend

@@ -1,85 +1,33 @@
 //! Serving shards the worker placed under `--data-dir`, each on a
 //! listener of its own.
 
-use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::files::{create_dir_durably, is_absent, move_to, names_in, remove_dir};
-use super::split::{end_split, restore_placed_fence};
+use super::closed::ClosedShard;
+use super::files::{create_dir_durably, move_to, remove_dir};
+use super::split::restore_placed_fence;
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
-    /// Reopen and serve every shard the worker placed under the data
-    /// directory before (a restart resumes them where they were).
-    pub async fn open_placed(&self) -> Result<Vec<String>, String> {
-        let data_dir = &self.inner.config.data_dir;
-        super::layout::check_data_dir_layout(data_dir)?;
-        let root = self.root()?;
-        let shards = root.join(super::state::SHARDS_DIR);
-        create_dir_durably(&shards)?;
-        if let Err(error) = self.end_removals(&root.join(super::state::REMOVED_DIR)) {
-            eprintln!("node {:?}: {error}", self.inner.config.node_id);
-        }
-        let mut opened = Vec::new();
-        let mut entries = placed_dirs(&shards)?;
-        entries.sort();
-        for dir in entries {
-            let placed = PlacedShard::load(&dir)?.expect("checked above");
-            if placed.collection != self.inner.config.collection {
-                return Err(format!(
-                    "{} names collection {:?}, but it is under the root of collection {:?}; \
-                     move it under {}",
-                    PlacedShard::path(&dir).display(),
-                    placed.collection,
-                    self.inner.config.collection,
-                    super::collection_root(data_dir, &placed.collection)?
-                        .join(super::state::SHARDS_DIR)
-                        .display()
-                ));
-            }
-            self.serve_placed(placed).await?;
-            opened.push(
-                dir.file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-            );
-        }
-        Ok(opened)
-    }
-
-    /// Delete what removals have left in `rest`. A node can stop before it has
-    /// written down that it removed such a shard, and that its split is over.
-    fn end_removals(&self, rest: &Path) -> Result<(), String> {
-        let ended = names_in(rest)?.into_iter().map(|id| self.end_removal(&id));
-        let failed: Vec<String> = ended.filter_map(Result::err).collect();
-        match failed.is_empty() {
-            true => remove_dir(rest),
-            false => Err(failed.join("; ")),
-        }
-    }
-
-    fn end_removal(&self, shard_id: &str) -> Result<(), String> {
-        // A later shard can have the name, and a split of its own.
-        if !is_absent(&self.shard_dir(shard_id)?) {
-            return Ok(());
-        }
-        self.record_removal(shard_id)?;
-        let config = &self.inner.config;
-        end_split(&config.data_dir, &config.collection, shard_id, |_| true)
+    /// Place a shard: [`Self::serve`] it, unless one of that name is closed.
+    pub(super) async fn serve_placed(&self, placed: PlacedShard) -> Result<String, String> {
+        self.check_not_closed(&placed.shard_id)?;
+        let served = self.serve(placed).await;
+        served.map_err(|closed| closed.reason)
     }
 
     /// Open (or create) the placed shard's files and put them on a
     /// listener of their own; idempotent for a shard already served.
-    pub(super) async fn serve_placed(&self, mut placed: PlacedShard) -> Result<String, String> {
+    pub(super) async fn serve(&self, mut placed: PlacedShard) -> Result<String, ClosedShard> {
         if placed.collection != self.inner.config.collection {
             return Err(format!(
                 "shard {:?} of collection {:?} cannot be placed by the agent of collection {:?}",
                 placed.shard_id, placed.collection, self.inner.config.collection
-            ));
+            )
+            .into());
         }
         if let Some(shard) = self.shards().get(&placed.shard_id) {
             if shard.placed.is_none() {
@@ -87,13 +35,18 @@ impl NodeAgent {
                     "shard {:?} is configured statically on node {:?}; the plan cannot place \
                      a copy of it here",
                     placed.shard_id, self.inner.config.node_id
-                ));
+                )
+                .into());
             }
             return Ok(shard.addr.clone());
         }
         let dir = self.shard_dir(&placed.shard_id)?;
         self.refuse_case_twins(&placed.shard_id)?;
         self.forget_removal(&placed.shard_id)?;
+        if placed.port != 0 {
+            // Before the files, which can take long to open for nothing.
+            drop(self.bind_replica_listener(&placed).await?);
+        }
         let node = self.open_placed_node(&placed, &dir)?;
         restore_placed_fence(&self.inner.config.data_dir, &placed, &node);
         let listener = self.bind_replica_listener(&placed).await?;
@@ -114,6 +67,7 @@ impl NodeAgent {
         // After the server, which can refuse: a lane without a shard
         // would hold the port's UDP side for the life of the process.
         let signal_lane = node.spawn_floor_listener(bound);
+        let restoration = node.spawn_row_restoration();
         eprintln!(
             "node {:?}: shard {:?} placed at {addr} ({})",
             self.inner.config.node_id,
@@ -129,6 +83,7 @@ impl NodeAgent {
             server: Some(server),
             connections: Some(connections),
             signal_lane,
+            restoration,
         };
         self.shards().insert(shard.shard_id.clone(), shard);
         Ok(addr)
@@ -165,52 +120,6 @@ impl NodeAgent {
             NodeServiceImpl::open(config, self.inner.config.phrase_index.clone())?
                 .with_flush_notify(Arc::clone(&self.inner.flush_notify)),
         )
-    }
-
-    /// The shard's listener: on the port it bound before, else on the
-    /// lowest port at or above the configured base that no shard of this
-    /// agent holds and that binds (or on any, when the base port is 0). A
-    /// port something else holds, another collection's agent on this node
-    /// or another process, is passed over.
-    async fn bind_replica_listener(
-        &self,
-        placed: &PlacedShard,
-    ) -> Result<tokio::net::TcpListener, String> {
-        let base = self.inner.config.replica_listen;
-        let refusal = |port: u16, error: std::io::Error| {
-            format!(
-                "bind replica listener {}:{port} for shard {:?}: {error}",
-                base.ip(),
-                placed.shard_id
-            )
-        };
-        if placed.port != 0 || base.port() == 0 {
-            return tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), placed.port))
-                .await
-                .map_err(|error| refusal(placed.port, error));
-        }
-        let held = self.listener_ports();
-        for port in (base.port()..=u16::MAX).filter(|port| !held.contains(port)) {
-            match tokio::net::TcpListener::bind(SocketAddr::new(base.ip(), port)).await {
-                Ok(listener) => return Ok(listener),
-                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
-                Err(error) => return Err(refusal(port, error)),
-            }
-        }
-        Err(format!(
-            "bind replica listener for shard {:?}: every port from {} up is in use",
-            placed.shard_id,
-            base.port()
-        ))
-    }
-
-    /// The listener ports of this agent's served shards, placed and
-    /// configured. A dropped shard is not among them: its port is free.
-    fn listener_ports(&self) -> BTreeSet<u16> {
-        self.shards()
-            .values()
-            .filter_map(|shard| listener_port(&shard.addr))
-            .collect()
     }
 
     fn spawn_server(
@@ -285,7 +194,8 @@ impl ServedShard {
         if let Some(connections) = &self.connections {
             connections.close();
         }
-        for task in [self.server, self.signal_lane].into_iter().flatten() {
+        let tasks = [self.server, self.signal_lane, self.restoration];
+        for task in tasks.into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the
             // task has ended (aborted, or already over after a panic).
@@ -307,43 +217,4 @@ impl NodeAgent {
         let shards = self.root()?.join(super::state::SHARDS_DIR);
         super::state::refuse_case_twin(&shards, shard_id, "shard id")
     }
-}
-
-/// The directories under `shards` that hold a placed record. An entry
-/// that is not a readable directory (a dangling link, a file) fails by
-/// name: a shard there would be left closed without a word. A directory
-/// without a record is a placement that stopped before writing it, and
-/// is passed over as before.
-fn placed_dirs(shards: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut dirs = Vec::new();
-    for entry in std::fs::read_dir(shards).map_err(|e| format!("read {}: {e}", shards.display()))? {
-        let path = entry
-            .map_err(|e| format!("read {}: {e}", shards.display()))?
-            .path();
-        let is_dir = std::fs::metadata(&path)
-            .map_err(|e| format!("placed shard entry {} cannot be read: {e}", path.display()))?
-            .is_dir();
-        if !is_dir {
-            return Err(format!(
-                "placed shard entry {} is not a directory; only shard directories belong \
-                 under {}",
-                path.display(),
-                shards.display()
-            ));
-        }
-        if PlacedShard::path(&path).exists() {
-            dirs.push(path);
-        } else {
-            eprintln!(
-                "{}: no placed record (a placement that stopped before writing it); not opened",
-                path.display()
-            );
-        }
-    }
-    Ok(dirs)
-}
-
-/// The port of a listener address (`http(s)://host:port`).
-pub(super) fn listener_port(addr: &str) -> Option<u16> {
-    addr.rsplit_once(':')?.1.parse().ok()
 }

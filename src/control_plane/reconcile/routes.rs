@@ -56,21 +56,24 @@ impl DurableControlPlane {
         is_whole(&routes).then_some(routes)
     }
 
-    /// The route to the ready primary among `copies` of one shard, if its node
-    /// is there. One that is to be emptied still serves what no other node has
+    /// The route to the primary among `copies` of one shard, ready or closed, if
+    /// its node is there. One that is to be emptied still serves what no other node has
     /// taken over, such as the halves of a split that it had begun.
     fn route_to_primary(state: &StoredState, copies: &[&StoredReplica]) -> Option<StoredRoute> {
         let is_there = |copy: &&&StoredReplica| {
             let node = state.nodes.get(&copy.node_id);
             node.is_some_and(|node| node.state != StoredNodeState::Expired)
         };
-        let mut ready = copies.iter().filter(|copy| copy.ready);
-        let primary = ready
-            .clone()
+        // The route of a closed primary stays: searches go on to its replica.
+        let is_routed = |copy: &&&StoredReplica| copy.ready || copy.is_closed_primary();
+        let primary = copies
+            .iter()
+            .filter(is_routed)
             .filter(is_there)
             .find(|copy| copy.role == StoredRole::Primary)?;
-        let replica = ready.find(|replica| {
-            replica.role == StoredRole::Replica
+        let replica = copies.iter().find(|replica| {
+            replica.ready
+                && replica.role == StoredRole::Replica
                 && Self::active_node(state, &replica.node_id)
                 && replica.generation == primary.generation
                 && replica.scoring_fingerprint == primary.scoring_fingerprint
