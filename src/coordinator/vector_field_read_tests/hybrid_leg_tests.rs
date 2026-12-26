@@ -1,6 +1,7 @@
 //! Scoped hybrid legs and the lexical candidate rescore round.
 
 use super::*;
+use crate::coordinator::lexical_leg::LexicalLeg;
 
 async fn run_scoped_hybrid(
     reader: &CoordinatorServiceImpl,
@@ -143,11 +144,10 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
         .unwrap();
     let terms = vec!["word".into()];
     let (global, claims) = reader.body_stats(&terms, false).await.unwrap();
+    let lexical = LexicalLeg::body(terms, 0, global);
     let (scores, debug) = reader
         .bm25_rescore_round(
-            &terms,
-            0,
-            &global,
+            &lexical,
             &claims,
             &HashMap::from([(0, vec![0, 1, 0]), (1, vec![100, 101])]),
             &[],
@@ -164,7 +164,7 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
     assert_eq!(debug.len(), 2);
     assert!(debug.values().all(|(_, hits)| *hits == 1));
     let (scores, debug) = reader
-        .bm25_rescore_round(&terms, 0, &global, &claims, &HashMap::new(), &[])
+        .bm25_rescore_round(&lexical, &claims, &HashMap::new(), &[])
         .await
         .unwrap();
     assert!(scores.is_empty());
@@ -178,13 +178,13 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
         .unwrap();
     assert_eq!(
         denied
-            .bm25_rescore_round(&terms, 0, &global, &claims, &HashMap::new(), &[])
+            .bm25_rescore_round(&lexical, &claims, &HashMap::new(), &[])
             .await
             .unwrap_err()
             .code(),
         tonic::Code::PermissionDenied
     );
-    assert_stage_column_denied(&reader, &terms, &global, &claims).await;
+    assert_stage_column_denied(&reader, &lexical, &claims).await;
     nodes[0]
         .delete_documents(Request::new(DeleteDocumentsRequest {
             doc_ids: vec![0],
@@ -194,7 +194,7 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
         .unwrap();
     assert_eq!(
         reader
-            .bm25_rescore_round(&terms, 0, &global, &claims, &HashMap::new(), &[])
+            .bm25_rescore_round(&lexical, &claims, &HashMap::new(), &[])
             .await
             .unwrap_err()
             .code(),
@@ -205,16 +205,13 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
 /// A score stage over a column the caller cannot use is refused.
 async fn assert_stage_column_denied(
     reader: &CoordinatorServiceImpl,
-    terms: &[String],
-    global: &crate::bm25::CorpusStats,
+    lexical: &LexicalLeg,
     claims: &[crate::stats_identity::StatsClaim],
 ) {
     assert_eq!(
         reader
             .bm25_rescore_round(
-                terms,
-                0,
-                global,
+                lexical,
                 claims,
                 &HashMap::new(),
                 &[ScoreStage {

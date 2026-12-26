@@ -110,11 +110,11 @@ stats round (`FieldStats.positions`, and a probe of the bigram column):
 A one-term phrase is the ordinary term query. A mixed fleet — positions on
 some shards only — refuses; the phrase is never matched on half the
 corpus. A phrase is served on `Bm25Search` (flat body, or per
-`QueryField`), on the single lexical leaf of `Query`, and on any lexical
-clause of a `BooleanQuery`; composite strategies and boosts refuse it by
-name until their paths carry a gate. Score stages, stats, cardinality, and
-projections refuse alongside a phrase on `Bm25Search` until certified with
-it.
+`QueryField`), on the single lexical leaf of `Query`, on any lexical
+clause of a `BooleanQuery`, on the lexical leaf of every composite
+strategy, and on `HybridSearch`; a boost refuses it by name. Score stages,
+stats, cardinality, and projections refuse alongside a phrase on
+`Bm25Search` until certified with it.
 
 A phrase clause of a `BooleanQuery` takes the route above on its own, and
 stands in `must`, `should` or `must_not` at any depth, counted by
@@ -123,6 +123,24 @@ shard finds the documents that hold any of the clause's terms, keeps those
 that pass the window, and scores them as the single leaf would, so a lone
 phrase clause answers with the single leaf's documents and scores. Term
 prefixes stay refused in a Boolean clause.
+
+In a hybrid search the phrase gates the lexical leg alone. That leg holds
+the documents and scores the single leaf would answer with, and a document
+without the window has no lexical score. What this does to the answer
+depends on the strategy:
+
+| strategy | a document without the window |
+|---|---|
+| `rrf`, `score_blend` | absent from the lexical leg, still a hit where the vector leg found it |
+| `decomposed` | lexical score 0, in the leg and in the exact close-out |
+| `cascade` | admitted by the vector gate as before, then ranked with lexical score 0 |
+
+To keep only documents that hold the window, put the phrase in the `must`
+of a `BooleanQuery`. The candidate rescore that `decomposed` and `cascade`
+run carries the same field and window as the leg, through a relay too.
+Term prefixes, and synonym rules beside a phrase, stay refused on a
+composite's lexical leaf; `HybridSearch` refuses `pre_analyzed_terms`
+beside a phrase, because they carry no token positions.
 
 ## Cost
 

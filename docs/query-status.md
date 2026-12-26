@@ -329,18 +329,16 @@ answer is WARN with fewer shards.
 
 Not every late step may lose a shard. Every route that pinned its read
 versions ends by reading the version of each shard it still has once more,
-and that closing read fails the query on any shard's error, a timeout in
-its halved window included. The fetch of identities and stored values, a
-boost, a signal stage and the exact FP32 pass fail the query on any shard
-error as well, and so
-does the exchange that closes a streamed row search which carries rerank
-candidates: a shard that does not answer it in time fails the query. So
-does a route that needs every shard, the quality-profile preflight of a
-dense query, the label-range, second statistics and bitmap reads of a
-clustered hybrid, a query with no shard left, and an
-answer whose assembly runs past the request's own deadline. An operator who
-wants a query to outlive a hung shard with time to spare sets the shard
-timeout well below the query timeout.
+and that closing read fails the query on any shard's error, a timeout in its
+halved window included. The fetch of identities and stored values, a boost,
+a signal stage and the exact FP32 pass fail the query on any shard error as
+well, and so does the exchange that closes a streamed row search which
+carries rerank candidates: a shard that does not answer it in time fails the
+query. So does a route that needs every shard, the quality-profile preflight
+of a dense query, a query with no shard left, and an answer whose assembly
+runs past the request's own deadline. An operator who wants a query to
+outlive a hung shard with time to spare sets the shard timeout well below
+the query timeout.
 
 These are safety nets against a shard that never answers. They are not a way
 to buy latency: a timed-out shard is always reported, never presented as a
@@ -467,9 +465,9 @@ of that relay, and a second pass over the rest.
   shard before any shard is asked, and the coordinator places its labels
   on shards from what each shard says of itself in a health read that
   waits the shard timeout. The vector rows of a shard that then fails the
-  hybrid call are dropped with its BM25 rows. A shard that is down, that
-  is silent in that read, or that is already lost when the statistics are
-  read a second time fails the query: its labels cannot be placed.
+  hybrid call are dropped with its BM25 rows. A shard that is down
+  or silent in that read, or was lost before it, is missing from both legs
+  as well.
 - **Boosts and signals.** A boost or a signal stage scores rows that are
   already merged into the answer. A shard the request went on without
   before that holds none of those rows and is not asked: the stage scores
@@ -508,11 +506,11 @@ is fitted to a fleet that changed under it.
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
 decomposed hybrid, cascade, the boolean fan-out, aggregations and
-percentiles, suggest, rescore, candidate fetch for reranking,
-membership reads, the clustered vector backend, the quality-profile
-preflight of a dense query, and each arm of a `VariantSearch`. An arm is
-held to every shard whatever it asks: the comparison carries no status, and
-a ranking over part of the fleet would read as a difference between arms.
+percentiles, suggest, rescore, candidate fetch for reranking, membership
+reads, the quality-profile preflight of a dense query, and each arm of a
+`VariantSearch`. An arm is held to every shard whatever it asks: the
+comparison carries no status, and a ranking over part of the fleet would
+read as a difference between arms.
 
 A browse is no such route: it lists rows, and the rows of the shards that
 answered stand in their order without the rest. It goes on without a shard
@@ -539,10 +537,16 @@ when the query pinned its read versions, fails with that shard's error under
 
 An answer of the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
-The clustered vector backend is one index over the whole fleet, so its
-answer counts every shard the request's filter did not rule out, and a
-vector search on it fails for a request that already went on without a
-shard: the index would answer with that shard's rows.
+The clustered vector backend is one index over the whole fleet, and it knows
+nothing of deletes or of shards that are away. Before it is asked, each
+shard says whether it holds deleted rows, or which of its rows pass the
+filter. A shard that fails that read, or was lost before it, has its rows
+left out of what the backend may return, and is counted as missing. A shard
+lost after that read still stands behind a plain vector `Search`, which asks
+it nothing more. A `Search` that collapses rows into parents reads each
+batch's lineage from its shards: when one fails that read, the pass runs
+again without its rows. A later read of a `Query`, such as its closing
+version read, fails the request, as it does over the shards' own vectors.
 
 ## What a restricted caller sees
 
@@ -743,9 +747,10 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   query; a vector search with no shard left failing as its shards did.
 - `tests/query_api/clustered_loss.rs`: a shard that fails the hybrid call
   under the clustered backend is missing from both legs; a shard that is
-  down or silent about its label range fails a clustered hybrid on the
-  cascade and on `GLOBAL_RANK`, the silent one after one shard timeout; a
-  lost shard fails a vector query.
+  down, or fails its deleted-row count, its filter bitmap or its label range,
+  is left out of a `Search`, a `Query` and a `GLOBAL_RANK` hybrid, and fails
+  a cascade and every strict request, a silent one after one shard timeout;
+  a shard lost once its live rows were read.
 - `tests/query_api/replica_failover.rs`: complete rows under
   `REPLICA_FAILOVER`, health WARN and CRITICAL and the return to OK, and the
   cursor rule; on a plain search and on a `Query`, a replica answering for

@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// Why a lineage read gave no answer, and the shard that failed it after the
+/// time it was given, when it was one shard's failure.
+pub(super) struct LineageFailure {
+    #[cfg(feature = "net")]
+    pub(super) shard: Option<(usize, Duration)>,
+    pub(super) error: Status,
+}
+
+impl LineageFailure {
+    fn of_shard(shard: usize, elapsed: Duration, error: Status) -> Self {
+        #[cfg(not(feature = "net"))]
+        let _ = (shard, elapsed);
+        Self {
+            #[cfg(feature = "net")]
+            shard: Some((shard, elapsed)),
+            error,
+        }
+    }
+}
+
+impl From<Status> for LineageFailure {
+    fn from(error: Status) -> Self {
+        Self {
+            #[cfg(feature = "net")]
+            shard: None,
+            error,
+        }
+    }
+}
+
 impl CoordinatorServiceImpl {
     /// The lineage keys of every requested document across the shards:
     /// doc id to (parent_id, group_id). A document without lineage
@@ -47,6 +77,17 @@ impl CoordinatorServiceImpl {
         selection: &crate::lineage::LineageSelection,
         by_shard: Option<&HashMap<usize, Vec<u64>>>,
     ) -> Result<HashMap<u64, (u64, u64)>, Status> {
+        let read = self.read_lineage_of(ids, selection, by_shard).await;
+        read.map_err(|failure| failure.error)
+    }
+
+    /// [`Self::read_lineage`], naming the shard that failed it.
+    pub(super) async fn read_lineage_of(
+        &self,
+        ids: &[u64],
+        selection: &crate::lineage::LineageSelection,
+        by_shard: Option<&HashMap<usize, Vec<u64>>>,
+    ) -> Result<HashMap<u64, (u64, u64)>, LineageFailure> {
         if let Some(fields) = &self.field_permissions {
             for column in selection.columns() {
                 fields.dictionary(column)?;
@@ -92,16 +133,20 @@ impl CoordinatorServiceImpl {
                 shard,
                 requested,
                 tokio::spawn(async move {
+                    let started = std::time::Instant::now();
                     let call = client.resolve_parents(request);
-                    asked.answer("lineage read", call).await
+                    let answer = asked.answer("lineage read", call).await;
+                    (started.elapsed(), answer)
                 }),
             ));
         }
         let mut out = HashMap::with_capacity(ids.len());
         for (shard, requested, task) in tasks {
-            let response = task
+            let (elapsed, answer) = task
                 .await
-                .map_err(|e| Status::internal(format!("lineage task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("lineage task failed: {e}")))?;
+            let response =
+                answer.map_err(|error| LineageFailure::of_shard(shard, elapsed, error))?;
             self.check_read_view(shard, &scope, &response, &mut known)?;
             selection.validate_echo(&response.fields)?;
             take_rows(response.parents, selection, &requested, &mut out)?;

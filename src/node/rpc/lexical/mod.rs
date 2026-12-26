@@ -137,9 +137,11 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
-                let mut legs = service.compute_legs(LegCompute {
+                let legs = service.compute_legs(LegCompute {
                     vector: &req.vector,
                     terms: &req.terms,
+                    bm25_field: &req.bm25_field,
+                    phrase: req.phrase.as_ref(),
                     analysis_fingerprint: req.analysis_fingerprint,
                     global_doc_count: req.global_doc_count,
                     global_total_doc_length: req.global_total_doc_length,
@@ -168,30 +170,7 @@ impl NodeServiceImpl {
                         floor_clamp_min: req.floor_clamp_min,
                     },
                 })?;
-                Ok(ShardLegsResponse {
-                    vector_hits: legs
-                        .vector
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
-                        })
-                        .collect(),
-                    bm25_hits: legs
-                        .bm25
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.remove(&doc_id),
-                        })
-                        .collect(),
-                    geo_columns_known: legs.geo_columns_known,
-                    filter_columns_known: legs.filter_columns_known,
-                    read_receipt: legs.read_receipt,
-                    vector_scan: legs.vector_scan,
-                })
+                Ok(legs_response(legs))
             })
             .await
             .map_err(|e| Status::internal(format!("shard legs task failed: {e}")))?
@@ -212,5 +191,34 @@ impl NodeServiceImpl {
                 .map(Response::new)
         })
         .await
+    }
+}
+
+/// The two ranked legs as they go out, each row with its rerank candidate
+/// when the request asked for them.
+fn legs_response(mut legs: LegResults) -> ShardLegsResponse {
+    ShardLegsResponse {
+        vector_hits: legs
+            .vector
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
+            })
+            .collect(),
+        bm25_hits: legs
+            .bm25
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.remove(&doc_id),
+            })
+            .collect(),
+        geo_columns_known: legs.geo_columns_known,
+        filter_columns_known: legs.filter_columns_known,
+        read_receipt: legs.read_receipt,
+        vector_scan: legs.vector_scan,
     }
 }

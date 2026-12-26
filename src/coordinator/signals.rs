@@ -1,5 +1,6 @@
 //! Shard floor delivery and cancellation signals.
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -41,15 +42,9 @@ impl CoordinatorServiceImpl {
         if let Some(basis) = basis.filter(|_| !ids.is_empty()) {
             self.hold_shards();
             let by_shard = self.signal_shards(ids, "document mode")?;
+            let lexical = LexicalLeg::body(basis.terms, analysis_fingerprint, basis.global);
             let scored = self
-                .fanout_bm25_rescore_scores(
-                    &terms,
-                    analysis_fingerprint,
-                    &basis.global,
-                    &basis.claims,
-                    by_shard,
-                    &[],
-                )
+                .fanout_bm25_rescore_scores(&lexical, &basis.claims, by_shard, &[])
                 .await;
             match scored {
                 // A shard moved on since: read its statistics again below.
@@ -144,15 +139,9 @@ impl CoordinatorServiceImpl {
                 }
             }
             let claims = epochs;
+            let lexical = LexicalLeg::body(terms.to_vec(), analysis_fingerprint, global);
             match self
-                .fanout_bm25_rescore_scores(
-                    terms,
-                    analysis_fingerprint,
-                    &global,
-                    &claims,
-                    by_shard.clone(),
-                    score_stages,
-                )
+                .fanout_bm25_rescore_scores(&lexical, &claims, by_shard.clone(), score_stages)
                 .await
             {
                 Err(e) if !fresh && is_stale_stats(&e) => {

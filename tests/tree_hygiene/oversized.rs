@@ -56,7 +56,7 @@ pub(crate) const OVERSIZED: &[(&str, usize)] = &[
     ("tests/map_columns.rs", 677),
     ("tests/map_projection.rs", 1450),
     ("tests/multi_field_wire.rs", 717),
-    ("tests/phrase_proximity.rs", 926),
+    ("tests/phrase_proximity.rs", 902),
     ("tests/placement.rs", 1281),
     ("tests/placement_plan.rs", 1032),
     ("tests/prefix_terms.rs", 658),
