@@ -198,6 +198,27 @@ impl Hooks<'_> {
         live.map_or(floor, |live| floor.max(super::inclusive_floor(live)))
     }
 
+    /// Publish the scan's own `kth` best and take the floor the other shards
+    /// have reached, never under `floor`. The candidate sink learns which of
+    /// its rows the two leave out.
+    pub fn exchange(&mut self, kth: Option<f32>, floor: f64) -> f64 {
+        let Some(live) = self.live.as_mut() else {
+            return floor;
+        };
+        let external = live(kth.map(f32::next_down));
+        if let Some(sink) = self.candidate.as_mut() {
+            if let Some(kth) = kth {
+                sink.rule_out(kth);
+            }
+            if let Some(external) = external {
+                sink.reached(external);
+            }
+        }
+        external.map_or(floor, |external| {
+            floor.max(super::inclusive_floor(external))
+        })
+    }
+
     /// Offer a finished exhaustive top-k as candidates, best first, and stop
     /// at the first one under the live floor.
     pub fn offer_all(&mut self, docs: impl Iterator<Item = (u32, f64)>) {

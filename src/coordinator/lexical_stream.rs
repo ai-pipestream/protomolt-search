@@ -330,8 +330,9 @@ mod tests {
     }
 
     /// A shard is told of a floor raised before its stream was open, not of
-    /// one it reported itself, and again of the next one that is higher.
-    #[tokio::test]
+    /// one it reported itself, and again of the next one that is higher. The
+    /// clock is paused, so a wait for a floor that never comes ends at once.
+    #[tokio::test(start_paused = true)]
     async fn a_shard_is_told_of_the_floors_it_does_not_know() {
         let (out, mut sent) = mpsc::channel(4);
         let (floor_tx, floor_rx) = watch::channel(0.5);
@@ -347,7 +348,7 @@ mod tests {
         floor_tx.send(3.0).unwrap();
         assert_eq!(next_floor(&mut sent).await, 3.0);
         drop(floor_tx);
-        forwarder.await.unwrap();
+        in_time(forwarder).await.unwrap();
         assert!(sent.recv().await.is_none());
     }
 
@@ -361,8 +362,14 @@ mod tests {
         assert_eq!(start_floor(&under(-1.5)), -1.5);
     }
 
+    async fn in_time<F: std::future::IntoFuture>(waited_for: F) -> F::Output {
+        let limit = std::time::Duration::from_secs(60);
+        let waited = tokio::time::timeout(limit, waited_for).await;
+        waited.expect("nothing more came")
+    }
+
     async fn next_floor(sent: &mut mpsc::Receiver<Bm25QueryStreamRequest>) -> f32 {
-        match sent.recv().await.unwrap().payload.unwrap() {
+        match in_time(sent.recv()).await.unwrap().payload.unwrap() {
             bm25_query_stream_request::Payload::FloorUpdate(update) => update.floor,
             other => panic!("not a floor: {other:?}"),
         }
