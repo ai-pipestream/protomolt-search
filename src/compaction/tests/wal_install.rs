@@ -7,6 +7,14 @@ use super::*;
 /// A shard with a log over a fresh, empty segment catalog, served
 /// in-process. Returns the configuration it reopens with.
 pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    wal_shard_under(label, crate::node::WriteMemory::default())
+}
+
+/// [`wal_shard`] with a write memory limit of its own.
+pub(super) fn wal_shard_under(
+    label: &str,
+    write_memory: crate::node::WriteMemory,
+) -> (NodeConfig, NodeServiceImpl) {
     let dir = temp_shard_dir(&format!("wal-install-{label}"));
     let sample = crate::harness::unit_vectors(32, 64, 19);
     let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
@@ -14,6 +22,7 @@ pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
         index_path: Some(dir.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
+        write_memory,
         ..Default::default()
     };
     let index = VectorIndex::from_backend_config(64, &backend).unwrap();
@@ -76,7 +85,8 @@ pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<Stri
     assert_eq!(served_texts(&node), expected);
     let response = compact(&node, false).unwrap();
     let rows = expected.len() as u64;
-    assert_eq!((response.rows_before, response.rows_after), (rows, rows));
+    assert_eq!(response.rows_after, rows);
+    assert_eq!(response.rows_before, rows + response.tombstones_reclaimed);
     // The compacted generation orders rows by bucket, not by arrival.
     let (mut compacted, mut expected) = (served_texts(&node), expected);
     compacted.sort();

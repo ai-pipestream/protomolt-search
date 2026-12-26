@@ -1,133 +1,87 @@
 //! What counts against the write memory limit while a shard is compacted,
 //! and which shard a node at that limit writes out.
 
-use super::wal_clock::append_a_document_awaiting_its_vector;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
+use crate::node::write_memory::Room;
 use crate::node::WriteMemory;
 use crate::pb::CompactShardRequest;
 
-fn append_the_awaited_vector(node: &NodeServiceImpl) {
-    let vector = crate::harness::unit_vectors(1, DIM, 200);
-    let batch = crate::pb::AddVectorsRequest::vectors_only(vector, DIM as u32);
-    node.apply_batch(batch, None).unwrap();
-}
-
-/// What counts against the write memory limit, what the serving shard's rows
-/// outside every segment take, and whether some of them are left out.
-fn write_memory_of(node: &NodeServiceImpl) -> (u64, u64, bool) {
-    let guard = crate::node::read_shard(&node.state);
+/// What counts against the write memory limit, and what the serving shard's
+/// rows outside every segment take.
+fn write_memory_of(node: &NodeServiceImpl) -> (u64, u64) {
     (
         node.config.write_memory.usage().unsealed_bytes,
-        guard.unsealed_bytes(),
-        guard.unsealed.leaves_some_out(),
+        crate::node::read_shard(&node.state).unsealed_bytes(),
     )
 }
 
-/// Every row outside a segment counts.
-fn all_counted(node: &NodeServiceImpl) -> Result<(), String> {
-    let (count, held, some_out) = write_memory_of(node);
-    (count == held && !some_out)
-        .then_some(())
-        .ok_or_else(|| format!("{count} bytes counted of {held}, some left out: {some_out}"))
-}
-
-/// A shard under its own write memory limit, with four sealed rows and a
-/// compaction to come that takes in eight more while it runs.
-fn shard_with_rows_to_come(
-    name: &str,
-    late: impl FnOnce(&NodeServiceImpl) + Send + 'static,
-) -> (NodeConfig, NodeServiceImpl) {
-    let (mut config, _) = wal_shard(name);
-    config.write_memory = crate::node::WriteMemory::with_limit(1 << 30);
-    let node = NodeServiceImpl::new(Some(fresh_index()), config.clone());
-    flush_rows(&node, "row", 4);
-    let path = config.index_path.clone().unwrap();
-    segment_staging_hook::install_at(Point::LiveWalSyncing, path.clone(), move |node| {
-        append_rows(node, "late", 8);
-        late(node);
-        Ok(())
-    });
-    segment_staging_hook::install_at(Point::CaughtUp, path, all_counted);
-    (config, node)
-}
-
-/// The rows a compaction holds a copy of stay out of the write memory limit
-/// until its closing flush has written them. No write can have them sealed
-/// sooner, so counting them would stop the writes of every shard.
+/// The rows a compaction holds a copy of count while it holds them, once and
+/// no more when the copy takes over from the shard's own, and until its
+/// closing flush has written them, whether or not that is refused.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rows_a_compaction_brings_count_once_they_are_sealed() {
+async fn a_compactions_copy_counts_until_it_is_sealed() {
     tokio::task::spawn_blocking(|| {
-        let (config, node) = shard_with_rows_to_come("cutover-write-memory", |_| {});
-        let path = config.index_path.clone().unwrap();
-        segment_staging_hook::install_at(Point::FlushSynced, path, |node| {
-            let (count, held, some_out) = write_memory_of(node);
-            assert!(some_out && held > 0 && count == 0, "{count} of {held}");
-            append_rows(node, "after", 2);
-            let (after, all, _) = write_memory_of(node);
-            assert_eq!(after, all - held, "only what followed the cutover");
-            assert!(after > 0);
-            Ok(())
-        });
-        node.compact_shard(&CompactShardRequest::default()).unwrap();
-        assert_eq!(served_texts(&node).len(), 14);
-        all_counted(&node).unwrap();
-        append_rows(&node, "last", 2);
-        all_counted(&node).unwrap();
-        drop(node);
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
-}
-
-/// With the closing flush refused, nothing is about to write those rows, so
-/// they count like any others.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rows_a_compaction_brings_count_when_its_closing_flush_fails() {
-    tokio::task::spawn_blocking(|| {
-        let (config, node) = shard_with_rows_to_come("cutover-write-memory-refused", |_| {});
-        let path = config.index_path.clone().unwrap();
-        segment_staging_hook::install_at(Point::FlushSynced, path, |_| Err("refused".into()));
-        node.compact_shard(&CompactShardRequest::default())
-            .unwrap_err();
-        assert!(write_memory_of(&node).0 > 0);
-        all_counted(&node).unwrap();
-        node.flush_index().unwrap();
-        assert_eq!(served_texts(&node).len(), 12);
-        all_counted(&node).unwrap();
-        drop(node);
-        remove_shard(&config);
-    })
-    .await
-    .unwrap();
-}
-
-/// A closing flush that finds a document awaiting its vector leaves the rows
-/// in place. The vector that completes them has them written out.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn rows_a_compaction_brings_are_sealed_once_their_vectors_are_in() {
-    let (config, node) = tokio::task::spawn_blocking(|| {
-        let late = append_a_document_awaiting_its_vector;
-        let (config, node) = shard_with_rows_to_come("cutover-write-memory-awaiting", late);
-        node.compact_shard(&CompactShardRequest::default()).unwrap();
-        let (count, held, some_out) = write_memory_of(&node);
-        assert!(some_out && held > 0 && count == 0, "{count} of {held}");
-        append_the_awaited_vector(&node);
-        node.config.write_memory.vectors_landed(&node.sealer);
-        (config, node)
-    })
-    .await
-    .unwrap();
-    let sealed = async {
-        while node.sealer.holds_compacted_rows() {
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        for refused in [false, true] {
+            let memory = WriteMemory::with_limit(1 << 30);
+            let name = format!("cutover-write-memory-{refused}");
+            let (config, node) = loaded_shard(&memory, &name, 4);
+            node.flush_index().unwrap();
+            assert_eq!(write_memory_of(&node), (0, 0));
+            let path = config.index_path.clone().unwrap();
+            segment_staging_hook::install_at(Point::LiveWalSyncing, path.clone(), |node| {
+                append_rows(node, "late", 8);
+                Ok(())
+            });
+            segment_staging_hook::install_at(Point::CaughtUp, path.clone(), |node| {
+                let (count, own) = write_memory_of(node);
+                assert!(own > 0 && count > own, "{count} with the copy, {own}");
+                Ok(())
+            });
+            segment_staging_hook::install_at(Point::FlushSynced, path, move |node| {
+                let (count, own) = write_memory_of(node);
+                assert!(own > 0 && count == own, "{count} of {own}");
+                (!refused).then_some(()).ok_or_else(|| "refused".into())
+            });
+            let compacted = node.compact_shard(&CompactShardRequest::default());
+            assert_eq!(compacted.is_err(), refused);
+            let (count, own) = write_memory_of(&node);
+            assert_eq!((count, own > 0), (own, refused));
+            node.flush_index().unwrap();
+            assert_eq!(write_memory_of(&node), (0, 0));
+            assert_eq!(served_texts(&node).len(), 12);
+            drop(node);
+            remove_shard(&config);
         }
+    })
+    .await
+    .unwrap();
+}
+
+/// A compaction's copy that alone takes a node past its limit refuses no
+/// write: the compaction writes it out by itself, and nobody else can.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compactions_copy_refuses_no_write() {
+    let memory = WriteMemory::with_limit(1_000);
+    let (config, node) = tokio::task::spawn_blocking({
+        let memory = memory.clone();
+        move || loaded_shard(&memory, "write-memory-copy", 1)
+    })
+    .await
+    .unwrap();
+    let copied = |bytes| {
+        let mut shadow = crate::node::UnsealedRows::in_shadow();
+        shadow.set(&memory, bytes);
+        shadow
     };
-    let waited = tokio::time::timeout(std::time::Duration::from_secs(60), sealed).await;
-    assert!(waited.is_ok(), "{:?}", write_memory_of(&node));
-    all_counted(&node).unwrap();
-    assert_eq!(served_texts(&node).len(), 13);
+    let shadow = copied(1_000_000);
+    assert_eq!(node.write_room().await.unwrap(), Room::Apply);
+    assert_eq!(memory.usage().refused, 0);
+    drop(shadow);
+    let mut served = copied(1_000_000);
+    served.serve();
+    assert!(node.write_room().await.is_err());
+    drop(served);
     drop(node);
     remove_shard(&config);
 }
@@ -187,7 +141,7 @@ async fn a_complete_tail_waits_for_the_seal_before_it() {
     sealing.end();
     landed.await.unwrap();
     assert_eq!(memory.usage().early_seals, 1);
-    all_counted(&node).unwrap();
+    assert_eq!(write_memory_of(&node), (0, 0));
     drop((node, measured));
     remove_shard(&config);
     remove_shard(&measured_config);

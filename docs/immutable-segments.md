@@ -219,6 +219,7 @@ It counts, as rows arrive:
 
 - the documents and vectors of every tail,
 - those a seal is writing out, until its segment is published,
+- a compaction's copy of the rows written while it runs,
 - the requests and analyses each open ingest stream has in flight.
 
 Unset, it is a quarter of the memory the process may use, which
@@ -235,7 +236,10 @@ one process on a machine; several that share one are each given their part.
 - **At the limit** a write waits for the seal. A stream first applies the
   documents it has in flight and takes no more meanwhile. Vectors for
   documents the tail holds are always taken, because those documents cannot
-  be sealed without them.
+  be sealed without them. So is one document behind a vector without one:
+  that tail can be sealed once a whole row follows.
+  Documents behind a segment that was flushed without vectors can get none,
+  so they wait for none and are sealed.
 - **When nothing can be sealed** a write waits for as long as vectors that
   documents wait for keep landing on any shard. It is refused with
   `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no
@@ -247,10 +251,11 @@ one process on a machine; several that share one are each given their part.
   block of each. A tail whose seal failed is passed over for the next largest.
 - **A document larger than the whole limit** gets in once the tails before it
   are sealed. The limit can be passed by one document for each open stream.
-- **A compaction's own copy** of the rows written while it runs is outside the
-  limit, until the flush that closes the compaction has sealed it: no write can
-  have it sealed sooner. Its size is what the shard took in during the build.
-  The rows that follow it count, and the other shards write on.
+- **A compaction** writes its copy out by itself, into another of its outputs
+  each time the copies of all the shards in compaction take a quarter of the
+  limit, and it reads the log a few megabytes at a time. The copy alone refuses no
+  write. The outputs are in no manifest until the cutover: a run that fails
+  removes them, and an open after a crash takes them back with the cutover.
 
 `--seal-tail-docs` stays as the second limit, for how many rows one segment
 may have. With many shards loading at once the memory limit seals each tail
@@ -262,8 +267,8 @@ The rows are counted at what the allocator hands out for them, which
 `tests/write_memory_count.rs` holds to the allocator's own count;
 `tests/write_memory.rs` loads many shards at once. The
 `turbovec_write_memory_*` metrics report the use, the tails sealed early and
-the writes refused (`docs/metrics.md`). Compaction, resharding and retained
-multi-resolution vectors are outside this limit.
+the writes refused (`docs/metrics.md`). What the build of a compaction or a
+reshard takes, and retained multi-resolution vectors, are outside this limit.
 
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
