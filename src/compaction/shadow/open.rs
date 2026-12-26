@@ -263,6 +263,7 @@ impl NodeServiceImpl {
                 files_current: false,
                 stats_incarnation: Default::default(),
                 pending_compaction: None,
+                half_installed: None,
             },
             id_map: BTreeMap::new(),
             staged: staged.to_vec(),

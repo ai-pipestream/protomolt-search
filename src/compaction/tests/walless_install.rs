@@ -56,6 +56,29 @@ async fn an_install_refused_before_its_marker_leaves_nothing_staged() {
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
+/// The files are those of another image from the next start on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_installed_image_refuses_the_cutover() {
+    let (index_path, node) = walless_fixture("half-installed", 120);
+    let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+    let before = std::fs::read(&manifest).unwrap();
+    segment_staging_hook::install_at(
+        segment_staging_hook::Point::CutoverSeal,
+        index_path.clone(),
+        |node| {
+            crate::node::write_shard(&node.state).half_installed = Some("no room".into());
+            Ok(())
+        },
+    );
+    let refused = compact_by_num(&node).await.unwrap_err();
+    assert!(refused.message().contains("half way"), "{refused}");
+    assert!(!marker_path(&index_path).exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(served_texts(&node).len(), 120);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 /// The other side of the marker: a publication that fails once the marker
 /// is written rolls back at once (the manifest the cutover kept, the staged
 /// outputs removed, the marker removed), and the work directory stays for
