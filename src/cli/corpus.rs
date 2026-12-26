@@ -117,9 +117,9 @@ fn with_turbo(
     mut coordinator: CoordinatorServiceImpl,
 ) -> Result<CoordinatorServiceImpl, Box<dyn std::error::Error>> {
     if cfg.turbo_one_pass_query {
-        let analyzer = turbo_client::OnePassQueryBuilder::new().build()?;
         let nlp_spec = cfg.turbo_nlp_columns.clone().unwrap_or_default();
-        coordinator = coordinator.with_one_pass_query(analyzer, nlp_spec);
+        coordinator =
+            coordinator.with_one_pass_query(turbo_client::OnePassQueryBuilder::new, nlp_spec)?;
     }
     if let Some(ref ep) = cfg.turbo_rerank_endpoint {
         let remote_opts = pipestream_search::analyzer::RemoteCallOptions {
