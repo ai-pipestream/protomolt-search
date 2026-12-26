@@ -284,7 +284,10 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
     match answer {
         Err(refusal) => {
             assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
-            assert_eq!(vectors, DOCS as u64, "a refused vector reached a child");
+            assert_eq!(
+                vectors, DOCS as u64,
+                "a refused vector reached a child: {refusal}"
+            );
         }
         Ok(_) => {
             assert_eq!(
