@@ -4,23 +4,44 @@
 use super::*;
 use crate::coordinator::request_entry::{KeptRows, ShardReport};
 use crate::coordinator::request_scope::KeptRow;
-use crate::coordinator::stream_search::RowIdentities;
+use crate::coordinator::stream_search::HeldRow;
 use crate::pb::QueryStage;
+
+/// The rows of a finished answer that the request was not told of yet.
+pub(super) struct Resolved {
+    result: StreamRunResult,
+    /// Per shard the query went on without, the rows the answer keeps.
+    kept: Vec<Vec<KeptRow>>,
+}
 
 impl StreamRun<'_> {
     /// The floor the shards pruned under at the end: the last one shared,
     /// or the seeded cap when that is higher.
-    fn shared_floor(&self) -> f32 {
+    pub(super) fn shared_floor(&self) -> f32 {
         let cap = self.seeded_cap().unwrap_or(f32::NEG_INFINITY);
         self.completion.last_floor.max(cap)
     }
 
+    /// Turn the collected rows into the answer: [`Self::resolve`] and
+    /// [`Self::answer`] in one, for a run that no other follows.
     pub(super) async fn finish(
         mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamRunResult, Status> {
+        match self.resolve(coordinator).await {
+            Ok(resolved) => Ok(self.answer(coordinator, resolved)),
+            Err(status) => Err(self.end(coordinator, status)),
+        }
+    }
+
+    /// The rows of the answer, with the rerank candidates the shards still
+    /// hold for them.
+    pub(super) async fn resolve(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<Resolved, Status> {
         self.known.refuse_unknown(self.query.filters)?;
-        let shared_floor = self.shared_floor();
+        self.refuse_short(coordinator)?;
         self.collector.publish(
             coordinator,
             self.scoring_fingerprint.as_deref().unwrap_or_default(),
@@ -29,14 +50,17 @@ impl StreamRun<'_> {
         // Per shard the query went on without, the rows the answer keeps.
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
-        match self.collector {
+        let empty = StreamCollector::new(self.query.k, self.query.collapse);
+        match std::mem::replace(&mut self.collector, empty) {
             StreamCollector::Rows(rows) => {
-                let (all, identities) = rows.finish();
-                for hit in all.iter().filter(|hit| lost[hit.shard as usize].is_some()) {
-                    let identity = identities.get(&(hit.shard, hit.vector_id)).cloned();
-                    kept[hit.shard as usize].push(KeptRow {
-                        id: hit.vector_id,
-                        identity: Some(identity.flatten()),
+                let all = rows.finish();
+                for row in all
+                    .iter()
+                    .filter(|row| lost[row.hit.shard as usize].is_some())
+                {
+                    kept[row.hit.shard as usize].push(KeptRow {
+                        id: row.hit.vector_id,
+                        identity: Some(row.identity.as_deref().cloned()),
                     });
                 }
                 let limits = self.identity_limits.as_ref();
@@ -47,7 +71,7 @@ impl StreamRun<'_> {
                     terminal: &mut self.completion.terminal,
                     limits: limits.as_ref(),
                 };
-                result.hits = exchange.hits(all, identities).await?;
+                result.hits = exchange.hits(all).await?;
             }
             StreamCollector::Parents(parents) => {
                 let seen;
@@ -69,12 +93,22 @@ impl StreamRun<'_> {
                 }
             }
         }
+        Ok(Resolved { result, kept })
+    }
+
+    /// The finished answer, told to the request.
+    pub(super) fn answer(
+        self,
+        coordinator: &CoordinatorServiceImpl,
+        Resolved { result, kept }: Resolved,
+    ) -> StreamRunResult {
+        let shared_floor = self.shared_floor();
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);
         let short = above.count() < self.query.k as usize;
         self.completion
             .report(coordinator, kept, short, self.started.elapsed());
-        Ok(self.completion.finish(result, &rows_kept))
+        self.completion.finish(result, &rows_kept)
     }
 }
 
@@ -90,36 +124,40 @@ impl RowExchange<'_> {
     /// The kept rows with the identity each arrived with. When the stream
     /// resolves rerank candidates, the shards still answering are asked for
     /// them, and the identity they resolve must be the one they streamed.
-    async fn hits(
-        self,
-        all: Vec<MergedHit>,
-        identities: RowIdentities,
-    ) -> Result<Vec<ScoredHit>, Status> {
-        let (resolved, mut candidates) = match self.limits {
-            Some(limits) => {
-                self.fanout
-                    .resolve_identities_and_candidates(&all, self.scans, self.terminal, limits)
-                    .await?
-            }
-            None => Default::default(),
-        };
-        let mut hits = Vec::with_capacity(all.len());
-        for hit in all {
-            let key = (hit.shard, hit.vector_id);
-            let identity = identities.get(&key).cloned().flatten();
-            if resolved.get(&key).is_some_and(|found| found != &identity) {
-                return Err(Status::failed_precondition(format!(
-                    "shard {} resolved another identity for row {} than it streamed",
-                    hit.shard, hit.vector_id
-                )));
+    async fn hits(self, all: Vec<HeldRow>) -> Result<Vec<ScoredHit>, Status> {
+        let mut hits: Vec<ScoredHit> = Vec::with_capacity(all.len());
+        let mut rows: Vec<MergedHit> = Vec::new();
+        for HeldRow { hit, identity } in all {
+            if self.limits.is_some() {
+                rows.push(hit);
             }
             hits.push(ScoredHit {
                 vector_id: hit.vector_id,
                 score: hit.score,
                 parent_id: 0,
-                identity,
-                rerank_candidate: candidates.remove(&key).flatten(),
+                identity: identity.map(|identity| *identity),
+                rerank_candidate: None,
             });
+        }
+        let Some(limits) = self.limits else {
+            return Ok(hits);
+        };
+        let (resolved, mut candidates) = self
+            .fanout
+            .resolve_identities_and_candidates(&rows, self.scans, self.terminal, limits)
+            .await?;
+        for (row, hit) in rows.iter().zip(&mut hits) {
+            let key = (row.shard, row.vector_id);
+            if resolved
+                .get(&key)
+                .is_some_and(|found| *found != hit.identity)
+            {
+                return Err(Status::failed_precondition(format!(
+                    "shard {} resolved another identity for row {} than it streamed",
+                    row.shard, row.vector_id
+                )));
+            }
+            hit.rerank_candidate = candidates.remove(&key).flatten();
         }
         Ok(hits)
     }

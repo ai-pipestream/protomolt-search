@@ -2,7 +2,7 @@ use crate::pb::{NodeResidency, PlacementActionKind};
 
 use super::state::{
     now_ms, StoredAction, StoredCapacity, StoredNode, StoredNodeState, StoredRefusal,
-    StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
+    StoredReplaced, StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
 };
 
 use super::*;
@@ -60,6 +60,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-a".into(),
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
+        confirmed: true,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -78,6 +79,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-b".into(),
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
+        confirmed: false,
     };
     (replica_a, replica_b)
 }
@@ -104,6 +106,7 @@ fn complete_action() -> StoredAction {
 fn complete_state() -> StoredState {
     let (node_a, node_b) = complete_nodes();
     let (replica_a, replica_b) = complete_replicas(&node_a, &node_b);
+    let left_behind = replica_b.clone();
     let route = |addr: &str, replica: Option<&str>, lo, hi| StoredRoute {
         addr: addr.into(),
         replica: replica.map(str::to_owned),
@@ -158,6 +161,14 @@ fn complete_state() -> StoredState {
             kind: PlacementActionKind::SplitShard as i32,
             reason: "shard \"shard-c\" states no slot limit".into(),
         }],
+        replaced: vec![StoredReplaced {
+            shard_id: "shard-z".into(),
+            generation: u64::MAX,
+            hash_lo: 1,
+            hash_hi: u64::MAX,
+            slot_offset: (1u64 << 53) + 7,
+            copies: vec![left_behind],
+        }],
     }
 }
 
@@ -169,6 +180,7 @@ fn assert_absent_fields_default_and_round_trip() {
         .unwrap()
         .remove("completed_actions");
     old_value.as_object_mut().unwrap().remove("refused");
+    old_value.as_object_mut().unwrap().remove("replaced");
     for node in old_value["nodes"].as_object_mut().unwrap().values_mut() {
         let capacity = node["capacity"].as_object_mut().unwrap();
         for field in [
@@ -202,6 +214,7 @@ fn assert_absent_fields_default_and_round_trip() {
     assert_eq!(old.actions[0].peer_source_generation, 0);
     assert!(old.actions[0].child_slot_ranges.is_empty());
     assert!(old.refused.is_empty());
+    assert!(old.replaced.is_empty());
     let restored: StoredState = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(
         serde_json::to_vec(&restored).unwrap(),
@@ -211,7 +224,7 @@ fn assert_absent_fields_default_and_round_trip() {
 
 fn assert_unknown_fields_are_refused_at_every_level() {
     for level in [
-        "state", "topology", "route", "node", "capacity", "replica", "action",
+        "state", "topology", "route", "node", "capacity", "replica", "action", "replaced",
     ] {
         let mut value = serde_json::to_value(complete_state()).unwrap();
         let object = match level {
@@ -243,6 +256,7 @@ fn assert_unknown_fields_are_refused_at_every_level() {
                 .as_object_mut()
                 .unwrap(),
             "action" => value["actions"][0].as_object_mut().unwrap(),
+            "replaced" => value["replaced"][0].as_object_mut().unwrap(),
             _ => unreachable!(),
         };
         object.insert("future_decision".into(), serde_json::json!(7));

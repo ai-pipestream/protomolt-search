@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use super::DocLineage;
+use crate::heap_size::{allocated, buffer, hash_entry};
 
 /// Per-row lineage of a heap store, with the rows of each parent kept
 /// up to date as rows arrive. Rows only ever join at the end, so each
@@ -51,6 +52,15 @@ impl LineageColumn {
                 .push(row);
         }
         Ok(())
+    }
+
+    /// The heap bytes of the rows and of the lists by parent, each counted
+    /// as a list of its own with room for as many rows again.
+    pub(in crate::postings) fn heap_bytes(&self) -> u64 {
+        let parents = self.by_parent.len() as u64;
+        crate::heap_size::vec_bytes(&self.rows)
+            + parents * (hash_entry(size_of::<(u64, Vec<u32>)>()) + allocated(16))
+            + buffer::<u32>(2 * self.rows.len().saturating_sub(4 * self.by_parent.len()))
     }
 
     pub(in crate::postings) fn get(&self, slot: usize) -> Option<DocLineage> {

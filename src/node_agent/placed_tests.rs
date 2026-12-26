@@ -2,24 +2,14 @@
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::node::{NodeConfig, NodeServiceImpl};
 
 use super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard};
 
-/// A port below the ephemeral range that is free with the two above it,
-/// for TCP and for UDP. Every call searches a window of its own, so tests
-/// running side by side do not pick the same ports.
+/// The first of 15 ports that only the calling test has.
 pub(super) fn free_port_run() -> u16 {
-    static WINDOW: AtomicU16 = AtomicU16::new(0);
-    let window = WINDOW.fetch_add(1, Ordering::Relaxed);
-    let start = 20_000 + (std::process::id() % 8_000) as u16 + window * 64;
-    let free = |port: u16| tcp_free(port) && udp_free(port);
-    (start..start + 64)
-        .step_by(3)
-        .find(|base| (*base..*base + 3).all(free))
-        .expect("three free consecutive ports")
+    crate::harness::replica_listen().port()
 }
 
 pub(super) fn tcp_free(port: u16) -> bool {
@@ -76,6 +66,7 @@ fn agent_with(
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     };
     NodeAgent::new(config, configured)
 }
@@ -115,6 +106,72 @@ async fn a_dropped_shards_port_is_taken_by_the_next_placement() {
     assert_eq!(agent.drop_placed("r1").await, Ok(None));
     agent.stop();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a fixed port the system chooses one, and the record keeps it.
+#[tokio::test]
+async fn a_port_that_the_system_chose_is_in_the_record() {
+    let dir = data_dir("any-port");
+    let agent = agent(&dir, 0, Vec::new());
+    let port = place(&agent, "r0").await.unwrap();
+    let record = PlacedShard::load(&agent.shard_dir("r0").unwrap());
+    assert_eq!(record.unwrap().map(|placed| placed.port), Some(port));
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The next start serves every directory with a shard's record in it, however
+/// little of the shard is left.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_removal_that_stops_half_way_leaves_nothing_to_serve() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = data_dir("half-removed");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let place = agent.shard_dir("r0").unwrap();
+    let locked = place.join("locked");
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("file"), "").unwrap();
+    let permit = |dir: &Path, mode| {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    permit(&locked, 0o500);
+    // The superuser removes such a directory all the same.
+    let removed = agent.drop_placed("r0").await;
+    assert!(!place.exists(), "{removed:?}");
+    let rest = dir.join("unnamed/removed-by-agent/r0");
+    let next = self::agent(&dir, 0, Vec::new());
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    if removed.is_err() {
+        permit(&rest.join("locked"), 0o700);
+    }
+    // Somebody moved this one away and may want it back.
+    let by_hand = dir.join("unnamed/removed/r1");
+    std::fs::create_dir_all(&by_hand).unwrap();
+    std::fs::write(by_hand.join("shard.docs"), "their rows").unwrap();
+    assert_eq!(next.open_placed().await, Ok(Vec::new()));
+    assert!(!rest.exists());
+    assert!(by_hand.join("shard.docs").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The node went on after a removal that stopped half way, and the plan placed
+/// and dropped a shard of that name once more.
+#[tokio::test]
+async fn a_removal_takes_the_rest_of_an_earlier_one_along() {
+    let dir = data_dir("removed-again");
+    let agent = agent(&dir, 0, Vec::new());
+    place(&agent, "r0").await.unwrap();
+    let place = agent.shard_dir("r0").unwrap();
+    let rest = dir.join("unnamed/removed-by-agent/r0");
+    std::fs::create_dir_all(&rest).unwrap();
+    std::fs::write(rest.join("file"), "").unwrap();
+    assert_eq!(agent.drop_placed("r0").await, Ok(Some(place.clone())));
+    assert!(!place.exists());
+    assert!(!rest.exists());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[tokio::test]

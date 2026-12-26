@@ -54,6 +54,7 @@ mod request_scope;
 mod rerank_candidates;
 mod rescore;
 mod results;
+mod row_hash;
 mod rpc;
 mod rpc_hybrid;
 mod rpc_lexical;
@@ -205,6 +206,7 @@ pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
 pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
+#[cfg(feature = "net")]
 use results::StreamHeapEntry;
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
@@ -418,13 +420,10 @@ pub struct CoordinatorServiceImpl {
     spellchecker: Option<Arc<turbo_client::QuerySpellchecker>>,
     /// Optional per-field contextual bigram spellcheckers overriding `spellchecker`.
     field_spellcheckers: Option<Arc<HashMap<String, Arc<turbo_client::QuerySpellchecker>>>>,
-    /// Optional one-pass query analyzer + typed NLP column mapping.
-    one_pass_query: Option<
-        Arc<(
-            turbo_client::OnePassQueryAnalyzer,
-            crate::turbo_bridge::NlpColumnSpec,
-        )>,
-    >,
+    /// Optional reader of the filters in a query's text.
+    one_pass_query: Option<Arc<crate::turbo_bridge::query_reader::QueryReader>>,
+    /// Tells the moment a query runs at.
+    query_clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>,
     /// Optional Stage-2 calibrated `RerankAndHighlight` policy.
     rerank_spec: Option<Arc<crate::turbo_bridge::rerank::RerankSpec>>,
 }

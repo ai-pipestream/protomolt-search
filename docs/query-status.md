@@ -52,7 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
-| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when this happened in the first pass and again in the one that replaced it, and the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -126,17 +126,45 @@ already been shared, the loss of the shard comes with a
 `PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A replica that
 answers in full opens at the shared floor and sends again every row that can
 still enter the answer; a graph walk may still miss one, and an answer left
-with fewer than `k` rows above the floor for it carries the same issue, also
-when a row from below the floor took the free place. On either route the
+with fewer than `k` rows above the floor for it, also when a row from below
+the floor took the free place, is dropped. The pass runs once more, with the
+copy that answered asked first, and no floor of a dropped row prunes it. An
+answer that comes out short again, because another copy broke in that pass,
+carries the same issue, and a request that refuses a partial answer fails. On either route the
 main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
 its seed pass first, primary or replica, so the seed's rows and the scanned
-rows carry one copy's ids. If the other copy answers after all, the pass
-runs again without anything of the seed's (`docs/hnsw.md`). A request that
-refuses a partial answer fails. The streamed route has no hedge yet: a slow
-primary is waited for until the shard timeout, and then the shard is lost.
+rows carry one copy's ids. A stream that also resolves rerank candidates
+stays open after its scan, and the other copy cannot answer for rows it did
+not scan. When a copy breaks there the pass runs once more as well, with the
+shard on its other copy; when that breaks too, the search fails. If the other copy answers after all, by a failover
+or by winning a race, or gives the shard back after it won, the pass runs
+again without anything of the seed's (`docs/hnsw.md`). A request that refuses a partial answer fails.
+
+With a hedge delay, a streamed shard whose primary has sent nothing when the
+delay passes gets its replica opened beside it, and the first copy to send
+anything answers for the shard; the other is stopped, and nothing it sends
+counts. No streamed row is kept before the race is decided, and rows held
+from the primary are set aside when the replica wins, so the shard's rows
+still come from one copy. A replica that fails in the race leaves the shard
+to its primary, its error weighed with the primary's should that fail too; a
+primary that fails in the race is a failover. A copy that won and fails later
+fails over to a fresh stream of the copy it beat, on the same rules as above:
+a primary to its replica, and a replica to the primary, which was only slower.
+When that primary answers in full it sends again every row that can still
+enter the answer. A full scan's answer is then whole and carries no issue. A
+graph walk that starts under a floor already shared may miss a row, and the
+search then runs once more, without racing the replica that broke, so none of
+its rows depend on the ones that were dropped: a `SEEDED_CAP` search always,
+and without its seed, any other search when fewer than `k` rows reach the
+shared floor. A primary that has sent
+something and then slows is not raced, nor is a shard whose stream opened on
+its replica.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under
-`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
+`QUERY_STAGE_ADMISSION`. So does the read a `Search` with raw dense controls
+makes before it, to check the controls against every shard; the answer tells
+of the failover once for both. A cascade has no backend read, and a
+`HybridSearch` with raw dense controls reads primaries only.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the
@@ -157,8 +185,7 @@ FP32 scoring pass pin by the same rule. Only a `Query` leads there, and a
 and `HybridSearch` accept no grant, a grant is served on in-process shards
 only, and nothing but a `Query` runs browse or the exact pass.
 
-In no other call does a replica answer for its primary: not in the
-streamed vector fan-out or the backend read before it, and outside a pinned
+In no other call does a replica answer for its primary: outside a pinned
 request not in a `Bm25Search`, a statistics round, a BM25 rescore or a
 lexical boost. A `HybridSearch` runs
 the cascade unless it names another fusion. With a primary down its vector
@@ -220,7 +247,8 @@ reranker that did not run does to the query:
 
 Two reasons give WARN even to a request that refuses a partial answer,
 because every row is still in the answer: `REPLICA_FAILOVER` and
-`MISSING_CANDIDATE`.
+`MISSING_CANDIDATE`. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
+missing, so the query fails with the error of the copy that broke.
 
 A request that carries a cursor always refuses a partial answer, whatever it
 asks.
@@ -536,13 +564,21 @@ follows the same rule with `INVALID_ARGUMENT`.
 `HEALTH_STATUS_WARN` or `HEALTH_STATUS_CRITICAL`.
 
 - A target the probe cannot reach is CRITICAL.
+- So is a target that answers but cannot be the shard it is listed as. It
+  serves another collection, it is a replica whose ids do not start where its
+  primary's do, or it holds ids that another shard holds too. An address that
+  names the wrong node, in the node list, in the shard map or after a node
+  moved, shows up this way. `error` says what the target reported and which
+  target contradicts it. When two shards hold the same ids, both are named,
+  since the reports do not show which of the two is wrong. A shard without
+  rows shares no ids yet and is not named.
 - A target is WARN when it answers the probe, but a query on this
   coordinator timed out on its shard, found it unavailable or was served by
   its replica. The issue stands until the shard's primary has answered both a
   health probe and a query cleanly since. `standing_issue` gives the reason.
 - The fleet takes the worst status among its targets, except that a shard
-  with one reachable and one unreachable target is WARN: its queries are
-  still answered.
+  with one CRITICAL target and one that is not is WARN: its queries are still
+  answered.
 
 A query marks a shard it went on without, a shard whose replica answered
 for it, and a shard whose timeout or unavailability failed it, whichever

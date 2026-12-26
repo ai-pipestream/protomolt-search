@@ -102,6 +102,8 @@ requires an existing, valid state file and syncs the loaded state before use;
 missing, malformed or unsupported-format state refuses instead of creating a
 new history. Close every old instance and service clone, including failed ones,
 before reopening; the ownership lock stays held until the last clone drops.
+That drop releases it at once, also when a child process or a program that
+looks at the server's open files still has the lock file open.
 Preserve the intended state file and resolve storage errors before reopening it. The
 legacy `open` constructor still permits initial bootstrap; that behavior must
 not be used to recover missing managed authority state.
@@ -179,8 +181,9 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   shard `s0`; their roots keep them apart. A placed shard is at
   `<root>/shards/<shard_id>/`: the shard's files (`shard`, `shard.wal/`,
   `shard.snap/` or `shard.segments/`) and `placed.toml`, the record of
-  what the plan said and how far the bootstrap got. A shard id or a
-  collection name that is not one plain path component (empty, `.`,
+  what the plan said and how far the bootstrap got. A root has to be on
+  one filesystem: the agent renames directories within it. A shard id or
+  a collection name that is not one plain path component (empty, `.`,
   `..`, or with a separator) is refused by name. So is a new placement
   whose shard id, or whose collection's name, differs from one already
   on the node only by letter case (`S0` beside `s0`, `Books` beside
@@ -241,11 +244,27 @@ no longer holds re-registers; a renewal that fails keeps the last
 granted length); every served shard is reported on the timer, after
 every flush, and right after registration — rows (the larger of the
 vector and document tips), tombstones, bytes on disk, immutable
-segments, generation, scoring and analysis fingerprints, ready; the
+segments, generation, scoring and analysis fingerprints (one per text
+field: zeros while no row uses it, and `unnamed` for text whose rows name
+no analyzer, so that text is not taken for an unused field), ready; the
 worker reads the plan every reconcile interval and executes the actions
 whose `target_node_id` is this node, in plan order. A shard report names
 the listener serving that shard; the lease owner vouches for its
-listeners, and another node's registered address is refused.
+listeners, and another node's registered address is refused. A report
+that fails does not keep the node's other shards from the plane.
+
+The plane can make a copy the primary again while its node removes it. So a
+node keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
+until the plane knows. When it starts, and on the same timer, it looks in the
+plan for a copy that it has removed and that the plane counts as ready. It
+reports such a copy as not ready, and the plane promotes another. It does so
+only while another active node has a ready copy. Otherwise the shard stays on
+the routes, and searches report it as lost.
+
+A copy whose files are missing without such a record is not reported as gone,
+nor is one that could not be opened. Its disk may not be mounted, and it can
+have writes that no other copy has yet. The plane goes on to count it as the
+node's copy.
 
 ### Upgrade order
 
@@ -354,13 +373,32 @@ given pair — a replica's single-writer ingest gate makes a race between
 them a loud refusal, not a corruption).
 
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
-completes with no output; the plane lists drops for retired copies
-after a promotion. A drop is refused, and the action stays pending,
-when the plane still lists this node's copy as the shard's primary, or
-when the shard is configured statically on the node (remove it from the
-configuration instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as
-unhandled by name and stay pending; `SPLIT_SHARD` runs the sequence
-below.
+completes with no output; the plane lists drops for retired copies after
+a promotion, and for the copies that other nodes hold of a shard that a
+split or a merge has replaced, once the published routes no longer lead
+to them and the rows are safe without them: each output has as many
+ready copies as the replication factor asks for, or the node has a ready
+copy of every output itself. A copy that is to go itself does not count.
+The plane takes such a drop back when this no longer holds, and the node
+asks for the plan again before it removes anything. It waits while the
+plane counts on another copy of the node that has rows of the shard and
+is not ready there. Until then the node needs the space for the old copy
+and the new ones together. The drop of a retired copy is listed only
+while another ready copy of the shard, one that is not to go itself, is
+on a node that holds its lease or drains. A copy that becomes the
+primary again is no longer dropped. In both cases a copy counts only once its
+node has reported or made it since it registered last, and since a drop of it
+was called off: a node can come back with another disk, or have removed the
+copy already.
+`refused_actions` names the drops that wait, and each shard that keeps a
+draining node from being emptied because no other active node is there to take
+a copy.
+
+A drop is refused, and the action stays pending, when the plane still
+lists this node's copy as the shard's primary, or when the shard is
+configured statically on the node (remove it from the configuration
+instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
+name and stay pending; `SPLIT_SHARD` runs the sequence below.
 
 ## Shard split
 
@@ -413,10 +451,17 @@ the same split:
    `ShardReplicaState` carry the limit, and a copy keeps its source's.
    `ReportShard` also fails a report whose range overlaps another
    shard's recorded range or a queued split's reservation (copies of one
-   shard share theirs), and a coordinator refuses a shard map whose
-   entries' stated ranges (`slot_offset` up to `slot_limit`) overlap. A
-   snapshot install fails, and the old image keeps serving, when the
-   image holds ids past the target's limit.
+   shard share theirs), and a report of a shard that a split or a merge
+   has replaced. The plane keeps the latest 1,024 of those in its state,
+   each with its name, generation, hash range and first id. So a
+   report that was on its way does not bring one back, not even when an
+   output has its name. A shard that was lost and is built again is not
+   one of them; one that was split and is then built again from its source
+   needs another name or other ids. A control plane from before this
+   record cannot read a state file that has one. A coordinator refuses a
+   shard map whose entries' stated ranges (`slot_offset` up to
+   `slot_limit`) overlap. A snapshot install fails, and the old image
+   keeps serving, when the image holds ids past the target's limit.
    A source with tombstones refuses ("compact it first"): the live tail
    moves appends only.
 2. Build: `reshard::split_stable_logs_ranged` replays the source's own
@@ -424,43 +469,129 @@ the same split:
    sidecar, postings rebuilt through the node's analysis backend),
    partitioned by the stable routing key's hash into the two ranges; a
    row without a stable key refuses by name (legacy rows are rebuilt
-   before a live split). The images move into the children's placed
-   directories and each child opens on a fresh listener with
-   `installed = true`, exactly as a placed replica does. A source bound
+   before a live split). Each image gets its `placed.toml` while it is
+   still under `<root>/splits/<shard_id>`, moves to its place in one
+   rename, and the child opens on a fresh listener with
+   `installed = true`, exactly as a placed replica does. `split.toml`
+   says that the children are built only after both are placed. A node
+   that stops before that, or that cannot write it, builds them again on
+   the next tick and replaces the ones it had placed, which it knows by
+   their `placed.toml`. A directory of a child's name that is not of this
+   split (a shard that somebody put there, or one without a record) is left
+   alone: the split waits, naming it, until it is moved away. The plane
+   keeps the children's ids for the split and takes no report of a child
+   before the split is complete, so the node reports only its other shards
+   until then. `placed.toml` names the split (`split_action`) for as long.
+   If the node loses its lease here, another copy of the source is promoted
+   and split, and its children have the same names and other ids. A
+   `COPY_REPLICA` of such a child to this node then removes the child it
+   had and installs the primary's image. A source bound
    to a mapping before the cutoff gives every child its binding here, a
    child without rows included, and that child logs the binding when it
    opens: its log then holds everything a later split or replica needs.
 3. Tail: `replication::catch_up_children_once` streams the source's log
    after the baseline cutoff and applies each record to the child its
    key routes to, until the children are within `--replica-lag-bound`.
-   A mapped binding in that stretch (the source was bound after the
+   Under a steady writer they never reach the default of 0: give a bound
+   larger than what a client sends at a time. A mapped binding in that stretch (the source was bound after the
    baseline was cut) goes to every child, rows routed to it or not, and
    the tail's clock moves only after each child has acknowledged the
    analysis, vector and index contracts exactly as logged.
 4. Fence and drain: the source's ingest is fenced
-   (`NodeServiceImpl::fence_ingest`; every later ingest stream refuses
-   `FAILED_PRECONDITION` naming the children and the action, queries
-   keep answering), the tail runs once more, and the source's watermark
-   must not move past it. The fenced source is reported so the plane's
-   record carries its final counts, and the children's rows are checked
-   against them here as well.
+   (`NodeServiceImpl::fence_new_rows`), the tail runs once more, and the
+   source's watermark must not move past it. A fenced shard refuses every
+   later ingest stream, delete, replacement, mapping (`ApplyWalBinding`),
+   vector backend, snapshot install and compaction with
+   `FAILED_PRECONDITION`, naming the children and the action; queries,
+   `Flush` and exports keep answering. A stream says that it is open before
+   it asks for the fence, so either it is refused or the split sees it, and
+   the split waits until it has ended. A stream can stay open without an end,
+   also when its client is gone. So when the next tick still finds it open,
+   the source opens again for that tick, and the split tries again at the tick
+   after it. Such a stream holds the split off for as long as it is open, and
+   what other clients send for every other tick.
+
+   One stream is let in: the vectors of documents that are already there
+   (or the documents, when the vectors came first). It is asked at its start
+   only, so it can bring more than the missing half, and then the other half
+   of those rows is let in as well. The split sees each of these streams too,
+   and what they bring goes to the children. A source whose last
+   row waits for its other half is not fenced, and a fence that found one
+   comes off again, because that half may never come; the next tick goes
+   on when the row is whole. A document whose vector never comes holds the
+   split off.
+
+   The fence is in `split.toml` before the last drain. A node that restarts
+   puts it up again before the source's listener accepts, so no write gets
+   in between, whether the plane has taken the children or not. The source
+   takes writes again when its split cannot go on here: a row was deleted
+   or its log was rewritten while it was open, or the plane does not have
+   the split any more. A split record that cannot be read keeps the source
+   closed, and the refusal names the file.
+
+   A source that its split has closed stays closed for clients when it is no
+   longer the primary: what one of them writes there would be in that copy
+   alone. One that loses its role at a tick at which it is open goes on taking
+   what clients send it, like any other shard that loses its role. The copy takes
+   what its catch-up brings from the new primary, and a whole snapshot.
+   Every write of the catch-up says that it is one
+   (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
+   replay; a closed copy refuses a coordinator of an older version, which
+   does not say it. The refusal says that this is a copy. A client's stream
+   that was open before ends with it, also one that sends nothing, so that the
+   catch-up gets the shard's one place for streams. Some rows of such a stream
+   can be in the copy; the client got no yes for them and sends the stream
+   again to the new primary. A row that is going in at that moment is in the
+   copy before it closes, and every later one is refused. The same goes for the
+   mapping that a mapped stream brings with its first message. The copy opens when
+   it is the primary again and the plan does not have its split, or when a new
+   image takes its place.
+
+   A failed publication or a pending recovery closes a shard as well. A copy
+   that is closed for both takes nothing, also not from its primary, and stays
+   closed for clients when the other reason is gone.
+
+   Nothing brings such a copy up to date by itself yet. The agent does not
+   follow a primary with a shard of the configuration. It does so with a placed
+   one, but the log of a primary that was made from an image does not go back
+   to its first row, and the catch-up stops with "install its base image before
+   catch-up". The plane lists the copy as ready and plans no new image. Until
+   it does, install one by hand: `InstallSnapshotFrom` at the copy, with the
+   address of the new primary as `peer_addr`. Do that before the node of the
+   new primary leaves, because the rows that the copy lacks are on that node
+   alone.
+
+   The fenced source is reported so the plane's record carries its final
+   counts, and the children's rows are checked against them here as well.
 5. Complete: `CompletePlacementAction` with the children as ready
    primaries at the action's target generation. The plane's checks (range
    tiling, row conservation, the scoring and analysis identity) replace
    the source's record with the children's and publish the topology; a
    refusal leaves the source fenced and reported, and the next tick
    retries.
-6. Retire: the source is no longer served or reported. A placed source
-   is removed like a dropped copy; a configured source keeps its files
-   and leaves a marker under `<root>/retired/<shard_id>`, which the
-   agent honors across restarts until the shard is removed from the
-   configuration and the marker deleted.
+6. Retire: the source is no longer served by the agent or reported. A
+   placed source is removed like a dropped copy: its directory leaves its
+   place in one rename, to `<root>/removed-by-agent/<shard_id>`, and a
+   start deletes what is left there. A configured source keeps its files
+   and leaves a marker under `<root>/retired/<shard_id>`, a line of text
+   that names the action and the children. The agent honors the marker
+   across restarts, whatever is in it, until the shard is removed from the
+   configuration and the marker deleted. The source's listener stays up as
+   long as the shard is configured: it answers queries and refuses writes.
+
+A node that stops after the plane took the children, or that never heard
+the plane's answer, ends the split by itself: at its start before the first
+report, and on every tick, it looks in the plan for the children of its open
+splits, marks them ready and retires the source. A start also ends the record
+of a split whose source is already retired or removed, so a later shard can
+have that name.
 
 The children are one-segment catalogs built from images, so they carry
 `preexisting` rows in their WAL manifests: a later split of a child
 waits on image-aware resharding (`docs/resharding.md`). Ingest routed
 by the old topology between the fence and the publication is refused,
-not lost; the client retries against the new generation.
+not lost; the client retries against the new generation. So is a delete,
+whose row has another id there: resolve it again.
 `tests/split_shard.rs` pins the sequence: the plane plans the split of an
 over-full primary, rows ingested after the plan reach the children
 through the tail, the hook before completion sees the fence refusal by
@@ -549,7 +680,10 @@ Invalid or partial output leaves the action and live topology unchanged.
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.
 Only a complete gap-free topology is added to history and published to the
-live coordinator. Rollback restores a historical route set as a new, monotonic
+live coordinator. A shard on a draining node is routed to until another node
+has taken it over. A shard whose primary cannot be reached keeps the route it
+has: searches name it as lost, and the routes of the other shards go on to
+change. Rollback restores a historical route set as a new, monotonic
 topology generation.
 
 ## Embedded and mobile

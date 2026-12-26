@@ -166,10 +166,109 @@ rather than sealing a document-only segment they could never join, so a
 driver that sends its rows in blocks (the rebuild driver's
 `--ingest-block`) never waits longer than one block. A flush or a
 compaction with disagreeing counts refuses by name at once (a segment's
-artifacts cover the same rows); mapped ingest keeps them aligned. Vectors that arrive after document-only rows were sealed are
-refused by name ("rows are sealed in segments without vectors"). A
-documents-only shard seals documents-only segments (no vector artifact);
-the catalog and its collectors accept them.
+artifacts cover the same rows); mapped ingest keeps them aligned. Vectors
+that come after document-only rows were sealed are refused by name ("rows
+are sealed in segments without vectors"), before anything is logged and
+whether or not the shard has a calibration. That holds for `AddVectors` and
+for a mapped row with a vector: the vector's segment would have to start at
+a row that is sealed already, and a replica could not follow it. A mapped
+row without a vector is taken. A documents-only shard seals documents-only
+segments (no vector artifact); the catalog and its collectors accept them.
+
+**A calibration over documents alone.** `ConfigureVectorBackend` may come
+before or after a shard's first documents, and vectors may never come. On
+a shard with a calibration a sealed document takes one place in the vector
+index and one in the exact rows whether it has a vector or not. A search
+skips a place without a vector; `Health.num_vectors` counts places, so on
+such a shard it equals the documents.
+
+The calibration is on disk when `ConfigureVectorBackend` returns, in two
+files, and a call that cannot write one of them fails and leaves the shard
+without a calibration, so it can be sent again. The manifest of the log
+takes the dimension and the provider state, because a compaction and a
+split build the vectors from the log under them. The manifest accepts them
+until the log holds its first vector, whatever documents it holds; the
+first vector of a shard without a calibration settles them in the same way,
+before it is logged. No sealed image can carry the calibration while no
+segment holds a vector, so the empty tail image at the index path carries
+it. A flush writes that image again only when the calibration has changed
+or the file is gone. A new image is written beside the old one and takes
+its place in one step. A restart and a snapshot install read the dimension
+and the calibration from the image, a compaction and a reshard child keep
+it, and all of them count the same places as the shard did before. A start
+also completes the manifest of a log that an earlier build left without the
+state. A compaction of a shard without a log still refuses segments without
+a vector image.
+
+A calibration waits for a flush that is writing, because the rows of that
+flush are in no segment until it ends. While a compaction rewrites the shard,
+a first calibration is refused: the compaction puts a log and an index in
+place that do not have it. Send it again when the compaction has ended. A
+vector for a document that a flush has already taken comes too late, as one
+for a sealed document does. The children of a split start with what the source
+serves. A source can have lost its calibration to a restart under an earlier
+build while its log still names it; its children then start without one, and
+take the same calibration again as the source does.
+
+### Memory for rows in no segment yet
+
+A count of rows does not bound memory: a row takes what its text and its
+vector take, and a process serves many shards. `--write-memory-bytes`
+(config `write_memory_bytes`) is one limit over every shard of the process.
+It counts, as rows arrive:
+
+- the documents and vectors of every tail,
+- those a seal is writing out, until its segment is published,
+- a compaction's copy of the rows written while it runs,
+- the requests and analyses each open ingest stream has in flight.
+
+Unset, it is a quarter of the memory the process may use, which
+`docs/mmap-vectors.md` defines under "Memory for scanning". That default is for
+one process on a machine; several that share one are each given their part.
+
+- **Past half of the limit** the largest tail that can be sealed is sealed
+  while writes go on, one at a time, whichever shard it belongs to. Writes
+  reach the limit only when they outrun the disk.
+- **When vectors complete a tail** past that half, the tail is sealed then:
+  with documents and vectors sent in turn there may be no complete tail to
+  find a moment later. A tail under its share of a quarter of the limit is
+  left to grow.
+- **At the limit** a write waits for the seal. A stream first applies the
+  documents it has in flight and takes no more meanwhile. Vectors for
+  documents the tail holds are always taken, because those documents cannot
+  be sealed without them. So is one document behind a vector without one:
+  that tail can be sealed once a whole row follows.
+  Documents behind a segment that was flushed without vectors can get none,
+  so they wait for none and are sealed.
+- **When nothing can be sealed** a write waits for as long as vectors that
+  documents wait for keep landing on any shard. It is refused with
+  `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no
+  shard waits for any, as when the rows belong to shards that seal nothing: those with no
+  index path, and those with vectors and no documents. The message says what
+  holds the memory. Rows applied before the refusal stay; `Health` reports how many the
+  shard holds (`document_slots`). A driver that sends blocks of documents and
+  then their vectors to many shards at once needs a limit of about twice one
+  block of each. A tail whose seal failed is passed over for the next largest.
+- **A document larger than the whole limit** gets in once the tails before it
+  are sealed. The limit can be passed by one document for each open stream.
+- **A compaction** writes its copy out by itself, into another of its outputs
+  each time the copies of all the shards in compaction take a quarter of the
+  limit, and it reads the log a few megabytes at a time. The copy alone refuses no
+  write. The outputs are in no manifest until the cutover: a run that fails
+  removes them, and an open after a crash takes them back with the cutover.
+
+`--seal-tail-docs` stays as the second limit, for how many rows one segment
+may have. With many shards loading at once the memory limit seals each tail
+smaller than that, and compaction merges the segments. A documents-only shard
+that is to get vectors later has to be told so before its first document
+(`ConfigureVectorBackend`), or a seal makes a segment they cannot join.
+
+The rows are counted at what the allocator hands out for them, which
+`tests/write_memory_count.rs` holds to the allocator's own count;
+`tests/write_memory.rs` loads many shards at once. The
+`turbovec_write_memory_*` metrics report the use, the tails sealed early and
+the writes refused (`docs/metrics.md`). What the build of a compaction or a
+reshard takes, and retained multi-resolution vectors, are outside this limit.
 
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
@@ -214,9 +313,19 @@ agree on the complete binding. See [empty generation bindings](empty-generation-
 for atomic publication, compaction and old-reader behavior.
 
 All segments in a set must use the same exhaustive, higher-is-better vector
-contract and the same scoring and analysis fingerprints. Positional ranges may
-not overlap. Stable product identity remains in document lineage rather than
-in those generation-local positions.
+contract and the same scoring fingerprint. Positional ranges may not overlap.
+Stable product identity remains in document lineage rather than in those
+generation-local positions.
+
+The segments of a set name one analysis fingerprint for each text field that
+their rows use. A segment without a row that uses the field has the
+fingerprint 0 and agrees with any other, so a shard can start to use a field
+late. Text whose rows named no analyzer has the fingerprint 0 as well, and it
+agrees with no named one: the shard refuses the first row that would mix the
+two. An open reads this from the BM25 image of each segment and refuses a
+`segment.json` that says something else. A release from before this rule
+refuses the whole set as soon as one segment names a fingerprint that another
+one does not, so there is no way back to it for such a shard.
 
 ## Query exactness
 

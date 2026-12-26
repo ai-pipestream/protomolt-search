@@ -1,6 +1,7 @@
 //! The lease loop's schedule, read off a plane reached over an in-memory
 //! pipe under a paused clock: every wait is exact and nothing sleeps.
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,7 @@ use crate::pb::{
     ClusterPlan, CompletePlacementActionRequest, DrainNodeRequest, GetClusterPlanRequest,
     NodeLease, PlanBalanceRequest, PlanBalanceResponse, ReconcileClusterRequest,
     RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest, RollbackClusterRequest,
+    ShardReplicaState,
 };
 
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
@@ -30,8 +32,11 @@ use crate::pb::{
 /// `answer_after` and a plan read after `plan_after`, is unavailable to
 /// the first `unavailable` registrations, fails the renewal numbered in
 /// `failed` with the code beside it, and notes when each renewal arrived.
+/// Each plan read takes the next of `plans`, and an empty plan after them.
+/// It notes each `completed` action and each `reported` copy, and refuses to
+/// take a copy of the shards in `refused`.
 #[derive(Clone)]
-struct ScriptedPlane {
+pub(super) struct ScriptedPlane {
     ahead_ms: i64,
     lengths: Arc<[u64]>,
     register_after: Duration,
@@ -42,10 +47,14 @@ struct ScriptedPlane {
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
     renewed_at: Arc<Mutex<Vec<Instant>>>,
+    pub(super) plans: Arc<Mutex<VecDeque<ClusterPlan>>>,
+    pub(super) completed: Arc<Mutex<Vec<u64>>>,
+    pub(super) reported: Arc<Mutex<Vec<ShardReplicaState>>>,
+    pub(super) refused: &'static [&'static str],
 }
 
 impl ScriptedPlane {
-    fn new(ahead_ms: i64, lengths: &[u64]) -> Self {
+    pub(super) fn new(ahead_ms: i64, lengths: &[u64]) -> Self {
         ScriptedPlane {
             ahead_ms,
             lengths: lengths.into(),
@@ -57,6 +66,10 @@ impl ScriptedPlane {
             grants: Arc::default(),
             registrations: Arc::default(),
             renewed_at: Arc::default(),
+            plans: Arc::default(),
+            completed: Arc::default(),
+            reported: Arc::default(),
+            refused: &[],
         }
     }
 
@@ -115,19 +128,30 @@ impl ClusterControl for ScriptedPlane {
 
     async fn get_cluster_plan(&self, _: Request<GetClusterPlanRequest>) -> Plan {
         tokio::time::sleep(self.plan_after).await;
-        Ok(Response::new(ClusterPlan::default()))
+        let plan = self.plans.lock().unwrap().pop_front();
+        Ok(Response::new(plan.unwrap_or_default()))
     }
 
     async fn drain_node(&self, _: Request<DrainNodeRequest>) -> Plan {
         not_served()
     }
 
-    async fn report_shard(&self, _: Request<ReportShardRequest>) -> Plan {
-        not_served()
+    async fn report_shard(&self, request: Request<ReportShardRequest>) -> Plan {
+        let replica = request.into_inner().replica.unwrap();
+        if self.refused.contains(&replica.shard_id.as_str()) {
+            return Err(Status::invalid_argument("scripted"));
+        }
+        self.reported.lock().unwrap().push(replica);
+        Ok(Response::new(ClusterPlan::default()))
     }
 
-    async fn complete_placement_action(&self, _: Request<CompletePlacementActionRequest>) -> Plan {
-        not_served()
+    async fn complete_placement_action(
+        &self,
+        request: Request<CompletePlacementActionRequest>,
+    ) -> Plan {
+        let action_id = request.into_inner().action_id;
+        self.completed.lock().unwrap().push(action_id);
+        Ok(Response::new(ClusterPlan::default()))
     }
 
     async fn reconcile_cluster(&self, _: Request<ReconcileClusterRequest>) -> Plan {
@@ -147,7 +171,7 @@ impl ClusterControl for ScriptedPlane {
 }
 
 /// A channel to `plane` over an in-memory pipe.
-fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
+pub(super) fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
     let (near, far) = tokio::io::duplex(64 * 1024);
     tokio::spawn(
         Server::builder()
@@ -178,7 +202,7 @@ fn data_dir(tag: &str) -> PathBuf {
 
 /// An agent with no shards that asks for the plane's own lease length
 /// and whose report and worker timers stay out of the test's window.
-fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
+pub(super) fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
     let agent = NodeAgent::new(
         NodeAgentConfig {
             node_id: "a".into(),
@@ -198,6 +222,7 @@ fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
             phrase_index: None,
             tls: None,
             max_message_bytes: crate::MAX_MESSAGE_BYTES,
+            keepalive: Default::default(),
         },
         Vec::new(),
     );
@@ -224,7 +249,7 @@ async fn ended_now(loops: Vec<tokio::task::JoinHandle<()>>) {
 }
 
 /// Run the agent's loops for `run_for` and stop them.
-async fn run_loops(agent: &NodeAgent, run_for: Duration) {
+pub(super) async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     let (stop, shutdown) = watch::channel(false);
     let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(run_for).await;

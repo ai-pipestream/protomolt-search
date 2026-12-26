@@ -21,7 +21,9 @@ pub(super) struct ReplayScope {
     /// Skip vector records without decoding or copying their rows; for
     /// scans that only read document lineage.
     pub(super) documents_only: bool,
-    /// Skip records past this generation clock; `u64::MAX` reads all.
+    /// Stop at the first record past this generation clock; `u64::MAX`
+    /// reads all. The clocks rise within a file, so nothing behind such a
+    /// record belongs to the scope.
     pub(super) upto_clock: u64,
     /// Refuse a record whose id does not hash to the file it sits in.
     /// A spill cut by a column files records by value, not by id hash.
@@ -79,7 +81,7 @@ fn replay_file(file: BucketFile<'_>, out: &mut Replay) -> Result<(), String> {
         .map_err(|e| format!("replay {}: {e}", path.display()))?
     {
         if !admits_clock(file, record.clock)? {
-            continue;
+            break;
         }
         match record.op {
             Some(wal_record::Op::AddVectors(add)) => replay_vectors(file, add, out)?,

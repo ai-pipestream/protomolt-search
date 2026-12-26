@@ -110,6 +110,32 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// Whether the node has reported or made the copy since it registered last,
+    /// and since a removal of it was last called off. Before that, the node can
+    /// have another disk, or have removed the copy.
+    #[serde(default)]
+    pub(super) confirmed: bool,
+}
+
+impl StoredReplica {
+    /// Whether another copy can be removed because this one is there.
+    pub(super) fn is_sure(&self) -> bool {
+        self.ready && self.confirmed
+    }
+
+    /// Whether this shard and `other` can hold the same rows, or a part of
+    /// them, as far as their analyzers tell. A node reports one fingerprint
+    /// per text field, all zeros while no row uses it. Which rows a split
+    /// child got, or a replica so far, decides that, so such a field agrees
+    /// with any other. Text whose rows name no analyzer is reported as
+    /// `unnamed`, which agrees with itself.
+    pub(super) fn analyzes_like(&self, other: &Self) -> bool {
+        let fields = |replica: &Self| replica.analysis_fingerprint.split(',').count();
+        let open = |field: &str| !field.is_empty() && field.bytes().all(|digit| digit == b'0');
+        let pairs = self.analysis_fingerprint.split(',');
+        let mut pairs = pairs.zip(other.analysis_fingerprint.split(','));
+        fields(self) == fields(other) && pairs.all(|(a, b)| a == b || open(a) || open(b))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -121,11 +147,28 @@ pub(super) struct StoredRoute {
     pub(super) hash_hi: u64,
 }
 
+impl StoredRoute {
+    /// Whether this has `copy` as its primary or its replica. A node can serve
+    /// several shards at one address, so the range counts too.
+    pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
+        let is_at = |addr: &str| addr == copy.addr;
+        (self.hash_lo, self.hash_hi) == (copy.hash_lo, copy.hash_hi)
+            && (is_at(&self.addr) || self.replica.as_deref().is_some_and(is_at))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredTopology {
     pub(super) generation: u64,
     pub(super) routes: Vec<StoredRoute>,
+}
+
+impl StoredTopology {
+    /// Whether a route has `copy` as its primary or its replica.
+    pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
+        self.routes.iter().any(|route| route.leads_to(copy))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -148,6 +191,22 @@ pub(super) struct StoredAction {
     /// held for as long as the action is queued.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) child_slot_ranges: Vec<(u64, u64)>,
+}
+
+/// A shard that a split or a merge has replaced, as it was then.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredReplaced {
+    pub(super) shard_id: String,
+    /// The generation it was replaced at. Every output has a higher one.
+    pub(super) generation: u64,
+    pub(super) hash_lo: u64,
+    pub(super) hash_hi: u64,
+    pub(super) slot_offset: u64,
+    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// still on its way has no address.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) copies: Vec<StoredReplica>,
 }
 
 /// An action the last reconcile found due but could not queue.
@@ -193,6 +252,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// The latest shards that splits and merges have replaced, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) replaced: Vec<StoredReplaced>,
 }
 
 impl Default for StoredState {
@@ -213,6 +275,7 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            replaced: Vec::new(),
         }
     }
 }

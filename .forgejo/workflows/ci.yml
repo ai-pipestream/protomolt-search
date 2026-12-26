@@ -31,14 +31,16 @@ env:
   CARGO_TERM_COLOR: never
   CARGO_NET_RETRY: "5"
   RUSTUP_MAX_RETRIES: "5"
-  # The runner bind-mounts the host /tmp (the large md0 volume) into job
-  # containers; the container overlay sits on the host root disk, which a
-  # test build fills. One shared target dir doubles as a dependency cache,
-  # and cargo's build-dir lock serializes this repo's jobs on the host.
+  # The runner mounts the host's /tmp/forgejo-ci, on a large volume, into job
+  # containers; everything else in a container, its /tmp too, sits on the
+  # host's root disk, which a test build fills. One shared target dir doubles
+  # as a dependency cache, and cargo's build-dir lock serializes this repo's
+  # jobs on the host.
   CARGO_TARGET_DIR: /tmp/forgejo-ci/psearch-rust-ci-target
-  # Shared with the host's own builds through the same /tmp: at most this
-  # many rustc processes (compiles and links) run at once on the host.
-  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/rustc-slots
+  # Shared with the other jobs on the host, and with the host's own builds
+  # where those name the same directory (AGENTS.md): at most this many rustc
+  # processes (compiles and links) run at once.
+  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/forgejo-ci/rustc-slots
   PIPESTREAM_RUSTC_SLOTS: "12"
   # Above this the shared target dir is wiped before the job builds.
   TARGET_DIR_CAP_GB: "60"
@@ -148,12 +150,31 @@ jobs:
           rustc --version && cargo --version && protoc --version && rg --version | head -1 && node --version
           node -e 'const major = Number(process.versions.node.split(".")[0]); if (major < 17) { console.error(`the console UI tests need Node 17 or later; this job has ${process.version}`); process.exit(1); }'
 
+      # The container's own /tmp is on the host's root disk, which every other
+      # runner and container there fills too. The tests' files go to the disk
+      # of the target dir, next to it and not in it, so that no wipe takes
+      # them.
+      - name: A temp dir for this job
+        run: |
+          dir=$(scripts/ci-temp-dir.sh /tmp/forgejo-ci/psearch-tmp)
+          echo "TMPDIR=$dir" >> "$GITHUB_ENV"
+          echo "JOB_TEMP_DIR=$dir" >> "$GITHUB_ENV"
+
       - name: Cap the shared target dir
         run: |
           set -euo pipefail
           mkdir -p "$CARGO_TARGET_DIR"
           used_gb=$(du -s --block-size=1G "$CARGO_TARGET_DIR" | cut -f1)
           echo "shared target dir: ${used_gb}G (cap ${TARGET_DIR_CAP_GB}G)"
+          # Without room a test fails with "No space left on device", which
+          # reads as a defect in the change. The tests write to TMPDIR, tools
+          # with a path of their own to /tmp.
+          df -h "$CARGO_TARGET_DIR" "$TMPDIR" /tmp
+          df -i "$CARGO_TARGET_DIR" "$TMPDIR" /tmp
+          free_gb=$(df --output=avail --block-size=1G "$CARGO_TARGET_DIR" | tail -n 1 | tr -d ' ')
+          if (( free_gb < TARGET_DIR_CAP_GB - used_gb )); then
+            echo "::warning::${free_gb}G free for the target dir, which may still grow by $((TARGET_DIR_CAP_GB - used_gb))G; a failure in this run may be the disk's"
+          fi
           if [[ "${{ inputs.wipe_target }}" != true ]] && (( used_gb <= TARGET_DIR_CAP_GB )); then
             exit 0
           fi
@@ -195,6 +216,10 @@ jobs:
       - name: Android and iOS compile gates
         run: scripts/check-mobile.sh
 
-      - name: Target dir size after the run
+      # A cancelled job may not get here; the next one removes what it left.
+      - name: Free disk after the run, and this job's temp dir removed
         if: always()
-        run: du -sh "$CARGO_TARGET_DIR" || true
+        run: |
+          du -sh "$CARGO_TARGET_DIR" ${JOB_TEMP_DIR:+"$JOB_TEMP_DIR"} || true
+          df -h "$CARGO_TARGET_DIR" /tmp || true
+          if [ -n "${JOB_TEMP_DIR:-}" ]; then rm -rf -- "$JOB_TEMP_DIR"; fi

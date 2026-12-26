@@ -22,13 +22,13 @@ enum QueryStatus {
 // Health of a shard target or of the fleet, as GREEN / YELLOW / RED.
 enum HealthStatus {
   HEALTH_STATUS_UNSPECIFIED = 0;
-  // Reachable, and no query issue stands against it.
+  // Answers as its shard, and no query issue stands against it.
   HEALTH_STATUS_OK = 1;
-  // Reachable, but a query timed out on it, found it unavailable or was
+  // Answers, but a query timed out on it, found it unavailable or was
   // served by its replica, and it has not yet answered both a health probe
   // and a query cleanly since.
   HEALTH_STATUS_WARN = 2;
-  // Not reachable.
+  // Not reachable, or answers as another shard or collection.
   HEALTH_STATUS_CRITICAL = 3;
 }
 
@@ -62,9 +62,12 @@ enum QueryIssueReason {
   // the other shards held above the floor of the rows it keeps; a request
   // that refuses a partial answer fails instead. And without a loss, when
   // the second copy's graph walk did not find a row the first copy's had,
-  // and so the answer holds fewer than `k` rows above that floor: it is
-  // short, or its last rows are ones a shard sent before the floor reached
-  // it, below rows the floor pruned.
+  // and so the answer holds fewer than `k` rows above that floor. The search
+  // then runs once more, of the copies that answered, and this is reported
+  // only when another copy broke in that run with the same result: the
+  // answer is short, or its last rows are ones a shard sent before the floor
+  // reached it, below rows the floor pruned. A request that refuses a
+  // partial answer fails here too.
   QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
