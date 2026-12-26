@@ -142,7 +142,7 @@ impl CoordinatorServiceImpl {
     /// from moved. The identities are read at the pinned versions, so a row
     /// that moved after the validation asked its shard is refused by that
     /// read, and the two go out together.
-    async fn certify_reads(
+    pub(super) async fn certify_reads(
         &self,
         result: Result<crate::pb::QueryResponse, Status>,
         reads: &[(String, StatsClaim)],

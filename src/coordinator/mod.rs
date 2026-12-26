@@ -10,6 +10,8 @@ mod builders;
 #[cfg(test)]
 mod candidate_fetch_tests;
 mod cascade;
+#[cfg(test)]
+mod closing_read_tests;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
