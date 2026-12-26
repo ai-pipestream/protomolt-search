@@ -111,7 +111,7 @@ fn agent_config(
         data_dir,
         node_addr: node_addr.to_string(),
         advertise_host: "127.0.0.1".to_string(),
-        replica_listen: "127.0.0.1:0".parse().unwrap(),
+        replica_listen: pipestream_search::harness::replica_listen(),
         lease_ms,
         report_ms: 10_000,
         reconcile_ms: 10_000,
