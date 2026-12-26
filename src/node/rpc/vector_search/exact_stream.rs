@@ -19,7 +19,7 @@ struct ExactStreamLoop<'a> {
     packing: BatchPacking<'a>,
     allow: Option<&'a crate::boolean_bits::Bits>,
     ranges: &'a [(usize, usize)],
-    parallel: usize,
+    lane: &'a HeldLane,
 }
 
 #[derive(Default)]
@@ -53,8 +53,8 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     let scored = run
-        .exact
-        .score_slots_profiled(&run.ctx.start.vector, &scratch.slots, run.parallel)
+        .lane
+        .score(run.exact, &run.ctx.start.vector, &scratch.slots)
         .map_err(|e| Status::internal(format!("exact FP32 stream scan failed: {e}")))?;
     out.blocks += 1;
     out.fp32_rows += scored.rows.len() as u64;
@@ -196,7 +196,7 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
         .unwrap_or_else(|| format!("exact-fp32:dim={dim}"))
 }
 
-pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) -> StreamScanResult {
+pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) -> StreamScanResult {
     let parents = if ctx.start.collapse_parents {
         let n = exact_row_span(&read_shard(&ctx.state));
         Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
@@ -247,7 +247,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         },
         allow: allow.as_ref(),
         ranges: &ranges,
-        parallel,
+        lane,
     })?;
     let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
     if certified && totals.fp32_rows != admitted {

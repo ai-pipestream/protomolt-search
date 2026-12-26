@@ -2,8 +2,9 @@
 
 use super::pruned_cursor::Pair;
 use super::ranking::HeapEntry;
-use super::{ChainCtx, FieldQuery, PruneStats};
+use super::{ChainCtx, FieldQuery, Phrase, PruneStats};
 use std::collections::BinaryHeap;
+use std::ops::Range;
 
 pub(super) struct Cutoff<'a> {
     pub floor: f64,
@@ -28,6 +29,8 @@ impl Cutoff<'_> {
 pub(super) struct Scan<'a> {
     pub pairs: Vec<Pair<'a>>,
     pub heap: BinaryHeap<HeapEntry>,
+    /// The query positions of the phrase group's terms.
+    group: Range<usize>,
     finished: (u64, u64),
     order: Vec<usize>,
     rank: Vec<usize>,
@@ -89,10 +92,21 @@ fn partition_by(
 }
 
 impl<'a> Scan<'a> {
-    pub fn new(pairs: Vec<Pair<'a>>, count: usize) -> Self {
+    pub fn new(
+        pairs: Vec<Pair<'a>>,
+        fields: &[FieldQuery<'_>],
+        phrase: Option<Phrase<'_>>,
+    ) -> Self {
+        let terms = |fields: &[FieldQuery<'_>]| fields.iter().map(|field| field.terms.len()).sum();
+        let count: usize = terms(fields);
+        let group = phrase.map_or(0..0, |phrase| {
+            let start: usize = terms(&fields[..phrase.field]);
+            start..start + phrase.weights.len()
+        });
         Self {
             pairs,
             heap: BinaryHeap::new(),
+            group,
             finished: (0, 0),
             order: Vec::new(),
             rank: Vec::new(),
@@ -222,10 +236,16 @@ impl<'a> Scan<'a> {
             }
         }
         self.touched.sort_unstable();
-        let mut score = 0.0;
+        let (mut score, mut strongest) = (0.0, 0.0_f64);
         for &position in &self.touched {
-            score += self.contributions[position];
+            let contribution = self.contributions[position];
+            if self.group.contains(&position) {
+                strongest = strongest.max(contribution);
+            } else {
+                score += contribution;
+            }
         }
+        score += strongest;
         let score = chain.map_or(score, |(chain, columns)| chain.eval(score, doc, columns));
         prune.candidates_evaluated += 1;
         prune.postings_scored += self.touched.len() as u64;

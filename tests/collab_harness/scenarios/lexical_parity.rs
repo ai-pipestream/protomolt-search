@@ -198,19 +198,26 @@ fn per_node(spans: &[CallSpan]) -> Vec<(String, Vec<(usize, String)>)> {
 
 /// Unary `Query`: every node sees, in order, a version probe pinning the
 /// read set, a statistics read when the coordinator's cache is `cold`,
-/// exactly one `shard_rpc`, one `FetchValues` for hit identities, and a
-/// closing version probe validating the pinned set. Each phase arrives in
-/// order and completes on every node before any node sees the next.
+/// exactly one `shard_rpc`, and then, in either order, one `FetchValues` for
+/// hit identities and a closing version probe validating the pinned set. Each
+/// phase arrives in order and completes on every node before any node sees
+/// the next.
 fn assert_unary_fanout(spans: &[CallSpan], shard_rpc: &str, cold: bool) {
     let mut want = vec!["version", "stats", shard_rpc, "FetchValues", "version"];
     if !cold {
         want.remove(1);
     }
+    // The last two calls go out together, as one phase.
+    let closing = want.len() - 2;
     let mut phase_of = Vec::new();
     for (node, seen) in per_node(spans) {
-        let roles: Vec<&str> = seen.iter().map(|(_, r)| r.as_str()).collect();
+        let mut roles: Vec<&str> = seen.iter().map(|(_, r)| r.as_str()).collect();
+        if let Some(closing) = roles.get_mut(closing..) {
+            closing.sort_unstable();
+        }
         assert_eq!(roles, want, "calls on {node}");
-        phase_of.extend(seen.iter().enumerate().map(|(phase, (id, _))| (*id, phase)));
+        let phases = seen.iter().enumerate();
+        phase_of.extend(phases.map(|(call, (id, _))| (*id, call.min(closing))));
     }
     phase_of.sort();
     let phases: Vec<usize> = phase_of.iter().map(|(_, phase)| *phase).collect();
@@ -247,16 +254,17 @@ fn assert_phase_barrier(phased: &[(usize, &CallSpan)]) {
 /// each progress snapshot the stream publishes adds an identity
 /// `FetchValues` and a validating version probe while the execution is
 /// still running. How many snapshots are published depends on timing, so
-/// per node this checks the fixed frame: a version probe first and last,
-/// statistics only when `cold`, exactly one `Bm25QueryStream`, nothing
-/// but `FetchValues` and probes otherwise, and at least one probe per
-/// identity read beyond the opening pin.
+/// per node this checks the fixed frame: a version probe first and, beside
+/// the last identity read, at the end, statistics only when `cold`, exactly
+/// one `Bm25QueryStream`, nothing but `FetchValues` and probes otherwise,
+/// and at least one probe per identity read beyond the opening pin.
 fn assert_streaming_fanout(spans: &[CallSpan], cold: bool) {
     for (node, seen) in per_node(spans) {
         let roles: Vec<&str> = seen.iter().map(|(_, r)| r.as_str()).collect();
         let count = |role: &str| roles.iter().filter(|r| **r == role).count();
         assert_eq!(roles.first(), Some(&"version"), "{node}: {roles:?}");
-        assert_eq!(roles.last(), Some(&"version"), "{node}: {roles:?}");
+        let closing = &roles[roles.len().saturating_sub(2)..];
+        assert!(closing.contains(&"version"), "{node}: {roles:?}");
         assert_eq!(count("Bm25QueryStream"), 1, "{node}: {roles:?}");
         assert_eq!(count("stats"), usize::from(cold), "{node}: {roles:?}");
         let fetches = count("FetchValues");

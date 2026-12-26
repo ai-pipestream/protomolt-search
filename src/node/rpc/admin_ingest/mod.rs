@@ -4,6 +4,9 @@ mod documents;
 mod snapshot;
 mod wal_feed;
 
+#[cfg(feature = "net")]
+pub(crate) use snapshot::StagedImage;
+
 use crate::node::write_memory::InFlight;
 use crate::node::*;
 
@@ -155,6 +158,8 @@ impl NodeServiceImpl {
                 wal_generation,
                 wal_high_watermark,
                 stats_epoch,
+                read_epoch: stats_epoch,
+                read_incarnation: stats_incarnation.clone(),
                 stats_incarnation,
                 leaf_shards: 1,
                 vector_embedding,
@@ -172,6 +177,8 @@ impl NodeServiceImpl {
             wal_generation,
             wal_high_watermark,
             stats_epoch,
+            read_epoch: stats_epoch,
+            read_incarnation: stats_incarnation.clone(),
             stats_incarnation,
             leaf_shards: 1,
             vector_embedding,

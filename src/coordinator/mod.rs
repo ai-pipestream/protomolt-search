@@ -4,13 +4,14 @@ mod access;
 mod aggregate_fanout;
 mod aggregate_plan;
 mod boolean;
-mod boolean_phrase;
 mod boost;
 mod browse;
 mod builders;
 #[cfg(test)]
 mod candidate_fetch_tests;
 mod cascade;
+#[cfg(test)]
+mod closing_read_tests;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
@@ -31,6 +32,7 @@ mod lexical;
 mod lexical_context;
 mod lexical_fused;
 mod lexical_fused_plan;
+mod lexical_leg;
 mod lexical_reduce;
 mod lexical_round;
 #[cfg(test)]
@@ -43,6 +45,7 @@ mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
 mod phrase;
+mod phrase_clause;
 mod placement;
 mod query_progress;
 #[cfg(test)]
@@ -86,11 +89,11 @@ mod vector_fanout;
 mod vector_field_read_tests;
 mod vector_rows;
 
-pub(crate) use boolean_phrase::PhraseClause;
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
+pub(crate) use phrase_clause::PhraseClause;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
@@ -198,7 +201,6 @@ use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
-use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
 use results::summed_tail_enumerated_rows;
@@ -359,6 +361,9 @@ pub struct CoordinatorServiceImpl {
     /// delegate. Final disclosure verifies them again; value fetches require
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
+    /// What the shards said of their vector backends at those versions, for
+    /// a query that asked beside the version reads.
+    backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,
     vector_read_field: Option<String>,
     /// The embedding model the query vector of that read came from.
     vector_read_model: Option<String>,

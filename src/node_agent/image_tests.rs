@@ -1,0 +1,395 @@
+//! Another image for a copy that is ready: it goes on being one that can take
+//! over, whatever is lost or written meanwhile.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use tonic::codegen::{http, Service};
+use tonic::server::NamedService;
+use tonic::transport::Channel;
+
+use super::*;
+use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use crate::node_agent::lifecycle_tests::channel_over;
+use crate::node_agent::split::retry_tests::Server;
+use crate::node_agent::{Hook, ServedShard};
+use crate::pb::{
+    ClusterNode, ClusterNodeState, CompactShardRequest, GetClusterPlanRequest,
+    ReconcileClusterRequest, RenewNodeLeaseRequest,
+};
+
+/// A plane that runs `first` before it says what the plan is.
+#[derive(Clone)]
+struct WhenAsked<S> {
+    plane: S,
+    first: Hook,
+}
+
+impl<S: NamedService> NamedService for WhenAsked<S> {
+    const NAME: &'static str = S::NAME;
+}
+
+impl<S, B> Service<http::Request<B>> for WhenAsked<S>
+where
+    S: Service<http::Request<B>> + Clone + Send + 'static,
+    S::Future: Send,
+    B: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = tonic::codegen::BoxFuture<S::Response, S::Error>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<B>) -> Self::Future {
+        let Self { mut plane, first } = self.clone();
+        Box::pin(async move {
+            if request.uri().path().ends_with("/GetClusterPlan") {
+                first().await;
+            }
+            plane.call(request).await
+        })
+    }
+}
+
+/// The shard `s0` of `a`, and the ready copy that `b` has of it. The log of `a`
+/// has a new generation since, so the copy needs another image.
+struct Scene {
+    dir: std::path::PathBuf,
+    plane: Channel,
+    a: NodeAgent,
+    a_addr: String,
+    a_server: Mutex<Option<Server>>,
+    b: NodeAgent,
+}
+
+const FIRST: [&str; 2] = ["one before", "two before"];
+const LATER: [&str; 2] = ["one later", "two later"];
+
+impl Scene {
+    /// `between` runs when the new image is there and the copy has the old one
+    /// still.
+    async fn new<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let dir = directory(tag);
+        let (node, a_addr, server) = filled(dir.join("a")).await;
+        add(&a_addr, FIRST).await;
+        let shard = ServedShard::configured("s0", node, a_addr.clone(), Some((0, u64::MAX)));
+        let plane = DurableControlPlane::in_memory(ControlPolicy {
+            replication_factor: 2,
+            split_rows: u64::MAX,
+            compact_segments: u32::MAX,
+            merge_rows: 0,
+            ..Default::default()
+        });
+        let plane = ClusterControlService::new(plane).into_server(1 << 20);
+        let a = agent_with(&dir.join("a-node"), "a", "http://plane", vec![shard]);
+        let b = agent_with(&dir.join("b-node"), "b", "http://plane", Vec::new());
+        let scene = Arc::new_cyclic(|scene: &std::sync::Weak<Self>| {
+            let scene = scene.clone();
+            let first: Hook = Arc::new(move || {
+                let scene = scene.upgrade().unwrap();
+                let has_image = scene
+                    .copy()
+                    .is_some_and(|it| it.fence_of_clients().is_some());
+                let between = has_image.then(|| between(scene));
+                Box::pin(async move {
+                    if let Some(between) = between {
+                        between.await;
+                    }
+                })
+            });
+            let asked = WhenAsked {
+                plane: plane.clone(),
+                first,
+            };
+            let asked = channel_over(tonic::transport::Server::builder().add_service(asked));
+            for (agent, plane) in [(&a, channel_to(plane.clone())), (&b, asked)] {
+                let client = ClusterControlClient::new(plane);
+                *agent.inner.control.lock().unwrap() = Some(client);
+            }
+            Self {
+                dir,
+                plane: channel_to(plane),
+                a,
+                a_addr,
+                a_server: Mutex::new(Some(server)),
+                b,
+            }
+        });
+        scene.a.register().await.unwrap();
+        scene.b.register().await.unwrap();
+        scene.is_copied().await;
+        let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
+            .await
+            .unwrap();
+        primary
+            .compact_shard(CompactShardRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(scene.a.report_all().await, Ok(1));
+        scene
+    }
+
+    fn copy(&self) -> Option<NodeServiceImpl> {
+        self.b.served("s0").map(|shard| shard.node)
+    }
+
+    /// Both nodes do what there is to do until the plan has nothing left.
+    async fn is_copied(&self) {
+        for _ in 0..5 {
+            self.a.report_all().await.unwrap();
+            let _ = self.b.run_once().await;
+            let plan = self.plan().await;
+            if plan.actions.is_empty() && plan.replicas.len() == 2 {
+                return;
+            }
+        }
+        panic!("the copy is still to be made: {:?}", self.plan().await);
+    }
+
+    async fn plan(&self) -> ClusterPlan {
+        let mut control = ClusterControlClient::new(self.plane.clone());
+        let plan = control.get_cluster_plan(GetClusterPlanRequest::default());
+        plan.await.unwrap().into_inner()
+    }
+
+    /// `a` answers nobody any more, and the plane takes it for lost.
+    async fn lose_a(&self) {
+        self.stop_a().await;
+        let mut control = ClusterControlClient::new(self.plane.clone());
+        let last = RenewNodeLeaseRequest {
+            node_id: "a".into(),
+            lease_token: self.a.lease().unwrap().lease_token,
+            // The shortest that there is.
+            lease_ms: 1_000,
+            ..Default::default()
+        };
+        control.renew_node_lease(last).await.unwrap();
+        let is_lost =
+            |it: &ClusterNode| it.node_id == "a" && it.state() == ClusterNodeState::Expired;
+        loop {
+            let request = ReconcileClusterRequest::default();
+            let plan = control.reconcile_cluster(request).await.unwrap();
+            if plan.into_inner().nodes.iter().any(is_lost) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    async fn stop_a(&self) {
+        let server = self.a_server.lock().unwrap().take();
+        if let Some(server) = server {
+            server.abort();
+            assert!(server.await.unwrap_err().is_cancelled());
+        }
+    }
+
+    /// The plane has the copy of `b` as ready.
+    async fn b_can_take_over(&self) {
+        let plan = self.plan().await;
+        let copy = plan.replicas.iter().find(|it| it.node_id == "b");
+        assert!(copy.unwrap().ready, "{plan:?}");
+    }
+
+    /// `b` is the primary, the route leads there, and it takes a write on top
+    /// of `texts`.
+    async fn b_has_taken_over(&self, texts: &[&str]) {
+        let copy = self.copy().unwrap();
+        assert_eq!(copy.fence_of_clients(), None);
+        assert_eq!(texts_of(&copy).await, texts);
+        self.b.report_all().await.unwrap();
+        let plan = self.plan().await;
+        let b = plan.replicas.iter().find(|it| it.node_id == "b").unwrap();
+        assert!(b.ready && b.role() == ShardReplicaRole::Primary, "{plan:?}");
+        assert_eq!(b.generation, self.b.placed("s0").unwrap().source_generation);
+        assert_eq!(plan.topology[0].addr, b.addr);
+        add(&b.addr, ["one after", "two after"]).await;
+        assert_eq!(texts_of(&copy).await.len(), texts.len() + 2);
+    }
+
+    fn end(&self) {
+        self.a.stop();
+        self.b.stop();
+        std::fs::remove_dir_all(&self.dir).unwrap();
+    }
+}
+
+/// The texts beside those of [`filled`], all of which have to be there. They
+/// are sorted, because a compaction numbers the rows anew.
+async fn texts_of(node: &NodeServiceImpl) -> Vec<String> {
+    let documents = documents_of(node).await.into_iter().map(|it| it.text);
+    let (filled, mut others): (Vec<_>, Vec<_>) =
+        documents.partition(|text| text.ends_with("of the cases"));
+    assert_eq!(filled.len() as u64, ROWS);
+    others.sort();
+    others
+}
+
+/// What a client gets that writes to the copy of `b` meanwhile.
+async fn refused_by_the_copy(scene: &Scene) {
+    let addr = scene.b.shard_addr("s0").unwrap();
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let document = AddDocumentsRequest {
+        text: "for the old image".into(),
+        analysis: Some(crate::analyzer::body_spec()),
+        ..Default::default()
+    };
+    let request = keyed(vec![document], &[b"for the old image".to_vec()]);
+    let refused = client.add_documents(request).await.unwrap_err();
+    assert!(refused.message().contains("another image"), "{refused}");
+}
+
+/// Rows that the primary takes after the image was made come with its log.
+#[tokio::test]
+async fn a_ready_copy_gets_another_image_and_what_came_since() {
+    let scene = Scene::new("next-image", |scene| async move {
+        add(&scene.a_addr, LATER).await;
+        refused_by_the_copy(&scene).await;
+        scene.b_can_take_over().await;
+    })
+    .await;
+    scene.is_copied().await;
+    let placed = scene.b.placed("s0").unwrap();
+    assert!(placed.installed && placed.ready && placed.generation_before.is_none());
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 2);
+    let copy = scene.copy().unwrap();
+    assert_eq!(copy.fence_of_clients(), None);
+    let mut all = [FIRST, LATER].concat();
+    all.sort();
+    assert_eq!(texts_of(&copy).await, all);
+    scene.end();
+}
+
+/// `a` is lost right after the image has gone over the copy. The rows that only
+/// `a` ever had are lost with it, and no other one.
+#[tokio::test]
+async fn a_copy_with_a_new_image_takes_over_from_its_source() {
+    let scene = Scene::new("lost-after-the-swap", |scene| async move {
+        add(&scene.a_addr, LATER).await;
+        scene.stop_a().await;
+    })
+    .await;
+    let generation = scene.b.placed("s0").unwrap().source_generation;
+    scene.b.run_once().await.unwrap_err();
+    let placed = scene.b.placed("s0").unwrap();
+    assert!(placed.installed && placed.ready);
+    assert!(placed.source_generation > generation);
+    // No search is to go to it for the rows that it lacks.
+    scene.b.report_all().await.unwrap();
+    let plan = scene.plan().await;
+    let copy = plan.replicas.iter().find(|it| it.node_id == "b").unwrap();
+    assert_eq!((copy.ready, copy.generation), (true, generation));
+    scene.lose_a().await;
+    scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// `a` is lost before the image has come from there.
+#[tokio::test]
+async fn a_copy_whose_next_image_never_comes_takes_over() {
+    let scene = Scene::new("lost-before-the-image", |_| async { unreachable!() }).await;
+    scene.stop_a().await;
+    for _ in 0..2 {
+        let failed = scene.b.run_once().await.unwrap_err();
+        assert!(failed.contains("install from"), "{failed}");
+        scene.b.report_all().await.unwrap();
+        scene.b_can_take_over().await;
+    }
+    scene.lose_a().await;
+    scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// `b` becomes the primary while the image is on its way.
+#[tokio::test]
+async fn no_image_goes_over_a_copy_that_has_just_taken_over() {
+    let scene = Scene::new("promoted", |scene| async move {
+        refused_by_the_copy(&scene).await;
+        scene.lose_a().await;
+    })
+    .await;
+    let failed = scene.b.run_once().await.unwrap_err();
+    assert!(failed.contains("has become the primary"), "{failed}");
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
+    scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// Without an answer nobody knows whether `b` is the primary by now.
+#[tokio::test]
+async fn no_image_goes_over_a_ready_copy_that_the_plane_says_nothing_about() {
+    let scene = Scene::new("no-answer", |_| async { unreachable!() }).await;
+    let plan = scene.plan().await;
+    let nobody = Channel::from_static("http://127.0.0.1:1").connect_lazy();
+    *scene.b.inner.control.lock().unwrap() = Some(ClusterControlClient::new(nobody));
+    let before = scene.b.placed("s0").unwrap();
+    let failed = scene.b.execute_copy(&plan.actions[0], &plan).await;
+    failed.unwrap_err();
+    let copy = scene.copy().unwrap();
+    assert_eq!(copy.fence_of_clients(), None);
+    let after = scene.b.placed("s0").unwrap();
+    assert_eq!(after.source_generation, before.source_generation);
+    assert!(after.installed && after.ready);
+    assert_eq!(texts_of(&copy).await, FIRST);
+    let left = generation_beside(&copy);
+    assert!(!left.exists(), "{}", left.display());
+    scene.end();
+}
+
+/// The disk of `b` fails while the image goes over the copy.
+#[tokio::test]
+async fn a_copy_whose_install_fails_half_way_can_take_over() {
+    let scene = Scene::new("half-way", |scene| async move {
+        let copy = scene.copy().unwrap();
+        let logs = crate::wal::wal_dir(copy.config().index_path.as_ref().unwrap());
+        let (last, _) = crate::wal::latest_gen(&logs).unwrap().unwrap();
+        let in_the_way = crate::wal::gen_dir(&logs, last + 1);
+        std::fs::create_dir_all(in_the_way.join("not a log")).unwrap();
+    })
+    .await;
+    let failed = scene.b.run_once().await.unwrap_err();
+    assert!(failed.contains("install from"), "{failed}");
+    let placed = scene.b.placed("s0").unwrap();
+    assert_eq!((placed.installed, placed.ready), (false, true));
+    scene.b.report_all().await.unwrap();
+    scene.b_can_take_over().await;
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
+    scene.end();
+}
+
+/// Where an image waits for its place.
+fn generation_beside(node: &NodeServiceImpl) -> std::path::PathBuf {
+    let mut path = node.config().index_path.clone().unwrap().into_os_string();
+    path.push(".snap-tmp");
+    path.into()
+}
+
+/// The node has stopped while an image went over the copy. It has one of the
+/// two as a whole, so it can take over, and nobody knows from where its log
+/// goes on, so it takes an image again.
+#[tokio::test]
+async fn a_copy_whose_install_was_interrupted_can_take_over_and_starts_again() {
+    let scene = Scene::new("interrupted", |_| async {}).await;
+    let stopped = |placed: &mut PlacedShard| placed.installed = false;
+    scene.b.update_placed("s0", stopped).unwrap();
+    scene.b.report_all().await.unwrap();
+    scene.b_can_take_over().await;
+    let plan = scene.plan().await;
+    scene.b.follow_primaries(&plan).await.unwrap();
+    scene.is_copied().await;
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 2);
+    let placed = scene.b.placed("s0").unwrap();
+    assert!(placed.installed && placed.generation_before.is_none());
+    scene.end();
+}

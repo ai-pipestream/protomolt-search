@@ -17,6 +17,7 @@ mod aggregate;
 mod backlog;
 mod boolean;
 mod config;
+mod exact_lanes;
 mod ingest;
 mod lexical;
 pub(in crate::node) mod projection;
@@ -71,6 +72,8 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::rpc::{check_kept, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
@@ -100,13 +103,14 @@ pub(in crate::node) use self::config::{
     check_placement_columns, declare_derived_columns, declare_placement_column, node_knobs,
     resolved_rerank_parallel, source_tables, validate_column_tables,
 };
+pub(in crate::node) use self::exact_lanes::{ExactLanes, HeldLane};
 pub(in crate::node) use self::ingest::{
     geography_wanted, quality_wanted, replay_first_id, CompiledMaterialize, IngestDoc,
     IngestSource, MappedSource, StreamKeys,
 };
 pub(in crate::node) use self::lexical::{
     bm25_scoring_fingerprint, cut_snippets, explain_terms, highlight_plan, params_from, LegCompute,
-    LegFilters, VectorLegControls,
+    LegFilters, LegResults, VectorLegControls,
 };
 #[cfg(all(test, feature = "net"))]
 pub(in crate::node) use self::scan::apply_stream_datagram;
@@ -125,7 +129,7 @@ pub(in crate::node) use self::shard::{
     AdmittedDocPass, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, SegmentPrune,
     ShardFilterInputs, ShardNumericRead, VectorRead,
 };
-pub(in crate::node) use self::snapshot::stream_file;
+pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
     refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,

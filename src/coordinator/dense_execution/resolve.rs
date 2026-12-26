@@ -7,6 +7,7 @@ use crate::dense_execution::{
     DenseRequest, ProviderCaps, RawDenseControls, ResolvedDensePlan, Route,
 };
 use crate::dense_policy::{DenseExecutionPolicy, Qualification, Qualified};
+use crate::pb::QueryStage;
 
 impl DenseProviderFacts {
     /// The executable capabilities the fleet proved for a route shape. Staged
@@ -45,17 +46,39 @@ impl DenseProviderFacts {
     }
 }
 
-/// A shard-local FP32 scan covers the product shards' rows. It certifies the
-/// clustered corpus only when the two hold the same row count; a candidate
-/// pool needs no such proof, since each candidate is rescored from its own row.
-fn certify_sidecar_rows(exact_rows: u64, clustered_rows: u64) -> Result<(), Status> {
-    if exact_rows == clustered_rows {
-        return Ok(());
+/// The FP32 rows of the product shards that answered, behind a clustered
+/// backend.
+struct SidecarRows {
+    rows: u64,
+    /// Whether every product shard answered.
+    whole: bool,
+    /// A shard that holds more rows than FP32 rows, and both counts.
+    short: Option<(usize, u64, u64)>,
+}
+
+impl SidecarRows {
+    /// A shard-local FP32 scan covers the product shards' rows. It certifies
+    /// the clustered corpus only when the two hold the same row count; a
+    /// candidate pool needs no such proof, since each candidate is rescored
+    /// from its own row. Without a lost shard's count, each shard that
+    /// answered must hold an FP32 row for every row of its own instead.
+    fn certify(&self, clustered_rows: u64) -> Result<(), Status> {
+        let exact_rows = self.rows;
+        if self.whole && exact_rows != clustered_rows || exact_rows > clustered_rows {
+            return Err(Status::failed_precondition(format!(
+                "FP32 sidecar holds {exact_rows} rows across the product shards but the clustered \
+                 backend serves {clustered_rows}; an exhaustive FP32 scan of one cannot certify \
+                 the other"
+            )));
+        }
+        match self.short {
+            Some((shard, exact, held)) if !self.whole => Err(Status::failed_precondition(format!(
+                "FP32 sidecar of product shard {shard} holds {exact} rows but the shard holds \
+                 {held}; an exhaustive FP32 scan cannot certify the shards that are left"
+            ))),
+            _ => Ok(()),
+        }
     }
-    Err(Status::failed_precondition(format!(
-        "FP32 sidecar holds {exact_rows} rows across the product shards but the clustered \
-         backend serves {clustered_rows}; an exhaustive FP32 scan of one cannot certify the other"
-    )))
 }
 
 /// A plan together with the outcome the route will complete.
@@ -109,7 +132,9 @@ impl CoordinatorServiceImpl {
                 }
                 // An empty collection over empty sidecars still scans to an
                 // empty, certified answer.
-                let fp32_sidecar = sidecar_rows.is_some_and(|rows| rows > 0 || identity.rows == 0);
+                let fp32_sidecar = sidecar_rows
+                    .as_ref()
+                    .is_some_and(|sidecar: &SidecarRows| sidecar.rows > 0 || identity.rows == 0);
                 // A policy binds to the model, which the product shards state.
                 let embedding = match self.dense_execution_policy.current() {
                     Some(_) => self.product_embedding().await?,
@@ -139,8 +164,8 @@ impl CoordinatorServiceImpl {
                 selectivity_ppm: 0,
             },
         };
-        if let (Route::Fp32AllRows, Some(exact_rows)) = (decision.plan.route, sidecar_rows) {
-            certify_sidecar_rows(exact_rows, facts.rows)?;
+        if let (Route::Fp32AllRows, Some(sidecar)) = (decision.plan.route, &sidecar_rows) {
+            sidecar.certify(facts.rows)?;
         }
         let mut outcome = crate::dense_execution::planned_outcome(&decision.plan);
         outcome.provider_backend = facts.provider.clone();
@@ -157,30 +182,38 @@ impl CoordinatorServiceImpl {
     }
 
     /// Rows the product shards' FP32 sidecars hold behind a clustered
-    /// backend; `None` without product shards.
-    async fn product_fp32_sidecar_rows(&self) -> Result<Option<u64>, Status> {
+    /// backend, without the shards the request goes on without; `None`
+    /// without product shards.
+    async fn product_fp32_sidecar_rows(&self) -> Result<Option<SidecarRows>, Status> {
         if self.node_addrs.is_empty() {
             return Ok(None);
         }
-        // The set aborts whatever is still probing when the request ends.
-        let mut probes = tokio::task::JoinSet::new();
-        let deadline = self.fanout_deadline();
-        for (shard, addr) in self.node_addrs.iter().enumerate() {
-            let mut client = self.node_client(addr)?;
-            let asked = self.shard_call(shard, deadline);
-            probes.spawn(async move {
-                let call = client.health(HealthRequest {});
-                asked.answer("FP32 sidecar preflight", call).await
-            });
+        let shards = 0..self.node_addrs.len();
+        let ask = |_, mut client: crate::link::NodeLink| async move {
+            client.health(HealthRequest {}).await
+        };
+        let reports = self
+            .ask_shards(QueryStage::Dense, "FP32 sidecar preflight", shards, ask)
+            .await?;
+        if reports.is_empty() {
+            self.require_an_answer()?;
         }
-        let mut exact_rows = 0u64;
-        while let Some(probe) = probes.join_next().await {
-            let health = probe.map_err(|error| {
-                Status::internal(format!("FP32 sidecar preflight failed: {error}"))
-            })??;
-            exact_rows = exact_rows.saturating_add(health.exact_vector_rows);
+        let mut sidecar = SidecarRows {
+            rows: 0,
+            whole: reports.len() == self.node_addrs.len(),
+            short: None,
+        };
+        for (shard, health) in reports {
+            let (exact, held) = (
+                health.exact_vector_rows,
+                health.num_vectors.max(health.bm25_docs),
+            );
+            sidecar.rows = sidecar.rows.saturating_add(exact);
+            if exact < held {
+                sidecar.short = Some((shard, exact, held));
+            }
         }
-        Ok(Some(exact_rows))
+        Ok(Some(sidecar))
     }
 
     /// Validate raw dense controls on a direct `Search` call and check peer
@@ -388,7 +421,21 @@ fn stamp_provenance(
 
 #[cfg(test)]
 mod tests {
+    use super::SidecarRows;
     use crate::coordinator::{CoordinatorServiceImpl, DenseRequestKey, DenseRouteMode};
+
+    #[test]
+    fn a_partial_sidecar_certifies_only_shards_with_a_row_for_every_row() {
+        let certifies = |rows, whole, short| {
+            let sidecar = SidecarRows { rows, whole, short };
+            sidecar.certify(8).is_ok()
+        };
+        assert!(certifies(8, true, None));
+        assert!(!certifies(7, true, None), "a whole fleet has every row");
+        assert!(certifies(4, false, None));
+        assert!(!certifies(3, false, Some((0, 3, 4))), "a row has no FP32");
+        assert!(!certifies(9, false, None), "more rows than the backend");
+    }
 
     #[test]
     fn a_single_leaf_streams_under_stream_search_and_a_composite_by_its_shape() {

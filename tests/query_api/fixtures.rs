@@ -187,6 +187,11 @@ impl FaultyFleet {
         }
     }
 
+    /// Shard `shard`'s node, past the faults of shard 1's primary address.
+    pub(crate) fn node(&self, shard: usize) -> NodeLink {
+        self.links[[0, 2][shard]].clone()
+    }
+
     /// A coordinator over nodes of the fleet, given by address.
     pub(crate) fn coordinator_of(&self, nodes: &[&String]) -> CoordinatorServiceImpl {
         let nodes = nodes.iter().map(|node| node.to_string()).collect();
@@ -198,6 +203,11 @@ impl FaultyFleet {
             .fold(coordinator, |coordinator, (addr, link)| {
                 coordinator.with_link(addr, link.clone())
             })
+    }
+
+    /// Shard 1's node without the faults: for a change behind a query's back.
+    pub(crate) fn steady_link(&self) -> NodeLink {
+        self.links[2].clone()
     }
 
     /// A coordinator over shard 0 and shard 1's primary that accepts a

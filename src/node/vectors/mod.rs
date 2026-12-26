@@ -143,6 +143,9 @@ impl NodeServiceImpl {
             req.config
                 .ok_or_else(|| Status::invalid_argument("vector backend config is required"))?,
         )?;
+        self.config
+            .check_vector_backend(&config.backend_kind, "the requested setup")
+            .map_err(Status::failed_precondition)?;
         // The rows that a flush took out of the tail are in no segment until
         // it ends. An index that starts in between would never count them.
         let _no_flush = self.seal_lock.lock().expect("seal lock poisoned");

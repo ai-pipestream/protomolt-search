@@ -3,7 +3,7 @@
 use super::pruned_scan::{Cutoff, Scan};
 use super::ranking::HeapEntry;
 use super::request::{Controls, Flat, Hooks, TopK};
-use super::{exhaustive, passes, FieldQuery, FusedDoc, PruneStats, ScoredDoc};
+use super::{exhaustive, passes, FieldQuery, FusedDoc, Phrase, PruneStats, ScoredDoc};
 
 /// The most steps of the loop from one poll of the live hook to the next. A
 /// raised k-th best polls at once. A poll in every step cost a streamed
@@ -14,6 +14,7 @@ const STEPS_PER_POLL: usize = 64;
 /// pruning is unavailable and the caller must fall back.
 fn run(
     fields: &[FieldQuery<'_>],
+    phrase: Option<Phrase<'_>>,
     mut controls: Controls<'_>,
     prune: &mut PruneStats,
     hooks: &mut Hooks<'_>,
@@ -21,9 +22,8 @@ fn run(
     if !controls.block_max {
         return None;
     }
-    let pairs = super::pruned_cursor::open(fields, prune)?;
-    let count = fields.iter().map(|field| field.terms.len()).sum();
-    let mut scan = Scan::new(pairs, count);
+    let pairs = super::pruned_cursor::open(fields, phrase, prune)?;
+    let mut scan = Scan::new(pairs, fields, phrase);
     let (mut to_poll, mut told) = (0, None);
     while !scan.pairs.is_empty() {
         let kth = (scan.heap.len() >= controls.k)
@@ -31,13 +31,8 @@ fn run(
         let due = to_poll == 0 || kth != told;
         to_poll = if due { STEPS_PER_POLL } else { to_poll } - 1;
         told = kth;
-        if let Some(hook) = hooks.live.as_mut().filter(|_| due) {
-            if let Some(external) = hook(kth.map(f32::next_down)) {
-                let external = super::inclusive_floor(external);
-                if external > controls.floor {
-                    controls.floor = external;
-                }
-            }
+        if due {
+            controls.floor = hooks.exchange(kth, controls.floor);
         }
         let cutoff = Cutoff {
             floor: controls.floor,
@@ -93,6 +88,7 @@ fn matched(
 /// Run the block-max loop with the request's skip counters, if any.
 fn scan(
     fields: &[FieldQuery<'_>],
+    phrase: Option<Phrase<'_>>,
     controls: Controls<'_>,
     prune: Option<&mut PruneStats>,
     hooks: &mut Hooks<'_>,
@@ -102,7 +98,7 @@ fn scan(
         Some(prune) => prune,
         None => &mut scratch,
     };
-    run(fields, controls, prune, hooks)
+    run(fields, phrase, controls, prune, hooks)
 }
 
 pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
@@ -117,7 +113,7 @@ pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
         params: query.params,
         weight: 1.0,
     }];
-    let Some(entries) = scan(&fields, controls, prune, &mut hooks) else {
+    let Some(entries) = scan(&fields, None, controls, prune, &mut hooks) else {
         return exhaustive::flat(query, &controls, &mut hooks);
     };
     hooks.render(
@@ -149,13 +145,17 @@ pub(super) fn flat(query: &Flat<'_>, request: TopK<'_>) -> Vec<ScoredDoc> {
     )
 }
 
-pub(super) fn fused(fields: &[FieldQuery<'_>], request: TopK<'_>) -> Vec<FusedDoc> {
+pub(super) fn fused(
+    fields: &[FieldQuery<'_>],
+    request: TopK<'_>,
+    phrase: Option<Phrase<'_>>,
+) -> Vec<FusedDoc> {
     let (controls, mut hooks, prune) = request.split();
     if controls.k == 0 {
         return Vec::new();
     }
-    let Some(entries) = scan(fields, controls, prune, &mut hooks) else {
-        return exhaustive::fused(fields, &controls, None, &mut hooks);
+    let Some(entries) = scan(fields, phrase, controls, prune, &mut hooks) else {
+        return exhaustive::fused(fields, &controls, phrase, &mut hooks);
     };
     let pairs: Vec<(usize, usize)> = if controls.include_offsets && !entries.is_empty() {
         fields

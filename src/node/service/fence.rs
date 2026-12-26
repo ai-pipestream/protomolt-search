@@ -125,6 +125,11 @@ impl NodeServiceImpl {
             .send_if_modified(|fences| fences.lift(reason));
     }
 
+    /// Why clients stay out ([`Self::fence_clients`]), if they do.
+    pub fn fence_of_clients(&self) -> Option<String> {
+        self.ingest_fence.borrow().copy.clone()
+    }
+
     /// The fence reason, when the shard is fenced. That of a copy comes last,
     /// because the other one keeps out more.
     pub fn ingest_fence(&self) -> Option<String> {

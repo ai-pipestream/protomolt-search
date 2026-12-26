@@ -97,11 +97,16 @@ fn composite_leaves(composite: &CompositeSearchStrategy) -> Result<Leaves<'_>, S
 
 /// What the hybrid legs cannot carry for the composite's lexical leaf.
 fn check_lexical_leg(q: &LexicalQuery) -> Result<(), Status> {
-    if q.phrase.is_some() || !q.prefixes.is_empty() {
+    if !q.prefixes.is_empty() {
         return Err(refuse(
-            "a phrase or prefix constraint on a composite's lexical leaf is not served: \
-             the hybrid legs carry no phrase gate yet. Use a \
-             single-lexical-leaf selection for a phrase",
+            "a prefix constraint on a composite's lexical leaf is not served: the hybrid \
+             legs expand no prefixes. Use a single-lexical-leaf selection for a prefix",
+        ));
+    }
+    if q.phrase.is_some() && !q.synonyms.is_empty() {
+        return Err(refuse(
+            "synonym rules beside a phrase on a composite's lexical leaf are not served: \
+             the hybrid legs expand no synonyms. Use a single-lexical-leaf selection",
         ));
     }
     if !q.score_stages.is_empty() {
