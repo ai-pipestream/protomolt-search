@@ -150,6 +150,9 @@ struct RouteCase {
     per_query: Vec<f64>,
     emitted: u64,
     scanned: u64,
+    /// Shard walks of the measured pass: paused, went on past the bar,
+    /// whose wait ended without a bar, widened at once, and all of them.
+    walks: [u64; 5],
 }
 
 impl RouteCase {
@@ -204,17 +207,50 @@ async fn stream_profile_fleet() {
     }
 }
 
-/// One node per shard of `data` on loopback; their addresses.
+/// One node per shard of `data` on loopback; their addresses. With
+/// `PROFILE_DISK` naming a directory, each shard is a sealed segment on
+/// disk, served by a node opened from it as after a restart: the first run
+/// seals the shard's graph image there, later runs open what it wrote.
+/// Without it the shards live only in memory, where a walk that ends
+/// unsettled widens at once and never waits for the other shards.
 async fn start_fleet(data: &super::profile_data::ProfileData) -> Vec<String> {
+    let disk = std::env::var("PROFILE_DISK")
+        .ok()
+        .map(std::path::PathBuf::from);
     let mut addrs = Vec::new();
     for shard in 0..data.starts.len() - 1 {
-        let index = data.shard_index(shard);
-        let config = NodeConfig {
+        let mut config = NodeConfig {
             vector_embedding: pipestream_search::harness::test_embedding(data.dim),
             slot_offset: data.starts[shard] as u64,
             ..Default::default()
         };
-        addrs.push(start_node(index, config).await.0);
+        let Some(dir) = &disk else {
+            addrs.push(start_node(data.shard_index(shard), config).await.0);
+            continue;
+        };
+        let image = data
+            .cache_path(shard)
+            .expect("PROFILE_DISK needs PROFILE_CACHE");
+        let name = image.file_stem().unwrap().to_string_lossy().into_owned();
+        let shard_dir = dir.join(&name);
+        let sealed = shard_dir.join("SEALED");
+        config.index_path = Some(shard_dir.join("shard.tv"));
+        if !sealed.exists() {
+            let _ = std::fs::remove_dir_all(&shard_dir);
+            std::fs::create_dir_all(&shard_dir).unwrap();
+            let node = pipestream_search::node::NodeServiceImpl::new(
+                Some(data.shard_index(shard)),
+                config.clone(),
+            );
+            node.flush_index().expect("seal the shard");
+            drop(node);
+            std::fs::write(&sealed, b"").unwrap();
+        }
+        addrs.push(
+            pipestream_search::harness::start_opened_node(config)
+                .await
+                .0,
+        );
     }
     addrs
 }
@@ -321,6 +357,13 @@ async fn profile_k(
                     streamed.per_query.push(recall);
                     streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
                     streamed.scanned += r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
+                    for w in r.summaries.iter() {
+                        let n = w.widening.clone().unwrap_or_default();
+                        let counts = [n.paused, n.went_on, n.skipped_wait_ended, n.at_once, 1];
+                        for (sum, n) in streamed.walks.iter_mut().zip(counts) {
+                            *sum += u64::from(n);
+                        }
+                    }
                     same += usize::from(!u_ids.is_empty() && s_ids == u_ids);
                 }
             }
@@ -348,6 +391,11 @@ fn print_k(
     }
     if route != "unary" {
         println!("{}", streamed.line("streamed", queries_n));
+        let [paused, went_on, wait_ended, at_once, walks] = streamed.walks;
+        println!(
+            "streamed shard walks: {walks}; paused {paused} (went on {went_on}, wait ended {wait_ended}); widened at once {at_once}; settled without widening {}",
+            walks.saturating_sub(paused + at_once)
+        );
         println!(
             "streamed run to run: {}/{queries_n} queries differ, {:.1} rows/query changed; floors sent/query {:.1}; busiest shard scanned/query {:.0}",
             runs.varied,
