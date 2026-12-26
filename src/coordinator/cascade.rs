@@ -1,11 +1,14 @@
 //! Tie-complete vector candidate selection followed by lexical cascade reranking.
 
 use super::hybrid_context::{CascadeQuery, HybridInput};
+use super::lexical_leg::HybridText;
 use super::*;
 
 type CascadePool = Vec<(u64, u32, f64)>;
 
 struct CascadeRescore {
+    /// The terms the pool was scored with.
+    terms: Vec<String>,
     stats_ms: f32,
     started: std::time::Instant,
     scores: HashMap<u64, f64>,
@@ -43,8 +46,8 @@ impl CoordinatorServiceImpl {
         let (mut candidates, exec) = self.cascade_candidates(input).await?;
         let phase1_ms = legs_started.elapsed().as_secs_f32() * 1e3;
         let pool = cascade_pool(&candidates, query);
-        let (terms, analysis_ms) = self.analyze_hybrid_input(input, false).await?;
-        let rescore = self.cascade_rescore(&pool, &terms, input).await?;
+        let (text, analysis_ms) = self.analyze_hybrid_input(input, false).await?;
+        let rescore = self.cascade_rescore(&pool, &text).await?;
         let legs_ms = phase1_ms + rescore.started.elapsed().as_secs_f32() * 1e3;
         let fusion = std::time::Instant::now();
         let hits = rank_cascade(
@@ -57,7 +60,6 @@ impl CoordinatorServiceImpl {
             query,
             &candidates,
             &rescore,
-            terms,
             CascadeTiming {
                 total,
                 fusion,
@@ -141,22 +143,20 @@ impl CoordinatorServiceImpl {
     async fn cascade_rescore(
         &self,
         pool: &[(u64, u32, f64)],
-        terms: &[String],
-        input: HybridInput<'_>,
+        text: &HybridText,
     ) -> Result<CascadeRescore, Status> {
         let started = std::time::Instant::now();
         let mut by_shard: HashMap<u32, Vec<u64>> = HashMap::new();
         for (doc_id, shard, _) in pool {
             by_shard.entry(*shard).or_default().push(*doc_id);
         }
-        let fingerprint = crate::analyzer::analysis_fingerprint(input.spec());
         let mut fresh = false;
         loop {
-            let (global, claims) = self.body_stats(terms, fresh).await?;
+            let (lexical, claims) = text.resolve(self, fresh).await?;
             let stats_ms = started.elapsed().as_secs_f32() * 1e3;
             let rescoring = std::time::Instant::now();
             match self
-                .bm25_rescore_round(terms, fingerprint, &global, &claims, &by_shard, &[])
+                .bm25_rescore_round(&lexical, &claims, &by_shard, &[])
                 .await
             {
                 Err(error) if !fresh && is_stale_stats(&error) => {
@@ -166,6 +166,7 @@ impl CoordinatorServiceImpl {
                 Err(error) => return Err(error),
                 Ok((scores, shards)) => {
                     return Ok(CascadeRescore {
+                        terms: lexical.terms,
                         stats_ms,
                         started: rescoring,
                         scores,
@@ -234,7 +235,6 @@ fn cascade_debug(
     query: CascadeQuery<'_>,
     candidates: &FanoutResult,
     rescore: &CascadeRescore,
-    terms: Vec<String>,
     timing: CascadeTiming,
 ) -> Option<HybridDebug> {
     query.debug().then(|| {
@@ -264,7 +264,7 @@ fn cascade_debug(
         HybridDebug {
             fusion_mode: FusionMode::Cascade as i32,
             leg_k: query.input().k(),
-            terms,
+            terms: rescore.terms.clone(),
             analysis_ms: timing.analysis_ms,
             stats_ms: rescore.stats_ms,
             legs_ms: timing.legs_ms,

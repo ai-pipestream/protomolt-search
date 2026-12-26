@@ -9,63 +9,74 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::FilterBitmapResponse>, Status> {
         crate::metrics::timed(Route::ResolveFilterBitmap, request, |request| async move {
             let req = request.into_inner();
-            let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
-            let filter =
-                crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
-            let geo_regions = validate_geo_filters(&req.geo_filters)?;
-            let guard = read_shard(&self.state);
-            let (geo_columns_known, filter_columns_known) =
-                filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
-            let (_, visibility_columns_known) = filter_known_flags(
-                guard.bm25.as_ref(),
-                &[],
-                req.visibility
-                    .as_ref()
-                    .and_then(|view| view.filter.as_ref()),
-            );
-            // Without a filter every live row is a member, those of a shard
-            // that holds vectors and no documents included.
-            let label_count = if filter.is_none() && req.geo_filters.is_empty() {
-                usize::try_from(physical_rows(&guard))
-                    .map_err(|_| Status::internal("shard row count does not fit usize"))?
-            } else {
-                guard
-                    .bm25
-                    .as_ref()
-                    .map_or(0, |store| store.next_doc_id() as usize)
-            };
-            let (_, allow, prune) = resolve_shard_filters(
-                guard.bm25.as_ref(),
-                guard.live_docs.words(),
-                label_count,
-                ShardFilterInputs {
-                    geo: &req.geo_filters,
-                    regions: &geo_regions,
-                    tree: filter.as_ref(),
-                },
-                self.knobs.segment_pruning(),
-                None,
-            )?;
-            let allow = allow.unwrap_or_else(|| crate::boolean_bits::Bits::full(label_count));
-            let mut bits = vec![0u8; label_count.div_ceil(8)];
-            for position in allow.iter() {
-                bits[position / 8] |= 1 << (position % 8);
-            }
-            Ok(Response::new(crate::pb::FilterBitmapResponse {
-                stats_epoch: guard.stats_epoch,
-                stats_incarnation: guard.stats_incarnation.bytes()?,
-                visibility_fingerprint: scope.fingerprint().to_vec(),
-                visibility_columns_known,
-                base_label: self.config.slot_offset,
-                label_count: label_count as u64,
-                bits,
-                geo_columns_known,
-                filter_columns_known,
-                segments_total: prune.segments_total,
-                segments_skipped: prune.segments_skipped,
-            }))
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || service.run_filter_bitmap(&req))
+                .await
+                .map_err(|e| Status::internal(format!("filter bitmap task failed: {e}")))?
+                .map(Response::new)
         })
         .await
+    }
+
+    fn run_filter_bitmap(
+        &self,
+        req: &crate::pb::FilterBitmapRequest,
+    ) -> Result<crate::pb::FilterBitmapResponse, Status> {
+        let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
+        let filter =
+            crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
+        let geo_regions = validate_geo_filters(&req.geo_filters)?;
+        let guard = read_shard(&self.state);
+        let (geo_columns_known, filter_columns_known) =
+            filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
+        let (_, visibility_columns_known) = filter_known_flags(
+            guard.bm25.as_ref(),
+            &[],
+            req.visibility
+                .as_ref()
+                .and_then(|view| view.filter.as_ref()),
+        );
+        // Without a filter every live row is a member, those of a shard
+        // that holds vectors and no documents included.
+        let label_count = if filter.is_none() && req.geo_filters.is_empty() {
+            usize::try_from(physical_rows(&guard))
+                .map_err(|_| Status::internal("shard row count does not fit usize"))?
+        } else {
+            guard
+                .bm25
+                .as_ref()
+                .map_or(0, |store| store.next_doc_id() as usize)
+        };
+        let (_, allow, prune) = resolve_shard_filters(
+            guard.bm25.as_ref(),
+            guard.live_docs.words(),
+            label_count,
+            ShardFilterInputs {
+                geo: &req.geo_filters,
+                regions: &geo_regions,
+                tree: filter.as_ref(),
+            },
+            self.knobs.segment_pruning(),
+            None,
+        )?;
+        let allow = allow.unwrap_or_else(|| crate::boolean_bits::Bits::full(label_count));
+        let mut bits = vec![0u8; label_count.div_ceil(8)];
+        for position in allow.iter() {
+            bits[position / 8] |= 1 << (position % 8);
+        }
+        Ok(crate::pb::FilterBitmapResponse {
+            stats_epoch: guard.stats_epoch,
+            stats_incarnation: guard.stats_incarnation.bytes()?,
+            visibility_fingerprint: scope.fingerprint().to_vec(),
+            visibility_columns_known,
+            base_label: self.config.slot_offset,
+            label_count: label_count as u64,
+            bits,
+            geo_columns_known,
+            filter_columns_known,
+            segments_total: prune.segments_total,
+            segments_skipped: prune.segments_skipped,
+        })
     }
 
     fn resolve_visibility_bits(
@@ -141,6 +152,17 @@ impl NodeServiceImpl {
         request: Request<LexicalBitmapRequest>,
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
         let req = request.into_inner();
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || service.run_lexical_bitmap(&req))
+            .await
+            .map_err(|e| Status::internal(format!("lexical bitmap task failed: {e}")))?
+            .map(Response::new)
+    }
+
+    fn run_lexical_bitmap(
+        &self,
+        req: &LexicalBitmapRequest,
+    ) -> Result<MembershipBitmapResponse, Status> {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let guard = read_shard(&self.state);
         let view_filter = req
@@ -151,7 +173,7 @@ impl NodeServiceImpl {
             filter_known_flags(guard.bm25.as_ref(), &[], view_filter);
         guard.check_query_analysis("body", req.analysis_fingerprint)?;
         let Some(shard) = guard.bm25.as_ref() else {
-            return Ok(Response::new(MembershipBitmapResponse {
+            return Ok(MembershipBitmapResponse {
                 vector_binding: None,
                 visibility_fingerprint: scope.fingerprint().to_vec(),
                 visibility_columns_known,
@@ -162,7 +184,7 @@ impl NodeServiceImpl {
                 bits: Vec::new(),
                 stats_epoch: guard.stats_epoch,
                 stats_incarnation: guard.stats_incarnation.bytes()?,
-            }));
+            });
         };
         let index = shard.as_index();
         let label_count = usize::try_from(shard.next_doc_id())
@@ -176,7 +198,7 @@ impl NodeServiceImpl {
             label_count,
             &req.terms,
         );
-        Ok(Response::new(MembershipBitmapResponse {
+        Ok(MembershipBitmapResponse {
             vector_binding: None,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -187,7 +209,7 @@ impl NodeServiceImpl {
             stats_incarnation: guard.stats_incarnation.bytes()?,
             segments_total: prune.segments_total,
             segments_skipped: prune.segments_skipped,
-        }))
+        })
     }
 
     pub(super) async fn handle_resolve_vector_bitmap(
@@ -195,6 +217,17 @@ impl NodeServiceImpl {
         request: Request<VectorBitmapRequest>,
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
         let req = request.into_inner();
+        let service = self.clone();
+        tokio::task::spawn_blocking(move || service.run_vector_bitmap(&req))
+            .await
+            .map_err(|e| Status::internal(format!("vector bitmap task failed: {e}")))?
+            .map(Response::new)
+    }
+
+    fn run_vector_bitmap(
+        &self,
+        req: &VectorBitmapRequest,
+    ) -> Result<MembershipBitmapResponse, Status> {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let guard = read_shard(&self.state);
         let vector_binding = guard.vector_binding(&req.field, &req.embedding_model)?;
@@ -227,7 +260,7 @@ impl NodeServiceImpl {
                 }
             }
         }
-        Ok(Response::new(MembershipBitmapResponse {
+        Ok(MembershipBitmapResponse {
             vector_binding,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -238,7 +271,7 @@ impl NodeServiceImpl {
             bits,
             stats_epoch: guard.stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
-        }))
+        })
     }
 
     pub(super) async fn handle_evaluate_boolean(
@@ -247,40 +280,22 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::BooleanShardResponse>, Status> {
         crate::metrics::timed(Route::EvaluateBoolean, request, |request| async move {
             let req = request.into_inner();
-            // An FP32 leaf takes the rerank lanes ExactVectorRescore
-            // takes for one piece, held across the evaluation.
+            // An FP32 leaf scores on a lane, held across the evaluation.
             let exact = req.leaves.iter().any(|leaf| {
                 matches!(
                     leaf.leaf.as_ref(),
                     Some(crate::pb::boolean_plan_leaf::Leaf::Dense(dense)) if dense.exact_fp32
                 )
             });
-            let permits = if exact {
-                let parallel = resolved_rerank_parallel(self.config.rerank_parallel);
-                let batch = if req.exact_batch == 0 {
-                    10_000
-                } else {
-                    req.exact_batch as usize
-                };
-                let lanes = crate::exact_vectors::rerank_task_count(batch, parallel);
-                Some(
-                    self.rerank_slots
-                        .clone()
-                        .acquire_many_owned(lanes as u32)
-                        .await
-                        .map_err(|_| Status::unavailable("exact rerank worker budget closed"))?,
-                )
-            } else {
-                None
+            let lane = match exact {
+                true => Some(self.exact_lanes.hold().await?),
+                false => None,
             };
             let service = self.clone();
-            tokio::task::spawn_blocking(move || {
-                let _permits = permits;
-                service.run_evaluate_boolean(req)
-            })
-            .await
-            .map_err(|e| Status::internal(format!("boolean evaluation task failed: {e}")))?
-            .map(Response::new)
+            tokio::task::spawn_blocking(move || service.run_evaluate_boolean(req, lane.as_ref()))
+                .await
+                .map_err(|e| Status::internal(format!("boolean evaluation task failed: {e}")))?
+                .map(Response::new)
         })
         .await
     }
@@ -291,9 +306,14 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::AggregateShardResponse>, Status> {
         crate::metrics::timed(Route::AggregateShard, request, |request| async move {
             let req = request.into_inner();
-            let guard = read_shard(&self.state);
-            self.run_aggregate_shard(&guard, req, None)
-                .map(Response::new)
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || {
+                let guard = read_shard(&service.state);
+                service.run_aggregate_shard(&guard, req, None)
+            })
+            .await
+            .map_err(|e| Status::internal(format!("aggregation task failed: {e}")))?
+            .map(Response::new)
         })
         .await
     }
@@ -304,70 +324,81 @@ impl NodeServiceImpl {
     ) -> Result<Response<crate::pb::QuantileCountsResponse>, Status> {
         crate::metrics::timed(Route::QuantileCounts, request, |request| async move {
             let req = request.into_inner();
-            let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
-            let filter =
-                crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
-            let geo_regions = validate_geo_filters(&req.geo_filters)?;
-            let guard = read_shard(&self.state);
-            crate::stats_identity::StatsClaim::required(
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
-            )?;
-            guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
-            let (_, visibility_columns_known) = filter_known_flags(
-                guard.bm25.as_ref(),
-                &[],
-                req.visibility
-                    .as_ref()
-                    .and_then(|view| view.filter.as_ref()),
-            );
-            // A Boolean round: the tree owns membership, resolved again
-            // on this shard under the same guard the counts read through.
-            let membership = match req.boolean.as_ref() {
-                Some(plan) => {
-                    if req.filter.is_some() || !req.geo_filters.is_empty() || req.restrict_doc_ids {
-                        return Err(Status::invalid_argument(
-                            "quantile round: a Boolean membership excludes filters and an id \
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || service.run_quantile_counts(&req))
+                .await
+                .map_err(|e| Status::internal(format!("quantile count task failed: {e}")))?
+                .map(Response::new)
+        })
+        .await
+    }
+
+    fn run_quantile_counts(
+        &self,
+        req: &crate::pb::QuantileCountsRequest,
+    ) -> Result<crate::pb::QuantileCountsResponse, Status> {
+        let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
+        let filter =
+            crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
+        let geo_regions = validate_geo_filters(&req.geo_filters)?;
+        let guard = read_shard(&self.state);
+        crate::stats_identity::StatsClaim::required(
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
+        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (_, visibility_columns_known) = filter_known_flags(
+            guard.bm25.as_ref(),
+            &[],
+            req.visibility
+                .as_ref()
+                .and_then(|view| view.filter.as_ref()),
+        );
+        // A Boolean round: the tree owns membership, resolved again
+        // on this shard under the same guard the counts read through.
+        let membership = match req.boolean.as_ref() {
+            Some(plan) => {
+                if req.filter.is_some() || !req.geo_filters.is_empty() || req.restrict_doc_ids {
+                    return Err(Status::invalid_argument(
+                        "quantile round: a Boolean membership excludes filters and an id \
                              allowlist",
-                        ));
-                    }
-                    Some(
-                        evaluate_boolean_membership(&guard, plan, self.knobs.segment_pruning())?
-                            .members,
-                    )
+                    ));
                 }
-                None => None,
-            };
-            let Some(store) = guard.bm25.as_ref() else {
-                return Ok(Response::new(crate::pb::QuantileCountsResponse {
-                    stats_epoch: guard.stats_epoch,
-                    stats_incarnation: guard.stats_incarnation.bytes()?,
-                    visibility_fingerprint: scope.fingerprint().to_vec(),
-                    visibility_columns_known: visibility_columns_known.clone(),
-                    counts: vec![0; req.targets.len()],
-                }));
-            };
-            let exprs = resolve_quantile_exprs(store, &req.exprs, &req.targets)?;
-            let pass = self.admitted_doc_pass(
-                &guard,
-                store,
-                DocPassSpec {
-                    geo_filters: &req.geo_filters,
-                    geo_regions: &geo_regions,
-                    filter: filter.as_ref(),
-                    doc_ids: req.restrict_doc_ids.then_some(req.doc_ids.as_slice()),
-                },
-            )?;
-            let counts = count_quantile_targets(&pass, membership.as_ref(), &exprs, &req.targets);
-            Ok(Response::new(crate::pb::QuantileCountsResponse {
+                Some(
+                    evaluate_boolean_membership(&guard, plan, self.knobs.segment_pruning())?
+                        .members,
+                )
+            }
+            None => None,
+        };
+        let Some(store) = guard.bm25.as_ref() else {
+            return Ok(crate::pb::QuantileCountsResponse {
                 stats_epoch: guard.stats_epoch,
                 stats_incarnation: guard.stats_incarnation.bytes()?,
                 visibility_fingerprint: scope.fingerprint().to_vec(),
                 visibility_columns_known,
-                counts,
-            }))
+                counts: vec![0; req.targets.len()],
+            });
+        };
+        let exprs = resolve_quantile_exprs(store, &req.exprs, &req.targets)?;
+        let pass = self.admitted_doc_pass(
+            &guard,
+            store,
+            DocPassSpec {
+                geo_filters: &req.geo_filters,
+                geo_regions: &geo_regions,
+                filter: filter.as_ref(),
+                doc_ids: req.restrict_doc_ids.then_some(req.doc_ids.as_slice()),
+            },
+        )?;
+        let counts = count_quantile_targets(&pass, membership.as_ref(), &exprs, &req.targets);
+        Ok(crate::pb::QuantileCountsResponse {
+            stats_epoch: guard.stats_epoch,
+            stats_incarnation: guard.stats_incarnation.bytes()?,
+            visibility_fingerprint: scope.fingerprint().to_vec(),
+            visibility_columns_known,
+            counts,
         })
-        .await
     }
 }
 

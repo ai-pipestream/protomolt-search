@@ -29,6 +29,14 @@ pub(super) fn useful_tasks(
     parallelism.min(to_read.max(to_score)).max(1)
 }
 
+/// The threads a request may score on: at most `most`. `take` is told how many
+/// have enough to do, once that is known, and returns how many of them there
+/// are.
+struct Threads<F> {
+    most: usize,
+    take: F,
+}
+
 struct RawScored {
     rows: Vec<(usize, f32)>,
     pages_touched: u64,
@@ -120,13 +128,20 @@ impl<'a> RowScorer<'a> {
 }
 
 impl<'a> ScoreCtx<'a> {
-    fn task_count(self, rows: &[(usize, f32)], parallelism: usize) -> usize {
+    /// How many threads score `rows`: as many as have enough to do, or the
+    /// fewer that could be had.
+    fn task_count(
+        self,
+        rows: &[(usize, f32)],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> usize {
         let slots = || rows.iter().map(|&(slot, _)| slot);
         let span = match (slots().min(), slots().max()) {
             (Some(first), Some(last)) => last - first + 1,
             _ => 0,
         };
-        useful_tasks(rows.len(), span, self.row_bytes, parallelism)
+        let useful = useful_tasks(rows.len(), span, self.row_bytes, threads.most);
+        (threads.take)(useful).clamp(1, useful)
     }
 
     fn collect_monotonic_rows(self, slots: &[usize]) -> Vec<(usize, f32)> {
@@ -163,9 +178,13 @@ impl<'a> ScoreCtx<'a> {
         Ok(scorer.finish(|at, score| chunk[at].1 = score))
     }
 
-    fn score_monotonic(self, slots: &[usize], parallelism: usize) -> io::Result<RawScored> {
+    fn score_monotonic(
+        self,
+        slots: &[usize],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> io::Result<RawScored> {
         let mut rows = self.collect_monotonic_rows(slots);
-        let tasks = self.task_count(&rows, parallelism);
+        let tasks = self.task_count(&rows, threads);
         if rows.is_empty() {
             return Ok(RawScored {
                 rows,
@@ -205,7 +224,11 @@ impl<'a> ScoreCtx<'a> {
         Ok(scorer.finish(scored))
     }
 
-    fn score_unsorted(self, slots: &[usize], parallelism: usize) -> io::Result<RawScored> {
+    fn score_unsorted(
+        self,
+        slots: &[usize],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> io::Result<RawScored> {
         let mut rows = Vec::with_capacity(slots.len());
         let mut scheduled = Vec::with_capacity(slots.len());
         let mut cursor = StoreCursor::new(self.view);
@@ -221,7 +244,8 @@ impl<'a> ScoreCtx<'a> {
                 });
             }
         }
-        let tasks = self.task_count(&rows, parallelism);
+        scheduled.sort_unstable_by_key(|item| (item.region_key, item.local_slot, item.out_idx));
+        let tasks = self.task_count(&rows, threads);
         if rows.is_empty() {
             return Ok(RawScored {
                 rows,
@@ -229,7 +253,6 @@ impl<'a> ScoreCtx<'a> {
                 tasks,
             });
         }
-        scheduled.sort_unstable_by_key(|item| (item.region_key, item.local_slot, item.out_idx));
         if tasks <= 1 {
             let pages = self.score_scheduled(&scheduled, |at, score| rows[at].1 = score)?;
             return Ok(RawScored {
@@ -305,6 +328,19 @@ impl ExactVectorStore {
         slots: &[usize],
         parallelism: usize,
     ) -> io::Result<ScoredSlots> {
+        self.score_slots_on(query, slots, parallelism, |useful| useful)
+    }
+
+    /// [`Self::score_slots_profiled`] for a caller whose threads are shared:
+    /// `take` is told how many of at most `most` threads the rows keep busy,
+    /// just before they are scored, and returns how many of those it got.
+    pub(crate) fn score_slots_on(
+        &self,
+        query: &[f32],
+        slots: &[usize],
+        most: usize,
+        take: impl FnOnce(usize) -> usize,
+    ) -> io::Result<ScoredSlots> {
         let dim = self.check_query(query)?;
         let row_bytes = dim
             .checked_mul(std::mem::size_of::<f32>())
@@ -315,10 +351,11 @@ impl ExactVectorStore {
             dim,
             row_bytes,
         };
+        let threads = Threads { most, take };
         let raw = if ctx.view.distinct_maps && slots.is_sorted() {
-            ctx.score_monotonic(slots, parallelism)?
+            ctx.score_monotonic(slots, threads)?
         } else {
-            ctx.score_unsorted(slots, parallelism)?
+            ctx.score_unsorted(slots, threads)?
         };
         let logical_bytes = u64::try_from(raw.rows.len())
             .ok()
