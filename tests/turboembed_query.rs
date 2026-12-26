@@ -158,7 +158,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
     //    exact vector is queried, the synthesized one-pass CEL filter gates the entire selection
     //    so only Doc 0 survives!
     let doc3_vec = corpus_vecs[3 * DIM..4 * DIM].to_vec();
-    let comp_resp = composite_or_query(&coord, &doc3_vec).await;
+    let comp_resp = composite_or_query(&coord, &doc3_vec, FILTERED_TEXT).await;
     assert_eq!(
         comp_resp.hits.iter().map(|h| h.doc_id).collect::<Vec<_>>(),
         vec![0]

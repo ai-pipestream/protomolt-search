@@ -68,6 +68,15 @@ impl Run<'_> {
             .map_or_else(|| query.text.clone(), |b| b.residual_text.clone())
     }
 
+    /// Whether the selection's one text is nothing but words that filters
+    /// stand for, and the leaf asks for nothing else of a document: every
+    /// document the filters keep is an answer then, whatever words it has.
+    pub(super) fn filters_alone(&self, query: &LexicalQuery) -> bool {
+        self.one_pass.as_ref().is_some_and(|b| b.filters_alone)
+            && query.phrase.is_none()
+            && query.prefixes.is_empty()
+    }
+
     /// The terms of the effective text, for a coordinator that has no
     /// analysis backend to ask; empty when the route is to ask its backend,
     /// whose terms are the ones the index holds. In-process analysis stands

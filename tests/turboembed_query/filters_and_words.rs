@@ -127,6 +127,34 @@ async fn words_no_filter_stands_for_are_searched() {
     assert_eq!(ids[0], 1);
 }
 
+/// A time of day names no instant without a day, so it filters no date and
+/// its words are searched: every document is returned, the one with the
+/// words first. With a day it filters, and the time counts.
+#[tokio::test]
+async fn a_time_of_day_without_a_day_is_searched() {
+    let phrases = [
+        "at 3pm",
+        "before 3pm",
+        "after 15:00",
+        "from 5 to 6pm",
+        "in the morning",
+        "a las 9 por la mañana",
+    ];
+    let mut docs = vec![("recalls and more recalls".to_string(), DATES[0])];
+    docs.extend(phrases.map(|phrase| (format!("recalls {phrase}"), DATES[4])));
+    let columns = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let coordinator = coordinator(columns, docs.clone()).await;
+    for (id, phrase) in (1..).zip(phrases) {
+        let ids = found(&coordinator, &format!("recalls {phrase}")).await;
+        assert_eq!((ids[0], ids.len()), (id, docs.len()), "recalls {phrase}");
+    }
+    let ids = found(&coordinator, "recalls before 3pm on 2024-03-01").await;
+    assert_eq!(ids, [0]);
+}
+
 /// The words left over are searched as the configured backend analyzes
 /// them, because that is what the index holds: the sidecar here stems
 /// "outages" to "outage", and the in-process analysis to "outag".
