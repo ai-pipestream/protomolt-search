@@ -205,8 +205,16 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
-        // The plane has taken the split back.
-        running.agent.run_once().await.unwrap();
+        // The plane has taken the split back. The agent would follow the new primary
+        // with a placed shard, but this one has been the primary.
+        let ran = running.agent.run_once().await;
+        match home {
+            Home::Configuration => ran.unwrap(),
+            Home::Placed => {
+                let failed = ran.unwrap_err();
+                assert!(failed.contains("needs its image"), "{failed}");
+            }
+        }
         running.assert_source_is_closed("after the tick").await;
 
         add_document(&mut primary, ROWS + 1).await.unwrap();
@@ -215,18 +223,13 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         assert!(answers.iter().all(Result::is_ok), "{answers:?}");
         let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
         let (from, to) = (from.unwrap(), to.unwrap());
-        match home {
-            // The agent follows with what a plan has placed.
-            Home::Placed => drop(running.agent.run_once().await),
-            Home::Configuration => {
-                let cursor = ReplicaCursor {
-                    primary: from.clone(),
-                    replica: to.clone(),
-                    ..Default::default()
-                };
-                crate::replication::sync_once(&cursor).await.unwrap();
-            }
-        }
+        // Here the log of the new one goes back to the first row.
+        let cursor = ReplicaCursor {
+            primary: from.clone(),
+            replica: to.clone(),
+            ..Default::default()
+        };
+        crate::replication::sync_once(&cursor).await.unwrap();
         let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
         assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
         assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");

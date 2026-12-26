@@ -174,7 +174,11 @@ impl NodeAgent {
             }) else {
                 continue;
             };
-            if let Err(error) = self.catch_up(&shard_id, &primary.addr, 1).await {
+            let followed = match placed.goes_on_from(&primary.node_id) {
+                true => self.catch_up(&shard_id, &primary.addr, 1).await,
+                false => Err("it has rows that are not from there, so it needs its image".into()),
+            };
+            if let Err(error) = followed {
                 eprintln!(
                     "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
                     primary.addr

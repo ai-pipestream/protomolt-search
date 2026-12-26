@@ -105,6 +105,7 @@ pub(super) async fn stored_source(dir: &Path, home: Home) {
             hash_hi: u64::MAX,
             installed: true,
             ready: true,
+            leads: true,
             completed_action: 9,
             ..Default::default()
         };

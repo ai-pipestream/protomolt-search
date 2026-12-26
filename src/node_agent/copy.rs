@@ -150,7 +150,7 @@ impl NodeAgent {
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
         let is_current = placed.installed
             && placed.source_generation == action.target_generation
-            && placed.image_of == source.node_id
+            && placed.goes_on_from(&source.node_id)
             && self.follows_the_log(&placed, source).await?;
         let has_rows = placed.installed || placed.ready;
         if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
@@ -228,11 +228,9 @@ impl NodeAgent {
         source_addr: &str,
     ) -> Result<(), String> {
         let outputs = vec![output];
-        match self
-            .complete_action(turn, action.action_id, outputs)
-            .await?
-        {
-            Ok(_) => {}
+        let answer = self.complete_action(turn, action.action_id, outputs);
+        let plan = match answer.await? {
+            Ok(plan) => plan,
             Err(status)
                 if status.code() == Code::FailedPrecondition
                     && status.message().contains("differs from its source") =>
@@ -249,7 +247,7 @@ impl NodeAgent {
                 ));
             }
             Err(status) => return Err(format!("complete action {}: {status}", action.action_id)),
-        }
+        };
         self.update_placed(&action.shard_id, |placed| {
             placed.completed_action = action.action_id
         })?;
@@ -261,7 +259,9 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
             self.inner.config.node_id, action.shard_id, action.action_id
         );
-        Ok(())
+        let shard = self.served(&action.shard_id);
+        let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
+        shard.map_or(Ok(()), |shard| self.lead(&shard))
     }
 
     /// `DROP_REPLICA`: remove this node's retired copy. A copy the plane

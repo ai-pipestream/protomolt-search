@@ -33,6 +33,7 @@ impl NodeAgent {
             source_generation: action.target_generation,
             installed: true,
             split_action: action.action_id,
+            leads: true,
             ..Default::default()
         }
     }

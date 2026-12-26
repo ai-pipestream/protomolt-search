@@ -164,8 +164,20 @@ impl NodeAgent {
                 _ => self.report_shard_with(shard_id, plan).await.map(drop),
             };
         }
-        if shard.node.keeps_clients_out(MOVES) && self.is_primary_of(shard_id, plan) {
-            return self.open_again(shard, plan).await;
+        if self.is_primary_of(shard_id, plan) {
+            if shard.node.keeps_clients_out(MOVES) {
+                self.open_again(shard, plan).await?;
+            }
+            return self.lead(shard);
+        }
+        Ok(())
+    }
+
+    /// The copy here is the primary one. From now on it can have rows that no other
+    /// has, so its node writes that down.
+    pub(super) fn lead(&self, shard: &ServedShard) -> Result<(), String> {
+        if shard.placed.as_ref().is_some_and(|placed| !placed.leads) {
+            self.update_placed(&shard.shard_id, |placed| placed.leads = true)?;
         }
         Ok(())
     }

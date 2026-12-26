@@ -28,6 +28,8 @@ mod image;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod lead_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;

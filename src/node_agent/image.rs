@@ -89,6 +89,7 @@ impl NodeAgent {
             placed.ready = is_ready;
             placed.installed = true;
             placed.image_of = source.node_id.clone();
+            placed.leads = false;
             placed.source_generation = action.target_generation;
             (placed.cursor_generation, placed.cursor_clock) = cutoff;
         })?;

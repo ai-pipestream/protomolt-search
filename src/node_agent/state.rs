@@ -37,6 +37,11 @@ pub struct PlacedShard {
     /// where the image was made, so a copy of that one starts with its image.
     #[serde(default)]
     pub image_of: String,
+    /// The copy is or was the primary, so it can have rows that the node of its
+    /// image lacks, and lack some that this one took since. Until it has another
+    /// image it can't go on from the cursor.
+    #[serde(default)]
+    pub leads: bool,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
@@ -66,6 +71,12 @@ impl PlacedShard {
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);
         before.unwrap_or(self.source_generation)
+    }
+
+    /// Whether the copy can take the log of `node_id` from the cursor on. Each
+    /// node numbers its own log.
+    pub(super) fn goes_on_from(&self, node_id: &str) -> bool {
+        self.installed && !self.leads && self.image_of == node_id
     }
 
     /// The copy has what its primary has, up to the lag bound, as `action` asks
