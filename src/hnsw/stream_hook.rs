@@ -215,12 +215,13 @@ impl LiveClamp {
 /// The room a widening walk keeps past the rows it found above the shared
 /// floor, as a multiple of them, when that is more than its margin: 1, so
 /// a busy shard keeps a beam twice the rows it found.
-/// `PROTOMOLT_TRIAL_SHARE_FIRST_GROW` overrides it for measurement.
+/// `PROTOMOLT_TRIAL_SHARE_FIRST_GROW` overrides it for measurement, in a
+/// build with the `trial-knobs` feature.
 fn grow_ratio() -> f64 {
     static G: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
     *G.get_or_init(|| {
-        std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_GROW")
-            .ok()
+        let set = std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_GROW").ok();
+        set.filter(|_| cfg!(any(test, feature = "trial-knobs")))
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.0)
     })

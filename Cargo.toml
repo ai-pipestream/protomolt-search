@@ -86,6 +86,12 @@ fault-injection = []
 # Per-thread event counts of a graph walk (`hnsw::counters`), for
 # measuring where a walk's time goes. Never on in a serving binary.
 walk-counters = []
+# The share-first trial knobs read from the environment
+# (`PROTOMOLT_TRIAL_SHARE_FIRST_*`), for measuring a streamed HNSW search.
+# On in every test build of this crate through the dev-dependency on itself
+# below; never on in a serving binary, where a request names its share-first
+# shape and nothing in the environment changes a search.
+trial-knobs = []
 # The fork guard of `test_support` (docs/control-authority-test-harness.md,
 # "the fork window"): the exclusive lock takes call its handoff and the
 # module is public, so a test binary that spawns this same executable can
@@ -186,12 +192,12 @@ turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
 protomolt-embedder = { path = "crates/protomolt-embedder" }
-# Turns `fork-guard` and `panic-probe` on for the test targets of this
+# Turns `fork-guard`, `panic-probe` and `trial-knobs` on for the test targets of this
 # crate and for no other build: cargo unifies a self dev-dependency's
 # features into the library the tests link, and `cargo build` of the
 # binaries does not see it. A build that names examples, tests or benches
 # next to a binary in one command does: keep those apart.
-pipestream-search = { path = ".", features = ["fork-guard", "panic-probe"] }
+pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "trial-knobs"] }
 tokio = { version = "1.49", features = ["macros", "rt-multi-thread", "test-util"] }
 bzip2 = "0.6"
 csv = "1"

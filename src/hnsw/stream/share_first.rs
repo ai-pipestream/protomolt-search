@@ -140,6 +140,7 @@ pub(super) fn share_first_margin(options: &VectorSearchOptions<'_>, eligible: us
 /// Trial measurement: the share-first shape from
 /// `PROTOMOLT_TRIAL_SHARE_FIRST_LAMBDA` and `..._SPARE` when the request
 /// names none.
+#[cfg(any(test, feature = "trial-knobs"))]
 fn env_share_first() -> Option<crate::vector::ShareFirst> {
     static S: std::sync::OnceLock<Option<crate::vector::ShareFirst>> = std::sync::OnceLock::new();
     *S.get_or_init(|| {
@@ -149,6 +150,12 @@ fn env_share_first() -> Option<crate::vector::ShareFirst> {
             spare: var("PROTOMOLT_TRIAL_SHARE_FIRST_SPARE").unwrap_or(0.0),
         })
     })
+}
+
+/// Without the `trial-knobs` feature the environment names no shape.
+#[cfg(not(any(test, feature = "trial-knobs")))]
+fn env_share_first() -> Option<crate::vector::ShareFirst> {
+    None
 }
 
 /// Trial: a hook that keeps every row it is told about, for the widened
@@ -183,11 +190,18 @@ impl<H: Hook> Hook for Recording<'_, H> {
 
 /// Trial: rows the widened walk finds are tagged opportunistic.
 fn tag_late() -> bool {
-    static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_TAG_LATE").is_ok())
+    trial_switch("PROTOMOLT_TRIAL_SHARE_FIRST_TAG_LATE", &TAG_LATE)
 }
 
+/// Trial: a preset floor is held back until the share beam is out.
 fn hold_floor() -> bool {
-    static H: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *H.get_or_init(|| std::env::var("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR").is_ok())
+    trial_switch("PROTOMOLT_TRIAL_SHARE_FIRST_HOLD_FLOOR", &HOLD_FLOOR)
+}
+
+static TAG_LATE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static HOLD_FLOOR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether `name` is set, read once; always off without `trial-knobs`.
+fn trial_switch(name: &str, read: &std::sync::OnceLock<bool>) -> bool {
+    cfg!(any(test, feature = "trial-knobs")) && *read.get_or_init(|| std::env::var(name).is_ok())
 }

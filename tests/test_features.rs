@@ -1,4 +1,5 @@
-//! The test-only features of this crate (`fork-guard`, `panic-probe`) stay
+//! The test-only features of this crate (`fork-guard`, `panic-probe`,
+//! `trial-knobs`) stay
 //! out of the binaries that are built to serve.
 //!
 //! Both are turned on by the dev-dependency of this crate on itself, and
@@ -12,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const TEST_FEATURES: [&str; 2] = ["fork-guard", "panic-probe"];
+const TEST_FEATURES: [&str; 3] = ["fork-guard", "panic-probe", "trial-knobs"];
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 /// Flags of a cargo command that select targets needing dev-dependencies.
