@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use super::args::{normalize_addr, normalize_analysis_backend, parse_hash_range};
 use super::file::{FileConfig, FileShard};
 use super::option::{split_list, Options};
-use super::{ClusteredTurboVecConfig, DemoConfig, ShardConfig};
+use super::{ClusteredTransportConfig, ClusteredTurboVecConfig, DemoConfig, ShardConfig};
 
 /// The clustered TurboVec backend: an external coordinator, an in-process one, or none.
 pub(super) fn parse_clustered_turbovec(
@@ -31,7 +31,32 @@ pub(super) fn parse_clustered_turbovec(
         section.and_then(|c| c.allow_ephemeral),
         false,
     );
-    match (endpoint, nodes) {
+    let file_rows = section.and_then(|c| c.built_from.as_ref());
+    let built_from = o
+        .text(
+            "turbovec-cluster-built-from",
+            file_rows.map(|rows| rows.join(",")).as_deref(),
+        )
+        .map(|rows| split_list(&rows))
+        .unwrap_or_default();
+    let transport = clustered_transport((endpoint, nodes), state, allow_ephemeral)?;
+    match transport {
+        Some(transport) => Ok(Some(ClusteredTurboVecConfig {
+            transport,
+            built_from: crate::backend_rows::parse_built_from(&built_from)?,
+        })),
+        None if built_from.is_empty() => Ok(None),
+        None => Err("built_from was set without a clustered TurboVec backend".to_string()),
+    }
+}
+
+/// The coordinator the settings name, by its endpoint or its node table.
+fn clustered_transport(
+    named: (Option<String>, Option<String>),
+    state: Option<PathBuf>,
+    allow_ephemeral: bool,
+) -> Result<Option<ClusteredTransportConfig>, String> {
+    match named {
         (Some(_), Some(_)) => Err(
             "clustered TurboVec accepts exactly one of coordinator or nodes, not both".to_string(),
         ),
@@ -39,7 +64,7 @@ pub(super) fn parse_clustered_turbovec(
             "cluster state and allow_ephemeral apply only to an in-process TurboVec coordinator"
                 .to_string(),
         ),
-        (Some(endpoint), None) => Ok(Some(ClusteredTurboVecConfig::External {
+        (Some(endpoint), None) => Ok(Some(ClusteredTransportConfig::External {
             endpoint: normalize_addr(endpoint),
         })),
         (None, Some(nodes)) => {
@@ -54,7 +79,7 @@ pub(super) fn parse_clustered_turbovec(
                         .to_string(),
                 );
             }
-            Ok(Some(ClusteredTurboVecConfig::InProcess {
+            Ok(Some(ClusteredTransportConfig::InProcess {
                 nodes,
                 state,
                 allow_ephemeral,

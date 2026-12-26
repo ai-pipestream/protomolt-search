@@ -61,8 +61,9 @@ Filters remain product-owned. Product shard nodes resolve CEL and geo filters
 against their columns into packed stable-id bitmap ranges. Deletes remain
 product-owned too: the provider holds no tombstones, so its collection keeps a
 deleted row until the vectors are rebuilt. Before a read without a filter the
-coordinator asks every product shard for its deleted-row count (one `Health`
-call each). While all are zero the read carries no filter. Otherwise it
+coordinator asks every product shard for its deleted-row count (one
+`CheckBackendRows` call each, which also makes the check
+[below](#a-backend-that-is-out-of-date)). While all are zero the read carries no filter. Otherwise it
 carries each shard's live rows as bitmaps, one bit per row. The rows of a
 product shard that does not answer are left out, because which of them are
 live is unknown; the answer is then partial, or fails when the request refuses
@@ -92,7 +93,61 @@ external transport health. FP32 candidate reranking is also parity-tested:
 the collection selects stable labels and the differently cut product shards
 read only their product-owned exact rows.
 
+## A backend that is out of date
+
+The labels are the row ids the product shards had when the vectors were
+built. A compaction, a split or the install of another shard's snapshot
+gives a shard's rows new ids, and the backend's labels then name other
+documents. So the configuration records what each shard held, in
+`built_from`, and every read checks it.
+
+The record of a shard is its first id, how many rows it had sealed and a
+SHA-256 digest over its sealed segments: the first row, the row count and
+the image digests of each. The digest follows the rows and nothing else.
+
+| Change to the shard | The record still holds |
+| --- | --- |
+| rows added, sealed later | yes |
+| rows deleted | yes |
+| the node restarts | yes |
+| a copy made from this shard's snapshot takes over | yes |
+| compaction | no |
+| split: the children have other first ids or other rows | no |
+| a snapshot of other rows is installed | no |
+
+The coordinator sends the record with each shard's deleted-row count, with
+each filter it has the shard resolve, and once more when a search has all
+its reads. A shard finds its own entry by its first id. When the entry is
+missing or the shard's rows are not the recorded ones, the shard is left
+out like one that is away: the answer is partial, and names the shard with
+`QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE` and a message that says to rebuild
+the backend. A request that refuses a partial answer, and a cascade, fail
+with `FAILED_PRECONDITION`. A shard that is renumbered while a search reads
+it fails that search with `UNAVAILABLE`; the next one leaves the shard out.
+A relay passes the record on to the shards below it.
+
+Rows added since the build are not in the backend, so a vector search does
+not find them until it is rebuilt. That is not a wrong row, and the check
+does not report it.
+
 ## Configuration
+
+`built_from` is required, with one entry for each product shard that holds
+rows: `first-id rows sha256`. A coordinator without one does not start.
+
+```toml
+[clustered_turbovec]
+built_from = [
+  "0 1048576 <64 hex digits>",
+  "1048576 983040 <64 hex digits>",
+]
+```
+
+The three values are `sealed_rows` of the shard's `Health` response. Flush
+the shard, read `sealed_rows`, build the vectors from the shard, and read
+`sealed_rows` again: when the two readings differ the shard was renumbered
+or grew during the build, and the build has to be repeated. A shard that
+has sealed nothing reports none.
 
 Exactly one transport may be configured.
 
@@ -123,7 +178,8 @@ For a standalone coordinator:
 coordinator = "http://vector-coordinator:50050"
 ```
 
-Equivalent CLI options are `--turbovec-cluster-nodes`,
+Equivalent CLI options are `--turbovec-cluster-built-from` and
+`--turbovec-cluster-nodes` (each one comma-separated list),
 `--turbovec-cluster-state`, `--allow-ephemeral-turbovec-cluster`, and
 `--turbovec-coordinator`.
 
@@ -145,5 +201,4 @@ matches the embedded backend even when vector shard cuts differ.
 
 Cluster construction, append, persistence, Split, and Join stay on the
 `turbovec-grpc` admin surface. This increment does not dual-write vector rows
-from Pipestream Search ingest. A generation is deployable only when its stable
-labels match the product document ids.
+from Pipestream Search ingest.

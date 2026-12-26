@@ -56,11 +56,7 @@ pub(crate) async fn clustered_backend() -> ClusteredTurboVecBackend {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_legs() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     // The query vector is a shard 1 document's own, so the vector leg
     // ranks that shard's rows first.
     let corpus = fleet_corpus();
@@ -109,11 +105,7 @@ async fn a_shard_lost_under_a_clustered_provider_is_missing_from_both_hybrid_leg
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_vector_query_under_a_clustered_provider_leaves_a_lost_shard_out() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     let balanced = DenseExecutionMode::Balanced as i32;
     let selection = common::dense_selection("vec", fleet.qvec.clone(), balanced, 0);
     let request = QueryRequest {
@@ -149,13 +141,12 @@ async fn a_vector_query_under_a_clustered_provider_leaves_a_lost_shard_out() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_search_goes_on_without_a_shard_that_fails_its_reads() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     let down = tonic::Code::Unavailable;
-    for (rpc, filter) in [("Health", ""), ("ResolveFilterBitmap", "year >= 0")] {
+    for (rpc, filter) in [
+        ("CheckBackendRows", ""),
+        ("ResolveFilterBitmap", "year >= 0"),
+    ] {
         for collapse_parents in [false, true] {
             let what = format!("{rpc} refused, collapse {collapse_parents}");
             let request = |partial| SearchRequest {
@@ -202,12 +193,12 @@ async fn losing_shard_1_once_its_live_rows_are_read(
     down: tonic::Code,
 ) -> CoordinatorServiceImpl {
     // The provider is also asked for its identity before the live rows are
-    // read: the shard goes down only once its `Health` was.
+    // read: the shard goes down only once its rows were.
     let faults = fleet.faults.clone();
     let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let service = clustered_service().await.into_server();
     let service = tonic::service::interceptor::InterceptedService::new(service, move |request| {
-        let calls = faults.calls("Health");
+        let calls = faults.calls("CheckBackendRows");
         if read.swap(calls, std::sync::atomic::Ordering::SeqCst) < calls {
             faults.take_down(down);
         }
@@ -222,16 +213,13 @@ async fn losing_shard_1_once_its_live_rows_are_read(
     );
     let backend =
         ClusteredTurboVecBackend::external(&address, pipestream_search::MAX_MESSAGE_BYTES);
-    fleet.coordinator().with_clustered_turbovec(
-        backend.unwrap(),
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    )
+    fleet.over(backend.unwrap()).await
 }
 
 /// Shard 1 goes down when the provider is asked, so after its live rows were
-/// read. A plain search needs nothing more of it, and its rows were live. A
-/// route that does need more runs again without them, drops them or fails.
+/// read. A plain search keeps those rows, and says that the shard could not
+/// confirm at the end that it still numbers them so. A route that needs more
+/// of the shard runs again without them, drops them or fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let fleet = FaultyFleet::start().await;
@@ -248,8 +236,8 @@ async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let plain = coordinator.search(Request::new(search(false))).await;
     fleet.faults.heal();
     let plain = plain.unwrap().into_inner();
-    assert_eq!(plain.status, QueryStatus::Success as i32);
-    assert_eq!(plain.coverage, coverage(2, 2, 0));
+    assert_eq!(plain.status, QueryStatus::Warn as i32);
+    assert_eq!(plain.coverage, coverage(2, 1, 1));
     assert_eq!(plain.hits.len(), N_DOCS);
 
     // Only shard 1 knows its rows' parents, so the search runs again.
@@ -311,11 +299,7 @@ fn assert_only_a_cascade_fails(route: &str, partial: Result<HybridSearchResponse
 #[tokio::test]
 async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     let global_rank = HybridLegOptions {
         fusion_mode: FusionMode::GlobalRank as i32,
         leg_k: 8,
@@ -327,17 +311,11 @@ async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for()
     };
     // A request that names no fusion runs the cascade; one that names
     // GLOBAL_RANK fuses the raw legs of every shard.
-    // The cascade asks the provider first, and so reads the count of deleted
-    // rows before the label ranges.
-    for (route, legs, read) in [
-        ("cascade", None, "the deleted-row count"),
-        ("global rank", Some(global_rank), "the label range"),
-        (
-            "two level",
-            Some(of(FusionMode::TwoLevel)),
-            "the label range",
-        ),
-        ("blend", Some(of(FusionMode::ScoreBlend)), "the label range"),
+    for (route, legs) in [
+        ("cascade", None),
+        ("global rank", Some(global_rank)),
+        ("two level", Some(of(FusionMode::TwoLevel))),
+        ("blend", Some(of(FusionMode::ScoreBlend))),
     ] {
         let request = HybridSearchRequest {
             field: "vector".into(),
@@ -361,25 +339,27 @@ async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for()
 
         // The label ranges come from every shard, so a shard that is silent
         // about its own costs the query one shard timeout, not all its time.
-        fleet.faults.hang("Health");
-        let next = fleet.faults.calls("Health") + 1;
-        let asked = fleet.faults.wait_for_calls("Health", next);
+        fleet.faults.hang("CheckBackendRows");
+        let next = fleet.faults.calls("CheckBackendRows") + 1;
+        let asked = fleet.faults.wait_for_calls("CheckBackendRows", next);
         let silent = timed_out(LONG_SHARD_TIMEOUT, asked, ask()).await;
         fleet.faults.heal();
         let silent = silent.expect_err("shard 1 gave no label range");
         assert_eq!(silent.code(), tonic::Code::DeadlineExceeded, "{silent}");
-        let waited = format!("{read} of shard 1 exceeded the shard timeout");
-        assert!(silent.message().contains(&waited), "{route}: {silent}");
+        let waited = "the backend's rows of shard 1 exceeded the shard timeout";
+        assert!(silent.message().contains(waited), "{route}: {silent}");
 
         // A shard that is down refuses that read like every other call.
         fleet.faults.take_down(tonic::Code::Unavailable);
         let down = ask().await.expect_err("shard 1 gave no label range");
         fleet.faults.heal();
         assert_eq!(down.code(), tonic::Code::Unavailable, "{route}: {down}");
-        let refused = "Health refused by the test";
+        let refused = "CheckBackendRows refused by the test";
         assert!(down.message().contains(refused), "{route}: {down}");
 
-        fleet.faults.refuse("Health", tonic::Code::Unavailable);
+        fleet
+            .faults
+            .refuse("CheckBackendRows", tonic::Code::Unavailable);
         let partial = HybridSearchRequest {
             allow_partial_results: Some(true),
             ..request.clone()
@@ -393,11 +373,7 @@ async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_provider_answers_only_for_the_field_it_was_configured_as() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     let global_rank = HybridLegOptions {
         fusion_mode: FusionMode::GlobalRank as i32,
         leg_k: 8,

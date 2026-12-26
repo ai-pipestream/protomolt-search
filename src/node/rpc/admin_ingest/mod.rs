@@ -102,7 +102,9 @@ impl NodeServiceImpl {
                 (wal.generation(), wal.high_watermark(), true)
             });
         let vector_embedding = guard.stated_embedding()?;
+        let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
         Ok(Response::new(HealthResponse {
+            sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,

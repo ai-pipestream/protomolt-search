@@ -133,7 +133,7 @@ impl CoordinatorServiceImpl {
         .await;
         scoped.validate_read_versions(&reads).await?;
         let mut response = result?;
-        response.set_outcome(self.disclosed_outcome()?);
+        response.set_outcome(self.settled_outcome().await?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
         }

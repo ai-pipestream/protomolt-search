@@ -54,7 +54,7 @@ impl CoordinatorServiceImpl {
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let (mut response, _) = scoped.search_with_evidence(req, false).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
+                response.set_outcome(scoped.settled_outcome().await?);
                 Ok(Response::new(response))
             })
             .await
@@ -417,7 +417,7 @@ impl CoordinatorServiceImpl {
             let asks = request_policy::RequestAsks::from(&base);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let mut response = scoped.phrase_search_in_scope(base, options).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
+                response.set_outcome(scoped.settled_outcome().await?);
                 Ok(Response::new(response))
             })
             .await

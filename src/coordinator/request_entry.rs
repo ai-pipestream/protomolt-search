@@ -188,6 +188,17 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// [`Self::disclosed_outcome`], once every read of the request is done:
+    /// one that read the clustered vector backend first checks that no shard
+    /// numbered its rows anew meanwhile.
+    pub(super) async fn settled_outcome(&self) -> Result<QueryOutcome, Status> {
+        #[cfg(feature = "net")]
+        if self.entered()?.read_backend() {
+            self.recheck_backend_rows().await?;
+        }
+        self.disclosed_outcome()
+    }
+
     /// The outcome as this request's response states it: a caller under a
     /// document grant or field permissions learns the status, the shard
     /// counts and each issue's reason, stage and shard, and nothing of the

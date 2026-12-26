@@ -352,6 +352,32 @@ pub async fn serve_node(node: NodeServiceImpl) -> (String, JoinHandle<Result<(),
     (format!("http://{addr}"), handle)
 }
 
+/// Flush the shards behind `links` and state the rows they then hold
+/// sealed, as the settings of a clustered vector backend built from them do.
+/// Panics on a shard that seals none, one without an index path for example.
+pub async fn sealed_backend_rows(links: Vec<crate::link::NodeLink>) -> crate::pb::BackendRows {
+    let mut shards = Vec::with_capacity(links.len());
+    for mut link in links {
+        link.flush(crate::pb::FlushRequest {}).await.expect("flush");
+        let health = link.health(crate::pb::HealthRequest {}).await;
+        let health = health.expect("health").into_inner();
+        shards.push(health.sealed_rows.expect("the shard sealed rows"));
+    }
+    crate::pb::BackendRows { shards }
+}
+
+/// [`sealed_backend_rows`] of the nodes that serve at `addrs`.
+pub async fn sealed_backend_rows_at(addrs: &[String]) -> crate::pb::BackendRows {
+    let mut links = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        let client = crate::pb::node_service_client::NodeServiceClient::connect(addr.clone());
+        links.push(crate::link::NodeLink::Remote(
+            client.await.expect("connect"),
+        ));
+    }
+    sealed_backend_rows(links).await
+}
+
 /// Start a relay coordinator over
 /// `children` on 127.0.0.1:0, its parent-facing UDP lane on the same
 /// port, and return the relay handle beside the address so a test can

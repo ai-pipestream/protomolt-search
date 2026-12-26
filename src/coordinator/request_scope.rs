@@ -108,6 +108,9 @@ pub(crate) struct RequestScope {
     /// Each shard's primary address, in fan-out order.
     primaries: Vec<String>,
     ledger: Arc<HealthLedger>,
+    /// Whether the request read the clustered vector backend.
+    #[cfg(feature = "net")]
+    read_backend: std::sync::atomic::AtomicBool,
     state: Mutex<ScopeState>,
 }
 
@@ -125,6 +128,8 @@ impl RequestScope {
             query_deadline: now + policy.budget,
             primaries,
             ledger,
+            #[cfg(feature = "net")]
+            read_backend: Default::default(),
             state: Mutex::new(ScopeState {
                 shards: vec![Coverage::Unplanned; shards],
                 below: vec![None; shards],
@@ -194,6 +199,19 @@ impl RequestScope {
             self.state().shards.get(shard),
             Some(Coverage::Partial | Coverage::Missing)
         )
+    }
+
+    /// Note that the request reads the clustered vector backend, whose row
+    /// ids have to be the product shards' until the answer is complete.
+    #[cfg(feature = "net")]
+    pub(crate) fn reads_backend(&self) {
+        let flag = std::sync::atomic::Ordering::Relaxed;
+        self.read_backend.store(true, flag);
+    }
+
+    #[cfg(feature = "net")]
+    pub(crate) fn read_backend(&self) -> bool {
+        self.read_backend.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the request goes on without any shard.

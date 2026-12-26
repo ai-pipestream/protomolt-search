@@ -22,7 +22,7 @@ impl CoordinatorServiceImpl {
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
+                response.set_outcome(scoped.settled_outcome().await?);
                 Ok(Response::new(response))
             })
             .await

@@ -18,7 +18,6 @@ pub(crate) const MODEL_FIELD_RAISES: &[(&str, usize)] = &[
     ("examples/tei_rerank.rs", 4),
     ("examples/v7_verify.rs", 5),
     ("tests/boolean_pushdown.rs", 1),
-    ("tests/clustered_turbovec.rs", 40),
     ("tests/dense_quality.rs", 6),
     ("tests/diagnostics.rs", 1),
     ("tests/document_staging.rs", 2),

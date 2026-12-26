@@ -365,6 +365,13 @@ service NodeService {
   // product shard layout. Bit i admits `base_label + i`.
   rpc ResolveFilterBitmap(FilterBitmapRequest) returns (FilterBitmapResponse);
 
+  // Whether this shard still numbers its rows as a clustered vector backend
+  // that was built from them does, and which rows it holds. The coordinator
+  // asks before it reads the backend and again before it answers. A shard
+  // whose rows were numbered anew since refuses with FAILED_PRECONDITION and
+  // the `psearch-refusal-reason` header `backend-out-of-date`.
+  rpc CheckBackendRows(CheckBackendRowsRequest) returns (CheckBackendRowsResponse);
+
   // Exact membership bitmaps for the recursive Boolean planner. Lexical
   // membership is the union of the requested analyzed term postings; vector
   // membership contains every live row backed by a provider vector. Scores
@@ -1082,6 +1089,44 @@ message FilterBitmapRequest {
   // Mandatory planner-owned view, intersected under the shard read lock.
   // This is not an authorization credential.
   DocumentVisibility visibility = 3;
+  // What the clustered vector backend this filter is resolved for was built
+  // from. The shard refuses as CheckBackendRows does, under the read lock
+  // the bitmap is resolved under. Unset for a filter of any other read.
+  BackendRows built_from = 4;
+}
+
+// The first `rows` rows a shard sealed, by what they are: the same rows
+// under the same ids have the same digest on every copy of the shard and
+// after every restart, and a compaction, a split or the installation of
+// another image changes it. Rows that a shard seals later leave the digest
+// of those before them as it is, and so does a delete.
+message SealedRows {
+  // The global id of the first of them.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  // Lower-case hex SHA-256 over the segments that hold them: each one's
+  // first row, row count and the digests of its vector, FP32 and document
+  // images.
+  string sha256 = 3;
+}
+
+// What a clustered vector backend was built from: the sealed rows of every
+// product shard, each as the shard's HealthResponse.sealed_rows stated them
+// when its vectors were read.
+message BackendRows {
+  repeated SealedRows shards = 1;
+}
+
+message CheckBackendRowsRequest {
+  // REQUIRED.
+  BackendRows built_from = 1;
+}
+
+message CheckBackendRowsResponse {
+  // The shard's rows hold the ids from `first_id` to `first_id + rows`.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  uint64 deleted_rows = 3;
 }
 
 message FilterBitmapResponse {
@@ -1418,6 +1463,11 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The rows this shard has sealed: what a clustered vector backend built
+  // from the shard names in its `built_from` setting
+  // (docs/clustered-turbovec.md). Unset while the shard has sealed none, and
+  // on a relay, whose shards each state their own.
+  SealedRows sealed_rows = 30;
 }
 
 message ClusterHealthRequest {

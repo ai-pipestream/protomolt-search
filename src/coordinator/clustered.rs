@@ -1,6 +1,8 @@
 //! Clustered vector routing and product-local result assembly.
 
 #[cfg(feature = "net")]
+mod backend_rows;
+#[cfg(feature = "net")]
 mod candidates;
 #[cfg(feature = "net")]
 mod parent_collapse;
@@ -152,14 +154,6 @@ impl CoordinatorServiceImpl {
         Ok(Some(ClusteredLabelFilter::Bitmaps(bitmaps)))
     }
 
-    /// Whether any product shard holds a tombstoned row. A delete that lands
-    /// after this reading is concurrent with the search that made it.
-    #[cfg(feature = "net")]
-    async fn any_product_row_deleted(&self, stage: QueryStage) -> Result<bool, Status> {
-        let reports = self.product_health("the deleted-row count", stage).await?;
-        Ok(reports.iter().any(|(_, health)| health.deleted_docs != 0))
-    }
-
     /// The answer of one shard's task, or nothing for a shard the request
     /// goes on without.
     #[cfg(feature = "net")]
@@ -177,77 +171,6 @@ impl CoordinatorServiceImpl {
             Err(error) if self.lose_shard(shard, stage, &error, elapsed) => Ok(None),
             Err(error) => Err(error),
         }
-    }
-
-    /// The health of each product shard the request still asks, in shard
-    /// order. `what` names the fact it is read for in the error of a shard
-    /// that does not answer.
-    #[cfg(feature = "net")]
-    async fn product_health(
-        &self,
-        what: &'static str,
-        stage: QueryStage,
-    ) -> Result<Vec<(usize, crate::pb::HealthResponse)>, Status> {
-        let deadline = self.fanout_deadline();
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        for (shard, node) in self.node_addrs.iter().enumerate() {
-            if self.shard_lost(shard) {
-                continue;
-            }
-            let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard, deadline);
-            let task = tokio::spawn(async move {
-                let started = std::time::Instant::now();
-                let what = format!("{what} of shard {shard}");
-                let answer = asked.answer(&what, client.health(HealthRequest {})).await;
-                (started.elapsed(), answer)
-            });
-            tasks.push((shard, task));
-        }
-        let mut reports = Vec::with_capacity(tasks.len());
-        for (shard, task) in tasks {
-            let report = self.kept_answer(shard, stage, task).await?;
-            reports.extend(report.map(|report| (shard, report)));
-        }
-        Ok(reports)
-    }
-
-    #[cfg(feature = "net")]
-    /// Product ownership ranges, independent of vector shard cuts. Hybrid
-    /// provenance, BM25 rescoring, and lineage lookup all route by this map;
-    /// the clustered provider remains unaware of product shard meaning. A
-    /// shard the request goes on without has no range.
-    pub(super) async fn product_label_ranges(
-        &self,
-        stage: QueryStage,
-    ) -> Result<Vec<ProductLabelRange>, Status> {
-        let reports = self.product_health("the label range", stage).await?;
-        let mut ranges = Vec::with_capacity(reports.len());
-        for (shard, health) in reports {
-            let shard = shard as u32;
-            let count = health.num_vectors.max(health.bm25_docs);
-            if count == 0 {
-                continue;
-            }
-            let end = health.slot_offset.checked_add(count).ok_or_else(|| {
-                Status::failed_precondition("product shard label range overflows u64")
-            })?;
-            ranges.push(ProductLabelRange {
-                start: health.slot_offset,
-                end,
-                shard,
-            });
-        }
-        ranges.sort_unstable_by_key(|range| range.start);
-        for pair in ranges.windows(2) {
-            if pair[1].start < pair[0].end {
-                return Err(Status::failed_precondition(format!(
-                    "product shard label ranges overlap: [{}, {}) and [{}, {})",
-                    pair[0].start, pair[0].end, pair[1].start, pair[1].end
-                )));
-            }
-        }
-        Ok(ranges)
     }
 
     #[cfg(feature = "net")]
@@ -308,6 +231,7 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<(usize, FilterBitmapTask)>, Status> {
+        self.note_backend_read();
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
@@ -318,6 +242,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 geo_filters: filters.geo.clone(),
                 filter: Self::shard_filter_tree(filters, mask, shard),
+                built_from: Some(self.clustered_built_from.as_ref().clone()),
             };
             let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard, deadline);

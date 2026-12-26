@@ -32,6 +32,8 @@ use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
+#[path = "common/dir.rs"]
+mod dir;
 use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
@@ -41,6 +43,8 @@ pub(crate) use fixtures::*;
 mod boolean_selection;
 #[path = "query_api/clustered_deletes.rs"]
 mod clustered_deletes;
+#[path = "query_api/clustered_generation.rs"]
+mod clustered_generation;
 #[path = "query_api/clustered_leg_ties.rs"]
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]

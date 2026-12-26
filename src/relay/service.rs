@@ -270,6 +270,13 @@ impl NodeService for RelayService {
         self.handle_resolve_filter_bitmap(request).await
     }
 
+    async fn check_backend_rows(
+        &self,
+        request: Request<crate::pb::CheckBackendRowsRequest>,
+    ) -> Result<Response<crate::pb::CheckBackendRowsResponse>, Status> {
+        self.handle_check_backend_rows(request).await
+    }
+
     async fn resolve_lexical_bitmap(
         &self,
         request: Request<crate::pb::LexicalBitmapRequest>,

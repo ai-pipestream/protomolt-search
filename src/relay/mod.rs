@@ -9,6 +9,7 @@
 //! the [`MapSource`] reading it was made under and refuses by name when
 //! that reading is no longer current.
 
+mod backend_rows;
 mod bitmaps;
 mod bm25_legs;
 mod bm25_stream;

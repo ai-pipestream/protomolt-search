@@ -2,7 +2,8 @@
 
 use super::*;
 use common::faulty_node::serve_faulty_in_process;
-use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
+pub(crate) use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
+use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 
@@ -153,6 +154,7 @@ pub(crate) struct FaultyFleet {
     pub(crate) qvec: Vec<f32>,
     links: [NodeLink; 3],
     _handles: [ShardGuard; 3],
+    _dir: dir::TestDir,
 }
 
 impl FaultyFleet {
@@ -162,12 +164,22 @@ impl FaultyFleet {
 
     pub(crate) async fn start_with_identities(identities: bool) -> Self {
         let analysis = TURBO_ANALYSIS_BACKEND;
-        let spec_0 = fleet_shard_spec(0, identities, analysis);
+        static FLEETS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let fleet = FLEETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = dir::tempdir(&format!("fleet{fleet}"));
+        let stored = |shard| {
+            let mut spec = fleet_shard_spec(shard, identities, analysis);
+            spec.config.index_path = Some(dir.join(format!("shard{shard}.tv")));
+            spec.config.wal = true;
+            spec.config.wal_buckets = 8;
+            spec
+        };
+        let spec_0 = stored(0);
         let node_0 = NodeServiceImpl::new(None, spec_0.config.clone());
         let shard_0_calls = Faults::default();
         let (link_0, shard_0) = serve_faulty_in_process(node_0, shard_0_calls.clone());
         load_linked_shard(link_0.clone(), spec_0).await;
-        let spec = fleet_shard_spec(1, identities, analysis);
+        let spec = stored(1);
         let node = NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
         let (faulty_link, faulty) = serve_faulty_in_process(node.clone(), faults.clone());
@@ -184,7 +196,21 @@ impl FaultyFleet {
             qvec: fleet_corpus()[..DIM].to_vec(),
             links: [link_0, faulty_link, steady_link],
             _handles: [shard_0.into(), faulty.into(), steady.into()],
+            _dir: dir,
         }
+    }
+
+    /// [`Self::coordinator`] with `backend` for its vectors, built from the
+    /// rows the shards hold now.
+    pub(crate) async fn over(&self, backend: ClusteredTurboVecBackend) -> CoordinatorServiceImpl {
+        let nodes = vec![self.node(0), self.node(1)];
+        let built_from = pipestream_search::harness::sealed_backend_rows(nodes).await;
+        self.coordinator().with_clustered_turbovec(
+            backend,
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+            built_from,
+        )
     }
 
     /// Shard `shard`'s node, past the faults of shard 1's primary address.

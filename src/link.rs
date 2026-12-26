@@ -272,6 +272,7 @@ impl NodeLink {
         shard_legs: ShardLegsRequest => ShardLegsResponse,
         browse_shard: BrowseShardRequest => BrowseShardResponse,
         resolve_filter_bitmap: FilterBitmapRequest => FilterBitmapResponse,
+        check_backend_rows: CheckBackendRowsRequest => CheckBackendRowsResponse,
         resolve_lexical_bitmap: LexicalBitmapRequest => MembershipBitmapResponse,
         resolve_vector_bitmap: VectorBitmapRequest => MembershipBitmapResponse,
         evaluate_boolean: BooleanShardRequest => BooleanShardResponse,

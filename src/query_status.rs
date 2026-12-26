@@ -89,6 +89,9 @@ pub fn passed_on(status: Status) -> Status {
 
 /// The reason a failed shard call is reported under.
 pub fn shard_reason(status: &Status) -> QueryIssueReason {
+    if crate::backend_rows::is_out_of_date(status) {
+        return QueryIssueReason::BackendOutOfDate;
+    }
     match shard_code(status) {
         Code::Unavailable => QueryIssueReason::ShardUnavailable,
         Code::DeadlineExceeded => QueryIssueReason::ShardTimeout,
@@ -155,6 +158,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::MissingCandidate
             | QueryIssueReason::ResourceExhausted
             | QueryIssueReason::PrunedByDroppedRows
+            | QueryIssueReason::BackendOutOfDate
     )
 }
 

@@ -1,5 +1,6 @@
 //! Filter/lexical/vector bitmap, boolean evaluation, and aggregation RPCs.
 
+use super::backend_rows::check_built_from;
 use crate::node::*;
 
 impl NodeServiceImpl {
@@ -27,6 +28,9 @@ impl NodeServiceImpl {
             crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
         let geo_regions = validate_geo_filters(&req.geo_filters)?;
         let guard = read_shard(&self.state);
+        if let Some(built_from) = &req.built_from {
+            check_built_from(&guard, self.config.slot_offset, built_from)?;
+        }
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
         let (_, visibility_columns_known) = filter_known_flags(

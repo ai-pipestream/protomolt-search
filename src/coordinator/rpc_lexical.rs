@@ -58,7 +58,7 @@ impl CoordinatorServiceImpl {
         let (mut response, shards_skipped) = self
             .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
             .await?;
-        response.set_outcome(self.disclosed_outcome()?);
+        response.set_outcome(self.settled_outcome().await?);
         if let Some(fields) = &self.field_permissions {
             fields.disclose(&mut response)?;
         }

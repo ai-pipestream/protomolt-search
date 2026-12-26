@@ -24,6 +24,7 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
+            self.require_backend_rows().await?;
             return clustered_vector_rescore(clustered, vector, by_shard).await;
         }
         if self.query_read_versions.is_none() {

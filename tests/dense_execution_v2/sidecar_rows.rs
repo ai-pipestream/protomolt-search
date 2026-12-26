@@ -13,26 +13,33 @@ async fn with_sidecar(
 ) -> (
     CoordinatorServiceImpl,
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    DirGuard,
 ) {
     let (shift, scale) = fit_calibration(DIM, 4, calibration);
+    let dir = DirGuard::new("sidecar");
     let cfg = NodeConfig {
+        index_path: Some(dir.0.join("shard.tv")),
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],
         ..Default::default()
     };
     let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), cfg).await;
-    let mut start_id = 0;
-    for rows in sidecar {
-        append_rows(&addr, rows, start_id, "ca9").await;
+    let addrs = [addr];
+    append_rows(&addrs[0], sidecar[0], 0, "ca9").await;
+    let built_from = sealed_backend_rows_at(&addrs).await;
+    let mut start_id = sidecar[0].len() / DIM;
+    for rows in &sidecar[1..] {
+        append_rows(&addrs[0], rows, start_id, "ca9").await;
         start_id += rows.len() / DIM;
     }
-    let coord = CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(
+    let coord = CoordinatorServiceImpl::new(addrs.to_vec()).with_clustered_turbovec(
         backend.clone(),
         "vector",
         pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        built_from.clone(),
     );
-    (coord, handle)
+    (coord, handle, dir)
 }
 
 fn fp32(qvec: &[f32], mode: Mode, selection_k: u32) -> QueryRequest {
@@ -52,7 +59,7 @@ pub(super) async fn assert_sidecar_behind_refuses(
     partial: &[f32],
     qvec: &[f32],
 ) {
-    let (coord, handle) = with_sidecar(backend, partial, &[partial]).await;
+    let (coord, handle, _dir) = with_sidecar(backend, partial, &[partial]).await;
     let rows = partial.len() / DIM;
     let exhaustive = coord
         .query(Request::new(fp32(qvec, Mode::Exhaustive, 0)))
@@ -84,7 +91,7 @@ pub(super) async fn assert_sidecar_ahead_serves_balanced_only(
 ) {
     const AHEAD: usize = 8;
     let ahead = unit_vectors(AHEAD, DIM, 0xC105_9902);
-    let (coord, handle) = with_sidecar(backend, corpus, &[corpus, &ahead]).await;
+    let (coord, handle, _dir) = with_sidecar(backend, corpus, &[corpus, &ahead]).await;
     let rows = corpus.len() / DIM;
     let balanced = run_query(&coord, fp32(qvec, Mode::Balanced, 10)).await;
     assert_eq!(balanced.hits.len(), 5);
