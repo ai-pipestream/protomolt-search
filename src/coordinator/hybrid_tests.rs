@@ -4,6 +4,7 @@ use super::hybrid_context::{
     local_fusion_request, CascadeQuery, HybridInput, HybridQuery, HybridRound, ShardVectorRead,
 };
 use super::hybrid_reduce::{finish_two_level, fuse_clustered_shard, GlobalHybrid};
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 mod validation;
@@ -54,22 +55,24 @@ fn hybrid_round_rejects_misaligned_statistics_before_fanout() {
         total_doc_length: 8,
         dfs: vec![1],
     };
+    let termless = LexicalLeg::body(Vec::new(), 3, global.clone());
+    let lexical = LexicalLeg::body(terms, 3, global);
     let claims = [StatsClaim::default()];
     assert_eq!(
-        HybridRound::new(query(&filters), &terms, 3, &global, &[], 1)
+        HybridRound::new(query(&filters), &lexical, &[], 1)
             .err()
             .unwrap()
             .code(),
         tonic::Code::Internal
     );
     assert_eq!(
-        HybridRound::new(query(&filters), &[], 3, &global, &claims, 1)
+        HybridRound::new(query(&filters), &termless, &claims, 1)
             .err()
             .unwrap()
             .code(),
         tonic::Code::Internal
     );
-    assert!(HybridRound::new(query(&filters), &terms, 3, &global, &claims, 1).is_ok());
+    assert!(HybridRound::new(query(&filters), &lexical, &claims, 1).is_ok());
 }
 
 #[test]
@@ -84,6 +87,7 @@ fn hybrid_wire_context_preserves_route_identity_and_disabled_legs() {
         total_doc_length: 8,
         dfs: vec![1],
     };
+    let lexical = LexicalLeg::body(terms, 43, global);
     let claims = [StatsClaim::from_wire(9, &[7; 32]).unwrap()];
     let query = query(&filters);
     let query = HybridQuery::new(
@@ -95,7 +99,7 @@ fn hybrid_wire_context_preserves_route_identity_and_disabled_legs() {
         false,
     )
     .unwrap();
-    let round = HybridRound::new(query, &terms, 43, &global, &claims, 1).unwrap();
+    let round = HybridRound::new(query, &lexical, &claims, 1).unwrap();
     let plain = round.shard_request(Bm25Params::default(), 0, plain_read(), None, false, false);
     assert_eq!(plain.request_id, "");
     assert_eq!(plain.vector, [1.0]);

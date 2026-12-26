@@ -1,5 +1,6 @@
 //! Validated hybrid inputs and statistics bound to each fan-out round.
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -10,6 +11,7 @@ pub(super) struct HybridInput<'a> {
     vector: &'a [f32],
     k: u32,
     spec: Option<&'a crate::pb::AnalysisSpec>,
+    phrase: Option<crate::pb::PhraseMatch>,
     filters: &'a RequestFilters,
 }
 
@@ -38,8 +40,35 @@ impl<'a> HybridInput<'a> {
             vector,
             k,
             spec,
+            phrase: None,
             filters,
         })
+    }
+
+    /// The input of a hybrid request, with its pre-analyzed terms or phrase.
+    fn from_request(
+        request_id: &'a str,
+        request: &'a HybridSearchRequest,
+        k: u32,
+        filters: &'a RequestFilters,
+    ) -> Result<Self, Status> {
+        if request.phrase.is_some() && !request.pre_analyzed_terms.is_empty() {
+            return Err(Status::invalid_argument(
+                "phrase and pre_analyzed_terms do not combine: pre-analyzed terms carry no \
+                 token positions to check the window by",
+            ));
+        }
+        let mut input = Self::new(
+            request_id,
+            &request.text,
+            &request.vector,
+            k,
+            request.analysis.as_ref(),
+            filters,
+        )?;
+        input.pre_analyzed_terms = &request.pre_analyzed_terms;
+        input.phrase = request.phrase;
+        Ok(input)
     }
     pub(super) fn request_id(self) -> &'a str {
         self.request_id
@@ -58,6 +87,9 @@ impl<'a> HybridInput<'a> {
     }
     pub(super) fn spec(self) -> Option<&'a crate::pb::AnalysisSpec> {
         self.spec
+    }
+    pub(super) fn phrase(self) -> Option<crate::pb::PhraseMatch> {
+        self.phrase
     }
     pub(super) fn filters(self) -> &'a RequestFilters {
         self.filters
@@ -87,15 +119,7 @@ impl<'a> HybridQuery<'a> {
         legs: HybridLegs,
         filters: &'a RequestFilters,
     ) -> Result<Self, Status> {
-        let mut input = HybridInput::new(
-            request_id,
-            &request.text,
-            &request.vector,
-            k,
-            request.analysis.as_ref(),
-            filters,
-        )?;
-        input.pre_analyzed_terms = &request.pre_analyzed_terms;
+        let input = HybridInput::from_request(request_id, request, k, filters)?;
         Self::new(input, legs, request.debug)
     }
     pub(super) fn input(self) -> HybridInput<'a> {
@@ -136,15 +160,7 @@ impl<'a> CascadeQuery<'a> {
         min_vector_score: f32,
         filters: &'a RequestFilters,
     ) -> Result<Self, Status> {
-        let mut input = HybridInput::new(
-            request_id,
-            &request.text,
-            &request.vector,
-            k,
-            request.analysis.as_ref(),
-            filters,
-        )?;
-        input.pre_analyzed_terms = &request.pre_analyzed_terms;
+        let input = HybridInput::from_request(request_id, request, k, filters)?;
         Self::new(input, min_vector_score, request.debug)
     }
     pub(super) fn input(self) -> HybridInput<'a> {
@@ -206,9 +222,7 @@ fn validate_legs(legs: HybridLegs) -> Result<(), Status> {
 #[derive(Clone, Copy)]
 pub(super) struct HybridRound<'a> {
     query: HybridQuery<'a>,
-    terms: &'a [String],
-    analysis_fingerprint: u64,
-    global: &'a CorpusStats,
+    lexical: &'a LexicalLeg,
     claims: &'a [StatsClaim],
 }
 
@@ -216,14 +230,8 @@ impl<'a> HybridRound<'a> {
     pub(super) fn query(self) -> HybridQuery<'a> {
         self.query
     }
-    pub(super) fn terms(self) -> &'a [String] {
-        self.terms
-    }
-    pub(super) fn analysis_fingerprint(self) -> u64 {
-        self.analysis_fingerprint
-    }
-    pub(super) fn global(self) -> &'a CorpusStats {
-        self.global
+    pub(super) fn lexical(self) -> &'a LexicalLeg {
+        self.lexical
     }
     pub(super) fn claims(self) -> &'a [StatsClaim] {
         self.claims
@@ -231,22 +239,18 @@ impl<'a> HybridRound<'a> {
 
     pub(super) fn new(
         query: HybridQuery<'a>,
-        terms: &'a [String],
-        analysis_fingerprint: u64,
-        global: &'a CorpusStats,
+        lexical: &'a LexicalLeg,
         claims: &'a [StatsClaim],
         shards: usize,
     ) -> Result<Self, Status> {
-        if claims.len() != shards || global.dfs.len() != terms.len() {
+        if claims.len() != shards || lexical.global.dfs.len() != lexical.terms.len() {
             return Err(Status::internal(
                 "hybrid statistics do not match the query round",
             ));
         }
         Ok(Self {
             query,
-            terms,
-            analysis_fingerprint,
-            global,
+            lexical,
             claims,
         })
     }
@@ -260,13 +264,23 @@ impl<'a> HybridRound<'a> {
         clustered: bool,
         two_level: bool,
     ) -> ShardLegsRequest {
-        let (vector, terms, dfs) = leg_payloads(
-            self.query.input.vector,
-            self.terms,
-            self.global,
-            self.query.legs,
-        );
-        let vector = if clustered { Vec::new() } else { vector };
+        let legs = self.query.legs;
+        let lexical = self.lexical;
+        // A leg of weight 0 is not run; its payload stays empty.
+        let vector = if clustered || legs.vector_weight == 0.0 {
+            Vec::new()
+        } else {
+            self.query.input.vector.to_vec()
+        };
+        let (terms, dfs, phrase) = if legs.bm25_weight == 0.0 {
+            (Vec::new(), Vec::new(), None)
+        } else {
+            (
+                lexical.terms.clone(),
+                lexical.global.dfs.clone(),
+                lexical.phrase.clone(),
+            )
+        };
         ShardLegsRequest {
             vector_field: if vector.is_empty() {
                 String::new()
@@ -279,17 +293,19 @@ impl<'a> HybridRound<'a> {
                 read.model.to_string()
             },
             read_context: read.context,
-            analysis_fingerprint: self.analysis_fingerprint,
+            analysis_fingerprint: lexical.analysis_fingerprint,
+            bm25_field: lexical.field.clone(),
+            phrase,
             request_id: if clustered || two_level {
                 self.query.input.request_id.to_string()
             } else {
                 String::new()
             },
-            k: self.query.legs.leg_k,
+            k: legs.leg_k,
             vector,
             terms,
-            global_doc_count: self.global.doc_count,
-            global_total_doc_length: self.global.total_doc_length,
+            global_doc_count: lexical.global.doc_count,
+            global_total_doc_length: lexical.global.total_doc_length,
             global_doc_frequencies: dfs,
             k1: params.k1 as f32,
             b: params.b as f32,
@@ -333,6 +349,8 @@ pub(super) fn local_fusion_request(
         k: request.k,
         vector: request.vector,
         terms: request.terms,
+        bm25_field: request.bm25_field,
+        phrase: request.phrase,
         global_doc_count: request.global_doc_count,
         global_total_doc_length: request.global_total_doc_length,
         global_doc_frequencies: request.global_doc_frequencies,

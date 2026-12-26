@@ -3,31 +3,7 @@
 
 use super::*;
 use crate::boolean_bits::Bits;
-
-/// The name of the field a lexical leaf reads.
-fn lexical_field(leaf: &crate::pb::BooleanPlanLexical) -> &str {
-    match leaf.field.as_str() {
-        "" => "body",
-        field => field,
-    }
-}
-
-/// The store's index of the field a lexical leaf reads.
-pub(in crate::node) fn lexical_field_index(
-    store: &Bm25Shard,
-    leaf: &crate::pb::BooleanPlanLexical,
-) -> Result<usize, Status> {
-    if leaf.field.is_empty() {
-        return Ok(0);
-    }
-    store.field_index(&leaf.field).ok_or_else(|| {
-        Status::failed_precondition(format!(
-            "lexical field {:?} is absent from this shard; a phrase cannot be served on \
-             part of the fleet",
-            leaf.field
-        ))
-    })
-}
+use crate::node::lexical::{leg_field_index, leg_field_name, leg_phrase_gate};
 
 pub(super) fn check_leaf_bindings(
     guard: &ShardState,
@@ -35,9 +11,8 @@ pub(super) fn check_leaf_bindings(
 ) -> Result<(), Status> {
     for leaf in &req.leaves {
         match leaf.leaf.as_ref() {
-            Some(crate::pb::boolean_plan_leaf::Leaf::Lexical(leaf)) => {
-                guard.check_query_analysis(lexical_field(leaf), leaf.analysis_fingerprint)?
-            }
+            Some(crate::pb::boolean_plan_leaf::Leaf::Lexical(leaf)) => guard
+                .check_query_analysis(leg_field_name(&leaf.field), leaf.analysis_fingerprint)?,
             Some(crate::pb::boolean_plan_leaf::Leaf::Dense(leaf)) => {
                 guard.vector_binding(&leaf.field, &leaf.embedding_model)?;
             }
@@ -150,7 +125,7 @@ impl LexicalPrepass<'_> {
         let Some(store) = self.guard.bm25.as_ref().filter(|_| !terms.is_empty()) else {
             return Ok(bits);
         };
-        let field = lexical_field_index(store, leaf)?;
+        let field = leg_field_index(store, &leaf.field)?;
         let mask = self.lacking_segments(store, field, terms, prune);
         let view = match &mask {
             Some(mask) => store.field_view_masked(field, mask),
@@ -166,15 +141,7 @@ impl LexicalPrepass<'_> {
             });
         }
         if let Some(phrase) = &leaf.phrase {
-            if !index.has_positions() {
-                return Err(Status::failed_precondition(format!(
-                    "field {:?} has no token positions on this shard; a phrase or slop \
-                     query needs --position-fields and a rebuilt generation",
-                    lexical_field(leaf)
-                )));
-            }
-            let gate = crate::filter::PhraseGate::new(index, terms, phrase)
-                .map_err(Status::invalid_argument)?;
+            let gate = leg_phrase_gate(index, &leaf.field, terms, phrase)?;
             let outside: Vec<usize> = bits
                 .iter()
                 .filter(|&slot| !self.authority.test(slot) || !gate.passes(slot as u32))
