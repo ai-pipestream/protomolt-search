@@ -20,7 +20,6 @@ use crate::segmented_vectors::{FirstPass, PausedScan};
 use crate::segments::OpenedSegmentSet;
 use crate::vector::{QualityContract, VectorError, VectorStreamBatch};
 
-
 #[cfg(test)]
 #[path = "stream_widen_budget_tests.rs"]
 mod budget_tests;

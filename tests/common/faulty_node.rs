@@ -25,8 +25,8 @@ use tonic::{Code, Status};
 
 mod answers;
 use answers::{
-    broken_answer, failed_after_rows, failed_at_end, failed_trailers,
-    opening_start, rows_then_failed, slow_answer, stalled_after_rows, Cut,
+    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opening_start,
+    rows_then_failed, slow_answer, stalled_after_rows, Cut,
 };
 
 #[derive(Clone)]
