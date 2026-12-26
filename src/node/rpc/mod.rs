@@ -8,7 +8,7 @@ mod vector_search;
 
 #[cfg(feature = "net")]
 pub(crate) use admin_ingest::StagedImage;
-pub(crate) use vector_search::collapse_conflict;
+pub(crate) use vector_search::{check_keep_rows, collapse_conflict};
 
 use crate::node::*;
 use tokio_stream::Stream;

@@ -26,11 +26,10 @@
 //! raft,fault-injection -- --test-threads=1` (the target holds a
 //! target-wide serial lock, so any `--test-threads` value is safe).
 #![cfg(all(feature = "raft", feature = "tls"))]
-// Every test holds the target-wide `serial()` guard for its whole body,
-// across awaits, on purpose.
-#![allow(clippy::await_holding_lock)]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -43,6 +42,10 @@ use pipestream_search::pb::storage::{
 use pipestream_search::raft::{RaftHost, SnapshotRejection};
 use prost::Message;
 use tonic::Code;
+
+// The watermark below counts the whole process, so no other test may allocate
+// while one measures.
+use turns::serial;
 
 //
 // A global allocator sees every allocation in the test binary, so the
@@ -72,18 +75,6 @@ unsafe impl std::alloc::GlobalAlloc for Tracking {
 
 #[global_allocator]
 static ALLOC: Tracking = Tracking;
-
-/// Target-wide serialization: the allocation watermark above is process
-/// global, and every test holds this lock for its whole body so the
-/// measurement window can never overlap another test's allocations. The
-/// lock is re-acquired across poisoning; mutual exclusion is what matters.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 fn live_bytes() -> usize {
     LIVE.load(Ordering::Relaxed)
@@ -206,6 +197,9 @@ async fn recover_if_stopped(cluster: &mut Cluster, what: &str) -> bool {
 mod concurrent_staging_and_verification;
 #[path = "control_raft_snapshots/final_chunk_ownership.rs"]
 mod final_chunk_ownership;
+#[cfg(feature = "fault-injection")]
+#[path = "control_raft_snapshots/finalization_outlives_its_caller.rs"]
+mod finalization_outlives_its_caller;
 #[path = "control_raft_snapshots/leader_serving_and_peer_bounds.rs"]
 mod leader_serving_and_peer_bounds;
 #[path = "control_raft_snapshots/learner_joins_and_pending_members.rs"]

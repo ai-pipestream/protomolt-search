@@ -61,7 +61,7 @@ fn found_by_the_primaries() -> [ShardDone; 2] {
 /// then fails before its stream sends anything.
 fn seeded_then_failed_over(filters: &RequestFilters) -> (StreamRun<'_>, Shards) {
     let (mut run, shards) = two_shard_run(seeded_query(filters));
-    run.collector.seed(&found_by_the_primaries(), 3).unwrap();
+    run.collector.seed(&found_by_the_primaries()).unwrap();
     run.fanout.answer_with_replica(1);
     run.set_rows_aside(1, &Status::unavailable("primary went away"));
     assert_eq!(run.completion.floors_sent, 0);
@@ -183,7 +183,7 @@ async fn a_replica_that_wins_a_race_leaves_no_seed_row_of_the_primary_beside_its
         let coordinator = scoped(true);
         let filters = seeded_filters(0.80_f32.next_down());
         let (mut run, shards) = two_shard_run_over(seeded_query(&filters), 16);
-        run.collector.seed(&found_by_the_primaries(), 3).unwrap();
+        run.collector.seed(&found_by_the_primaries()).unwrap();
         let (racer, _asked) = run.fanout.race_stand_in(1);
         if primary_fails {
             let away = Err(Status::unavailable("primary went away"));

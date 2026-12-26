@@ -10,6 +10,7 @@ use super::scratch::{scratch_path, ScratchPath};
 use super::stubs::{isolate, on_path, spawn_output, write_script};
 
 const SCRIPT: &str = include_str!("../../scripts/check-dependencies.sh");
+const SHEBANG: &str = "#!/usr/bin/env bash\n";
 
 pub const TURBOEMBED: &str = "https://github.com/ai-pipestream/turboembed.git";
 pub const TURBOVEC: &str = "https://github.com/ai-pipestream/turbovec.git";
@@ -137,7 +138,7 @@ impl Run {
         assert!(self.stdout.ends_with("\ndependency gate passed\n"));
     }
 
-    /// The gate passed, and listed exactly these items as stale on main.
+    /// The gate passed, and listed exactly these items as stale before.
     pub fn assert_left_to_main(&self, items: &[&str]) {
         assert!(self.ok, "{}", self.transcript());
         let (_, listed) = self
@@ -150,7 +151,7 @@ impl Run {
             .collect();
         assert_eq!(listed, items, "{}", self.transcript());
         let verdict = format!(
-            "\ndependency gate passed for what this branch changed; {} stale items are left to main\n",
+            "\ndependency gate passed for what changed; {} stale items are left to the daily run\n",
             items.len()
         );
         assert!(self.stdout.ends_with(&verdict), "{}", self.transcript());
@@ -188,6 +189,7 @@ impl Rig {
         rig.write_tree();
         rig.git(&["init", "--quiet", "--initial-branch=main"]);
         rig.commit("main");
+        rig.git(&["remote", "add", "origin", "."]);
         rig.git(&["checkout", "--quiet", "-b", "branch"]);
         rig
     }
@@ -204,7 +206,6 @@ impl Rig {
         let forgejo = workflow(&[("https://data.forgejo.org/actions/checkout", 'c')]);
         let mobile = [("actions/checkout", 'c'), ("actions/upload-artifact", 'c')];
         for (path, text) in [
-            ("scripts/check-dependencies.sh", SCRIPT.to_string()),
             ("Cargo.toml", embedder.clone()),
             ("Cargo.lock", product_lock(&both, 'a')),
             ("benchmarks/ann/Cargo.toml", embedder),
@@ -222,6 +223,9 @@ impl Rig {
         ] {
             self.write(path, &text);
         }
+        let gate = self.root.join("repo/scripts/check-dependencies.sh");
+        fs::create_dir_all(gate.parent().unwrap()).unwrap();
+        write_script(&gate, SCRIPT.strip_prefix(SHEBANG).unwrap());
     }
 
     /// Writes a file of the repository.
@@ -258,7 +262,7 @@ impl Rig {
         self.world("refs", &refs);
     }
 
-    /// The gate as it runs on main.
+    /// The gate as it runs on main every day.
     pub fn run(&self) -> Run {
         self.gate(&[])
     }
@@ -269,18 +273,37 @@ impl Rig {
     }
 
     pub fn gate(&self, args: &[&str]) -> Run {
-        let repo = self.root.join("repo");
+        self.bash(|command| {
+            command.arg("scripts/check-dependencies.sh").args(args);
+        })
+    }
+
+    /// The gate as the workflow's step runs it for `event`. A push goes onto
+    /// `before`, and a pull request into main.
+    pub fn step(&self, script: &str, event: &str, before: &str) -> Run {
+        self.bash(|command| {
+            command
+                .args(["-euo", "pipefail", "-c", script])
+                .env("GITHUB_EVENT_NAME", event)
+                .env(
+                    "BASE_REF",
+                    if event == "pull_request" { "main" } else { "" },
+                )
+                .env("PUSHED_ONTO", before);
+        })
+    }
+
+    fn bash(&self, arguments: impl FnOnce(&mut Command)) -> Run {
         let stubs = self.root.join("stubs");
         let path = format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap());
         let mut command = Command::new("bash");
         isolate(&mut command, &self.root);
         command
-            .arg(repo.join("scripts/check-dependencies.sh"))
-            .args(args)
-            .current_dir(&repo)
+            .current_dir(self.root.join("repo"))
             .env("PATH", path)
             .env("WORLD", self.root.join("world"))
             .env("REAL_GIT", &self.real_git);
+        arguments(&mut command);
         let output = spawn_output(&mut command);
         self.assert_no_leftovers(&self.root.join("tmp"));
         Run {
@@ -295,7 +318,13 @@ impl Rig {
         assert!(left.is_empty(), "left behind: {left:?}");
     }
 
-    pub fn git(&self, args: &[&str]) {
+    /// The commit that is checked out.
+    pub fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"]).trim_end().to_string()
+    }
+
+    /// Runs git in the repository, and returns what it prints.
+    pub fn git(&self, args: &[&str]) -> String {
         let mut command = Command::new(&self.real_git);
         isolate(&mut command, &self.root);
         command.current_dir(self.root.join("repo")).args(args);
@@ -305,5 +334,6 @@ impl Rig {
             "git {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+        String::from_utf8_lossy(&output.stdout).into_owned()
     }
 }

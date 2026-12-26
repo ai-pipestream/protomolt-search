@@ -261,7 +261,8 @@ fn row_transcript_is_the_stored_encoding_and_refuses_without_one() {
     let path = dir.join("image");
     forward.write(&path).unwrap();
     let loaded = VectorIndex::load(EMBEDDED_TURBOVEC, &path).unwrap();
-    let mapped = VectorIndex::load_mapped(EMBEDDED_TURBOVEC, &path).unwrap();
+    let mapped =
+        VectorIndex::load_mapped(EMBEDDED_TURBOVEC, &path, &ScanMemory::default()).unwrap();
     for r in 0..4 {
         let expected = forward.row_transcript(r).unwrap();
         assert_eq!(loaded.row_transcript(r).unwrap(), expected);
@@ -301,7 +302,7 @@ fn a_sealed_image_past_the_planes_threshold_serves_mapped() {
         let path = dir.join(format!("image-{bits}"));
         index.write(&path).unwrap();
         let loaded = VectorIndex::load(EMBEDDED_TURBOVEC, &path).unwrap();
-        let mut mapped = VectorIndex::load_mapped(EMBEDDED_TURBOVEC, &path)
+        let mut mapped = VectorIndex::load_mapped(EMBEDDED_TURBOVEC, &path, &ScanMemory::default())
             .unwrap_or_else(|e| panic!("{bits}-bit image did not map: {e}"));
         mapped.prepare().unwrap();
         assert!(mapped.is_mapped());

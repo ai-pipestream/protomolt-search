@@ -158,7 +158,8 @@ fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFano
         start.collapse_parents,
         &args.filters,
         start.identity_limits,
-    )?;
+    )?
+    .with_keep_rows(start.keep_rows);
     let open = if start.inline_identities {
         open.with_inline_identities()?
     } else {

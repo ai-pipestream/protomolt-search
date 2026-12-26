@@ -11,6 +11,15 @@
 set -euo pipefail
 
 root=${1:?usage: ci-temp-dir.sh ROOT}
+
+# Files that the caller has open would stay open in the process left behind,
+# and with them the caller's own locks. (Bash reads this script from one of
+# these numbers too, and moves to another when that is closed.)
+for open in /proc/self/fd/*; do
+  open=${open##*/}
+  if ((open > 2)); then exec {open}<&-; fi
+done
+
 mkdir -p "$root"
 
 # One job at a time from here: another must not find this job's directory
@@ -31,7 +40,10 @@ done
 dir=$(mktemp -d "$root/job.XXXXXX")
 exec {mine}<"$dir"
 flock -n "$mine"
+# The next job may look now: this directory is held.
+exec {turn}>&-
+
 # Inherits the lock and keeps it after this script. It must not keep the
-# caller's output open, nor its turn, nor end with the step's terminal.
-nohup sleep infinity {turn}>&- </dev/null >/dev/null 2>&1 &
+# caller's output open, nor end with the step's terminal.
+nohup sleep infinity </dev/null >/dev/null 2>&1 &
 echo "$dir"

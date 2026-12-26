@@ -102,6 +102,8 @@ requires an existing, valid state file and syncs the loaded state before use;
 missing, malformed or unsupported-format state refuses instead of creating a
 new history. Close every old instance and service clone, including failed ones,
 before reopening; the ownership lock stays held until the last clone drops.
+That drop releases it at once, also when a child process or a program that
+looks at the server's open files still has the lock file open.
 Preserve the intended state file and resolve storage errors before reopening it. The
 legacy `open` constructor still permits initial bootstrap; that behavior must
 not be used to recover missing managed authority state.
