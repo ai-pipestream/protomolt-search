@@ -517,7 +517,9 @@ to the old copy after the target has read the last one, in whatever order the
 reports arrive and however old the plan is that a node goes by.
 
 A refused call gets `UNAVAILABLE`, which says that nothing of it was stored and that
-it can be sent again. One that is under way when the target asks has a reconcile
+it can be sent again. A delete or a replacement that names a log generation
+(`expected_wal_generation`) needs the one of the new node then, whose log counts for
+itself. A call that is under way when the target asks has a reconcile
 interval to come to its end, and its client gets the answer of any other call. Only
 a stream that goes on for longer is cut off in the middle. It gets
 `FAILED_PRECONDITION`, and its rows up to then are in the shard.
@@ -528,9 +530,13 @@ is lost in the middle, the old node takes writes again one interval after the pl
 has noticed, which is when the lease of the target ends. Searches go on. So that
 nothing makes this longer, neither node begins another copy or a split while one of
 its moves is at step 2 or 3, and a node that is to receive many shards takes them
-over one after the other. If the target cannot get the last rows, for example because its disk is full, the
-writes to the shard fail for as long as that lasts. The worker of the target logs
-the reason on every tick.
+over one after the other.
+
+If the target cannot get the last rows, for example because its disk is full, it
+reports 0 as `asks_to_close_for`, and the old node takes writes again one interval
+later. The target asks anew once it can follow the log, and not before the shard was
+open for nine times as long as it had been closed for nothing. Its worker logs the
+reason on every tick.
 
 A node that cannot reach the plane neither hands a shard over nor opens one
 again, because it cannot know what the other node has done since:
@@ -558,9 +564,10 @@ way. When no row has become whole for a round, what is missing may never come: t
 node takes new rows again, and the target reports 0 as `asks_to_close_for` until more
 rows become whole. Meanwhile both nodes do their other work, the action keeps its
 number, and the target keeps its image. A `Flush` to the old node seals documents
-without vectors, and ends the wait as well. A node that has just started closes no
-shard before the rows that its log kept are back, because `open_rows` is not set until
-then.
+without vectors, and ends the wait as well. A copy that also has rows with vectors to
+take in cannot follow such documents yet. The move stops there then, while the old node
+takes writes. A node that has just started closes no shard before the rows that its log kept
+are back, because `open_rows` is not set until then.
 
 A copy to a node that is itself to be emptied is called off, and the shard goes to
 another one. So is a copy to a node that has the shard closed or in its own

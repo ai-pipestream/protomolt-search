@@ -83,6 +83,7 @@ use crate::pb::NodeLease;
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
 pub use self::split::restore_fences;
 use self::state::check_path_component;
@@ -236,9 +237,8 @@ struct Inner {
     closed: Mutex<BTreeMap<String, ClosedShard>>,
     /// The ports that the plan last read lists for this node's shards.
     plan_ports: Mutex<BTreeMap<u16, String>>,
-    /// How many whole rows the old node of each shard that moves here had at the last
-    /// look.
-    whole_rows: Mutex<BTreeMap<String, u64>>,
+    /// How the copy of each shard that moves here has asked for the last rows.
+    asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
 }
@@ -282,7 +282,7 @@ impl NodeAgent {
                 unranged: Mutex::new(BTreeSet::new()),
                 closed: Mutex::new(BTreeMap::new()),
                 plan_ports: Mutex::new(BTreeMap::new()),
-                whole_rows: Mutex::new(BTreeMap::new()),
+                asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
             }),
         }
