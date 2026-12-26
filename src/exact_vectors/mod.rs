@@ -29,14 +29,6 @@ pub use dot::dot;
 pub(crate) use dot::RowBatches;
 
 const PAGE_BYTES: usize = 4096;
-const MIN_ROWS_PER_TASK: usize = 256;
-
-/// The most threads that score `rows` rows, wherever they lie.
-pub(crate) fn rerank_task_count(rows: usize, parallelism: usize) -> usize {
-    parallelism
-        .max(1)
-        .min(rows.div_ceil(MIN_ROWS_PER_TASK).max(1))
-}
 
 const MAGIC: &[u8; 8] = b"PMEXACT1";
 const VERSION: u32 = 1;

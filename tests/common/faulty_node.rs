@@ -47,7 +47,8 @@ enum Fault {
     StallAfterRows,
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
-    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
+    /// Pass a streamed call's rows on and fail it at the cut: at what certifies
+    /// them, or right after a scan says its candidates are ready.
     RowsThenFail(Cut, Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
@@ -289,6 +290,12 @@ impl Faults {
         self.plan().by_rpc.insert("StreamSearch", fault);
     }
 
+    /// [`Faults::rows_then_fail`] for every `Bm25QueryStream` call.
+    pub fn bm25_rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
+        self.plan().by_rpc.insert("Bm25QueryStream", fault);
+    }
+
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
     /// arrives, until [`Faults::heal`]: a node that is slow before its work.
     pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
@@ -477,7 +484,7 @@ where
             }
             Some(Fault::RowsThenFail(cut, code)) => {
                 let answer = self.node.call(request);
-                Box::pin(async move { Ok(rows_then_failed(answer.await?, cut, code)) })
+                Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

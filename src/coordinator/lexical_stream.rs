@@ -1,6 +1,7 @@
 //! BM25 candidate streams and certified shard responses.
 
 use super::*;
+use crate::bm25_start::Bm25Start;
 
 /// A process-unique, well-mixed stream token for the UDP signal lane
 /// (0 is reserved for "no UDP"). Tokens route datagrams to in-flight
@@ -39,17 +40,15 @@ pub(super) async fn stream_bm25_shard(
     shard: u32,
     k: usize,
     mut client: crate::link::NodeLink,
-    request: Bm25QueryRequest,
+    start: Bm25Start,
     floor_tx: Arc<watch::Sender<f32>>,
     floor_rx: watch::Receiver<f32>,
     global_heap: Arc<Mutex<Bm25StreamHeap>>,
 ) -> Result<Bm25StreamShardResult, Status> {
     let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
-    let started = start_floor(&request);
+    let started = start_floor(start.query());
     out_tx
-        .send(Bm25QueryStreamRequest {
-            payload: Some(bm25_query_stream_request::Payload::Start(request)),
-        })
+        .send(start.into_message())
         .await
         .map_err(|_| Status::internal("bm25 stream request channel closed before start"))?;
     let mut inbound = client
@@ -331,8 +330,9 @@ mod tests {
     }
 
     /// A shard is told of a floor raised before its stream was open, not of
-    /// one it reported itself, and again of the next one that is higher.
-    #[tokio::test]
+    /// one it reported itself, and again of the next one that is higher. The
+    /// clock is paused, so a wait for a floor that never comes ends at once.
+    #[tokio::test(start_paused = true)]
     async fn a_shard_is_told_of_the_floors_it_does_not_know() {
         let (out, mut sent) = mpsc::channel(4);
         let (floor_tx, floor_rx) = watch::channel(0.5);
@@ -348,7 +348,7 @@ mod tests {
         floor_tx.send(3.0).unwrap();
         assert_eq!(next_floor(&mut sent).await, 3.0);
         drop(floor_tx);
-        forwarder.await.unwrap();
+        in_time(forwarder).await.unwrap();
         assert!(sent.recv().await.is_none());
     }
 
@@ -362,8 +362,14 @@ mod tests {
         assert_eq!(start_floor(&under(-1.5)), -1.5);
     }
 
+    async fn in_time<F: std::future::IntoFuture>(waited_for: F) -> F::Output {
+        let limit = std::time::Duration::from_secs(60);
+        let waited = tokio::time::timeout(limit, waited_for).await;
+        waited.expect("nothing more came")
+    }
+
     async fn next_floor(sent: &mut mpsc::Receiver<Bm25QueryStreamRequest>) -> f32 {
-        match sent.recv().await.unwrap().payload.unwrap() {
+        match in_time(sent.recv()).await.unwrap().payload.unwrap() {
             bm25_query_stream_request::Payload::FloorUpdate(update) => update.floor,
             other => panic!("not a floor: {other:?}"),
         }
