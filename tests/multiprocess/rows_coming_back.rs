@@ -59,7 +59,8 @@ fn found(answer: &SearchResponse) -> Vec<u64> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_search_says_so_while_the_rows_of_a_process_cannot_come_back() {
     let dir = test_dir("coming_back");
-    let (port, coord) = (free_port(), free_port());
+    let held = [held_port::hold(), held_port::hold(), held_port::hold()];
+    let [port, coord, nobody] = held.each_ref().map(|held| held.addr.port());
     let addr = format!("127.0.0.1:{port}");
     let node = format!("http://{addr}");
     let analyzing = |server: String| {
@@ -79,7 +80,7 @@ async fn a_search_says_so_while_the_rows_of_a_process_cannot_come_back() {
     first.terminate();
 
     // Nobody listens there.
-    let away = format!("http://127.0.0.1:{}", free_port());
+    let away = format!("http://127.0.0.1:{nobody}");
     let second = Proc::spawn(&analyzing(away));
     wait_ready(&addr).await;
     let partial = search(&coord, None).await.unwrap();

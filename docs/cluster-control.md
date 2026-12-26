@@ -253,6 +253,19 @@ the listener serving that shard; the lease owner vouches for its
 listeners, and another node's registered address is refused. A report
 that fails does not keep the node's other shards from the plane.
 
+The plane can make a copy the primary again while its node removes it. So a
+node keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
+until the plane knows. When it starts, and on the same timer, it looks in the
+plan for a copy that it has removed and that the plane counts as ready. It
+reports such a copy as not ready, and the plane promotes another. It does so
+only while another active node has a ready copy. Otherwise the shard stays on
+the routes, and searches report it as lost.
+
+A copy whose files are missing without such a record is not reported as gone,
+nor is one that could not be opened. Its disk may not be mounted, and it can
+have writes that no other copy has yet. The plane goes on to count it as the
+node's copy.
+
 ### Upgrade order
 
 Upgrade the control plane before its nodes, or together with them. A
@@ -367,8 +380,19 @@ to them and the rows are safe without them: each output has as many
 ready copies as the replication factor asks for, or the node has a ready
 copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
-asks for the plan again before it removes anything. Until then the node
-needs the space for the old copy and the new ones together.
+asks for the plan again before it removes anything. It waits while the
+plane counts on another copy of the node that has rows of the shard and
+is not ready there. Until then the node needs the space for the old copy
+and the new ones together. The drop of a retired copy is listed only
+while another ready copy of the shard, one that is not to go itself, is
+on a node that holds its lease or drains. A copy that becomes the
+primary again is no longer dropped. In both cases a copy counts only once its
+node has reported or made it since it registered last, and since a drop of it
+was called off: a node can come back with another disk, or have removed the
+copy already.
+`refused_actions` names the drops that wait, and each shard that keeps a
+draining node from being emptied because no other active node is there to take
+a copy.
 
 A drop is refused, and the action stays pending, when the plane still
 lists this node's copy as the shard's primary, or when the shard is
@@ -657,7 +681,10 @@ Invalid or partial output leaves the action and live topology unchanged.
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.
 Only a complete gap-free topology is added to history and published to the
-live coordinator. Rollback restores a historical route set as a new, monotonic
+live coordinator. A shard on a draining node is routed to until another node
+has taken it over. A shard whose primary cannot be reached keeps the route it
+has: searches name it as lost, and the routes of the other shards go on to
+change. Rollback restores a historical route set as a new, monotonic
 topology generation.
 
 ## Embedded and mobile

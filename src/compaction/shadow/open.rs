@@ -33,7 +33,7 @@ pub(in crate::compaction) struct StageImagesSpec<'a> {
 
 /// How the names of the segments start that the compaction into WAL
 /// generation `id_generation` writes.
-pub(in crate::compaction) fn output_prefix(id_generation: u64) -> String {
+fn output_prefix(id_generation: u64) -> String {
     format!("{COMPACTED}{id_generation:06}-")
 }
 
@@ -276,6 +276,7 @@ impl NodeServiceImpl {
             staged: staged.to_vec(),
             tail_records: 0,
             tailed_retirements: Vec::new(),
+            marker_landed: false,
         })
     }
 

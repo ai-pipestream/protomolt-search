@@ -1,6 +1,7 @@
 //! Coordinator construction and configuration methods.
 
 mod knobs;
+mod query_text;
 
 use super::*;
 
@@ -88,6 +89,7 @@ impl CoordinatorServiceImpl {
             spellchecker: None,
             field_spellcheckers: None,
             one_pass_query: None,
+            query_clock: Arc::new(std::time::SystemTime::now),
             rerank_spec: None,
         }
     }
@@ -322,17 +324,6 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Install a one-pass `AnalyzeQuery` planner and target NLP column mapping
-    /// for structured filter binding and query synonyms.
-    pub fn with_one_pass_query(
-        mut self,
-        analyzer: turbo_client::OnePassQueryAnalyzer,
-        columns: crate::turbo_bridge::NlpColumnSpec,
-    ) -> Self {
-        self.one_pass_query = Some(Arc::new((analyzer, columns)));
-        self
-    }
-
     /// Install a Stage-2 calibrated `RerankAndHighlight` policy applied to dense
     /// and hybrid shortlists.
     pub fn with_rerank_spec(mut self, spec: crate::turbo_bridge::rerank::RerankSpec) -> Self {
@@ -342,15 +333,6 @@ impl CoordinatorServiceImpl {
 
     pub(crate) fn rerank_spec(&self) -> Option<&crate::turbo_bridge::rerank::RerankSpec> {
         self.rerank_spec.as_deref()
-    }
-
-    pub(crate) fn one_pass_query(
-        &self,
-    ) -> Option<&(
-        turbo_client::OnePassQueryAnalyzer,
-        crate::turbo_bridge::NlpColumnSpec,
-    )> {
-        self.one_pass_query.as_deref()
     }
 
     pub fn with_dense_quality_profile(

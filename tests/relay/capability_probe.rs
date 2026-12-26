@@ -1,4 +1,5 @@
 use super::*;
+use common::in_process_node::runs_out;
 use pipestream_search::pb::StreamSearchResponse;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -262,13 +263,17 @@ async fn stop_during_capability_probe_returns_zero_work_abandoned_summary() {
     server.abort();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// The time a call has in the tests of deadlines. Its probe has begun long
+/// before that also on a busy machine.
+const DEADLINE: Duration = Duration::from_secs(60);
+
+#[tokio::test]
 async fn deadline_during_capability_probe_releases_the_rpc() {
     let peer = Peer::start("GetVectorBackend").await;
-    let (_tx, mut inbound, server) = pending_stream(&peer, Some(Duration::from_secs(1))).await;
-    let refused = tokio::time::timeout(Duration::from_secs(3), inbound.message())
+    let began = tokio::time::Instant::now();
+    let (_tx, mut inbound, server) = pending_stream(&peer, Some(DEADLINE)).await;
+    let refused = runs_out(DEADLINE, began, inbound.message())
         .await
-        .expect("deadline must interrupt probing")
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
     peer.wait_idle().await;
@@ -394,13 +399,13 @@ async fn pending_shard(
     (tx, inbound, server)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test]
 async fn search_shard_deadline_during_capability_probe_releases_the_rpc() {
     let peer = Peer::start("GetVectorBackend").await;
-    let (_tx, mut inbound, server) = pending_shard(&peer, Some(Duration::from_secs(1))).await;
-    let refused = tokio::time::timeout(Duration::from_secs(3), inbound.message())
+    let began = tokio::time::Instant::now();
+    let (_tx, mut inbound, server) = pending_shard(&peer, Some(DEADLINE)).await;
+    let refused = runs_out(DEADLINE, began, inbound.message())
         .await
-        .expect("SearchShard deadline must interrupt probing")
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
     peer.wait_idle().await;

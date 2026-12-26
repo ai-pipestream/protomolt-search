@@ -72,7 +72,8 @@ The shape is the live reshard's, in one process:
 2. **Build.** `reshard::compact_log` replays the generation through the
    cutoff with its deletes and replacements applied and writes the dense
    all-live image under the work directory (`<index>.compact/` by default;
-   `work_dir` overrides it; it must be empty and on the index's filesystem).
+   `work_dir` overrides it; it must be on the index's filesystem, and empty
+   unless an earlier compaction of this shard left it).
    The output is one sealed segment per non-empty WAL bucket, so the build
    holds one bucket's rows at a time. The replay also yields the old-to-new
    id map (`ChildImage::row_parent_ids`) and hands every live row to a sink
@@ -160,12 +161,10 @@ does not qualify for the from-segments path (no sealed segments or no
 generation binding — `docs/replay-from-segments.md`
 has the path and its qualification); a generation that began with preexisting
 state its log does not hold (a snapshot install's; compaction would drop the
-image); a compaction already running on the shard; no analysis backend; a non-empty work directory or a leftover
-staged segment (a run without a WAL removes its own work directory and
-staged outputs when it stops before its commit marker is written, an install
-the cutover refuses included; a run with a WAL leaves the work directory after
-any failure past the preflight, and so does a run without one once its marker
-is written); a work directory on another filesystem; a compacted store
+image); a compaction already running on the shard; no analysis backend; a
+work directory that another compaction is using, or with something in it that
+no compaction of this shard left there ("What an ended run leaves" below); a
+work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
@@ -220,11 +219,10 @@ for it. What it answers depends on where the run is:
   any shard. A restart before then rolls back to the generation the run
   read, which holds that delete and the rows flushed with it. A pending
   cutover refuses `ReadWal`, a snapshot install and another compaction,
-  and the run's work directory stays to be removed by hand, as after any
-  failure of a run with a WAL. Beside a writer that splits rows over two
-  calls and deletes rows, with a periodic `Flush` or snapshot export, a
-  run ends this way about as often as the cutover finds the writer
-  between its two calls.
+  and the run's work directory stays until the next compaction. Beside a
+  writer that splits rows over two calls and deletes rows, with a periodic
+  `Flush` or snapshot export, a run ends this way about as often as the
+  cutover finds the writer between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
@@ -287,6 +285,29 @@ safe until a flush seals them. A shard without a log
 (`--wal=false`) cannot keep rows: the node says how many are lost. One that
 holds no vector at all saves its documents.
 
+### What an ended run leaves
+
+A run that stops before its commit marker is written, one that gives up on
+writes that outpace it included, removes its staged outputs and its work
+directory. Three ends leave something: a killed process leaves both, a failure
+past the marker leaves the work directory, and so does a closing flush that
+refuses. Nobody has to clean up after them. The next compaction of the shard
+does, once its checks have passed (no cutover pending, no commit marker on
+disk) and before it builds anything:
+
+- **The work directory** is cleared when it is this shard's: the default one
+  beside the index, or one whose file `compaction-of` names the index path. A
+  run writes that file when it starts. A run also holds a lock on its work
+  directory, which ends with its process, and a directory that is locked is
+  refused as in use. Anything else that is not empty is refused by name and
+  stays.
+- **The staged outputs** (`cmp-*` under the catalog, and the private
+  directories they are written in) are removed when neither the live manifest
+  nor the copy kept for a rollback names them. If one of the two cannot be
+  read, nothing is removed and the run is refused.
+
+A dry run removes nothing.
+
 ### Why the log is rewritten
 
 A snapshot install rotates the WAL to a generation whose manifest records
@@ -342,7 +363,7 @@ and no Flush acks and no WAL read serves a record until the cutover
 commits, nor while a marker is on disk with no cutover pending. Rows
 ingested between the cutover and the commit are lost by a rollback exactly
 as un-flushed ingest always is. The work directory is left for inspection
-after a rollback and refused by name until removed.
+after a rollback, until the next compaction clears it.
 
 The cutover keeps the live-docs sidecar it found as
 `<index>.live.pre-compact`, a hard link taken under the shard's write lock:
@@ -359,8 +380,7 @@ publication is uncertain, the sidecar cannot be kept, the manifest cannot be
 read, or the manifest copy or the marker cannot be written) answers that
 refusal and removes its staged outputs and its work directory, so the same
 request runs once the cause is cleared; an uncertain publication is settled
-by reopening the shard. A run with a WAL refused there removes its staged
-outputs and, as after any of its failures, leaves the work directory. Only
+by reopening the shard. A run with a WAL refused there does the same. Only
 the kept sidecar and the manifest copy may stay (nothing reads them without
 a marker, the next open removes both, and the next cutover replaces each one
 it keeps; a cutover that finds no manifest keeps no copy, and its marker
