@@ -259,3 +259,45 @@ fn a_seed_completes_the_rerank_candidates_of_its_rows() {
     );
     assert_eq!(result.seeded_cap, Some(0.5));
 }
+
+/// A seed that found fewer than k rows measures no cap, so the rows have no
+/// cap to prove. Shard 1's primary still raised the shared floor before it
+/// broke, and the replica's walk under that floor missed doc-b: the answer
+/// is short because of the dropped rows. Joining the seed then does not
+/// stand on the run, which goes again as one without a seed would.
+#[tokio::test]
+async fn a_seed_without_a_cap_does_not_stand_on_a_run_left_short_by_dropped_rows() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters {
+        floor_prune_mode: FloorPruneMode::SeededCap,
+        ..Default::default()
+    };
+    let (mut run, shards) = two_shard_run(seeded_query(&filters));
+    for (tag, row) in [
+        (PRIMARY_OF_1, one_row(7, 0.90, b"doc-a")),
+        (PRIMARY_OF_1, one_row(8, 0.80, b"doc-b")),
+        (PRIMARY_OF_0, one_row(1, 0.85, b"doc-0")),
+    ] {
+        shards.replies.send((tag, Ok(Some(row)))).await.unwrap();
+        let delivery = run.fanout.next_delivery().await.unwrap();
+        run.inbound(&coordinator, delivery).unwrap();
+    }
+    assert_eq!(run.completion.floors_sent, 1, "the primary's rows raised the floor");
+    run.fanout.answer_with_replica(1);
+    run.set_rows_aside(1, &Status::unavailable("primary went away"));
+    for (tag, reply) in [
+        (PRIMARY_OF_0, one_row(2, 0.50, b"doc-on-its-way")),
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(2)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let mut seed = Seed::of_replies(
+        None,
+        vec![seed_rows(0, b"rows-0", &[(1, 0.85, b"doc-0")])],
+    );
+    let joined = run.join(&mut seed).unwrap();
+    assert!(matches!(joined, Joined::Unaccounted));
+}

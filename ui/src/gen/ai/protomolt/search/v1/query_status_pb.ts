@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file ai/protomolt/search/v1/query_status.proto.
  */
 export const file_ai_protomolt_search_v1_query_status: GenFile = /*@__PURE__*/
-  fileDesc("CilhaS9wcm90b21vbHQvc2VhcmNoL3YxL3F1ZXJ5X3N0YXR1cy5wcm90bxIWYWkucHJvdG9tb2x0LnNlYXJjaC52MSLOAQoKUXVlcnlJc3N1ZRI4CgZyZWFzb24YASABKA4yKC5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5SXNzdWVSZWFzb24SMQoFc3RhZ2UYAiABKA4yIi5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhZ2USEgoFc2hhcmQYAyABKA1IAIgBARIOCgZ0YXJnZXQYBCABKAkSDgoGZGV0YWlsGAUgASgJEhUKDXJvd3NfcmV0YWluZWQYBiABKARCCAoGX3NoYXJkIoMBCg1RdWVyeUNvdmVyYWdlEhYKDnNoYXJkc19wbGFubmVkGAEgASgNEhcKD3NoYXJkc19jb21wbGV0ZRgCIAEoDRIWCg5zaGFyZHNfcGFydGlhbBgDIAEoDRIWCg5zaGFyZHNfbWlzc2luZxgEIAEoDRIRCgl0aW1lZF9vdXQYBSABKAgi3gEKD1NoYXJkUXVlcnlTdGF0cxINCgVzaGFyZBgBIAEoDRIxCgVzdGFnZRgCIAEoDjIiLmFpLnByb3RvbW9sdC5zZWFyY2gudjEuUXVlcnlTdGFnZRIzCgZzdGF0dXMYAyABKA4yIy5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhdHVzEg4KBnRhcmdldBgEIAEoCRIZChFzZXJ2ZWRfYnlfcmVwbGljYRgFIAEoCBIVCg1yb3dzX3JlY2VpdmVkGAYgASgEEhIKCmVsYXBzZWRfbXMYByABKAIqdQoLUXVlcnlTdGF0dXMSHAoYUVVFUllfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUUVVFUllfU1RBVFVTX1NVQ0NFU1MQARIVChFRVUVSWV9TVEFUVVNfV0FSThACEhcKE1FVRVJZX1NUQVRVU19GQUlMRUQQAyp3CgxIZWFsdGhTdGF0dXMSHQoZSEVBTFRIX1NUQVRVU19VTlNQRUNJRklFRBAAEhQKEEhFQUxUSF9TVEFUVVNfT0sQARIWChJIRUFMVEhfU1RBVFVTX1dBUk4QAhIaChZIRUFMVEhfU1RBVFVTX0NSSVRJQ0FMEAMqmgQKEFF1ZXJ5SXNzdWVSZWFzb24SIgoeUVVFUllfSVNTVUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASJAogUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX1RJTUVPVVQQARIoCiRRVUVSWV9JU1NVRV9SRUFTT05fU0hBUkRfVU5BVkFJTEFCTEUQAhInCiNRVUVSWV9JU1NVRV9SRUFTT05fUkVQTElDQV9GQUlMT1ZFUhADEiQKIFFVRVJZX0lTU1VFX1JFQVNPTl9TVEFHRV9USU1FT1VUEAQSKAokUVVFUllfSVNTVUVfUkVBU09OX1NUQUdFX1VOQVZBSUxBQkxFEAUSKAokUVVFUllfSVNTVUVfUkVBU09OX01JU1NJTkdfQ0FORElEQVRFEAYSKQolUVVFUllfSVNTVUVfUkVBU09OX1JFU09VUkNFX0VYSEFVU1RFRBAHEi0KKVFVRVJZX0lTU1VFX1JFQVNPTl9QUlVORURfQllfRFJPUFBFRF9ST1dTEAwSIAocUVVFUllfSVNTVUVfUkVBU09OX0NBTkNFTExFRBAIEiYKIlFVRVJZX0lTU1VFX1JFQVNPTl9JTlZBTElEX1JFUVVFU1QQCRIjCh9RVUVSWV9JU1NVRV9SRUFTT05fVU5BVVRIT1JJWkVEEAoSJgoiUVVFUllfSVNTVUVfUkVBU09OX0lOVEVHUklUWV9FUlJPUhALKuQBCgpRdWVyeVN0YWdlEhsKF1FVRVJZX1NUQUdFX1VOU1BFQ0lGSUVEEAASGQoVUVVFUllfU1RBR0VfQURNSVNTSU9OEAESFQoRUVVFUllfU1RBR0VfREVOU0UQAhIXChNRVUVSWV9TVEFHRV9MRVhJQ0FMEAMSFgoSUVVFUllfU1RBR0VfUkVSQU5LEAQSFgoSUVVFUllfU1RBR0VfSFlCUklEEAUSGgoWUVVFUllfU1RBR0VfREVOU0VfU0VFRBAGEiIKHlFVRVJZX1NUQUdFX0RPQ1VNRU5UX0VYUEFOU0lPThAHYgZwcm90bzM");
+  fileDesc("CilhaS9wcm90b21vbHQvc2VhcmNoL3YxL3F1ZXJ5X3N0YXR1cy5wcm90bxIWYWkucHJvdG9tb2x0LnNlYXJjaC52MSLOAQoKUXVlcnlJc3N1ZRI4CgZyZWFzb24YASABKA4yKC5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5SXNzdWVSZWFzb24SMQoFc3RhZ2UYAiABKA4yIi5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhZ2USEgoFc2hhcmQYAyABKA1IAIgBARIOCgZ0YXJnZXQYBCABKAkSDgoGZGV0YWlsGAUgASgJEhUKDXJvd3NfcmV0YWluZWQYBiABKARCCAoGX3NoYXJkIoMBCg1RdWVyeUNvdmVyYWdlEhYKDnNoYXJkc19wbGFubmVkGAEgASgNEhcKD3NoYXJkc19jb21wbGV0ZRgCIAEoDRIWCg5zaGFyZHNfcGFydGlhbBgDIAEoDRIWCg5zaGFyZHNfbWlzc2luZxgEIAEoDRIRCgl0aW1lZF9vdXQYBSABKAgi3gEKD1NoYXJkUXVlcnlTdGF0cxINCgVzaGFyZBgBIAEoDRIxCgVzdGFnZRgCIAEoDjIiLmFpLnByb3RvbW9sdC5zZWFyY2gudjEuUXVlcnlTdGFnZRIzCgZzdGF0dXMYAyABKA4yIy5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhdHVzEg4KBnRhcmdldBgEIAEoCRIZChFzZXJ2ZWRfYnlfcmVwbGljYRgFIAEoCBIVCg1yb3dzX3JlY2VpdmVkGAYgASgEEhIKCmVsYXBzZWRfbXMYByABKAIqdQoLUXVlcnlTdGF0dXMSHAoYUVVFUllfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUUVVFUllfU1RBVFVTX1NVQ0NFU1MQARIVChFRVUVSWV9TVEFUVVNfV0FSThACEhcKE1FVRVJZX1NUQVRVU19GQUlMRUQQAyp3CgxIZWFsdGhTdGF0dXMSHQoZSEVBTFRIX1NUQVRVU19VTlNQRUNJRklFRBAAEhQKEEhFQUxUSF9TVEFUVVNfT0sQARIWChJIRUFMVEhfU1RBVFVTX1dBUk4QAhIaChZIRUFMVEhfU1RBVFVTX0NSSVRJQ0FMEAMqwgQKEFF1ZXJ5SXNzdWVSZWFzb24SIgoeUVVFUllfSVNTVUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASJAogUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX1RJTUVPVVQQARIoCiRRVUVSWV9JU1NVRV9SRUFTT05fU0hBUkRfVU5BVkFJTEFCTEUQAhInCiNRVUVSWV9JU1NVRV9SRUFTT05fUkVQTElDQV9GQUlMT1ZFUhADEiQKIFFVRVJZX0lTU1VFX1JFQVNPTl9TVEFHRV9USU1FT1VUEAQSKAokUVVFUllfSVNTVUVfUkVBU09OX1NUQUdFX1VOQVZBSUxBQkxFEAUSKAokUVVFUllfSVNTVUVfUkVBU09OX01JU1NJTkdfQ0FORElEQVRFEAYSKQolUVVFUllfSVNTVUVfUkVBU09OX1JFU09VUkNFX0VYSEFVU1RFRBAHEi0KKVFVRVJZX0lTU1VFX1JFQVNPTl9QUlVORURfQllfRFJPUFBFRF9ST1dTEAwSJgoiUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX0JFQU1fRlVMTBANEiAKHFFVRVJZX0lTU1VFX1JFQVNPTl9DQU5DRUxMRUQQCBImCiJRVUVSWV9JU1NVRV9SRUFTT05fSU5WQUxJRF9SRVFVRVNUEAkSIwofUVVFUllfSVNTVUVfUkVBU09OX1VOQVVUSE9SSVpFRBAKEiYKIlFVRVJZX0lTU1VFX1JFQVNPTl9JTlRFR1JJVFlfRVJST1IQCyr8AQoKUXVlcnlTdGFnZRIbChdRVUVSWV9TVEFHRV9VTlNQRUNJRklFRBAAEhkKFVFVRVJZX1NUQUdFX0FETUlTU0lPThABEhUKEVFVRVJZX1NUQUdFX0RFTlNFEAISFwoTUVVFUllfU1RBR0VfTEVYSUNBTBADEhYKElFVRVJZX1NUQUdFX1JFUkFOSxAEEhYKElFVRVJZX1NUQUdFX0hZQlJJRBAFEhoKFlFVRVJZX1NUQUdFX0RFTlNFX1NFRUQQBhIiCh5RVUVSWV9TVEFHRV9ET0NVTUVOVF9FWFBBTlNJT04QBxIWChJRVUVSWV9TVEFHRV9CUk9XU0UQCGIGcHJvdG8z");
 
 /**
  * One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.
@@ -241,14 +241,14 @@ export enum HealthStatus {
   UNSPECIFIED = 0,
 
   /**
-   * Reachable, and no query issue stands against it.
+   * Answers as its shard, and no query issue stands against it.
    *
    * @generated from enum value: HEALTH_STATUS_OK = 1;
    */
   OK = 1,
 
   /**
-   * Reachable, but a query timed out on it, found it unavailable or was
+   * Answers, but a query timed out on it, found it unavailable or was
    * served by its replica, and it has not yet answered both a health probe
    * and a query cleanly since.
    *
@@ -257,7 +257,7 @@ export enum HealthStatus {
   WARN = 2,
 
   /**
-   * Not reachable.
+   * Not reachable, or answers as another shard or collection.
    *
    * @generated from enum value: HEALTH_STATUS_CRITICAL = 3;
    */
@@ -337,20 +337,37 @@ export enum QueryIssueReason {
    * answered instead: the answer keeps the second copy's rows only, since
    * the two number their rows each on their own, but the first copy's rows
    * had already raised the floor that pruned the other shards. A cap set by
-   * a seed pass is no such floor: when another copy answers than the one it
-   * was measured on, the search runs again without it. Reported in two cases.
+   * a seed pass is no such floor: when the rows of the answer do not prove
+   * it, the search runs again under a lower one or without one. Reported in
+   * two cases.
    * Beside the loss of the shard, when the second copy failed too after
    * part of its scan: the answer may hold fewer than `k` rows, or miss rows
    * the other shards held above the floor of the rows it keeps; a request
    * that refuses a partial answer fails instead. And without a loss, when
    * the second copy's graph walk did not find a row the first copy's had,
-   * and so the answer holds fewer than `k` rows above that floor: it is
-   * short, or its last rows are ones a shard sent before the floor reached
-   * it, below rows the floor pruned.
+   * and so the answer holds fewer than `k` rows above that floor. The search
+   * then runs once more, of the copies that answered, and this is reported
+   * only when another copy broke in that run with the same result: the
+   * answer is short, or its last rows are ones a shard sent before the floor
+   * reached it, below rows the floor pruned. A request that refuses a
+   * partial answer fails here too.
    *
    * @generated from enum value: QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
    */
   PRUNED_BY_DROPPED_ROWS = 12,
+
+  /**
+   * A shard asked for a beam narrower than k (`SearchRequest.shard_beam_multiple`)
+   * returned a full beam, and its lowest row still made the answer: the
+   * shard may hold more of the best k than one reply of that beam carries,
+   * as when the closest rows sit together on one shard. No such issue is no
+   * proof that nothing was lost: a shard whose walk ended before its beam
+   * filled, or whose reply ends below the answer's last row because the
+   * walk missed rows inside its beam, is not named.
+   *
+   * @generated from enum value: QUERY_ISSUE_REASON_SHARD_BEAM_FULL = 13;
+   */
+  SHARD_BEAM_FULL = 13,
 
   /**
    * The four reasons below never produce `QUERY_STATUS_WARN`: a query that
@@ -446,6 +463,16 @@ export enum QueryStage {
    * @generated from enum value: QUERY_STAGE_DOCUMENT_EXPANSION = 7;
    */
   DOCUMENT_EXPANSION = 7,
+
+  /**
+   * The listing of documents without a score, by id or in the order of a
+   * column: a query of filters alone, a text query sorted by a column, and
+   * the documents that follow the scored ones when filters stand for the
+   * whole text.
+   *
+   * @generated from enum value: QUERY_STAGE_BROWSE = 8;
+   */
+  BROWSE = 8,
 }
 
 /**

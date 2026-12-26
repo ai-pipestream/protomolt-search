@@ -65,7 +65,8 @@ pub(super) enum Joined {
     /// They do not, but every shard accounts for its rows, so a cap measured
     /// on the ones that stand can still hold.
     Short,
-    /// Some shard does not account for its rows.
+    /// Some shard does not account for its rows, or rows a failed copy
+    /// dropped left the answer short under the floor they raised.
     Unaccounted,
 }
 
@@ -81,6 +82,12 @@ impl StreamRun<'_> {
             return Ok(Joined::Unaccounted);
         }
         self.collector.seed(&seed.replies)?;
+        // With no cap to prove, rows a broken copy dropped can still leave
+        // the answer short under the floor they raised: as a run without a
+        // seed, this one goes again.
+        if self.short_by_dropped_rows().is_some() {
+            return Ok(Joined::Unaccounted);
+        }
         if !self.proves(seed.cap) {
             return Ok(Joined::Short);
         }
