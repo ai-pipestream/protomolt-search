@@ -733,10 +733,13 @@ counts the shard:
   keep to the images of two sets, however many wait;
 - the shard failed or timed out after it paused.
 
-When the caller goes away or sends `Stop`, the walk is dropped. A node keeps
-at most 64 MiB of paused walks. One that does not fit widens at once, on what
-its shard knows alone, as does the walk of an unsealed tail, which writes may
-change. `StreamSearchSummary.widening` counts each of these.
+When the caller goes away or sends `Stop`, the walk is dropped. A walk that
+has gone on sends no longer than the shard timeout from the request: a caller
+that stops reading holds it, and the thread it runs on, until then at most.
+A node process keeps at most 64 MiB of paused walks, over all the shards it
+serves. One that does not fit widens at once, on what its shard knows alone,
+as does the walk of an unsealed tail, which writes may change.
+`StreamSearchSummary.widening` counts each of these.
 
 `SearchRequest.widen_alone` has each shard decide alone in a streamed search
 too. That finds slightly more: on 8 shards of 250,000 court rows split by topic

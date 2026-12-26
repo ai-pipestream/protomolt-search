@@ -64,16 +64,23 @@ async fn compact(node: &NodeServiceImpl) {
 }
 
 struct Stream {
-    _leg: mpsc::Sender<Result<StreamSearchRequest, Status>>,
+    leg: mpsc::Sender<Result<StreamSearchRequest, Status>>,
     answers: mpsc::Receiver<Result<StreamSearchResponse, Status>>,
 }
 
 impl Stream {
     /// A stream that has paused its walks and waits for a bar.
     async fn waiting(node: &NodeServiceImpl) -> Self {
+        Self::waiting_with(node, 600_000, 4).await
+    }
+
+    /// [`Self::waiting`], waiting `wait_ms` for a bar, with room for
+    /// `room` answers the test has not read.
+    async fn waiting_with(node: &NodeServiceImpl, wait_ms: u32, room: usize) -> Self {
         let mut last = None;
         for seed in 0..40 {
-            let mut stream = Self::open(node, on_side(1, -1.0, 0xFA2_0000 + seed)).await;
+            let vector = on_side(1, -1.0, 0xFA2_0000 + seed);
+            let mut stream = Self::open(node, vector, wait_ms, room).await;
             match stream.next().await {
                 Outbound::Unsettled(_) => return stream,
                 Outbound::Summary(summary) => last = Some(summary),
@@ -83,16 +90,16 @@ impl Stream {
         panic!("no walk pauses: {last:?}");
     }
 
-    async fn open(node: &NodeServiceImpl, vector: Vec<f32>) -> Self {
+    async fn open(node: &NodeServiceImpl, vector: Vec<f32>, wait_ms: u32, room: usize) -> Self {
         let (leg, inbound) = mpsc::channel(2);
-        let (tx, answers) = mpsc::channel(4);
+        let (tx, answers) = mpsc::channel(room);
         let start = StartStreamSearch {
             vector_field: "vector".into(),
             embedding_model: crate::harness::TEST_MODEL.into(),
             vector,
             candidate_depth: Some(DEPTH),
             widen_together: Some(StreamWidenOffer {
-                max_wait_ms: 600_000,
+                max_wait_ms: wait_ms,
                 best_scores: DEPTH,
             }),
             ..Default::default()
@@ -101,7 +108,7 @@ impl Stream {
         leg.send(Ok(StreamSearchRequest { payload })).await.unwrap();
         let inbound = ReceiverStream::new(inbound);
         tokio::spawn(drive_stream_search(inbound, tx, node.stream_driver()));
-        Self { _leg: leg, answers }
+        Self { leg, answers }
     }
 
     /// What the shard says next, beside rows.
@@ -114,6 +121,13 @@ impl Stream {
                 said => return said,
             }
         }
+    }
+
+    /// Tell the shard `bar`.
+    async fn bar(&self, bar: Option<f32>) {
+        let payload = Some(Inbound::WidenBar(crate::pb::StreamWidenBar { score: bar }));
+        let request = StreamSearchRequest { payload };
+        self.leg.send(Ok(request)).await.unwrap();
     }
 }
 
@@ -143,12 +157,10 @@ async fn held(past: &[Vec<Weak<VectorIndex>>], states: &[usize]) {
     }
 }
 
-/// Every compaction replaces the shard's one image, and streams that never
-/// hear a bar keep coming. They hold on to the last two images that walks
-/// paused on, and to none when their callers are gone.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn waiting_streams_hold_the_images_of_two_sets_of_segments_at_most() {
-    let dir = std::env::temp_dir().join(format!("widen-held-{}", std::process::id()));
+/// A shard of one sealed segment in a new directory under `tag`.
+fn sealed_shard(tag: &str) -> (std::path::PathBuf, NodeServiceImpl) {
+    let name = format!("widen-{tag}-{}", std::process::id());
+    let dir = std::env::temp_dir().join(name);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let node = NodeServiceImpl::new(
@@ -163,6 +175,38 @@ async fn waiting_streams_hold_the_images_of_two_sets_of_segments_at_most() {
     );
     append(&node, &on_side(ROWS, 1.0, 0x71DE));
     node.flush_index().unwrap();
+    (dir, node)
+}
+
+/// A walk that goes on for a caller that stops reading stops sending when
+/// the shard timeout has passed since the request, and its answer says it
+/// was abandoned: it does not keep its thread for as long as the caller
+/// keeps the stream open.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_that_goes_on_for_a_caller_that_does_not_read_ends_at_the_timeout() {
+    let (dir, node) = sealed_shard("unread");
+    let wait = std::time::Duration::from_secs(3);
+    let mut stream = Stream::waiting_with(&node, wait.as_millis() as u32, 1).await;
+    stream.bar(None).await;
+    tokio::time::sleep(2 * wait).await;
+    let Outbound::Summary(summary) = stream.next().await else {
+        panic!("the stream ends with its summary");
+    };
+    assert_eq!(
+        summary.end_reason,
+        crate::pb::StreamEndReason::Abandoned as i32,
+        "{summary:?}"
+    );
+    assert!(!summary.certified());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Every compaction replaces the shard's one image, and streams that never
+/// hear a bar keep coming. They hold on to the last two images that walks
+/// paused on, and to none when their callers are gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_streams_hold_the_images_of_two_sets_of_segments_at_most() {
+    let (dir, node) = sealed_shard("held");
     let (mut past, mut waiting) = (Vec::new(), Vec::new());
     for round in 0..5 {
         let mut now = Vec::new();

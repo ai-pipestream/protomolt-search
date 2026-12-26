@@ -289,6 +289,7 @@ impl Waiting {
     /// Go on with the walks that found a row late at or above `bar`, sending
     /// what they find, and count it into `summary`.
     fn go_on(self, bar: StreamWidenBar, summary: &mut StreamSearchSummary) -> Result<(), Status> {
+        let until = self.until();
         let Self { ctx, left } = self;
         let Left {
             scan,
@@ -307,7 +308,7 @@ impl Waiting {
         };
         let mut send = |batch: &VectorStreamBatch<'_>| {
             let batch = batch_response(batch, &packing, &mut Vec::new());
-            send_while_current(&ctx.scan_tx, batch, &held.segments)
+            send_while_current(&ctx.scan_tx, batch, &held.segments, until)
         };
         let went = scan
             .go_on(
@@ -329,12 +330,15 @@ impl Waiting {
     }
 }
 
-/// Send `batch`. A reader that does not take it holds the walk, and the
-/// images it goes on over, only until they are outdated.
+/// Send `batch`. A reader that does not take it holds the walk, the images
+/// it goes on over and a blocking thread only until the images are outdated
+/// or the shard timeout has passed since the request came, `until`: by then
+/// the caller has taken the shard's answer up to the pause.
 fn send_while_current(
     tx: &mpsc::Sender<Answer>,
     batch: Answer,
     segments: &Segments,
+    until: tokio::time::Instant,
 ) -> VectorStreamControl {
     let room = match tx.try_reserve() {
         Err(mpsc::error::TrySendError::Full(())) => {
@@ -343,6 +347,7 @@ fn send_while_current(
                     biased;
                     room = tx.reserve() => room.ok(),
                     () = segments.clone().outdated() => None,
+                    () = tokio::time::sleep_until(until) => None,
                 }
             })
         }
