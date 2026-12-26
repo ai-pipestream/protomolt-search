@@ -46,8 +46,8 @@ impl NodeAgent {
             .await?;
         if lag > self.inner.config.lag_bound {
             return Err(format!(
-                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds; \
-                 continuing next tick",
+                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds, or \
+                 a document there still waits for its vector; continuing next tick",
                 action.shard_id, source.addr
             ));
         }
@@ -68,8 +68,8 @@ impl NodeAgent {
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds; continuing \
-             next tick",
+            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds, or has a \
+             document that still waits for its vector; continuing next tick",
             source.addr
         ))
     }

@@ -114,6 +114,7 @@ impl NodeAgent {
         // After the server, which can refuse: a lane without a shard
         // would hold the port's UDP side for the life of the process.
         let signal_lane = node.spawn_floor_listener(bound);
+        let restoration = node.spawn_row_restoration();
         eprintln!(
             "node {:?}: shard {:?} placed at {addr} ({})",
             self.inner.config.node_id,
@@ -129,6 +130,7 @@ impl NodeAgent {
             server: Some(server),
             connections: Some(connections),
             signal_lane,
+            restoration,
         };
         self.shards().insert(shard.shard_id.clone(), shard);
         Ok(addr)
@@ -285,7 +287,8 @@ impl ServedShard {
         if let Some(connections) = &self.connections {
             connections.close();
         }
-        for task in [self.server, self.signal_lane].into_iter().flatten() {
+        let tasks = [self.server, self.signal_lane, self.restoration];
+        for task in tasks.into_iter().flatten() {
             task.abort();
             // The aborted task owns its socket, which is closed once the
             // task has ended (aborted, or already over after a panic).

@@ -104,7 +104,7 @@ impl NodeServiceImpl {
             vector_binding: prost::Message::encode_to_vec(&vector),
         };
         let mut guard = self.write_in_stream()?;
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(&guard)?;
         self.validate_vector_column_name(&vector.field, guard.bm25.as_ref())?;
         self.check_store_dimension(&guard, &vector)?;
         Self::verify_or_record_mapped_binding(&mut guard, incoming)?;
@@ -391,6 +391,7 @@ impl NodeServiceImpl {
         incoming: crate::postings::StoredBinding,
     ) -> Result<bool, Status> {
         guard.check_index_owned_write()?;
+        guard.check_rows_are_back()?;
         crate::mapped_analysis::decode_contract(
             &incoming.analysis_sha,
             &incoming.analysis_contract,

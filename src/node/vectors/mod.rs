@@ -152,7 +152,7 @@ impl NodeServiceImpl {
         }
         let mut guard = write_shard(&self.state);
         self.check_ingest_fence()?;
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(&guard)?;
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {
             return check_same_config(index, dim, &config).map(|()| true);

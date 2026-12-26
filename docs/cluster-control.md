@@ -519,7 +519,8 @@ the same split:
    row waits for its other half is not fenced, and a fence that found one
    comes off again, because that half may never come; the next tick goes
    on when the row is whole. A document whose vector never comes holds the
-   split off.
+   split off. A `Flush` call on the source ends that, and with it the
+   ingest of vectors on this shard.
 
    The fence is in `split.toml` before the last drain. A node that restarts
    puts it up again before the source's listener accepts, so no write gets

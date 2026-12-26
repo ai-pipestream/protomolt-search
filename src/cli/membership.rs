@@ -165,14 +165,14 @@ fn agent_config(
 
 /// Start one agent per collection when the node is a registered member;
 /// a member with no configured shard still registers under the unnamed
-/// collection.
+/// collection. Returns the agents.
 pub(super) fn start_agents(
     startup: &Startup<'_>,
     served: Vec<(String, ServedShard)>,
     handles: &mut Vec<TaskHandle>,
-) -> Result<(), String> {
+) -> Result<Vec<NodeAgent>, String> {
     let (Some(membership), Some(advertise)) = (&startup.cfg.membership, &startup.advertise) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let mut by_collection: BTreeMap<String, Vec<ServedShard>> = BTreeMap::new();
     for (collection, shard) in served {
@@ -182,6 +182,7 @@ pub(super) fn start_agents(
         by_collection.insert(String::new(), Vec::new());
     }
     let template = agent_template(startup);
+    let mut agents = Vec::new();
     for (collection, shards) in by_collection {
         let agent = NodeAgent::new(
             agent_config(startup, membership, advertise, &collection, &template),
@@ -209,6 +210,7 @@ pub(super) fn start_agents(
                 Ok(())
             }));
         }
+        agents.push(agent);
     }
-    Ok(())
+    Ok(agents)
 }

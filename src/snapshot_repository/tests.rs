@@ -12,6 +12,7 @@ fn manifest() -> RepositoryManifest {
         vector_rows: 2,
         document_rows: 2,
         live_rows: 2,
+        unsealed_rows: 0,
         analysis_fingerprints: vec![7],
         wal_generation: 1,
         wal_high_watermark: 9,
@@ -34,6 +35,27 @@ fn encoding_is_deterministic_and_round_trips() {
     assert_eq!(parsed.sha256(), turbo_sha256::sha256(&bytes).to_hex());
     let pb = m.to_pb();
     assert_eq!(RepositoryManifest::from_pb(&pb).unwrap(), m);
+}
+
+/// Builds from before the count read the manifest, and pin its digest.
+#[test]
+fn a_snapshot_of_every_row_writes_no_count_of_missing_ones() {
+    let whole = manifest();
+    let text = |m: &RepositoryManifest| String::from_utf8(m.encode()).unwrap();
+    assert!(!text(&whole).contains("unsealed_rows"));
+    let partial = RepositoryManifest {
+        unsealed_rows: 3,
+        ..whole
+    };
+    assert!(text(&partial).contains("\"unsealed_rows\": 3"));
+    assert_eq!(
+        RepositoryManifest::parse(&partial.encode()).unwrap(),
+        partial
+    );
+    assert_eq!(
+        RepositoryManifest::from_pb(&partial.to_pb()).unwrap(),
+        partial
+    );
 }
 
 #[test]

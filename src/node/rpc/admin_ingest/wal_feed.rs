@@ -40,7 +40,8 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
     if after_clock > wal.durable_clock() {
         return Err(Status::failed_precondition(format!(
             "after_clock {after_clock} is past clock {}, up to which this shard has sealed its \
-             rows; retry after its next flush",
+             rows; a document waits for its vector there, so retry once it has come or after a \
+             Flush",
             wal.durable_clock()
         )));
     }
@@ -132,8 +133,7 @@ impl NodeServiceImpl {
         })
     }
 
-    /// The durable prefix after a flush. What others write meanwhile is for
-    /// the next call, so a busy writer does not hold a reader up.
+    /// The durable prefix after a flush of the whole rows behind it.
     async fn durable_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let needs_flush = self
             .state
@@ -144,7 +144,7 @@ impl NodeServiceImpl {
             .is_some_and(|wal| wal.is_dirty() || wal.durable_clock() < wal.high_watermark());
         if needs_flush {
             let service = self.clone();
-            tokio::task::spawn_blocking(move || service.flush_index())
+            tokio::task::spawn_blocking(move || service.flush_whole_rows())
                 .await
                 .map_err(|error| Status::internal(format!("WAL flush task failed: {error}")))??;
         }

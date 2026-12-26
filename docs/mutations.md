@@ -210,8 +210,8 @@ for it. What it answers depends on where the run is:
   deletes logged after the first of them are in the rewritten log past its
   durable point: a crash reopens the shard without them, rows a flush
   before the cutover had acknowledged included. A delete or a replacement
-  that a flush acknowledged during the run (a `Flush`, or the flush
-  `ReadWal` and a snapshot export begin with) is not put at that risk:
+  that a flush acknowledged during the run (a `Flush`, or the flush a
+  snapshot export begins with) is not put at that risk:
   when one sits behind those rows, the closing flush answers
   `FAILED_PRECONDITION` and the cutover stays pending. The shard serves
   the compacted rows, and the next `Flush` that seals the tail completes
@@ -219,10 +219,10 @@ for it. What it answers depends on where the run is:
   any shard. A restart before then rolls back to the generation the run
   read, which holds that delete and the rows flushed with it. A pending
   cutover refuses `ReadWal`, a snapshot install and another compaction,
-  and the run's work directory stays until the next compaction. Beside a writer that splits rows over two
-  calls and deletes rows, with a replica polling `ReadWal` or a periodic
-  `Flush`, a run ends this way about as often as the cutover finds the
-  writer between its two calls.
+  and the run's work directory stays until the next compaction. Beside a
+  writer that splits rows over two calls and deletes rows, with a periodic
+  `Flush` or snapshot export, a run ends this way about as often as the
+  cutover finds the writer between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
@@ -231,6 +231,59 @@ for it. What it answers depends on where the run is:
   same request runs once the vectors have landed. A writer that
   appends in two calls has to be at a row boundary whenever such a run
   seals; mapped ingest appends both legs under one lock and is never caught.
+
+Every other flush meets such a row too. A shard that sealed a document
+without its vector takes no vectors any more, so only a `Flush` call does
+that. Its caller says that the rows are as they are meant to be:
+
+| Flush | A document that still waits for its vector |
+| --- | --- |
+| `Flush` | sealed without a vector when no unsealed row has one, else refused naming the counts |
+| the seal of a full tail (`--seal-tail-docs`) | stays open; the tail seals after the call that completes the row |
+| `ReadWal`, so a round of a live reshard or of a replica | stays open; the log is handed out up to the last sealed row |
+| `ExportSnapshot`, and a copy of a shard to another node | stays open; the copy holds the sealed rows, and its manifest says how many it lacks (`unsealed_rows`) |
+| an orderly shutdown with `--save-on-shutdown` | stays open; the log keeps it, and the rows beside it, for the next start |
+
+A shard waits for vectors once it has a calibration or holds one. Documents
+on any other shard wait for nothing.
+
+Once a `Flush` call has sealed a document without its vector, the shard's
+later documents wait for none. A client that adds documents without vectors
+to a shard that can take some therefore calls `Flush` once, after the first
+of them. Until then no reshard, replica or snapshot gets them, and every
+start analyzes them again.
+
+### Rows that wait over a stop
+
+An orderly stop flushes every shard for the last time, those included that
+the node agent placed. When rows stay open, the log keeps them with every
+other write behind the last seal, deletes included. A note beside the log
+(`kept-rows.toml`) names the last record, and the node says how many rows
+that are.
+
+The next start serves the sealed rows at once and counts the others: a
+`Health` reply has the shard's old `document_slots` from the first moment
+on. The node then adds the rows again in the background, in the order of the
+log and under their old ids. Their documents go through the analyzer again.
+Until all are back,
+
+- a search does not find those that are still missing, and says so: its answer
+  is partial and names the shard, or the search fails where a partial answer is
+  not allowed ([query status](query-status.md#rows-that-are-coming-back));
+- a write waits for them, so a vector sent at once still finds its document;
+- a compaction and a snapshot install wait too, and `ReadWal` and an export
+  hand out the sealed rows.
+
+When the rows cannot come back, for example because the analysis server does
+not answer, writes are refused as `UNAVAILABLE` with the reason, searches go
+on, and the node tries again by itself, once a minute at the most. To go on
+without the rows, remove the note while the node is stopped. The next start
+then cuts them from the log, as after a crash.
+
+After a crash there is no new note. The rows of the stop before it are still
+safe until a flush seals them. A shard without a log
+(`--wal=false`) cannot keep rows: the node says how many are lost. One that
+holds no vector at all saves its documents.
 
 ### What an ended run leaves
 

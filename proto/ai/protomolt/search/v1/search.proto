@@ -385,8 +385,8 @@ service NodeService {
   rpc EvaluateBoolean(BooleanShardRequest) returns (BooleanShardResponse);
 
   // Export one durable WAL generation in generation-clock order for replica
-  // or child catch-up. The node flushes before taking the high watermark;
-  // every emitted record is therefore part of a complete durability point.
+  // or child catch-up, up to the flush that the call begins with. A document
+  // whose vector may still come waits for a later call, as do rows beside it.
   rpc ReadWal(ReadWalRequest) returns (stream ReadWalResponse);
 
   // Replica-only replay of the durable mapped-plan identity carried by a WAL
@@ -2440,14 +2440,14 @@ message SnapshotRepositoryManifest {
   uint64 live_rows = 10;
   // Per-BM25-field analysis fingerprints, in field-table order.
   repeated uint64 analysis_fingerprints = 11;
-  // The WAL cutoff the image contains: every record at or before
-  // `wal_high_watermark` of `wal_generation` is in the artifacts, so
-  // replication catch-up resumes from exactly this clock. Zero with
-  // `wal_clocked=false` when the shard has no catch-up-capable WAL.
+  // The WAL cutoff: the artifacts hold every record of `wal_generation` up to
+  // `wal_high_watermark`, where catch-up resumes. `wal_clocked` is false without.
   uint64 wal_generation = 12;
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // Rows the shard held at the export that the artifacts lack.
+  uint64 unsealed_rows = 16;
 }
 
 message ExportSnapshotRequest {
@@ -4258,6 +4258,9 @@ message Bm25StreamCompletion {
   string scoring_fingerprint = 3;
   // Number of packed candidate records emitted on this stream.
   uint64 candidates_emitted = 4;
+  // From a relay, what its children said during this call of rows they are
+  // still bringing back. A node says it in the response metadata.
+  RowsComingBack rows_coming_back = 6;
 }
 
 // One message on the shard-to-client leg of `Bm25QueryStream`.

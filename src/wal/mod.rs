@@ -18,6 +18,8 @@
 //! - `markers.wal` — FlushMarker / SnapshotMarker / LoggedBinding records (the first two carry no
 //!   id, so they get their own small file instead of fanning out to every
 //!   bucket).
+//! - `kept-rows.toml` — only after an orderly stop that left rows unsealed;
+//!   see [`kept`].
 //! - `sources.wal` — descriptor and original-source blobs shared
 //!   by the generation's document records. Readers resolve their addresses
 //!   before replay or replication; Flush syncs sources before row logs.
@@ -28,7 +30,8 @@
 //! add/flush/snapshot path, never the search path); [`WalWriter::flush`]
 //! fsyncs every open file. A flush marker names the rows the catalog
 //! seals at each durable point, and a reopening node cuts every file
-//! back to the last one for its catalog, by the generation clock. A
+//! back to the last one for its catalog, by the generation clock, except
+//! for the rows an orderly stop kept. A
 //! crash can also leave a TORN TAIL frame in any file; readers ignore it
 //! with a warning, and [`scan_records`] reports the valid prefix so a
 //! reopening node truncates the tail before appending again. Corruption
@@ -40,9 +43,11 @@ mod append;
 mod crc;
 mod fence;
 mod frames;
+mod kept;
 mod layout;
 mod manifest;
 mod manifest_update;
+mod merge;
 mod recover;
 mod sources;
 mod tail;
@@ -56,6 +61,7 @@ pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};
+pub(crate) use kept::{note_path, KeptRecords, KeptRows};
 pub use layout::{
     bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
 };

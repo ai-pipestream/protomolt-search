@@ -21,7 +21,7 @@ fn udp_free(port: u16) -> bool {
 }
 
 /// Wait for something another task does, such as a spawned bind.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
@@ -42,7 +42,7 @@ pub(super) fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) ->
 }
 
 /// [`agent`], placing shards from `template`.
-fn agent_with(
+pub(super) fn agent_with(
     data_dir: &Path,
     base: u16,
     configured: Vec<ServedShard>,
@@ -72,7 +72,7 @@ fn agent_with(
 }
 
 /// Place a new shard and return the port its listener bound.
-async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
+pub(super) async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
     let placed = PlacedShard {
         shard_id: shard_id.to_string(),
         ..Default::default()

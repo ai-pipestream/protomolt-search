@@ -89,7 +89,7 @@ impl CoordinatorServiceImpl {
             if let Some(fields) = &self.field_permissions {
                 fields.suggest(&req)?;
             }
-            self.suggest(req).await
+            self.on_every_row().suggest(req).await
         })
         .await
     }
