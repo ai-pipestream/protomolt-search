@@ -181,6 +181,7 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: other.turn().await.next_number(),
         replica: Some(ShardReplicaState {
             role: ShardReplicaRole::Replica as i32,
             ..copy.unwrap().unwrap()

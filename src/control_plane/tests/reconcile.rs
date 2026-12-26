@@ -177,6 +177,7 @@ fn a_report_names_its_own_listener_but_not_another_nodes_address() {
         collection: String::new(),
         node_id: a.node_id.clone(),
         lease_token: a.lease_token,
+        number: next_number(),
         replica: Some(ShardReplicaState {
             shard_id: "s0".into(),
             addr: addr.into(),

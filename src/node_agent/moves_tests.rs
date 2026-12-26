@@ -101,9 +101,13 @@ impl Move {
         it
     }
 
+    pub(super) fn control(&self) -> ClusterControlClient<Channel> {
+        ClusterControlClient::new(self.plane.clone())
+    }
+
     /// `a` is to be emptied. That ends when it registers again.
     pub(super) async fn empty_a(&self) {
-        let mut control = ClusterControlClient::new(self.plane.clone());
+        let mut control = self.control();
         let emptied = DrainNodeRequest {
             node_id: "a".into(),
             lease_token: self.a.lease().unwrap().lease_token,
@@ -119,7 +123,7 @@ impl Move {
     }
 
     pub(super) async fn plan(&self) -> ClusterPlan {
-        let mut control = ClusterControlClient::new(self.plane.clone());
+        let mut control = self.control();
         let plan = control.get_cluster_plan(GetClusterPlanRequest::default());
         plan.await.unwrap().into_inner()
     }
@@ -158,8 +162,7 @@ impl Move {
     }
 
     pub(super) async fn lose(&self, node: &NodeAgent) {
-        let mut control = ClusterControlClient::new(self.plane.clone());
-        lose(&mut control, node).await;
+        lose(&mut self.control(), node).await;
     }
 
     /// What says that the shard of `a` is closed.

@@ -7751,6 +7751,11 @@ message ReportShardRequest {
   ShardReplicaState replica = 3;
   // The collection the shard belongs to (docs/collections.md).
   string collection = 4;
+  // REQUIRED. The node numbers what it says about its shards under one lease,
+  // reports and completed actions together, in the order in which it is true.
+  // The plane refuses one that is not above the last it took, with ABORTED: it
+  // was long on its way or came twice, and the node has said otherwise since.
+  uint64 number = 5;
 }
 
 message CompletePlacementActionRequest {
@@ -7763,6 +7768,8 @@ message CompletePlacementActionRequest {
   repeated ShardReplicaState outputs = 4;
   // The collection the action belongs to (docs/collections.md).
   string collection = 5;
+  // REQUIRED. As in ReportShardRequest.
+  uint64 number = 6;
 }
 
 message ReconcileClusterRequest {

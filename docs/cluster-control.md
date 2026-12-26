@@ -145,7 +145,14 @@ not performance measurements. Raw evidence uses the local
    a node never compares it with its own; a node times its renewals from
    the length and does not take a lease that states none (see "Upgrade
    order" below).
-3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
+3. `ReportShard` publishes ready replica facts and segment/tombstone counts. The
+   node numbers its reports and its completed actions together (`number`), in the
+   order in which they are true. The plane notes the last number it took and
+   refuses what is not above it, because the node has said otherwise since: a
+   report that was long on its way could otherwise say that a shard is closed
+   which takes writes again, or bring back a copy that the node has removed. The
+   plane counts anew with each registration that it grants, and what the node
+   said before that fails by its lease token.
 4. `DrainNode` stops new placements on the node and moves its shards to other
    nodes (see "Moving a shard" below).
 5. An expired primary is replaced by the newest compatible ready replica.
@@ -478,9 +485,11 @@ So a shard is closed for one action, by its number, and the plane completes only
 that one. To let clients in again, the node first reports 0 as `closed_for`. The
 plane gives the action another number with that, so it cannot be completed with
 what was said before. When the shard has moved in the meantime, the plane refuses
-the report, and the old copy stays closed. No row can come to the old copy after
-the target has read the last one, in whatever order the reports arrive and
-however old the plan is that a node goes by.
+the report, and the old copy stays closed. If the plane never heard that the shard
+was closed, the action keeps its number. A report that says so and arrives only
+now is refused, because it has a lower number than the one with 0. No row can come
+to the old copy after the target has read the last one, in whatever order the
+reports arrive and however old the plan is that a node goes by.
 
 The shard takes no writes from step 2 until the new routes are out, about two
 reconcile intervals. Searches go on. So that nothing makes this longer, neither

@@ -81,6 +81,10 @@ pub(super) struct StoredNode {
     pub(super) lease_token: u64,
     pub(super) expires_unix_ms: u64,
     pub(super) capacity: StoredCapacity,
+    /// The number of the last report or completed action that the plane took
+    /// under this lease.
+    #[serde(default)]
+    pub(super) heard: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

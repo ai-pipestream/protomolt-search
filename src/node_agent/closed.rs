@@ -87,6 +87,7 @@ impl NodeAgent {
     /// them only while no other can take over, see [`Self::report_gone`]. The
     /// answer names each report that failed.
     pub(super) async fn report_closed(&self, served: &[String], plan: &ClusterPlan) -> Vec<String> {
+        let mut turn = self.turn().await;
         let node_id = &self.inner.config.node_id;
         // Before the served ones, or a shard that opens now is in neither.
         let closed = self.closed_shards();
@@ -116,7 +117,11 @@ impl NodeAgent {
                 removed: false,
                 ..copy
             };
-            failed.extend(self.send_report(report).await.err());
+            let look = || async {
+                let is_closed = self.served(&report.shard_id).is_none();
+                Ok(is_closed.then(|| report.clone()))
+            };
+            failed.extend(self.send_report(&mut turn, look).await.err());
         }
         failed
     }

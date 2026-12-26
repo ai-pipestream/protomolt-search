@@ -14,8 +14,9 @@
 //! they neither remove nor replace. A shard that is to move takes writes until
 //! the copy on the other node has caught up, and that copy has each of them,
 //! although nodes go by plans that others have overtaken, and clients by routes
-//! that were published long ago. Every cluster has a seed of its own, so a
-//! failure names one that shows it again.
+//! that were published long ago. What a node says to the plane can be lost, late or
+//! come twice. Every cluster has a seed of its own, so a failure names one that
+//! shows it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -24,6 +25,7 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod closed;
 mod disk;
+mod late;
 mod moves;
 mod tally;
 mod work;
@@ -105,6 +107,7 @@ struct Cluster {
     closed_primaries: BTreeSet<closed::ClosedPrimary>,
     /// Which node took over which shard from which one.
     moved: BTreeMap<(String, String), String>,
+    wire: late::Wire,
     tally: Tally,
     told: String,
 }
@@ -128,6 +131,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         led_to: BTreeSet::new(),
         closed_primaries: BTreeSet::new(),
         moved: BTreeMap::new(),
+        wire: late::Wire::new(!seed),
         tally: Tally::default(),
     };
     for _ in 0..2 + dice.below(3) {
@@ -199,6 +203,7 @@ impl Cluster {
             }
         }
         self.plane.reconcile(false, self.now).unwrap();
+        self.a_late_one_arrives();
     }
 
     fn plan(&self) -> ClusterPlan {
@@ -299,6 +304,7 @@ impl Cluster {
     /// work until there is nothing left to do.
     fn settle(&mut self, dice: &mut Dice) {
         self.copied.clear();
+        self.wire.is_good = true;
         for _ in 0..SETTLED {
             for at in 0..self.nodes.len() {
                 if self.nodes[at].reach != Reach::Everyone {

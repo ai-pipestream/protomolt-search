@@ -1,5 +1,6 @@
 //! Shards that move to another node while clients write to them.
 
+use super::late::Said;
 use super::*;
 use crate::node_agent::moves::closes_for;
 
@@ -138,13 +139,14 @@ impl Cluster {
                 collection: String::new(),
                 node_id: node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(ShardReplicaState {
                     closed_for: 0,
                     role: ShardReplicaRole::Primary as i32,
                     ..self.nodes[at].disk[&shard_id].clone()
                 }),
             };
-            match self.plane.report(opened, self.now) {
+            match self.say(Said::Report(Box::new(opened))) {
                 Ok(()) => {
                     let held = self.nodes[at].disk.get_mut(&shard_id).unwrap();
                     held.closed_for = 0;
@@ -157,7 +159,6 @@ impl Cluster {
                     self.tally.stayed_closed += u64::from(has_moved);
                 }
             }
-            self.plane.reconcile(false, self.now).unwrap();
         }
     }
 
@@ -291,15 +292,15 @@ impl Cluster {
     }
 
     /// The plane has taken the copy of `action` for complete.
-    pub(super) fn check_the_move(&mut self, at: usize, action: &PlacementAction) {
+    pub(super) fn check_the_move(&mut self, by: &str, action: &PlacementAction) {
         if action.kind() != PlacementActionKind::CopyReplica || !action.hands_over {
             return;
         }
         let (from, shard_id) = (action.source_node_id.clone(), action.shard_id.clone());
-        let by = self.nodes[at].lease.node_id.clone();
-        if self.is_primary(&self.plan(), &by, &shard_id) {
+        if self.is_primary(&self.plan(), by, &shard_id) {
             self.tell(format!("{by} takes {shard_id} over from {from},"));
-            self.moved.insert((shard_id.clone(), from.clone()), by);
+            let old = (shard_id.clone(), from.clone());
+            self.moved.insert(old, by.to_string());
             self.is_not_missed(&from, &shard_id);
             self.tally.moved += 1;
             self.assert_moved_with_all(&from, &shard_id);

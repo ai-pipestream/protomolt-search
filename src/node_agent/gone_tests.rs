@@ -403,6 +403,7 @@ async fn the_plane_routes_to_the_other_copy_once_it_hears_that_one_is_gone() {
         let report = ReportShardRequest {
             node_id: lease.node_id,
             lease_token: lease.lease_token,
+            number: agent.turn().await.next_number(),
             replica: Some(replica),
             ..Default::default()
         };

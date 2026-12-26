@@ -12,6 +12,7 @@ use crate::pb::{
 };
 
 use super::files::{is_absent, leave_mark, names_in, remove_mark};
+use super::reports::Turn;
 use super::state::{check_path_component, collection_root, REMOVALS_DIR, SHARDS_DIR};
 use super::NodeAgent;
 
@@ -25,6 +26,7 @@ impl NodeAgent {
     /// copy before the plane has it as ready, and stops only after the plane
     /// listed its removal or took the split of it.
     pub(super) async fn report_gone(&self, served: &[String], plan: &ClusterPlan) -> Vec<String> {
+        let mut turn = self.turn().await;
         let node_id = &self.inner.config.node_id;
         let removals = match self.removals() {
             Ok(removals) => removals,
@@ -40,7 +42,9 @@ impl NodeAgent {
             let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
             let ended = match copy {
                 None => self.forget_removal(&shard_id),
-                Some(copy) if is_missed(node_id, copy, plan) => self.send_gone(copy).await,
+                Some(copy) if is_missed(node_id, copy, plan) => {
+                    self.send_gone(&mut turn, copy).await
+                }
                 Some(_) => Ok(()),
             };
             failed.extend(ended.err());
@@ -48,7 +52,7 @@ impl NodeAgent {
         failed
     }
 
-    async fn send_gone(&self, copy: &ShardReplicaState) -> Result<(), String> {
+    async fn send_gone(&self, turn: &mut Turn<'_>, copy: &ShardReplicaState) -> Result<(), String> {
         eprintln!(
             "node {:?}: shard {:?} was removed here, but the plane has a ready copy of this \
              node at {}; reporting it as not ready",
@@ -62,7 +66,11 @@ impl NodeAgent {
             role: ShardReplicaRole::Replica as i32,
             ..copy.clone()
         };
-        self.send_report(gone).await
+        let look = || async {
+            let is_gone = self.served(&copy.shard_id).is_none();
+            Ok(is_gone.then(|| gone.clone()))
+        };
+        self.send_report(turn, look).await.map(drop)
     }
 
     /// The shards with the record of a removal.

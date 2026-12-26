@@ -295,6 +295,7 @@ fn a_report_of_a_copy_in_two_states_is_refused() {
             collection: String::new(),
             node_id: "a".into(),
             lease_token: pair.a.lease_token,
+            number: next_number(),
             replica: Some(replica),
         };
         pair.plane.report(request, NOW)
@@ -334,6 +335,7 @@ fn a_report_of_a_closed_copy_that_the_plane_does_not_have_is_refused() {
         collection: String::new(),
         node_id: "c".into(),
         lease_token: c.lease_token,
+        number: next_number(),
         replica: Some(copy),
     };
     let error = pair.plane.report(request, NOW).unwrap_err();

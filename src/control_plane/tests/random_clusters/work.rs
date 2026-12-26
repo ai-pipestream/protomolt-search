@@ -1,5 +1,6 @@
 //! What a node does: report, copy, split and remove.
 
+use super::late::Said;
 use super::*;
 use crate::node_agent::gone::is_missed;
 
@@ -15,6 +16,7 @@ impl Cluster {
     pub(super) fn report(&mut self, at: usize) {
         let node = &self.nodes[at];
         let Node { lease, disk, .. } = node;
+        let lease = lease.clone();
         let plan = self.plan();
         let mut replicas = node.closed(&plan);
         for held in disk.values().filter(|held| held.closed.is_empty()) {
@@ -45,11 +47,10 @@ impl Cluster {
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(replica),
             };
-            let _ = self.plane.report(request, self.now);
-            // As the service does after each report and each completion.
-            self.plane.reconcile(false, self.now).unwrap();
+            let _ = self.say(Said::Report(Box::new(request)));
         }
     }
 
@@ -107,16 +108,19 @@ impl Cluster {
         action: &PlacementAction,
         outputs: Vec<ShardReplicaState>,
     ) {
-        let lease = self.nodes[at].lease.clone();
-        let done = complete(&self.plane, &lease, action.action_id, outputs, self.now);
-        match done {
-            Ok(_) => {
-                self.nodes[at].removed.remove(&action.shard_id);
-                self.check_the_move(at, action);
-            }
+        let lease = &self.nodes[at].lease;
+        let request = CompletePlacementActionRequest {
+            collection: String::new(),
+            node_id: lease.node_id.clone(),
+            lease_token: lease.lease_token,
+            number: next_number(),
+            action_id: action.action_id,
+            outputs,
+        };
+        match self.say(Said::Done(Box::new(action.clone()), request)) {
+            Ok(()) => drop(self.nodes[at].removed.remove(&action.shard_id)),
             Err(error) => self.tell(format!("[{}],", error.message())),
         }
-        self.plane.reconcile(false, self.now).unwrap();
     }
 
     /// What the node completes `action` with, once it has the last rows.

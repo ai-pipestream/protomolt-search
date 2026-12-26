@@ -28,6 +28,7 @@ use crate::pb::{
 use crate::replication::{is_behind, ReplicaCursor};
 
 use super::files::{is_absent, remove_mark};
+use super::reports::Turn;
 use super::state::{check_path_component, collection_root, load_toml, publish_toml, MOVES_DIR};
 use super::{NodeAgent, ServedShard};
 
@@ -172,10 +173,21 @@ impl NodeAgent {
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
     /// can be older than that.
     async fn open_again(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
-        if let Some(mut replica) = self.replica_state(shard, plan).await? {
-            replica.closed_for = 0;
-            self.send_report(replica).await?;
-        }
+        let mut turn = self.turn().await;
+        let opened = || async {
+            let replica = self.replica_state(shard, plan).await?;
+            Ok(replica.map(|replica| ShardReplicaState {
+                closed_for: 0,
+                ..replica
+            }))
+        };
+        self.send_report(&mut turn, opened).await?;
+        self.lift(turn, shard)
+    }
+
+    /// The turn ends after it, so the next one who tells the plane of the shard
+    /// finds it open.
+    fn lift(&self, _turn: Turn<'_>, shard: &ServedShard) -> Result<(), String> {
         self.forget_move(&shard.shard_id)?;
         shard.node.lift_ingest_fence(MOVES);
         Ok(())
@@ -183,7 +195,7 @@ impl NodeAgent {
 
     /// Every row that a client has written is in the shard after this, or
     /// refused.
-    fn close(&self, shard: &ServedShard, action: u64) -> Result<(), String> {
+    pub(super) fn close(&self, shard: &ServedShard, action: u64) -> Result<(), String> {
         if self.closed_for(shard) == action {
             return Ok(());
         }
@@ -273,10 +285,11 @@ impl NodeAgent {
                  the old copy there is not given up"
             ));
         }
+        let mut turn = self.turn().await;
         let Some(mut output) = self.replica_state(&shard, plan).await? else {
             return Err(format!("shard {shard_id:?} has no hash range"));
         };
         output.role = ShardReplicaRole::Replica as i32;
-        self.finish_copy(action, output, addr).await
+        self.finish_copy(&mut turn, action, output, addr).await
     }
 }

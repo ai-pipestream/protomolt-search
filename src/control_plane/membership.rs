@@ -79,6 +79,7 @@ impl DurableControlPlane {
                 lease_token: token,
                 expires_unix_ms: expires,
                 capacity: request.capacity.unwrap_or_default().into(),
+                heard: 0,
             },
         );
         let copies = state.replicas.values_mut();
@@ -164,10 +165,9 @@ impl DurableControlPlane {
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
         let before = state.clone();
-        let node_addr =
-            Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?
-                .addr
-                .clone();
+        let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        Self::check_is_next(node, request.number)?;
+        let node_addr = node.addr.clone();
         if !replica.node_id.is_empty() && replica.node_id != request.node_id {
             return Err(Status::invalid_argument(
                 "shard report node_id differs from the lease owner",
@@ -185,6 +185,7 @@ impl DurableControlPlane {
         let recorded = state.replicas.get(&key).map(|held| held.role);
         let role = recorded.unwrap_or(role);
         let closed_for = Self::closed_for(&mut state, &replica, &request.node_id)?;
+        Self::has_heard(&mut state, &request.node_id, request.number);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -217,6 +218,31 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// Refuse what a node said before something that the plane has taken. It can
+    /// say that a shard is closed which takes writes again, or that a copy is
+    /// there which the node has removed.
+    pub(super) fn check_is_next(node: &StoredNode, number: u64) -> Result<(), Status> {
+        if number == 0 {
+            return Err(Status::invalid_argument(
+                "a shard report or completed action needs a number",
+            ));
+        }
+        if number <= node.heard {
+            return Err(Status::aborted(format!(
+                "node {:?} has said more since: this is its message {number}, and message {} is \
+                 taken already",
+                node.node_id, node.heard
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_heard(state: &mut StoredState, node_id: &str, number: u64) {
+        if let Some(node) = state.nodes.get_mut(node_id) {
+            node.heard = number;
+        }
     }
 
     /// Refuse the report of a closed copy that the plane neither has nor is about

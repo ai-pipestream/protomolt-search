@@ -145,10 +145,12 @@ impl DurableControlPlane {
         now: u64,
     ) -> Result<(), Status> {
         let mut state = self.lock_state()?;
-        Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let is_next = Self::check_is_next(node, request.number);
         if state.completed_actions.contains(&request.action_id) {
             return Ok(());
         }
+        is_next?;
         let action = state
             .actions
             .iter()
@@ -189,6 +191,7 @@ impl DurableControlPlane {
             *state = before;
             return Err(error);
         }
+        Self::has_heard(&mut state, &request.node_id, request.number);
         state
             .actions
             .retain(|pending| pending.action_id != action.action_id);

@@ -1,5 +1,5 @@
-//! The agent's calls to the control plane: the lease, the plan, and the
-//! shard reports.
+//! What the agent asks of the control plane: the lease and the plan. And the
+//! state of a shard as the plane is to hear it.
 
 use std::sync::atomic::Ordering;
 
@@ -9,9 +9,8 @@ use tonic::{Code, Request};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, CompletePlacementActionRequest, GetClusterPlanRequest, HealthRequest,
-    NodeCapacity, NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest,
-    ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, GetClusterPlanRequest, HealthRequest, NodeCapacity, NodeLease,
+    RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
@@ -143,28 +142,6 @@ impl NodeAgent {
         Ok(plan)
     }
 
-    /// `CompletePlacementAction` under this node's lease: the outer error
-    /// is a local failure to reach the plane, the inner one the plane's
-    /// answer.
-    pub(super) async fn complete_action(
-        &self,
-        action_id: u64,
-        outputs: Vec<ShardReplicaState>,
-    ) -> Result<Result<(), tonic::Status>, String> {
-        let token = self.lease_token().await?;
-        let mut control = self.control().await?;
-        Ok(control
-            .complete_placement_action(CompletePlacementActionRequest {
-                node_id: self.inner.config.node_id.clone(),
-                lease_token: token,
-                action_id,
-                outputs,
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map(|_| ()))
-    }
-
     /// The hash range a served shard reports: the configuration's, else
     /// the plane's record of that shard on any node, else the published
     /// route whose primary or replica address is this listener.
@@ -270,116 +247,6 @@ impl NodeAgent {
                 self.inner.config.node_id, shard.shard_id, shard.addr
             );
         }
-    }
-
-    /// `ReportShard` for one shard; `Ok(false)` when it has no range yet.
-    pub async fn report_shard(&self, shard_id: &str) -> Result<bool, String> {
-        let plan = self.plan().await?;
-        self.report_shard_with(shard_id, &plan).await
-    }
-
-    pub(super) async fn report_shard_with(
-        &self,
-        shard_id: &str,
-        plan: &ClusterPlan,
-    ) -> Result<bool, String> {
-        let shard = self
-            .served(shard_id)
-            .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
-        let Some(replica) = self.replica_state(&shard, plan).await? else {
-            return Ok(false);
-        };
-        self.send_report(replica).await?;
-        Ok(true)
-    }
-
-    /// `ReportShard` under this node's lease, or under a new one if the plane
-    /// no longer holds that.
-    pub(super) async fn send_report(&self, replica: ShardReplicaState) -> Result<(), String> {
-        let shard_id = replica.shard_id.clone();
-        let token = self.lease_token().await?;
-        let mut control = self.control().await?;
-        let request = ReportShardRequest {
-            node_id: self.inner.config.node_id.clone(),
-            lease_token: token,
-            replica: Some(replica),
-            collection: self.inner.config.collection.clone(),
-        };
-        match control.report_shard(request.clone()).await {
-            Ok(_) => {}
-            Err(status)
-                if matches!(status.code(), Code::NotFound | Code::FailedPrecondition)
-                    && status.message().contains("lease") =>
-            {
-                let lease = self.register().await?;
-                control
-                    .report_shard(ReportShardRequest {
-                        lease_token: lease.lease_token,
-                        ..request
-                    })
-                    .await
-                    .map_err(|e| format!("report shard {shard_id:?}: {e}"))?;
-            }
-            Err(status) => return Err(format!("report shard {shard_id:?}: {status}")),
-        }
-        self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-
-    /// Report every copy that is gone ([`Self::report_gone`]) or closed
-    /// ([`Self::report_closed`]), and every served shard but the children of a
-    /// split that the plane has not taken, and the source of one that it has:
-    /// it holds the ids of the first for that split, and the second is out of
-    /// use. A report that fails does not keep the others from the plane, and
-    /// the error names every one that did.
-    pub async fn report_all(&self) -> Result<usize, String> {
-        let served = self.shard_ids();
-        let plan = self.plan().await?;
-        self.report_all_with(&served, &plan).await
-    }
-
-    /// `served` is what the node served before it read `plan`.
-    pub(super) async fn report_all_with(
-        &self,
-        served: &[String],
-        plan: &ClusterPlan,
-    ) -> Result<usize, String> {
-        let mut reported = 0;
-        let mut failed = self.report_gone(served, plan).await;
-        failed.extend(self.report_closed(served, plan).await);
-        for shard_id in self.shard_ids() {
-            if self.awaits_its_split(&shard_id, plan) {
-                continue;
-            }
-            if let Some(shard) = self.served(&shard_id) {
-                match self.is_replaced(&shard, plan) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => failed.push(error),
-                }
-            }
-            match self.report_shard_with(&shard_id, plan).await {
-                Ok(true) => reported += 1,
-                Ok(false) => {}
-                Err(error) => failed.push(error),
-            }
-        }
-        if failed.is_empty() {
-            Ok(reported)
-        } else {
-            Err(failed.join("; "))
-        }
-    }
-
-    /// Whether a split placed the shard here as a child and is not finished,
-    /// as far as this node and `plan` know. A node can stop after the plane
-    /// took the children and before it wrote that down.
-    pub(super) fn awaits_its_split(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
-        let is_child = |placed: PlacedShard| placed.split_action != 0;
-        let node_id = &self.inner.config.node_id;
-        let mut records = plan.replicas.iter();
-        self.placed(shard_id).is_some_and(is_child)
-            && !records.any(|record| record.shard_id == shard_id && &record.node_id == node_id)
     }
 }
 

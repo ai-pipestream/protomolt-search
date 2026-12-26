@@ -31,6 +31,7 @@ pub(super) fn assert_refused(
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
+        number: next_number(),
         replica: Some(late),
     };
     let refused = plane.report(request, 100).unwrap_err();

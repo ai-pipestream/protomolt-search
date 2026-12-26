@@ -425,8 +425,12 @@ impl NodeAgent {
     ) -> Result<(), String> {
         self.before_complete().await;
         let action = split.action;
-        match self.complete_action(action.action_id, outputs).await? {
-            Ok(()) => Ok(()),
+        let mut turn = self.turn().await;
+        let told = self.complete_action(&mut turn, action.action_id, outputs);
+        let answer = told.await;
+        drop(turn);
+        match answer? {
+            Ok(_) => Ok(()),
             Err(status) if status.code() == Code::FailedPrecondition => {
                 self.inner
                     .stats

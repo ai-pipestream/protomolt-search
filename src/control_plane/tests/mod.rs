@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod closed;
+mod late_reports;
 mod leftover_copies;
 mod lost_primaries;
 mod moves;
@@ -15,6 +16,7 @@ mod slot_limits;
 mod topology;
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::AtomicU64;
 
 use crate::pb::{
     CompletePlacementActionRequest, DrainNodeRequest, NodeCapacity, NodeLease, NodeResidency,
@@ -23,6 +25,12 @@ use crate::pb::{
 };
 
 use super::*;
+
+/// Above every number that a test has used before.
+fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 fn register(
     plane: &DurableControlPlane,
@@ -86,6 +94,7 @@ fn report_replica(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(replica),
             },
             now,
@@ -156,6 +165,7 @@ fn primary_at(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(ShardReplicaState {
                     shard_id: shard.into(),
                     addr: addr.into(),
@@ -220,6 +230,7 @@ fn complete(
             collection: String::new(),
             node_id: lease.node_id.clone(),
             lease_token: lease.lease_token,
+            number: next_number(),
             action_id,
             outputs,
         },

@@ -26,6 +26,9 @@ pub(super) struct Tally {
     pub(super) began_anew: u64,
     /// Writes that a node took after another one had taken the shard over.
     pub(super) late_writes: u64,
+    /// Reports and completions that came after the plane had heard more of their
+    /// node.
+    pub(super) overtaken: u64,
 }
 
 impl Tally {
@@ -43,6 +46,7 @@ impl Tally {
         self.stayed_closed += one.stayed_closed;
         self.began_anew += one.began_anew;
         self.late_writes += one.late_writes;
+        self.overtaken += one.overtaken;
     }
 
     /// Whether each way that a copy goes, or stays after all, came up.
@@ -61,6 +65,7 @@ impl Tally {
             self.stayed_closed,
             self.began_anew,
             self.late_writes,
+            self.overtaken,
         ];
         ways.iter().all(|&times| times > 10)
     }

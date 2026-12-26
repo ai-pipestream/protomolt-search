@@ -11,6 +11,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
 use super::host::{node_health, rows_of};
+use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
 /// What one completion attempt came to.
@@ -203,6 +204,7 @@ impl NodeAgent {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Completion::SourceMoved);
         }
+        let mut turn = self.turn().await;
         let shard = self
             .served(&action.shard_id)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
@@ -211,7 +213,8 @@ impl NodeAgent {
         };
         output.role = ShardReplicaRole::Replica as i32;
         output.ready = true;
-        self.finish_copy(action, output, source_addr).await?;
+        self.finish_copy(&mut turn, action, output, source_addr)
+            .await?;
         Ok(Completion::Done)
     }
 
@@ -219,12 +222,17 @@ impl NodeAgent {
     /// write that down.
     pub(super) async fn finish_copy(
         &self,
+        turn: &mut Turn<'_>,
         action: &PlacementAction,
         output: ShardReplicaState,
         source_addr: &str,
     ) -> Result<(), String> {
-        match self.complete_action(action.action_id, vec![output]).await? {
-            Ok(()) => {}
+        let outputs = vec![output];
+        match self
+            .complete_action(turn, action.action_id, outputs)
+            .await?
+        {
+            Ok(_) => {}
             Err(status)
                 if status.code() == Code::FailedPrecondition
                     && status.message().contains("differs from its source") =>
@@ -285,7 +293,8 @@ impl NodeAgent {
                 dir.display()
             );
         }
-        self.complete_action(action.action_id, Vec::new())
+        let mut turn = self.turn().await;
+        self.complete_action(&mut turn, action.action_id, Vec::new())
             .await?
             .map_err(|e| format!("complete drop action {}: {e}", action.action_id))?;
         self.forget_removal(&action.shard_id)?;

@@ -74,6 +74,7 @@ impl Move {
         let report = ReportShardRequest {
             node_id: "a".into(),
             lease_token: self.a.lease_token,
+            number: next_number(),
             replica: Some(copy),
             collection: String::new(),
         };

@@ -27,6 +27,7 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
         lease_token: u64::MAX - 2,
         expires_unix_ms: (1u64 << 53) + 900_000,
         capacity: capacity.clone(),
+        heard: (1u64 << 53) + 3,
     };
     let node_b = StoredNode {
         node_id: "node z".into(),
@@ -38,6 +39,7 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
             residency: NodeResidency::Device as i32,
             ..capacity
         },
+        heard: 0,
     };
     (node_a, node_b)
 }
