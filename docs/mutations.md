@@ -253,6 +253,14 @@ to a shard that can take some therefore calls `Flush` once, after the first
 of them. Until then no reshard, replica or snapshot gets them, and every
 start analyzes them again.
 
+Such rows do not end by themselves: nobody but the client knows whether their
+vectors are still to come. The shard names them in `HealthResponse.open_rows`,
+with the first id, their number and the part that is missing. A copy or a
+split that waits for them says at every try which rows those are, and goes on
+at the first try after the vectors have come or a `Flush` call has sealed the
+documents without them. Meanwhile the shard and its ready copies serve as
+before; the copies lack those rows.
+
 ### Rows that wait over a stop
 
 An orderly stop flushes every shard for the last time, those included that

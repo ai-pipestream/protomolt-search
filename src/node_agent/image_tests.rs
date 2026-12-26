@@ -16,7 +16,7 @@ use crate::node_agent::lifecycle_tests::channel_over;
 use crate::node_agent::split::retry_tests::Server;
 use crate::node_agent::{Hook, ServedShard};
 use crate::pb::{
-    ClusterNode, ClusterNodeState, CompactShardRequest, GetClusterPlanRequest,
+    ClusterNode, ClusterNodeState, CompactShardRequest, FlushRequest, GetClusterPlanRequest,
     ReconcileClusterRequest, RenewNodeLeaseRequest,
 };
 
@@ -269,6 +269,54 @@ async fn a_ready_copy_gets_another_image_and_what_came_since() {
     all.sort();
     assert_eq!(texts_of(&copy).await, all);
     scene.end();
+}
+
+/// The copy of a primary whose last two documents have no vector. It says at
+/// every try which rows it waits for, and goes on being one that can take over.
+async fn waiting(tag: &str) -> Arc<Scene> {
+    let scene = Scene::new(tag, |scene| async move {
+        add_documents(&scene.a_addr, LATER).await;
+    })
+    .await;
+    let first = ROWS + FIRST.len() as u64;
+    let waits = format!(
+        "a document of shard \"s0\" has no vector yet (rows {first} to {})",
+        first + 1
+    );
+    for _ in 0..2 {
+        let told = scene.b.run_once().await.unwrap_err();
+        assert!(told.contains("still 2 clocks behind"), "{told}");
+        assert!(told.contains(&waits), "{told}");
+        scene.b_can_take_over().await;
+        assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
+    }
+    scene
+}
+
+async fn has_all_rows(scene: Arc<Scene>) {
+    scene.is_copied().await;
+    let mut all = [FIRST, LATER].concat();
+    all.sort();
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, all);
+    scene.end();
+}
+
+#[tokio::test]
+async fn a_copy_names_the_rows_that_wait_for_their_vectors() {
+    let scene = waiting("waits-for-vectors").await;
+    add_vectors(&scene.a_addr, LATER).await;
+    has_all_rows(scene).await;
+}
+
+/// The client never sends them, and says so.
+#[tokio::test]
+async fn a_flush_call_ends_the_waiting_of_a_copy() {
+    let scene = waiting("vectors-never-come").await;
+    let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
+        .await
+        .unwrap();
+    primary.flush(FlushRequest {}).await.unwrap();
+    has_all_rows(scene).await;
 }
 
 /// `a` is lost right after the image has gone over the copy. The rows that only

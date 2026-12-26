@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
@@ -43,9 +43,11 @@ impl NodeAgent {
             .await?;
         if lag > self.inner.config.lag_bound {
             return Err(format!(
-                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds, or \
-                 a document there still waits for its vector; continuing next tick",
-                action.shard_id, source.addr
+                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds{}; \
+                 continuing next tick",
+                action.shard_id,
+                source.addr,
+                waits_there(&action.shard_id, &source.addr).await?
             ));
         }
         self.update_placed(&action.shard_id, PlacedShard::has_caught_up)?;
@@ -65,9 +67,10 @@ impl NodeAgent {
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds, or has a \
-             document that still waits for its vector; continuing next tick",
-            source.addr
+            "source {} still has other rows than the copy after {COMPLETION_ROUNDS} completion \
+             rounds{}; continuing next tick",
+            source.addr,
+            waits_there(&action.shard_id, &source.addr).await?
         ))
     }
 
@@ -269,6 +272,14 @@ impl NodeAgent {
             }
         }
     }
+}
+
+/// Which rows of the primary at `addr` are not whole, for a message, or nothing.
+/// No copy gets the rows from there on before they are.
+async fn waits_there(shard_id: &str, addr: &str) -> Result<String, String> {
+    let open = node_health(addr).await?.open_rows;
+    let told = |open| open_rows_told(&open, &format!("shard {shard_id:?}"));
+    Ok(open.map_or_else(String::new, |open| format!(" ({})", told(open))))
 }
 
 /// The plan's record of the copy's source: the action's source node,

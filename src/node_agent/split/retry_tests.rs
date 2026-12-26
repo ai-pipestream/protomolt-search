@@ -46,7 +46,7 @@ mod restart;
 #[path = "settle_tests.rs"]
 mod settle;
 
-const DIM: usize = 8;
+pub(in crate::node_agent) const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
 pub(in crate::node_agent) const ROWS: u64 = 8;
 pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];

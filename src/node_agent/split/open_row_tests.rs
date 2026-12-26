@@ -160,14 +160,17 @@ async fn a_split_names_what_the_open_row_waits_for() {
     for (refused, waits) in [
         (
             no_vector,
-            "a document of the source \"s0\" has no vector yet",
+            format!("a document of the source \"s0\" has no vector yet (row {ROWS})"),
         ),
         (
             no_document,
-            "a vector of the source \"s0\" has no document yet",
+            format!(
+                "a vector of the source \"s0\" has no document yet (row {})",
+                ROWS + 1
+            ),
         ),
     ] {
-        assert!(refused.contains(waits), "{refused}");
+        assert!(refused.contains(&waits), "{refused}");
         assert!(!refused.contains("Flush"), "{refused}");
     }
     agent.stop();

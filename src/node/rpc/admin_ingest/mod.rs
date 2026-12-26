@@ -100,6 +100,12 @@ impl NodeServiceImpl {
                 (wal.generation(), wal.high_watermark(), true)
             });
         let vector_embedding = guard.stated_embedding()?;
+        // While rows are on their way back from the log, a part that seems to
+        // be missing can be the next one to come back.
+        let open_rows = match guard.rows_in_the_log() {
+            Some(_) => None,
+            None => guard.open_rows(self.config.slot_offset),
+        };
         Ok(Response::new(HealthResponse {
             vector_embedding,
             multi_res_vector_version: 1,
@@ -126,6 +132,7 @@ impl NodeServiceImpl {
             wal_high_watermark,
             wal_clocked,
             document_slots,
+            open_rows,
         }))
     }
 

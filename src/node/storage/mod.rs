@@ -2,6 +2,7 @@
 
 mod kept_rows;
 mod last_flush;
+mod open_rows;
 mod paths;
 mod seal;
 mod sealed_rows;
@@ -10,6 +11,7 @@ pub(in crate::node) mod vector_state;
 mod wal;
 
 pub use self::last_flush::LastFlush;
+pub(crate) use self::open_rows::told as open_rows_told;
 pub(crate) use self::paths::probe_path_exists;
 pub use self::paths::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, segments_root,

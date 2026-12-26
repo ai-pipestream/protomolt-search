@@ -1,17 +1,24 @@
 //! A copy that is begun from one primary and goes on with the next.
 
 use super::*;
+use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
-use crate::node_agent::split::retry_tests::{agent_with, directory, filled, keyed, ROWS};
+use crate::node_agent::split::retry_tests::{agent_with, directory, filled, keyed, DIM, ROWS};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{AddDocumentsRequest, GetDocumentsRequest, StoredDocument};
+use crate::pb::{AddDocumentsRequest, AddVectorsRequest, GetDocumentsRequest, StoredDocument};
 
 #[path = "image_tests.rs"]
 mod image;
 
-/// Its rows have the ids from [`ROWS`] on.
+/// Whole rows, with the ids from [`ROWS`] on.
 async fn add(addr: &str, texts: [&str; 2]) {
+    add_documents(addr, texts).await;
+    add_vectors(addr, texts).await;
+}
+
+/// Documents that go on waiting for their vectors.
+async fn add_documents(addr: &str, texts: [&str; 2]) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let documents = texts.map(|text| AddDocumentsRequest {
         text: text.into(),
@@ -21,6 +28,20 @@ async fn add(addr: &str, texts: [&str; 2]) {
     let keys = texts.map(|text| text.as_bytes().to_vec());
     let documents = keyed(documents.into(), &keys);
     client.add_documents(documents).await.unwrap();
+}
+
+async fn add_vectors(addr: &str, texts: [&str; 2]) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let keys = texts.map(|text| text.as_bytes().to_vec());
+    let vectors = [ROWS, ROWS + 1].map(|row| AddVectorsRequest {
+        vectors: unit_vectors(1, DIM, row),
+        dim: DIM as u32,
+        ..Default::default()
+    });
+    client
+        .add_vectors(keyed(vectors.into(), &keys))
+        .await
+        .unwrap();
 }
 
 async fn documents_of(node: &NodeServiceImpl) -> Vec<StoredDocument> {

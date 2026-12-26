@@ -54,7 +54,8 @@ exists, that it is clean. A write between flush and copy or a fresh unsealed
 tail triggers one more flush, with the writes held off until the copy is
 done. The copy then takes the rows that are sealed. That is every row, unless
 a document still waits for its vector: this row and the ones behind it stay
-in the shard, and the manifest counts them in `unsealed_rows`. A replica gets
+in the shard, the manifest counts them in `unsealed_rows`, and
+`HealthResponse.open_rows` of the shard names them. A replica gets
 them from the log once they are sealed. For an image with every row, send the
 vector, or call `Flush` to seal the document without one, and export again.
 A shard that has not sealed a row yet refuses with `FAILED_PRECONDITION`.
