@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tonic::Status;
 
-use crate::exact_vectors::{rerank_task_count, ExactVectorStore, ScoredSlots};
+use crate::exact_vectors::{ExactVectorStore, ScoredSlots};
 
 /// A pool of lanes.
 #[derive(Clone)]
@@ -85,18 +85,30 @@ pub(in crate::node) struct HeldLane {
 }
 
 impl HeldLane {
-    /// Score `slots` on this lane and on the free ones that the rows fill.
-    /// The scores do not depend on how many lanes there were.
+    /// Score `slots` on this lane and on the free ones that the rows keep
+    /// busy: the store says how many those are, and no other is taken. The
+    /// scores do not depend on how many lanes there were.
     pub(in crate::node) fn score(
         &self,
         exact: &ExactVectorStore,
         query: &[f32],
         slots: &[usize],
     ) -> io::Result<ScoredSlots> {
-        let wanted = rerank_task_count(slots.len(), self.pool.size);
-        let extra = self.pool.take_free(wanted - 1);
-        let lanes = 1 + extra.as_ref().map_or(0, SemaphorePermit::num_permits);
-        exact.score_slots_profiled(query, slots, lanes)
+        // Held until the scores are there.
+        let mut extra = None;
+        exact.score_slots_on(query, slots, self.pool.size, |useful| {
+            let (lanes, taken) = self.lanes_for(useful);
+            extra = taken;
+            lanes
+        })
+    }
+
+    /// This lane and those free ones that bring it to `useful`, and how many
+    /// that makes.
+    fn lanes_for(&self, useful: usize) -> (usize, Option<SemaphorePermit<'_>>) {
+        let taken = self.pool.take_free(useful.saturating_sub(1));
+        let lanes = 1 + taken.as_ref().map_or(0, SemaphorePermit::num_permits);
+        (lanes, taken)
     }
 }
 

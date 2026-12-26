@@ -1,8 +1,8 @@
 use super::*;
 use crate::node::config::{half_the_processors, resolved_rerank_parallel};
 
-const DIM: usize = 8;
-/// Rows that fill more lanes than any pool here has.
+const DIM: usize = 384;
+/// 6 MiB of rows, which keep more lanes busy than any pool here has.
 const ROWS: usize = 4096;
 
 fn store() -> ExactVectorStore {
@@ -27,6 +27,28 @@ async fn a_lone_request_scores_on_every_lane() {
     }
     drop(lane);
     assert_eq!(pool.free.available_permits(), 4);
+}
+
+/// A request takes no lane that its rows leave idle: the others can have it.
+#[tokio::test]
+async fn a_request_takes_only_the_lanes_its_rows_keep_busy() {
+    let (pool, store) = (ExactLanes::new(4), store());
+    let lane = pool.hold().await.unwrap();
+    // Each full MiB of rows keeps a lane busy.
+    for (mib, lanes) in [(0.5, 1), (2.5, 2), (6.0, 4)] {
+        let rows = (mib * (1 << 20) as f64) as usize / (DIM * 4);
+        let slots: Vec<usize> = (0..rows).collect();
+        let mut held = None;
+        let scored = store
+            .score_slots_on(&[0.25; DIM], &slots, pool.size, |useful| {
+                held.insert(lane.lanes_for(useful)).0
+            })
+            .unwrap();
+        assert_eq!(pool.free.available_permits(), 4 - lanes, "{rows} rows");
+        assert_eq!(scored.tasks as usize, lanes, "{rows} rows");
+        drop(held);
+        assert_eq!(lane.score(&store, &[0.25; DIM], &slots).unwrap(), scored);
+    }
 }
 
 /// Requests side by side never score on more lanes than there are, and answer
