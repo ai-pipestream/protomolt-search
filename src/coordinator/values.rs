@@ -146,6 +146,8 @@ impl CoordinatorServiceImpl {
         for (shard, resp) in responses {
             fold.fold_shard(shard, resp)?;
         }
+        // With every shard lost no column is known, and none is misspelled.
+        self.require_an_answer()?;
         self.check_visibility_columns(&fold.visibility_known)?;
         fold.finish()
     }
