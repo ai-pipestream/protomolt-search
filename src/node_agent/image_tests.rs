@@ -205,7 +205,7 @@ impl Scene {
     }
 
     /// `b` is the primary, the route leads there, and it takes a write on top
-    /// of `texts`.
+    /// of `texts` once it knows.
     async fn b_has_taken_over(&self, texts: &[&str]) {
         let copy = self.copy().unwrap();
         assert_eq!(copy.fence_of_clients(), None);
@@ -216,6 +216,7 @@ impl Scene {
         assert!(b.ready && b.role() == ShardReplicaRole::Primary, "{plan:?}");
         assert_eq!(b.generation, self.b.placed("s0").unwrap().source_generation);
         assert_eq!(plan.topology[0].addr, b.addr);
+        self.b.settle_moves(&plan).await.unwrap();
         add(&b.addr, ["one after", "two after"]).await;
         assert_eq!(texts_of(&copy).await.len(), texts.len() + 2);
     }

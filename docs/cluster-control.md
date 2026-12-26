@@ -463,6 +463,28 @@ configured statically on the node (remove it from the configuration
 instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
 name and stay pending; `SPLIT_SHARD` runs the sequence below.
 
+## Which copy takes writes
+
+Only the primary takes rows from clients. A copy that the plane has as a replica
+refuses them with `FAILED_PRECONDITION`, also from a client that comes with an old
+route, because a row that is only in a replica goes when that is removed. It takes
+what its catch-up brings from the primary, an image, and its own compaction. A
+stream that a client has open ends when the primary becomes a replica.
+
+After a promotion the new primary takes writes as soon as its node has seen that in
+the plan, up to one reconcile interval later. The node first writes down that the
+copy leads (`leads` in the record of the placed shard), and after a restart it lets
+clients in by that, before it has reached the plane. A shard from the node's
+configuration has no such record. It takes writes after a start until the node has
+read in the plan that another node has the primary.
+
+A copy that has led can have rows that no other copy has, and lack some that the
+next primary took under the same ids. So when it is a replica again, the log of the
+primary does not make it whole. A copy action for it installs another image first,
+whatever the counts say. Until then it gets no further rows, and the log of its
+node says why. The plane still lists it as ready and does not plan that action for
+its own sake (see the end of "Shard split" for how to install an image by hand).
+
 ## Moving a shard
 
 A shard moves when its primary is on a node that is being emptied, or when
@@ -668,9 +690,9 @@ the same split:
 
    A source that its split has closed stays closed for clients when it is no
    longer the primary: what one of them writes there would be in that copy
-   alone. One that loses its role at a tick at which it is open goes on taking
-   what clients send it, like any other shard that loses its role. The copy takes
-   what its catch-up brings from the new primary, and a whole snapshot.
+   alone. One that loses its role while it is open closes for them as every
+   copy does. The copy takes what its catch-up brings from the new primary,
+   and a whole snapshot.
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
    replay; a closed copy refuses a coordinator of an older version, which
@@ -689,14 +711,13 @@ the same split:
    closed for clients when the other reason is gone.
 
    Nothing brings such a copy up to date by itself yet. The agent does not
-   follow a primary with a shard of the configuration. It does so with a placed
-   one, but the log of a primary that was made from an image does not go back
-   to its first row, and the catch-up stops with "install its base image before
-   catch-up". The plane lists the copy as ready and plans no new image. Until
-   it does, install one by hand: `InstallSnapshotFrom` at the copy, with the
-   address of the new primary as `peer_addr`. Do that before the node of the
-   new primary leaves, because the rows that the copy lacks are on that node
-   alone.
+   follow a primary with a shard of the configuration, and with a placed one
+   only from the image on that it has from that primary, and not when it has led
+   since. The plane lists the copy as ready and plans no new image. Until it
+   does, install one by hand: `InstallSnapshotFrom` at the copy, with the address
+   of the new primary as `peer_addr`. That brings the rows up to then. Do it
+   before the node of the new primary leaves, because the rows that the copy
+   lacks are on that node alone.
 
    The fenced source is reported so the plane's record carries its final
    counts, and the children's rows are checked against them here as well.

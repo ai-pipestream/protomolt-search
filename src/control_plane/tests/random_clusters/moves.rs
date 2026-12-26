@@ -7,11 +7,39 @@ use crate::node_agent::moves::closes_for;
 /// The writes that a copy has.
 #[derive(Clone, Default)]
 pub(super) struct Writes {
-    all: BTreeSet<usize>,
+    /// Each under the id that it has as a row.
+    all: Vec<usize>,
     /// Its log, which a compaction starts anew.
     log: usize,
     /// How far it has read which log of which node.
     from: Option<(String, usize, usize)>,
+    /// It was the primary since its last image.
+    leads: bool,
+    /// Its node knows that another one has the primary, and takes nothing from
+    /// clients.
+    follows: bool,
+}
+
+impl Writes {
+    fn goes_on_from(&self, node_id: &str, log: usize) -> bool {
+        let from = self.from.as_ref();
+        !self.leads && from.is_some_and(|(node, read, _)| node == node_id && *read == log)
+    }
+
+    /// What the log of `source` has since is played again. A row whose id is
+    /// taken here is taken for one that came before.
+    fn play(&mut self, source: &Writes) {
+        let read = self.from.as_ref().map_or(0, |(_, _, read)| *read);
+        for id in read..source.all.len() {
+            if id >= self.all.len() {
+                self.all.push(source.all[id]);
+            }
+        }
+    }
+
+    pub(super) fn lead(&mut self) {
+        (self.leads, self.follows) = (true, false);
+    }
 }
 
 impl Cluster {
@@ -49,7 +77,10 @@ impl Cluster {
             let node = nodes.find(|one| one.lease.node_id == *node_id);
             node.is_some_and(|node| {
                 let held = node.disk.get(shard_id);
-                node.reach != Reach::Nobody && held.is_some_and(takes_a_write)
+                let writes = node.writes.get(shard_id);
+                node.reach != Reach::Nobody
+                    && held.is_some_and(takes_a_write)
+                    && !writes.is_some_and(|writes| writes.follows)
             })
         });
         let mut led_to: Vec<_> = led_to.cloned().collect();
@@ -64,9 +95,9 @@ impl Cluster {
         // One that the plane counts without a split.
         node.disk.get_mut(&shard_id).unwrap().tombstones += 1;
         let writes = node.writes.entry(shard_id.clone()).or_default();
-        writes.all.insert(written);
+        writes.all.push(written);
         self.tell(format!("{shard_id} of {node_id} takes a write,"));
-        let is_late = !self.is_primary(&plan, &node_id, &shard_id);
+        let is_late = !is_primary(&plan, &node_id, &shard_id);
         self.tally.late_writes += u64::from(is_late);
     }
 
@@ -132,7 +163,14 @@ impl Cluster {
                 }
                 continue;
             }
-            if held.closed_for == 0 || !self.is_primary(plan, node_id, &shard_id) {
+            let closed_for = held.closed_for;
+            let writes = self.nodes[at].writes.entry(shard_id.clone()).or_default();
+            if !is_primary(plan, node_id, &shard_id) {
+                writes.follows = on_record(plan, node_id, &shard_id).is_some();
+                continue;
+            }
+            if closed_for == 0 {
+                writes.lead();
                 continue;
             }
             let opened = ReportShardRequest {
@@ -148,8 +186,9 @@ impl Cluster {
             };
             match self.say(Said::Report(Box::new(opened))) {
                 Ok(()) => {
-                    let held = self.nodes[at].disk.get_mut(&shard_id).unwrap();
-                    held.closed_for = 0;
+                    let node = &mut self.nodes[at];
+                    node.disk.get_mut(&shard_id).unwrap().closed_for = 0;
+                    node.writes.entry(shard_id.clone()).or_default().lead();
                     self.tell(format!("{shard_id} of {node_id} is open again,"));
                     self.tally.opened_again += 1;
                 }
@@ -186,13 +225,6 @@ impl Cluster {
         self.work(at, dice);
     }
 
-    pub(super) fn is_primary(&self, plan: &ClusterPlan, node_id: &str, shard_id: &str) -> bool {
-        plan.replicas.iter().any(|one| {
-            let is_it = one.shard_id == shard_id && one.node_id == node_id;
-            is_it && one.role() == ShardReplicaRole::Primary
-        })
-    }
-
     /// The copy that a node is to go by, while anybody can read it.
     fn source_of(&self, action: &PlacementAction) -> Option<(&ShardReplicaState, Writes)> {
         let mut nodes = self.nodes.iter();
@@ -211,8 +243,7 @@ impl Cluster {
         let log = self.source_of(action)?.1.log;
         let node = &mut self.nodes[at];
         let writes = node.writes.get(shard_id);
-        let read = writes.and_then(|writes| writes.from.clone());
-        let goes_on = read.is_some_and(|(node, read, _)| node == *from && read == log);
+        let goes_on = writes.is_some_and(|writes| writes.goes_on_from(from, log));
         let held = node.disk.get_mut(shard_id);
         let Some(held) = held.filter(|held| held.caught_up_for != 0 && !goes_on) else {
             return Some(false);
@@ -223,7 +254,8 @@ impl Cluster {
         Some(true)
     }
 
-    /// The copy on the node has what the source of `action` has now.
+    /// The copy on the node has what the source of `action` has now, or cannot get
+    /// it with the log alone.
     pub(super) fn catch_up(
         &mut self,
         at: usize,
@@ -241,13 +273,15 @@ impl Cluster {
         let node = &mut self.nodes[at];
         node.removed.remove(shard_id);
         node.disk.insert(shard_id.clone(), copied.clone());
-        let writes = Writes {
-            from: Some((from.clone(), source.log, source.all.len())),
-            all: source.all,
-            log: node.writes.get(shard_id).map_or(0, |writes| writes.log),
-        };
-        node.writes.insert(shard_id.clone(), writes);
-        Some(copied)
+        let writes = node.writes.entry(shard_id.clone()).or_default();
+        self.tally.led += u64::from(writes.leads);
+        match writes.goes_on_from(from, source.log) {
+            true => writes.play(&source),
+            false => writes.all.clone_from(&source.all),
+        }
+        writes.from = Some((from.clone(), source.log, source.all.len()));
+        (writes.leads, writes.follows) = (false, true);
+        (writes.all.len() == source.all.len()).then_some(copied)
     }
 
     /// The plane has heard that the copy has caught up.
@@ -259,7 +293,7 @@ impl Cluster {
         let plan = self.plan();
         let mut actions = plan.actions.iter();
         let action = actions.find(|one| one.action_id == action.action_id)?;
-        if self.is_primary(&plan, &self.nodes[at].lease.node_id, &action.shard_id) {
+        if is_primary(&plan, &self.nodes[at].lease.node_id, &action.shard_id) {
             return self.complete_as_primary(at, action);
         }
         if !is_let_go(action, &plan) {
@@ -297,7 +331,7 @@ impl Cluster {
             return;
         }
         let (from, shard_id) = (action.source_node_id.clone(), action.shard_id.clone());
-        if self.is_primary(&self.plan(), by, &shard_id) {
+        if is_primary(&self.plan(), by, &shard_id) {
             self.tell(format!("{by} takes {shard_id} over from {from},"));
             let old = (shard_id.clone(), from.clone());
             self.moved.insert(old, by.to_string());
@@ -317,11 +351,11 @@ impl Cluster {
             let mut nodes = self.nodes.iter();
             let node = nodes.find(|one| one.lease.node_id == node_id);
             let writes = node.and_then(|one| one.writes.get(shard_id));
-            writes.map(|writes| writes.all.clone()).unwrap_or_default()
+            let all = writes.map(|writes| writes.all.iter().copied());
+            all.into_iter().flatten().collect::<BTreeSet<_>>()
         };
         let is_open = |one: &&Node| one.lease.node_id == *to && one.disk.contains_key(shard_id);
-        if !self.is_primary(&self.plan(), to, shard_id) || !self.nodes.iter().any(|it| is_open(&it))
-        {
+        if !is_primary(&self.plan(), to, shard_id) || !self.nodes.iter().any(|it| is_open(&it)) {
             return;
         }
         assert!(
@@ -352,6 +386,21 @@ impl Cluster {
             );
         }
     }
+}
+
+/// The plane's record of the copy on that node.
+fn on_record<'a>(
+    plan: &'a ClusterPlan,
+    node_id: &str,
+    shard_id: &str,
+) -> Option<&'a ShardReplicaState> {
+    let mut copies = plan.replicas.iter();
+    copies.find(|one| one.shard_id == shard_id && one.node_id == node_id)
+}
+
+pub(super) fn is_primary(plan: &ClusterPlan, node_id: &str, shard_id: &str) -> bool {
+    let record = on_record(plan, node_id, shard_id);
+    record.is_some_and(|one| one.role() == ShardReplicaRole::Primary)
 }
 
 fn takes_a_write(held: &ShardReplicaState) -> bool {

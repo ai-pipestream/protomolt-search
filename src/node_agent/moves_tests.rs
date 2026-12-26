@@ -38,7 +38,7 @@ pub(super) enum Writes {
 /// The shard `s0` of `a`, which is to be emptied, and `c`, which is to have it.
 pub(super) struct Move {
     dir: PathBuf,
-    plane: Channel,
+    pub(super) plane: Channel,
     pub(super) a: NodeAgent,
     pub(super) old_addr: String,
     pub(super) c: NodeAgent,
@@ -76,6 +76,7 @@ impl Move {
             hash_hi: u64::MAX,
             slot_limit: Some(1 << 20),
             ready: true,
+            leads: true,
             ..Default::default()
         };
         let old_addr = a.serve_placed(placed).await.unwrap();
@@ -270,8 +271,8 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
         }
         it.lose(&it.a).await;
         assert_eq!(it.primary().await, "c");
-        assert!(it.takes_writes().await);
         it.c.run_once().await.unwrap();
+        assert!(it.takes_writes().await);
         assert_eq!(it.c.stats().copies_completed.load(Ordering::Relaxed), 0);
         if last_row == "after" {
             let row = ["later".to_string()];
@@ -363,6 +364,7 @@ async fn a_primary_with_an_unknown_image_does_not_replace_the_old_copy() {
     it.lose(&it.a).await;
     let forget = |placed: &mut PlacedShard| placed.image_of.clear();
     it.c.update_placed("s0", forget).unwrap();
+    it.c.run_once().await.unwrap();
     assert!(it.takes_writes().await);
     it.a_is_back().await;
     it.a.run_once().await.unwrap();

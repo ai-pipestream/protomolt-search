@@ -259,6 +259,7 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
             self.inner.config.node_id, action.shard_id, action.action_id
         );
+        // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);
         let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
         shard.map_or(Ok(()), |shard| self.lead(&shard))

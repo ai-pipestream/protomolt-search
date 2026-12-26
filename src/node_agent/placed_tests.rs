@@ -74,6 +74,7 @@ fn agent_with(
 async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
     let placed = PlacedShard {
         shard_id: shard_id.to_string(),
+        leads: true,
         ..Default::default()
     };
     let addr = agent.serve_placed(placed).await?;

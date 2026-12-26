@@ -1,7 +1,11 @@
-//! What becomes of a copy that has taken rows from clients and is no longer the
-//! primary.
+//! Which copy of a shard takes the rows of clients, and what becomes of one that
+//! has taken some and is no longer the primary.
 
+use super::closed_tests::over;
 use super::moves_tests::{Move, Writes};
+use super::split::retry_tests::add_rows;
+use super::{NodeAgent, PlacedShard};
+use crate::pb::{ClusterPlan, DrainNodeRequest};
 
 /// `a` has the shard, and `c` a copy of it.
 async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
@@ -11,6 +15,83 @@ async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
     it.c.run_once().await.unwrap();
     assert_eq!(it.primary().await, "a");
     it
+}
+
+/// A client with an old route writes to the shard at `agent`.
+async fn refusal(agent: &NodeAgent) -> String {
+    let addr = agent.shard_addr("s0").unwrap();
+    let refused = add_rows(&addr, &["by an old route".into()]).await;
+    refused.unwrap_err().message().to_string()
+}
+
+/// The node starts again, and has not reached the plane yet.
+async fn started_again(it: &Move, agent: &NodeAgent) -> NodeAgent {
+    // Another test can take the port in between.
+    let any_port = |placed: &mut PlacedShard| placed.port = 0;
+    agent.update_placed("s0", any_port).unwrap();
+    let shard = agent.shards().remove("s0").unwrap();
+    shard.stop().await;
+    let again = over(it.plane.clone(), agent.inner.config.clone());
+    assert_eq!(again.open_placed().await.unwrap(), ["s0"]);
+    again
+}
+
+/// A row that only a copy has goes with it. So a copy takes none until its node
+/// knows that it is the primary, and it gets those of the primary all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_takes_rows_from_clients_once_it_is_the_primary() {
+    let it = two_copies("copy-leads").await;
+    let why = "another node has the primary copy of the shard";
+    assert!(refusal(&it.c).await.contains(why));
+    assert!(it.takes_writes().await);
+    it.c.run_once().await.unwrap();
+    let c = started_again(&it, &it.c).await;
+    assert!(refusal(&c).await.contains(why));
+
+    it.lose(&it.a).await;
+    assert_eq!(it.primary().await, "c");
+    assert!(refusal(&c).await.contains(why));
+    c.register().await.unwrap();
+    c.run_once().await.unwrap();
+    assert!(c.placed("s0").unwrap().leads);
+    let c = started_again(&it, &c).await;
+    let addr = c.shard_addr("s0").unwrap();
+    add_rows(&addr, &["to the primary".into()]).await.unwrap();
+    c.stop();
+    it.ended();
+}
+
+/// `a` has given the shard to `c`, gets a copy again and gives up on it. A client
+/// with the route of the first days writes to `a` in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_had_the_shard_once_takes_no_rows_for_its_new_copy() {
+    let it = Move::begun("old-route", Writes::AsRouted).await;
+    it.done().await;
+    it.a.register().await.unwrap();
+    let mut control = it.control();
+    let emptied = DrainNodeRequest {
+        node_id: "c".into(),
+        lease_token: it.c.lease().unwrap().lease_token,
+        collection: String::new(),
+    };
+    control.drain_node(emptied).await.unwrap();
+    it.a.run_once().await.unwrap();
+    let is_copy = |plan: &ClusterPlan| plan.replicas.iter().any(|copy| copy.node_id == "a");
+    assert!(is_copy(&it.plan().await));
+    assert_eq!(it.primary().await, "c");
+    assert!(refusal(&it.a)
+        .await
+        .contains("another node has the primary"));
+
+    // It is over with `c`, which has every row until then.
+    it.c.register().await.unwrap();
+    assert!(it.takes_writes().await);
+    for agent in [&it.a, &it.c].repeat(3) {
+        let _ = agent.run_once().await;
+    }
+    assert_eq!(it.moved().await, *it.taken.lock().unwrap());
+    it.a.stop();
+    it.ended();
 }
 
 /// `a` was lost for a while, `c` took over and got a row, and then `c` was lost and

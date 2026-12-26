@@ -138,7 +138,7 @@ impl NodeAgent {
     }
 
     /// Close each shard that another node is ready to take over, and open one
-    /// again whose move was called off.
+    /// again whose move was called off. A copy takes writes while it is the primary.
     pub(super) async fn settle_moves(&self, plan: &ClusterPlan) -> Result<(), String> {
         let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
@@ -170,15 +170,19 @@ impl NodeAgent {
             }
             return self.lead(shard);
         }
+        if self.record_here(shard_id, plan).is_some() {
+            shard.node.follow_a_primary();
+        }
         Ok(())
     }
 
     /// The copy here is the primary one. From now on it can have rows that no other
-    /// has, so its node writes that down.
+    /// has, so its node writes that down before it lets clients in.
     pub(super) fn lead(&self, shard: &ServedShard) -> Result<(), String> {
         if shard.placed.as_ref().is_some_and(|placed| !placed.leads) {
             self.update_placed(&shard.shard_id, |placed| placed.leads = true)?;
         }
+        shard.node.lead();
         Ok(())
     }
 

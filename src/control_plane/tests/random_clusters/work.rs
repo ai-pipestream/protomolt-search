@@ -118,7 +118,17 @@ impl Cluster {
             outputs,
         };
         match self.say(Said::Done(Box::new(action.clone()), request)) {
-            Ok(()) => drop(self.nodes[at].removed.remove(&action.shard_id)),
+            Ok(()) => {
+                let plan = self.plan();
+                let node = &mut self.nodes[at];
+                node.removed.remove(&action.shard_id);
+                if moves::is_primary(&plan, &node.lease.node_id, &action.shard_id) {
+                    node.writes
+                        .entry(action.shard_id.clone())
+                        .or_default()
+                        .lead();
+                }
+            }
             Err(error) => self.tell(format!("[{}],", error.message())),
         }
     }
@@ -127,7 +137,7 @@ impl Cluster {
     fn copy(&mut self, at: usize, action: &PlacementAction) -> Option<Vec<ShardReplicaState>> {
         let node_id = self.nodes[at].lease.node_id.clone();
         let (from, shard_id) = (&action.source_node_id, &action.shard_id);
-        if self.is_primary(&self.plan(), &node_id, shard_id) {
+        if moves::is_primary(&self.plan(), &node_id, shard_id) {
             return self.complete_as_primary(at, action);
         }
         if *from == node_id || self.nodes[at].is_closed(shard_id) {
@@ -198,12 +208,14 @@ impl Cluster {
             let is_it = one.shard_id == action.shard_id && one.node_id == node_id;
             is_it && one.role == ShardReplicaRole::Primary as i32
         });
-        if is_primary || self.nodes[at].is_closed(&action.shard_id) {
+        let node = &self.nodes[at];
+        if is_primary || node.is_closed(&action.shard_id) {
             return None;
         }
         self.assert_moved_with_all(&node_id, &action.shard_id);
         if let Some(removed) = self.nodes[at].disk.remove(&action.shard_id) {
             self.nodes[at].removed.insert(action.shard_id.clone());
+            self.nodes[at].writes.remove(&action.shard_id);
             self.tell(format!("{node_id} removes {},", action.shard_id));
             assert!(
                 !removed.ready || self.is_on_disk(removed.hash_lo, removed.hash_hi),

@@ -5,7 +5,10 @@ use std::sync::RwLockWriteGuard;
 use crate::node::*;
 use crate::replication_wire::REPLICA_WRITE_METADATA;
 
-/// What keeps writes out of a shard. A write goes in when both let it.
+/// Why a copy takes nothing from clients.
+const FOLLOWS: &str = "another node has the primary copy of the shard";
+
+/// What keeps writes out of a shard. A write goes in when each lets it.
 #[derive(Clone, Default)]
 pub(in crate::node) struct IngestFences {
     raised: Option<IngestFence>,
@@ -13,6 +16,8 @@ pub(in crate::node) struct IngestFences {
     /// order in which it came. They are let in after the last of these is gone, and
     /// stay out also while another fence is up, and after that.
     copy: Vec<String>,
+    /// The shard is a copy, and another node has the primary one.
+    follows: bool,
 }
 
 /// Why a shard refuses writes, and what it still takes.
@@ -38,6 +43,8 @@ pub(in crate::node) enum Brings {
     Replay,
     /// A whole shard for the place of this one.
     Image,
+    /// The rows that the shard has, in other files.
+    Rewrite,
     Other,
 }
 
@@ -66,13 +73,16 @@ impl IngestFences {
     /// stream and hands on what it brings. Nobody does that for a replica, and
     /// its primary never gets the rows.
     fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
-        match (self.copy.first(), brings) {
-            (None, _) | (_, Brings::Replay | Brings::Image) => Ok(()),
-            (Some(reason), _) => Err(refusal(&format!(
-                "{reason}. This node holds a copy of the shard now, or will when the shard has \
-                 moved. A copy takes only what its primary has, from a sender that may replay a log"
-            ))),
-        }
+        let reason = match (self.copy.first(), brings) {
+            (_, Brings::Replay | Brings::Image) => return Ok(()),
+            (Some(reason), _) => reason,
+            (None, Brings::Part(_) | Brings::Other) if self.follows => FOLLOWS,
+            (None, _) => return Ok(()),
+        };
+        Err(refusal(&format!(
+            "{reason}. This node holds a copy of the shard now, or will when the shard has moved. \
+             A copy takes only what its primary has, from a sender that may replay a log"
+        )))
     }
 }
 
@@ -115,6 +125,24 @@ impl NodeServiceImpl {
             .send_modify(|fences| fences.close_for_clients(reason));
     }
 
+    /// Take no rows from clients, because another node has the primary copy, until
+    /// [`Self::lead`]. What the shard's catch-up sends, an image and a compaction
+    /// are let in. As with [`Self::fence_clients`], each row is in the shard before
+    /// this returns, or refused.
+    pub fn follow_a_primary(&self) {
+        if !self.ingest_fence.borrow().follows {
+            let _between_rows = self.write_awaited();
+            self.ingest_fence
+                .send_modify(|fences| fences.follows = true);
+        }
+    }
+
+    /// This is the primary copy, and clients write to it.
+    pub fn lead(&self) {
+        self.ingest_fence
+            .send_if_modified(|fences| std::mem::take(&mut fences.follows));
+    }
+
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {
         self.ingest_fence
             .send_modify(|fences| fences.raise(reason, lets_in));
@@ -146,17 +174,17 @@ impl NodeServiceImpl {
         raised.or(fences.copy.into_iter().next())
     }
 
-    /// Refuse a write to a fenced shard.
+    /// Refuse to rewrite a fenced shard.
     ///
     /// A write first takes what the one who raises the fence looks at
     /// afterwards, and asks for the fence then: a stream the shard's one place
     /// for streams, any other write the shard's lock. So a write that finds no
     /// fence is seen by whoever raises it next.
     pub(crate) fn check_ingest_fence(&self) -> Result<(), Status> {
-        self.check_fence_for(Brings::Other)
+        self.check_fence_for(Brings::Rewrite)
     }
 
-    /// [`Self::check_ingest_fence`] for a write that a fence can let in.
+    /// [`Self::check_ingest_fence`] for a write of `brings`.
     pub(in crate::node) fn check_fence_for(&self, brings: Brings) -> Result<(), Status> {
         let fences = self.ingest_fence.borrow().clone();
         fences.check_as_copy(brings)?;

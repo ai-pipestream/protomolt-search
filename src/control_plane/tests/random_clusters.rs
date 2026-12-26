@@ -9,14 +9,14 @@
 //!
 //! The nodes do what `NodeAgent` does: they work through the actions of one
 //! plan before they ask for the next, see right before each whether the plane
-//! still has it, and refuse to remove a primary, or a copy while the plane counts on
-//! another one of theirs with some of its rows that is not ready. A closed copy
-//! they neither remove nor replace. A shard that is to move takes writes until
-//! the copy on the other node has caught up, and that copy has each of them,
-//! although nodes go by plans that others have overtaken, and clients by routes
-//! that were published long ago. What a node says to the plane can be lost, late or
-//! come twice. Every cluster has a seed of its own, so a failure names one that
-//! shows it again.
+//! still has it, and refuse to remove a primary, or a copy while the plane
+//! counts on another one of theirs with some of its rows that is not ready. A
+//! closed copy they neither remove nor replace. A shard that is to move takes
+//! writes until the copy on the other node has caught up, and that copy has
+//! each of them, although nodes go by plans that others have overtaken, and
+//! clients by routes that were published long ago. What a node says to the plane
+//! can be lost, late or come twice. Every cluster has a seed of its own, so a
+//! failure names one that shows it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 

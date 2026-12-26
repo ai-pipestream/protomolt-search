@@ -290,6 +290,14 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     assert_eq!(agent.placed("s0").unwrap().source_generation, 1);
     agent.settle_splits(&plan).await.unwrap();
     assert_eq!(node.ingest_fence(), None);
+    for copy in &mut plan.replicas {
+        let is_here = copy.node_id == "a";
+        copy.role = match is_here {
+            true => ShardReplicaRole::Primary as i32,
+            false => ShardReplicaRole::Replica as i32,
+        };
+    }
+    agent.settle_moves(&plan).await.unwrap();
     running.write_to_source().await.unwrap();
     running.stop().await;
     std::fs::remove_dir_all(&dir).unwrap();
