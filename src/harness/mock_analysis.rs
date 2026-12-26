@@ -110,6 +110,9 @@ pub struct MockAnalysis {
     /// A `LayerErrorKind` the unary call reports as a failed step, before
     /// its `Complete`, for a document whose text contains [`FAILING_TEXT`].
     step_failure: Option<turbo_client::proto::result::LayerErrorKind>,
+    /// Whether `AnalyzeStream` answers only once the client has closed its
+    /// side, the last document first (`start_mock_analysis_batching`).
+    pub answers_at_end: bool,
     /// Optional semaphore holding `AnalyzeStream` open after its last result.
     pub stream_end_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Optional accelerator slot every streamed document and every rerank
@@ -129,6 +132,7 @@ impl Default for MockAnalysis {
             stream_opens: Arc::new(AtomicUsize::new(0)),
             unary_delay: None,
             step_failure: None,
+            answers_at_end: false,
             stream_end_gate: None,
             lanes: None,
         }
@@ -183,6 +187,16 @@ pub async fn start_mock_analysis_gated() -> (
     })
     .await;
     (addr, gate, handle)
+}
+
+/// A mock that gathers the documents of an `AnalyzeStream` into one batch,
+/// and answers none of them before the client closes its side.
+pub async fn start_mock_analysis_batching() -> (String, JoinHandle<Result<(), TransportError>>) {
+    start_mock(MockAnalysis {
+        answers_at_end: true,
+        ..Default::default()
+    })
+    .await
 }
 
 /// A normal mock whose unary `AnalyzeDocumentProgressive` method pauses for `delay`.

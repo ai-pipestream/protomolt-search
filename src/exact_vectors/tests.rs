@@ -250,7 +250,9 @@ fn delta_reads_scores_and_snapshots_preserve_one_row_space() {
     assert!(view.row_values(0, 1101).is_err());
     assert!(view.row_values(5, 4).is_err());
     let query: Vec<f32> = (0..dim).map(|i| i as f32 * 0.11).collect();
-    let slots: Vec<usize> = (0..1100).rev().chain([699, 700, 1099]).collect();
+    let once = (0..1100).rev().chain([699, 700, 1099]);
+    // Often enough to give several threads something to do.
+    let slots: Vec<usize> = once.cycle().take((3 << 20) / (dim * 4)).collect();
     let expected = ExactVectorStore::from_values(dim, values.clone())
         .unwrap()
         .score_slots(&query, &slots)
@@ -369,17 +371,17 @@ fn page_ordered_parallel_scoring_is_bit_identical_and_restores_order() {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("vectors.exact");
-    let dim = 32usize;
+    let dim = 1_056usize;
     let rows = 1_024usize;
     let values: Vec<f32> = (0..rows * dim)
         .map(|i| ((i * 17 % 251) as f32 - 125.0) / 127.0)
         .collect();
-    let query: Vec<f32> = (0..dim).map(|i| (i as f32 - 15.0) / 31.0).collect();
+    let query: Vec<f32> = (0..dim).map(|i| (i as f32 - 528.0) / 1055.0).collect();
     let store = ExactVectorStore::from_values(dim, values)
         .unwrap()
         .write(&path)
         .unwrap();
-    let slots: Vec<usize> = (0..rows).rev().step_by(3).collect();
+    let slots: Vec<usize> = (0..rows).rev().step_by(2).collect();
     let serial = store.score_slots_profiled(&query, &slots, 1).unwrap();
     let parallel = store.score_slots_profiled(&query, &slots, 4).unwrap();
     assert_eq!(parallel.rows, serial.rows);
@@ -391,4 +393,36 @@ fn page_ordered_parallel_scoring_is_bit_identical_and_restores_order() {
     assert!(parallel.pages_touched > 1);
     assert!(parallel.tasks > 1 && parallel.tasks <= 4);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A thread scores 1 MiB of rows or waits for 256 reads from disk; otherwise
+/// starting it takes longer than it saves.
+#[test]
+fn threads_start_only_where_they_have_enough_to_do() {
+    let row = |values: usize| values * 4;
+    let cases = [
+        // A piece of a scan, whose rows lie side by side.
+        ((4096, 4096, row(16)), 1),
+        ((4096, 4096, row(127)), 1),
+        ((4096, 4096, row(128)), 2),
+        ((4096, 4096, row(384)), 6),
+        ((4096, 4096, row(1536)), 24),
+        // The few rows that a filter leaves of one.
+        ((400, 4096, row(384)), 1),
+        // Candidates from all over a store of 200,000 rows.
+        ((256, 200_000, row(384)), 1),
+        ((257, 200_000, row(384)), 2),
+        ((1000, 200_000, row(384)), 4),
+        ((10_000, 200_000, row(16)), 1),
+        ((10_000, 200_000, row(384)), 14),
+        ((1, 1, row(384)), 1),
+        ((0, 0, row(384)), 1),
+    ];
+    for ((rows, span, row_bytes), tasks) in cases {
+        let told = format!("{rows} rows of {row_bytes} bytes among {span}");
+        let useful = |parallelism| score::useful_tasks(rows, span, row_bytes, parallelism);
+        assert_eq!(useful(64), tasks, "{told}");
+        assert_eq!(useful(4), tasks.min(4), "{told}");
+        assert_eq!((useful(1), useful(0)), (1, 1), "{told}");
+    }
 }

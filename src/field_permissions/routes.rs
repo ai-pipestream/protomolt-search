@@ -149,6 +149,9 @@ impl FieldScope {
         match leaf.leaf.as_ref() {
             Some(boolean_plan_leaf::Leaf::Lexical(leaf)) => {
                 self.require_use("body")?;
+                if !leaf.field.is_empty() {
+                    self.require_use(&leaf.field)?;
+                }
                 for stage in &leaf.score_stages {
                     self.require_use(&stage.column)?;
                 }

@@ -6,6 +6,8 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/held_port.rs"]
+mod held_port;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -50,14 +52,6 @@ fn channel(addr: &str, tls: &ClientTls) -> Channel {
     pipestream_search::security::apply_client_tls(endpoint, Some(tls))
         .unwrap()
         .connect_lazy()
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// The coordinator process, killed on drop so a failed assertion leaves
@@ -266,7 +260,9 @@ fn promoted_past(served: u64) -> impl Fn(&ClusterPlan) -> bool {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_reconcile_timer_works_on_a_coordinator_that_demands_client_certificates() {
     let dir = dir::tempdir("reconcile");
-    let (listen, metrics) = (free_port(), free_port());
+    // Held until the test ends: the coordinator binds them by number.
+    let (held_listen, held_metrics) = (held_port::hold(), held_port::hold());
+    let (listen, metrics) = (held_listen.addr.port(), held_metrics.addr.port());
     let mut coordinator = Coordinator::spawn(&dir, listen, metrics);
     let addr = format!("https://127.0.0.1:{listen}");
     let member_channel = channel(&addr, &client_tls(Some(("client.pem", "client.key.pem"))));

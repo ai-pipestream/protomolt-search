@@ -24,6 +24,7 @@ mod publication_rollback;
 mod shadow_flush;
 mod staged_crash;
 pub(in crate::compaction) mod stale_marker;
+mod tail_pieces;
 mod wal_install;
 mod walless;
 mod walless_fixture;

@@ -140,6 +140,9 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// What the rows outside every segment count for under the node's
+    /// write memory.
+    pub(crate) unsealed: UnsealedRows,
 }
 
 #[derive(Clone)]

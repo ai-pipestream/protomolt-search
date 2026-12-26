@@ -2,7 +2,11 @@
 
 use pipestream_search::turbo_bridge::query_plan::bind_one_pass_query;
 use pipestream_search::turbo_bridge::{MultiResVectorOutput, NlpColumnSpec};
+use turbo_analysis::Span;
 use turbo_client::{OnePassQueryBuilder, QueryComparisonOp as Op, StructuredFilterPayload as P};
+
+#[path = "turbo_bridge_fast_seam/filters_and_words.rs"]
+mod filters_and_words;
 
 fn columns() -> NlpColumnSpec {
     NlpColumnSpec {
@@ -55,7 +59,7 @@ fn typed_filters_match_cel_for_all_comparisons_and_escaped_keys() {
                 bound.filter_expr,
                 pipestream_search::cel::compile_filter(&text).unwrap()
             );
-            assert_eq!(bound.residual_terms.len(), plan.residual_terms.len());
+            assert_eq!(bound.residual_text, "batteries");
         }
     }
 }
@@ -87,43 +91,6 @@ fn numeric_comparisons_have_the_requested_operators() {
             bound.filter_expr,
             pipestream_search::cel::compile_filter(&expected).unwrap()
         );
-    }
-}
-
-#[test]
-fn temporal_endpoints_preserve_half_open_ranges_and_saturation() {
-    let analyzer = OnePassQueryBuilder::new().build().unwrap();
-    let mut plan = analyzer.analyze("batteries in 2024").unwrap();
-    let template = plan
-        .filters
-        .iter()
-        .find(|f| matches!(f.payload, P::Temporal(_)))
-        .unwrap()
-        .clone();
-    for (start, end) in [
-        (Some(1), Some(2)),
-        (Some(i64::MIN), Some(i64::MAX)),
-        (Some(4), None),
-        (None, Some(4)),
-        (None, None),
-        (Some(2), Some(1)),
-    ] {
-        for op in [Op::Eq, Op::Gt, Op::Gte, Op::Lt, Op::Lte, Op::Range] {
-            let mut filter = template.clone();
-            filter.comparison = op;
-            let P::Temporal(t) = &mut filter.payload else {
-                unreachable!()
-            };
-            t.start_epoch_seconds = start;
-            t.end_epoch_seconds = end;
-            plan.filters = vec![filter];
-            let bound = bind_one_pass_query(&plan, &columns(), None).unwrap();
-            assert_eq!(
-                bound.filter_expr,
-                pipestream_search::cel::compile_filter(&bound.synthesized_cel).unwrap()
-            );
-            assert_eq!(bound.estimated_selectivity, 0.20);
-        }
     }
 }
 

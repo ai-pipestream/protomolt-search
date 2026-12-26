@@ -204,6 +204,11 @@ impl CoordinatorServiceImpl {
         self
     }
 
+    /// Whether this coordinator has a backend to analyze query text with.
+    pub(crate) fn has_analysis_backend(&self) -> bool {
+        self.analysis_addr.is_some()
+    }
+
     /// Attach the same immutable phrase vocabulary used by every shard.
     pub fn with_phrase_index(
         mut self,

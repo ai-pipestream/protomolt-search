@@ -37,9 +37,10 @@ env:
   # as a dependency cache, and cargo's build-dir lock serializes this repo's
   # jobs on the host.
   CARGO_TARGET_DIR: /tmp/forgejo-ci/psearch-rust-ci-target
-  # Shared with the host's own builds through the same /tmp: at most this
-  # many rustc processes (compiles and links) run at once on the host.
-  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/rustc-slots
+  # Shared with the other jobs on the host, and with the host's own builds
+  # where those name the same directory (AGENTS.md): at most this many rustc
+  # processes (compiles and links) run at once.
+  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/forgejo-ci/rustc-slots
   PIPESTREAM_RUSTC_SLOTS: "12"
   # Above this the shared target dir is wiped before the job builds.
   TARGET_DIR_CAP_GB: "60"

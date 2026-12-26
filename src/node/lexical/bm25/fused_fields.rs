@@ -62,19 +62,9 @@ impl<'a> FusedFields<'a> {
                     leg.field, leg.field
                 )));
             }
-            crate::proximity::validate_leg(phrase, leg.terms.len())
-                .map_err(Status::invalid_argument)?;
-            gates.push(crate::filter::PhraseGate {
-                index: self.views[vi].as_ref(),
-                terms: &leg.terms,
-                sequence: phrase.sequence.iter().map(|&i| i as usize).collect(),
-                alternatives: phrase
-                    .alternatives
-                    .iter()
-                    .map(|p| p.terms.iter().map(|&i| i as usize).collect())
-                    .collect(),
-                slop: phrase.slop,
-            });
+            let view = self.views[vi].as_ref();
+            let gate = crate::filter::PhraseGate::new(view, &leg.terms, phrase);
+            gates.push(gate.map_err(Status::invalid_argument)?);
         }
         Ok(gates)
     }
