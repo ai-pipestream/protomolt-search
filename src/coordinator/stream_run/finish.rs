@@ -110,7 +110,10 @@ impl StreamRun<'_> {
         coordinator: &CoordinatorServiceImpl,
         Resolved { result, kept }: Resolved,
     ) -> StreamRunResult {
-        // A seeded cap is proven before the run gets here.
+        // Not `shared_floor()`: a seeded cap is proven before the run gets
+        // here (k rows at or over it), so only the last shared cutoff can
+        // leave the answer short. Taking the max with the cap again would
+        // count a proven answer as short.
         let shared_floor = self.completion.last_floor;
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);

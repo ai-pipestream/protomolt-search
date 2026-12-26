@@ -169,12 +169,17 @@ impl RouteCase {
             .get(self.millis.len() * 95 / 100)
             .copied()
             .unwrap_or(0.0);
+        let p99 = self
+            .millis
+            .get(self.millis.len() * 99 / 100)
+            .copied()
+            .unwrap_or(0.0);
         let mut recalls = self.per_query.clone();
         recalls.sort_by(f64::total_cmp);
         let tenth = (recalls.len() / 10).max(1).min(recalls.len());
         let worst = recalls[..tenth].iter().sum::<f64>() / tenth.max(1) as f64;
         format!(
-            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  p95 {p95:>8.2} ms  recall {:.4}  worst 10% {worst:.4}  lowest {:.4}  rows scanned/query {:>9.0}  rows emitted/query {:>9.0}",
+            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  p95 {p95:>8.2} ms  p99 {p99:>8.2} ms  recall {:.4}  worst 10% {worst:.4}  lowest {:.4}  rows scanned/query {:>9.0}  rows emitted/query {:>9.0}",
             self.recall / n as f64,
             recalls.first().copied().unwrap_or(0.0),
             self.scanned as f64 / n as f64,
@@ -349,6 +354,12 @@ async fn profile_k(
                     u_ids = r.hits.iter().map(|h| h.vector_id).collect();
                     let recall = recall_of(&u_ids, exact, k);
                     unary.recall += recall;
+                    unary.scanned += r
+                        .shard_stats
+                        .iter()
+                        .flatten()
+                        .map(|s| s.graph_rows_scored + s.tail_enumerated_rows)
+                        .sum::<u64>();
                     unary.per_query.push(recall);
                 }
             }
