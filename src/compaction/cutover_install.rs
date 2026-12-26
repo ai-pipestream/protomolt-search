@@ -61,7 +61,9 @@ impl NodeServiceImpl {
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
         shadow.state.parents = None;
-        Ok(std::mem::replace(live, std::mem::take(&mut shadow.state)))
+        let previous = std::mem::replace(live, std::mem::take(&mut shadow.state));
+        live.count_after_cutover();
+        Ok(previous)
     }
 }
 

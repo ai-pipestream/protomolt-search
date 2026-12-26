@@ -177,7 +177,14 @@ impl NodeServiceImpl {
     /// It refuses, and leaves the cutover pending, only when that tail
     /// keeps a delete an earlier flush reported from becoming durable.
     pub(crate) fn flush_closing_cutover(&self) -> Result<FlushResponse, Status> {
-        self.flush_index_with(TailSeal::Deferred)
+        let flushed = self.flush_index_with(TailSeal::Deferred);
+        if flushed.is_err() {
+            // Nothing is about to write the rows the cutover brought.
+            let mut guard = write_shard(&self.state);
+            guard.unsealed.end_exemption();
+            guard.count_unsealed(&self.config.write_memory);
+        }
+        flushed
     }
 
     fn flush_index_with(&self, mode: TailSeal) -> Result<FlushResponse, Status> {

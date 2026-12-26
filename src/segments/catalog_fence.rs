@@ -85,16 +85,18 @@ impl SegmentCatalog {
     }
 
     /// Open a compaction shadow while pinning the live disk manifest separately.
+    /// The live shard goes on sealing while the staged images are hashed, so
+    /// the manifest is read after that; the cutover reads it again.
     pub fn open_staged(
         root: impl Into<PathBuf>,
         manifest: SegmentSetManifest,
         load: VectorLoad,
     ) -> Result<Self, String> {
         let root = root.into();
-        let expected = Self::read_manifest(&root)?;
         let load = load.with_memory();
         let current = OpenedSegmentSet::open_manifest(root.clone(), manifest, load.clone())?;
-        Self::from_opened(root, current, expected, load)
+        let expected = Self::read_manifest(&root)?;
+        Self::pinned(root, current, expected, load)
     }
 
     fn from_opened(
@@ -106,6 +108,15 @@ impl SegmentCatalog {
         if !same_generation(Self::read_manifest(&root)?.as_ref(), expected.as_ref()) {
             return Err("catalog generation changed while opening; reopen for recovery".into());
         }
+        Self::pinned(root, current, expected, load)
+    }
+
+    fn pinned(
+        root: PathBuf,
+        current: OpenedSegmentSet,
+        expected: Option<SegmentSetManifest>,
+        load: VectorLoad,
+    ) -> Result<Self, String> {
         let update = root_lock(&root)?;
         Ok(Self {
             root,
