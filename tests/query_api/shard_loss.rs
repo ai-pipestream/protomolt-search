@@ -451,3 +451,46 @@ async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
         assert_eq!(error.code(), tonic::Code::Unavailable, "{arm}: {error}");
     }
 }
+
+/// The check of a vector search against what each shard holds waits for a
+/// silent shard no longer than the shard timeout: for a search that sets its
+/// own controls, and for a query.
+#[tokio::test(start_paused = true)]
+async fn the_check_of_a_dense_search_waits_for_a_shard_no_longer_than_the_shard_timeout() {
+    let fleet = FaultyFleet::start().await;
+    let raw = |partial: bool| SearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: 8,
+        vector: fleet.qvec.clone(),
+        floor_prune: Some(false),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+        allow_partial_results: Some(partial),
+        ..Default::default()
+    };
+    for coordinator in [fleet.coordinator(), fleet.replicated()] {
+        fleet.faults.hang("GetVectorBackend");
+        let answer = coordinator.search(Request::new(raw(true)));
+        let answer = after(SHARD_TIMEOUT_MS, answer).await;
+        let refused = coordinator.search(Request::new(raw(false)));
+        let refused = after(SHARD_TIMEOUT_MS, refused).await;
+        let request = QueryRequest {
+            k: 8,
+            selection: Some(dense_leaf("vec", &fleet.qvec)),
+            shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+            allow_partial_results: Some(false),
+            ..Default::default()
+        };
+        let asked = query(&coordinator, request);
+        let asked = after(SHARD_TIMEOUT_MS, asked).await;
+        fleet.faults.heal();
+        let answer = answer.unwrap().into_inner();
+        assert!(answer.issues.iter().any(|issue| {
+            issue.reason() == QueryIssueReason::ShardTimeout
+                && issue.stage() == QueryStage::Admission
+                && issue.shard == Some(1)
+        }));
+        assert_eq!(refused.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(asked.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+    }
+}
