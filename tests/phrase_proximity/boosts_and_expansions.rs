@@ -7,6 +7,7 @@ use pipestream_search::pb::{
     BooleanQuery, BoostQuery, FusionMode, HybridLegOptions, HybridSearchRequest, QueryResponse,
     SynonymRule, TermPrefix,
 };
+use pipestream_search::synonyms::SynonymTable;
 
 use super::boolean_clauses::{documents, holds, select, tokens};
 use super::hybrid_legs::{
@@ -342,6 +343,68 @@ async fn a_hybrid_search_takes_a_prefix_without_a_text() {
     let refused = SearchService::hybrid_search(coordinator, Request::new(request(Vec::new())));
     assert_refused(refused.await, "query text or a term prefix");
     fleet.stop();
+}
+
+/// A clause of plain text gets nothing from the server's synonym table, so
+/// neither does one that carries a prefix or a rule: what a caller adds to
+/// a clause brings in that and no more. The single leaf and a clause with a
+/// phrase get the table.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prefix_or_a_rule_on_a_clause_does_not_bring_in_the_servers_synonyms() {
+    let (node, handle) = start_empty_node(proximity_config(0, NATIVE_ANALYSIS_BACKEND)).await;
+    ingest_pairs(&node, &CORPUS, Some(body_spec())).await;
+    let table = [rule("dog", "pizza"), rule("york", "city")].concat();
+    let coordinator =
+        coordinator(vec![node]).with_synonyms(SynonymTable::from_rules(table).unwrap());
+    let plain = words("dog");
+    let prefixed = LexicalQuery {
+        prefixes: prefix("gre"),
+        ..plain.clone()
+    };
+    let ruled = LexicalQuery {
+        synonyms: rule("dog", "order"),
+        ..plain.clone()
+    };
+    let dog = |doc| holds(doc, "dog", 0);
+    let cases: [(&str, LexicalQuery, Matches, &[&str]); 4] = [
+        ("plain", plain, Box::new(dog), &[]),
+        (
+            "prefix",
+            prefixed.clone(),
+            Box::new(move |doc| dog(doc) || starts(doc, "gre")),
+            &[],
+        ),
+        (
+            "rule",
+            ruled,
+            Box::new(move |doc| dog(doc) || holds(doc, "order", 0)),
+            &["order"],
+        ),
+        (
+            "phrase",
+            leaf("new york", 1),
+            Box::new(|doc| holds(doc, "new york", 1)),
+            &["citi"],
+        ),
+    ];
+    let added = |answer: &QueryResponse| {
+        let expansions = answer.synonym_expansions.iter();
+        Vec::from_iter(expansions.flat_map(|expansion| expansion.terms.clone()))
+    };
+    for (case, query, matches, terms) in cases {
+        let clause = select(BooleanQuery {
+            must: vec![search(query)],
+            ..Default::default()
+        });
+        let answer = ask(&coordinator, clause, Vec::new()).await.unwrap();
+        let mut found = Vec::from_iter(ranking(&answer).iter().map(|hit| hit.0));
+        found.sort_unstable();
+        assert_eq!(found, documents(&matches), "{case}");
+        assert_eq!(added(&answer), terms, "{case}");
+    }
+    let alone = ask(&coordinator, search(prefixed), Vec::new()).await;
+    assert_eq!(added(&alone.unwrap()), ["pizza"], "the single leaf");
+    handle.abort();
 }
 
 /// Bigrams alone answer a pair, and have nowhere to score an added term:

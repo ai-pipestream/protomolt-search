@@ -6216,9 +6216,9 @@ message LexicalQuery {
   repeated TermPrefix prefixes = 5;
   // Query-time synonym rules (docs/synonyms.md), on top of the
   // coordinator's table unless `synonyms_off`. The table expands the single
-  // lexical leaf, and a clause of BooleanQuery that carries a phrase, a
-  // prefix or rules of its own; a composite's leaf and a boost use only the
-  // rules given here.
+  // lexical leaf, and a clause of BooleanQuery that carries a phrase; any
+  // other clause, a composite's leaf and a boost use only the rules given
+  // here.
   repeated SynonymRule synonyms = 6;
   bool synonyms_off = 7;
 }

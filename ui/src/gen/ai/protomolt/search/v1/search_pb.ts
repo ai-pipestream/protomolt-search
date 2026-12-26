@@ -14067,9 +14067,9 @@ export type LexicalQuery = Message<"ai.protomolt.search.v1.LexicalQuery"> & {
   /**
    * Query-time synonym rules (docs/synonyms.md), on top of the
    * coordinator's table unless `synonyms_off`. The table expands the single
-   * lexical leaf, and a clause of BooleanQuery that carries a phrase, a
-   * prefix or rules of its own; a composite's leaf and a boost use only the
-   * rules given here.
+   * lexical leaf, and a clause of BooleanQuery that carries a phrase; any
+   * other clause, a composite's leaf and a boost use only the rules given
+   * here.
    *
    * @generated from field: repeated ai.protomolt.search.v1.SynonymRule synonyms = 6;
    */

@@ -44,7 +44,9 @@ impl LeafClause {
         query.phrase.is_some() || !query.prefixes.is_empty() || !query.synonyms.is_empty()
     }
 
-    /// Analyze a lexical query and expand its prefixes and synonyms.
+    /// Analyze a lexical query and expand its prefixes and synonyms. The
+    /// server's synonym table expands a clause with a phrase; one without
+    /// gets the rules it carries, as a clause of plain text gets none.
     pub(crate) async fn analyze(
         coordinator: &CoordinatorServiceImpl,
         query: &crate::pb::LexicalQuery,
@@ -55,7 +57,7 @@ impl LeafClause {
             phrase: query.phrase,
             prefixes: query.prefixes.clone(),
             synonyms: query.synonyms.clone(),
-            synonyms_off: query.synonyms_off,
+            synonyms_off: query.synonyms_off || query.phrase.is_none(),
             ..Default::default()
         };
         let query = FusedLexicalQuery::body(&request, 0, &[], None)?;

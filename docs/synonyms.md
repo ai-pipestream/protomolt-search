@@ -26,10 +26,10 @@ of `[[rules]]`, also per collection) and on the request:
 (that field on the fused route), and `LexicalQuery.synonyms` (any lexical
 query of `Query`: the single leaf, a `BooleanQuery` clause, a composite's
 leaf, a boost). The table applies to `Bm25Search`, to the single leaf, and
-to a Boolean clause that carries a phrase, a prefix or rules, unless the
-request says `synonyms_off`; the request's rules apply on top either way.
-On a plain Boolean clause, a composite's leaf and a boost, only the rules
-the query carries apply.
+to a Boolean clause that carries a phrase, unless the request says
+`synonyms_off`; the request's rules apply on top either way. On every
+other Boolean clause, a composite's leaf and a boost, only the rules the
+query carries apply: a prefix or a rule there does not bring the table in.
 
 Entries are surface words. At expansion time the coordinator analyzes
 each entry under the field's analysis spec — the same chain the query

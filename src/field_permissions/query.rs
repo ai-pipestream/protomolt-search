@@ -354,11 +354,6 @@ impl QueryDisclosure {
             redacted |= !keep;
             keep
         });
-        response.prefix_expansions.retain(|expansion| {
-            let keep = self.fields.can_disclose(&expansion.field);
-            redacted |= !keep;
-            keep
-        });
         response.field_details_redacted |= redacted;
     }
 }
