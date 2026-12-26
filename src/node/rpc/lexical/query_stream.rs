@@ -28,7 +28,7 @@ async fn await_start(
 }
 
 /// Floor updates arrive on the same stream; this pump folds them into a
-/// watch cell the blocking scan polls each loop iteration. Updates are
+/// watch cell the blocking scan polls every few dozen steps. Updates are
 /// monotone maxes, so only raises are stored — exactly the SearchShard pump.
 /// `Stop` raises the cancel flag and ends the pump, so nothing after it counts.
 /// The pump ends with the scan that reads its floors.
@@ -70,12 +70,12 @@ async fn pump_floors(
     }
 }
 
-/// The scorer-side hook: publish strict raises of the running k-th best
-/// (gated by the node's floor knobs), and hand back the highest coordinator
-/// floor seen. The scan calls this for every row it looks at, so it takes no
-/// lock unless the floor moved. A raise goes out when nothing else waits on
-/// the response leg. One that finds something waiting is not lost: it, or a
-/// higher one by then, goes out at a later call.
+/// The scorer-side hook: publish strict raises of the running k-th best over
+/// every floor known here (gated by the node's floor knobs), and hand back
+/// the highest coordinator floor seen. The scan calls this every few dozen
+/// rows, and it takes no lock unless the floor moved. A raise goes out when
+/// nothing else waits on the response leg. One that finds something waiting
+/// is not lost: it, or a higher one by then, goes out at a later call.
 fn floor_hook(
     service: &NodeServiceImpl,
     scan_tx: StreamTx,
@@ -99,12 +99,25 @@ fn floor_hook(
         if !share {
             return None;
         }
+        if open {
+            match floor_rx.has_changed() {
+                Ok(false) => {}
+                Ok(true) => shared = *floor_rx.borrow_and_update(),
+                // The pump ended. What it stored last still counts.
+                Err(_) => {
+                    shared = *floor_rx.borrow();
+                    open = false;
+                }
+            }
+        }
         if let Some(seed) = seed {
             let debounced = matches!(
                 (min_interval, last_at),
                 (Some(interval), Some(at)) if at.elapsed() < interval
             );
-            let raised = seed > last_published + floor_delta && !debounced;
+            // The coordinator holds the shared floor already, so nothing at
+            // or under it can raise anyone's.
+            let raised = seed > shared && seed > last_published + floor_delta && !debounced;
             if raised && scan_tx.capacity() == scan_tx.max_capacity() {
                 let update = scan_tx.try_send(Ok(Bm25QueryStreamResponse {
                     payload: Some(bm25_query_stream_response::Payload::FloorUpdate(
@@ -114,17 +127,6 @@ fn floor_hook(
                 if update.is_ok() {
                     last_published = seed;
                     last_at = Some(std::time::Instant::now());
-                }
-            }
-        }
-        if open {
-            match floor_rx.has_changed() {
-                Ok(false) => {}
-                Ok(true) => shared = *floor_rx.borrow_and_update(),
-                // The pump ended. What it stored last still counts.
-                Err(_) => {
-                    shared = *floor_rx.borrow();
-                    open = false;
                 }
             }
         }

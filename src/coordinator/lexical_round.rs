@@ -173,14 +173,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<Option<AggregatedHits>, Status> {
         let stream_enabled = self.bm25_stream;
         let relay = stream_enabled
-            .then(|| {
-                let floor = if round.request.min_score == 0.0 {
-                    f32::NEG_INFINITY
-                } else {
-                    round.request.min_score
-                };
-                watch::channel(floor)
-            })
+            .then(|| watch::channel(super::lexical_stream::start_floor(&round.request)))
             .map(|(tx, rx)| (Arc::new(tx), rx));
         let stream_heap = stream_enabled.then(|| {
             Arc::new(Mutex::new(Bm25StreamHeap {

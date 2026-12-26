@@ -18,11 +18,12 @@ type CandidateFn<'h> = dyn CandidateSink + 'h;
 /// converts into a request with those defaults.
 ///
 /// A finite `floor` keeps hits with `score >= floor`, so ties at a seeded
-/// floor survive. The `live` hook is polled once per block-max iteration
-/// and may raise the floor; `candidate` receives every hit that enters the
-/// top-k. With `block_max` off the exhaustive scorer runs instead and
-/// `candidate` sees its final top-k. The answer is then put together best
-/// first, and ends at the first hit under the floor `live` answers by then.
+/// floor survive. The `live` hook is polled before the first document,
+/// at each raise of the k-th best and every few dozen steps, and may raise
+/// the floor; `candidate` receives every hit that enters the top-k. With
+/// `block_max` off the exhaustive scorer runs instead and `candidate` sees
+/// its final top-k. The answer is then put together best first, and ends at
+/// the first hit under the floor `live` answers by then.
 pub struct TopK<'a> {
     /// Ranking depth.
     pub k: usize,
