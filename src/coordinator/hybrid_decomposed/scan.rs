@@ -37,14 +37,16 @@ impl DecomposedRun<'_> {
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
         let input = self.round.query().input();
-        let ranges = coordinator.product_label_ranges().await?;
+        let ranges = coordinator
+            .product_label_ranges(crate::pb::QueryStage::Hybrid)
+            .await?;
         let mut stream = coordinator
             .open_clustered_stream(
                 input.request_id(),
                 input.vector(),
                 input.filters(),
                 self.mask.as_ref(),
-                initial_floor,
+                (crate::pb::QueryStage::Hybrid, initial_floor),
             )
             .await?;
         let mut labels = std::collections::HashSet::new();

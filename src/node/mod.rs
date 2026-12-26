@@ -108,7 +108,7 @@ pub(in crate::node) use self::ingest::{
 };
 pub(in crate::node) use self::lexical::{
     bm25_scoring_fingerprint, cut_snippets, explain_terms, highlight_plan, params_from, LegCompute,
-    LegFilters, VectorLegControls,
+    LegFilters, LegResults, VectorLegControls,
 };
 #[cfg(all(test, feature = "net"))]
 pub(in crate::node) use self::scan::apply_stream_datagram;

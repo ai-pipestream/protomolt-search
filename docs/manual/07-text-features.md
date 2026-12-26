@@ -74,8 +74,9 @@ Cost on a corpus of court chunks: positions add about 22% to the body index,
 bigrams about 240%, because nearly every pair in a chunk is distinct. Start with
 positions.
 
-Phrases are served on the flat and fused lexical routes and on the single
-lexical leaf. Boolean clauses, composite strategies, and boosts reject them.
+Phrases are served on the flat and fused lexical routes, on the single
+lexical leaf, on the clauses of a Boolean query, and on the lexical leg of a
+hybrid search, where they gate that leg alone. Boosts reject them.
 Score stages, stats, cardinality, and projections are rejected alongside a
 phrase.
 

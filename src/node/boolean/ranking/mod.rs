@@ -1,6 +1,6 @@
 //! Ranked boolean scoring across lexical and dense vector leaves.
 
-use super::membership::lexical_field_index;
+use crate::node::lexical::leg_field_index;
 use crate::node::*;
 
 mod evaluate;
@@ -161,7 +161,7 @@ impl NodeServiceImpl {
         let Some(store) = guard.bm25.as_ref() else {
             return Ok((vec![None; slots.len()], vec![false; stage_specs.len()]));
         };
-        let view = store.field_view(lexical_field_index(store, leaf)?);
+        let view = store.field_view(leg_field_index(store, &leaf.field)?);
         let index = view.as_ref();
         let chain = store.resolve_chain(&stage_specs);
         let stage_columns_known = chain

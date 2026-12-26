@@ -41,10 +41,16 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_deletes.rs"]
+mod clustered_deletes;
 #[path = "query_api/clustered_leg_ties.rs"]
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_second_run.rs"]
+mod clustered_second_run;
+#[path = "query_api/clustered_shard_reads.rs"]
+mod clustered_shard_reads;
 #[path = "query_api/collapse.rs"]
 mod collapse;
 #[path = "query_api/collapse_shard_loss.rs"]

@@ -51,13 +51,12 @@ impl ChildLegs {
         for (shard, addr) in children.iter().enumerate() {
             let link = args.frozen.node_client(addr)?;
             let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
-            let mut child_req = args.req.clone();
+            let mut start = args.start.clone();
+            let child_req = start.query_mut();
             child_req.expected_stats_epoch = args.claims[shard].epoch;
             child_req.expected_stats_incarnation = args.claims[shard].incarnation();
             out_tx
-                .send(leg_frame(bm25_query_stream_request::Payload::Start(
-                    child_req,
-                )))
+                .send(start.into_message())
                 .await
                 .map_err(|_| Status::internal("relay: child request channel closed at start"))?;
             let mut request = Request::new(ReceiverStream::new(out_rx));

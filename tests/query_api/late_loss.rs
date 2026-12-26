@@ -295,3 +295,32 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     assert_eq!(error.code(), down, "{error}");
     assert!(error.message().contains(nobody), "{error}");
 }
+
+/// The rows a lost shard sent before it broke off are in no answer, so the
+/// text search is asked again without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_search_leaves_out_the_rows_a_shard_streamed_before_it_was_lost() {
+    let fleet = FaultyFleet::start().await;
+    let request = || QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(lexical_leaf("text", "zebra")),
+        ..Default::default()
+    };
+    let coordinator = fleet.coordinator().with_bm25_stream(true);
+    let whole = query(&coordinator, request()).await.unwrap();
+    let (of_shard_0, of_shard_1): (Vec<_>, Vec<_>) = rows(&whole)
+        .into_iter()
+        .partition(|(id, _)| *id < SHARD_DOCS as u64);
+    assert_eq!((of_shard_0.len(), of_shard_1.len()), (2, 2));
+
+    let lost = tonic::Code::Unavailable;
+    fleet.faults.bm25_rows_then_fail(lost);
+    let before = fleet.faults.calls("Bm25QueryStream");
+    let partial = query(&coordinator, request()).await;
+    assert_eq!(fleet.faults.calls("Bm25QueryStream"), before + 1);
+    fleet.faults.heal();
+    let partial = partial.unwrap();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(partial.coverage, coverage(2, 1, 1));
+    assert_eq!(rows(&partial), of_shard_0);
+}

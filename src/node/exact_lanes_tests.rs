@@ -51,6 +51,21 @@ async fn a_request_takes_only_the_lanes_its_rows_keep_busy() {
     }
 }
 
+/// The lanes a request was given are nobody else's until it has scored.
+#[tokio::test]
+async fn the_lanes_stay_taken_while_the_rows_are_scored() {
+    let pool = ExactLanes::new(4);
+    let lane = pool.hold().await.unwrap();
+    let free = || pool.free.available_permits();
+    let while_scoring = lane.with_lanes(|take| {
+        assert_eq!(free(), 3, "nothing is taken before it is asked for");
+        assert_eq!(take(3), 3);
+        free()
+    });
+    assert_eq!(while_scoring, 1);
+    assert_eq!(free(), 3, "given back once the work is done");
+}
+
 /// Requests side by side never score on more lanes than there are, and answer
 /// what a lone one does.
 #[tokio::test]
