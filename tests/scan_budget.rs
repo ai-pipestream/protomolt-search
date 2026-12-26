@@ -125,6 +125,8 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
 async fn cluster_over(addr: &str, dir: &Path) -> (CoordinatorServiceImpl, String) {
     let coordinator = CoordinatorServiceImpl::new(vec![addr.to_string()])
         .with_topology_generation(1)
+        .with_slot_offsets(vec![Some(0)])
+        .unwrap()
         .with_hot_topology(vec![Some((0, u64::MAX))])
         .unwrap();
     let plane = DurableControlPlane::open(
