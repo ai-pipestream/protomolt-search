@@ -100,7 +100,8 @@ impl CoordinatorServiceImpl {
         let resumed = !request.cursor.is_empty();
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
         crate::query::require_dense_targets(&request)?;
-        let (scoped, reads) = self.pin_read_versions().await?;
+        let dense = crate::query::plans_a_dense_leaf(&request);
+        let (scoped, reads) = self.pin_for_plan(dense).await?;
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
         if !self.any_shard_lost() {
@@ -119,20 +120,8 @@ impl CoordinatorServiceImpl {
                 .set(Arc::new(reader))
                 .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
         }
-        let result = async {
-            let mut response = crate::query::execute(&scoped, request, cursor.moment()).await?;
-            if self
-                .field_permissions
-                .as_ref()
-                .is_none_or(|fields| fields.can_disclose_identity())
-            {
-                scoped.fill_query_identities(&mut response).await?;
-            }
-            Ok::<_, Status>(response)
-        }
-        .await;
-        scoped.validate_read_versions(&reads).await?;
-        let mut response = result?;
+        let result = crate::query::execute(&scoped, request, cursor.moment()).await;
+        let mut response = scoped.certify_reads(result, &reads).await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
@@ -147,6 +136,34 @@ impl CoordinatorServiceImpl {
             profile.total_ms = started.elapsed().as_secs_f32() * 1000.0;
         }
         Ok(response)
+    }
+
+    /// Name the rows of `result` and refuse it when the data it was read
+    /// from moved. The identities are read at the pinned versions, so a row
+    /// that moved after the validation asked its shard is refused by that
+    /// read, and the two go out together.
+    pub(super) async fn certify_reads(
+        &self,
+        result: Result<crate::pb::QueryResponse, Status>,
+        reads: &[(String, StatsClaim)],
+    ) -> Result<crate::pb::QueryResponse, Status> {
+        let discloses = self
+            .field_permissions
+            .as_ref()
+            .is_none_or(|fields| fields.can_disclose_identity());
+        let mut response = match result {
+            Ok(response) if discloses => response,
+            other => {
+                self.validate_read_versions(reads).await?;
+                return other;
+            }
+        };
+        let (named, valid) = tokio::join!(
+            self.fill_query_identities(&mut response),
+            self.validate_read_versions(reads),
+        );
+        valid?;
+        named.map(|()| response)
     }
 
     pub(super) async fn fill_query_identities(
@@ -226,7 +243,7 @@ impl CoordinatorServiceImpl {
         }
         match reader.progress_revision(progress, revision).await {
             Ok(revision) => Ok(Some(revision)),
-            Err(error) if reader.any_shard_lost() || reader.fanout_terms().may_lose(&error) => {
+            Err(error) if !reader.answer_is_whole() || reader.fanout_terms().may_lose(&error) => {
                 Ok(None)
             }
             Err(error) => Err(error),

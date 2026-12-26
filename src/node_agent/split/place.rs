@@ -65,6 +65,7 @@ impl NodeAgent {
             // Out of its place in one step: a delete that stops half way
             // would leave a directory without the record that names it.
             move_to(&self.shard_dir(shard_id)?, &replaced.join(shard_id))?;
+            self.forget_closed(shard_id);
         }
         remove_dir(&replaced)
     }

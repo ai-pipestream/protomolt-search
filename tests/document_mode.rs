@@ -29,6 +29,8 @@ mod hybrid;
 mod refusals;
 #[path = "document_mode/relay.rs"]
 mod relay;
+#[path = "document_mode/relay_loss.rs"]
+mod relay_loss;
 #[path = "document_mode/scenarios.rs"]
 mod scenarios;
 #[path = "document_mode/shard_loss.rs"]

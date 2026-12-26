@@ -308,14 +308,14 @@ async fn vector_backend_merges_the_children_and_refuses_a_mismatch() {
     let leaf = NodeServiceClient::connect(leaves.addrs[0].clone())
         .await
         .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
     let merged = NodeServiceClient::connect(relay_addr)
         .await
         .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -343,7 +343,7 @@ async fn vector_backend_merges_the_children_and_refuses_a_mismatch() {
     let err = NodeServiceClient::connect(relay_addr)
         .await
         .unwrap()
-        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+        .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
         .await
         .unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);

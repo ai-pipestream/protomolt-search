@@ -221,6 +221,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 terms: Vec::new(),
                 fields: Vec::new(),
+                ..Default::default()
             };
             tasks.spawn(async move {
                 match tokio::time::timeout(Duration::from_secs(2), client.term_stats(request)).await

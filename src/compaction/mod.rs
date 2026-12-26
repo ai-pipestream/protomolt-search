@@ -354,12 +354,21 @@ pub(crate) mod segment_staging_hook {
         /// From segments: once the cutover has swapped the serving state,
         /// before its closing flush.
         ClosingFlush,
+        /// Ingest found the tail full, before it is sealed, with no lock
+        /// held.
+        SealDue,
         /// In any flush of the shard: once the log is synced, before the
         /// seal, with no lock held.
         FlushSynced,
         /// In any flush of the shard: once its rows are sealed, with no
         /// lock held.
         FlushSealed,
+        /// In an export that takes what is sealed: once its last flush is
+        /// over, before it holds the seals off.
+        ExportFlushed,
+        /// Of the rows that the log kept in a stop, once the documents are
+        /// back, before their vectors, with no lock held.
+        DocumentsBack,
         /// In a write of a row, a delete, a replacement or a mapping, and
         /// where a shard is closed for clients as a copy: before it waits for
         /// the shard's lock.

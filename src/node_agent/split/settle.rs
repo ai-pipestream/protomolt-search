@@ -179,7 +179,7 @@ impl NodeAgent {
         })
     }
 
-    fn record_here<'a>(
+    pub(in crate::node_agent) fn record_here<'a>(
         &self,
         shard_id: &str,
         plan: &'a ClusterPlan,

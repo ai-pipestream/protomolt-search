@@ -31,16 +31,19 @@ fn refuse_retired_artifacts(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Refuse retired artifacts, recover an interrupted catalog swap and
-/// compaction cutover, then refuse a catalog with published rows and no
-/// manifest, and a source-managed catalog opened under another collection
-/// or with a WAL. Returns whether the catalog declares its generation.
+/// Refuse retired artifacts, end an interrupted image install, recover an
+/// interrupted catalog swap and compaction cutover, then refuse a catalog with
+/// published rows and no manifest, and a source-managed catalog opened under
+/// another collection or with a WAL. Returns whether the catalog declares its
+/// generation.
 fn recover_open_paths(config: &NodeConfig) -> Result<bool, String> {
     let Some(path) = config.index_path.as_ref() else {
         return Ok(false);
     };
     crate::compaction::refuse_unsettled(path)?;
     refuse_retired_artifacts(path)?;
+    end_interrupted_install(path)
+        .map_err(|error| format!("end the image install of {}: {error}", path.display()))?;
     recover_segments_swap(path)
         .map_err(|error| format!("recover segment catalog swap {}: {error}", path.display()))?;
     crate::compaction::recover_interrupted(path)?;
@@ -119,9 +122,12 @@ fn open_segmented_layout(
     };
     let mut exact_vectors = None;
     if let Some((dim, backend)) = declared_backend.or(stored_backend) {
-        if declared_generation && backend.backend_kind != config.vector_backend {
-            return Err("generation vector backend differs from node configuration".into());
-        }
+        let held_by = if declared_generation {
+            "the shard's declared generation"
+        } else {
+            "the shard's segment catalog"
+        };
+        config.check_vector_backend(&backend.backend_kind, held_by)?;
         exact_vectors = Some(
             ExactVectorStore::from_segments(&set, dim)
                 .map_err(|error| format!("segment exact-vector view: {error}"))?,
@@ -263,6 +269,8 @@ impl NodeServiceImpl {
         if config.vector_field.is_empty() {
             return Err("a shard requires a vector field name (--vector-field)".into());
         }
+        VectorIndex::check_available(&config.vector_backend)
+            .map_err(|error| format!("--vector-backend: {error}"))?;
         declare_placement_column(&mut config);
         declare_derived_columns(&mut config)?;
         check_placement_columns(&config)?;

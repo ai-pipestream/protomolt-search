@@ -213,12 +213,17 @@ impl RelayService {
             let (pinned, frozen) = self.pin();
             // A child's part in the identity exchange cannot be left out:
             // the rows the parent selects are resolved by the child that
-            // sent them.
-            let partial = start.allow_partial_results && start.identity_limits.is_none();
+            // sent them. A child that lacks rows has its part in it for the
+            // others.
+            let coordinator = frozen
+                .relaying(start.allow_partial_results)
+                .leaving_out(&start.left_out)
+                .for_vector_field(&start.vector_field, &start.embedding_model)?;
+            if start.identity_limits.is_some() {
+                coordinator.hold_shards();
+            }
             let args = StreamArgs {
-                coordinator: frozen
-                    .relaying(partial)
-                    .for_vector_field(&start.vector_field, &start.embedding_model)?,
+                coordinator,
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

@@ -4,7 +4,7 @@ use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
 
-use super::fanout::{fan_out, fan_out_claimed, in_caller_order, read_metadata, Opened};
+use super::fanout::{fan_out, fan_out_claimed, in_caller_order, read_metadata};
 use super::merge_browse::merge_browse_pages;
 use super::merge_util::{add_count, route_ids};
 use super::merge_values::merge_aggregate_shares;
@@ -22,22 +22,6 @@ macro_rules! set_claim {
 pub(super) use set_claim;
 
 impl RelayService {
-    /// The relay's receipt over the children's, under the parent's claim.
-    pub(super) fn opened_receipt<R: crate::visibility::ScopedReadResponse>(
-        &self,
-        opened: &Opened,
-        visibility: Option<&crate::pb::DocumentVisibility>,
-        shares: &[R],
-    ) -> Result<crate::pb::VectorReadReceipt, Status> {
-        self.read_receipt(
-            &opened.pinned,
-            opened.children.clone(),
-            visibility,
-            Some(&opened.claims),
-            shares,
-        )
-    }
-
     pub(super) async fn handle_get_documents(
         &self,
         request: Request<crate::pb::GetDocumentsRequest>,
@@ -108,30 +92,25 @@ impl RelayService {
         crate::metrics::timed(Route::ResolveParents, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let opened = self.open_children(
+            let opened = self.open_children_without(
                 "ResolveParents",
                 req.visibility.as_ref(),
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
-            // Ids routed by slot range; every child answers, an empty
-            // list included, since the receipt needs every child.
-            let ranges = self
-                .ranges_of(&opened.frozen, &opened.children, timeout)
-                .await?;
-            let requests = route_ids(&ranges, &req.doc_ids)?
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(doc_ids, claim)| {
-                    Some(crate::pb::ResolveParentsRequest {
-                        doc_ids,
-                        visibility: req.visibility.clone(),
-                        expected_stats_epoch: claim.epoch,
-                        expected_stats_incarnation: claim.incarnation(),
-                        fields: req.fields.clone(),
-                    })
-                })
-                .collect();
+            // Ids routed by slot range; every child asked answers, an empty
+            // list included, since the receipt needs each one's version.
+            let by_child = self.route_opened(&opened, &req.doc_ids, timeout).await?;
+            let requests = opened.requests(by_child, |doc_ids, claim| {
+                crate::pb::ResolveParentsRequest {
+                    doc_ids,
+                    visibility: req.visibility.clone(),
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    fields: req.fields.clone(),
+                    left_out: req.left_out.clone(),
+                }
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,

@@ -385,8 +385,8 @@ service NodeService {
   rpc EvaluateBoolean(BooleanShardRequest) returns (BooleanShardResponse);
 
   // Export one durable WAL generation in generation-clock order for replica
-  // or child catch-up. The node flushes before taking the high watermark;
-  // every emitted record is therefore part of a complete durability point.
+  // or child catch-up, up to the flush that the call begins with. A document
+  // whose vector may still come waits for a later call, as do rows beside it.
   rpc ReadWal(ReadWalRequest) returns (stream ReadWalResponse);
 
   // Replica-only replay of the durable mapped-plan identity carried by a WAL
@@ -1418,6 +1418,25 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The last rows of the shard, when they lack a part that can still come.
+  // A copy or a split of the shard waits for it. Each parallel append leaves
+  // some for a moment; rows that stay here were given up by their client, and
+  // a Flush call seals them without their vectors. Unset on a relay.
+  OpenRows open_rows = 31;
+}
+
+// Rows that have only their document or only their vector.
+message OpenRows {
+  // The global id of the first one. The others follow it, to the last row.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  RowPart awaited = 3;
+}
+
+enum RowPart {
+  ROW_PART_UNSPECIFIED = 0;
+  ROW_PART_DOCUMENT = 1;
+  ROW_PART_VECTOR = 2;
 }
 
 message ClusterHealthRequest {
@@ -1648,6 +1667,11 @@ message StartShardSearch {
   // returning a tie-complete local top-k without streaming full-corpus
   // candidate lists to the coordinator.
   bool exact_fp32_scan = 21;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 28;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
 }
@@ -1920,6 +1944,11 @@ message StartStreamSearch {
   // rows, read from the same snapshot the scan scores (see
   // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
   bool inline_identities = 24;
+  // The nodes below a relay that this request already goes on without, by
+  // the address an issue of an earlier scan named (`QueryIssue.target`). A
+  // relay asks no child named here, counts it as missing, and hands the list
+  // on to the relays below it. A node ignores the list.
+  repeated string left_out = 33;
   // Set by a parent that accepts a partial answer. A relay then leaves a
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
@@ -2232,7 +2261,12 @@ message VectorBackendDescriptor {
   repeated string capabilities = 9;
 }
 
-message GetVectorBackendRequest {}
+message GetVectorBackendRequest {
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`. The relay reports the vector state of
+  // the rest, and still counts the leaf shards of all.
+  repeated string left_out = 1;
+}
 
 message GetVectorBackendResponse {
   VectorBackendDescriptor descriptor = 1;
@@ -2262,6 +2296,14 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The version of the rows this answer describes, as TermStatsResponse names
+  // it: equal to the version a query pinned only when the answer stands for
+  // that query. A node's is its stats_epoch and stats_incarnation. A relay's
+  // is the token it gives for its children's versions, which a restart
+  // changes, so no fingerprint a policy keeps may cover it. 0 and empty from
+  // a relay that was told to leave a node out.
+  uint64 read_epoch = 13;
+  bytes read_incarnation = 14;
 }
 
 message ConfigureVectorBackendRequest {
@@ -2417,14 +2459,14 @@ message SnapshotRepositoryManifest {
   uint64 live_rows = 10;
   // Per-BM25-field analysis fingerprints, in field-table order.
   repeated uint64 analysis_fingerprints = 11;
-  // The WAL cutoff the image contains: every record at or before
-  // `wal_high_watermark` of `wal_generation` is in the artifacts, so
-  // replication catch-up resumes from exactly this clock. Zero with
-  // `wal_clocked=false` when the shard has no catch-up-capable WAL.
+  // The WAL cutoff: the artifacts hold every record of `wal_generation` up to
+  // `wal_high_watermark`, where catch-up resumes. `wal_clocked` is false without.
   uint64 wal_generation = 12;
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // Rows the shard held at the export that the artifacts lack.
+  uint64 unsealed_rows = 16;
 }
 
 message ExportSnapshotRequest {
@@ -3197,6 +3239,14 @@ message TermStatsRequest {
   // fields must be empty. No corpus counts, lengths or posting scans are done;
   // the response must echo this mode and must never populate a stats cache.
   bool version_only = 4;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 5;
+  // The version the caller holds of the relay: the children left out keep
+  // their part of it in the answer's version. Set exactly when `left_out`
+  // is; the children asked answer at their current version.
+  uint64 expected_stats_epoch = 6;
+  bytes expected_stats_incarnation = 7;
 }
 
 // A typed document membership restriction supplied by a trusted planner.
@@ -4227,6 +4277,9 @@ message Bm25StreamCompletion {
   string scoring_fingerprint = 3;
   // Number of packed candidate records emitted on this stream.
   uint64 candidates_emitted = 4;
+  // From a relay, what its children said during this call of rows they are
+  // still bringing back. A node says it in the response metadata.
+  RowsComingBack rows_coming_back = 6;
 }
 
 // One message on the shard-to-client leg of `Bm25QueryStream`.
@@ -4326,6 +4379,14 @@ message ResolveParentsRequest {
   uint64 expected_stats_epoch = 3;
   bytes expected_stats_incarnation = 4;
   repeated LineageField fields = 5;
+  // The nodes below a relay that the caller's request already goes on
+  // without, by the address an issue of an earlier scan named
+  // (`QueryIssue.target`). A relay asks no child named here, hands the list on
+  // to the relays below it, and answers over the rest: a row of a child left
+  // out is absent, as a row of another shard is. In the answer's version such
+  // a child keeps the version claimed for it, so naming any needs the
+  // expected version. A node has no shard below it and ignores the list.
+  repeated string left_out = 6;
 }
 
 enum LineageField {
@@ -4374,6 +4435,9 @@ message ExpandParentsRequest {
   // more admitted rows on this shard reports its exact count and no rows,
   // so the caller can refuse without receiving them.
   uint32 max_rows_per_parent = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One parent's admitted rows on one shard.
@@ -5572,6 +5636,9 @@ message Bm25RescoreRequest {
   // window is left out, as one that holds none of the terms is. Same
   // contract as Bm25FieldLeg.phrase.
   PhraseLeg phrase = 14;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 15;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -5614,6 +5681,9 @@ message FetchValuesRequest {
   // explicit absence for live vector-only rows. Limited to 1,000,000 input IDs
   // and 32 MiB of encoded identity records per node and combined at the root.
   bool include_identities = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // One candidate's evaluated values.
@@ -5688,6 +5758,9 @@ message VectorRescoreRequest {
   // The node checks the claim under the scoring guard, even for empty results.
   uint64 expected_stats_epoch = 5;
   bytes expected_stats_incarnation = 6;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 8;
 }
 
 // Scores for the requested candidates present on this shard, score
@@ -5722,6 +5795,9 @@ message ExactVectorRescoreRequest {
   DocumentVisibility visibility = 5;
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 9;
 }
 
 message ExactVectorRescoreResponse {
@@ -7784,6 +7860,18 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // Why the node does not serve this copy although it has not removed it:
+  // the record, the files or the listener did not open, or the files are
+  // not there, as when a disk is not mounted. Empty for a copy that is
+  // served or that the node has removed. `ready` is false beside it, and the
+  // other fields are what the plane had on record.
+  //
+  // A closed replica counts as lost: no route leads to it, and it is copied
+  // to another node. A closed primary keeps its place while its node holds a
+  // lease, because it can have writes that no other copy has: its route
+  // stays, so searches go on to a replica and writes fail, and no copy,
+  // split, merge or removal is planned from it.
+  string closed = 19;
 }
 
 message ReportShardRequest {

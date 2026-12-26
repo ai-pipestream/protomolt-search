@@ -16,6 +16,12 @@ pub fn validate_stats_request(request: &crate::pb::TermStatsRequest) -> Result<(
             "a version-only probe cannot request terms or fields",
         ));
     }
+    if request.left_out.is_empty() != (request.expected_stats_epoch == 0) {
+        return Err(Status::invalid_argument(
+            "left_out and the expected version go together: the version stands for the shards \
+             left out",
+        ));
+    }
     Ok(())
 }
 

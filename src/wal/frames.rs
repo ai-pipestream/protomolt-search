@@ -10,10 +10,11 @@ use super::crc::crc32;
 use super::sources;
 use crate::pb::wal::{wal_record, WalRecord};
 
-/// The three ways a frame read can end: a complete frame, a clean
-/// end-of-log, or a torn tail (crash mid-append) at `offset`.
+/// The three ways a frame read can end: a complete frame (its payload and
+/// the checksum that it holds), a clean end-of-log, or a torn tail (crash
+/// mid-append) at `offset`.
 pub(super) enum FrameRead {
-    Frame(Vec<u8>),
+    Frame(Vec<u8>, u32),
     End,
     Torn { offset: u64 },
 }
@@ -73,13 +74,16 @@ pub(super) fn read_frame_limited(
             format!("wal: crc mismatch in frame at byte offset {start}"),
         ));
     }
-    Ok(FrameRead::Frame(payload))
+    Ok(FrameRead::Frame(payload, expected))
 }
 
-pub(super) fn write_frame(file: &mut impl Write, payload: &[u8]) -> io::Result<()> {
+/// Write `payload` as one frame. Returns the checksum in it.
+pub(super) fn write_frame(file: &mut impl Write, payload: &[u8]) -> io::Result<u32> {
+    let crc = crc32(payload);
     file.write_all(&(payload.len() as u32).to_le_bytes())?;
-    file.write_all(&crc32(payload).to_le_bytes())?;
-    file.write_all(payload)
+    file.write_all(&crc.to_le_bytes())?;
+    file.write_all(payload)?;
+    Ok(crc)
 }
 
 /// Sequential replay over one bucket or markers file. Validates per-frame
@@ -91,6 +95,7 @@ pub struct RecordReader {
     pub(super) offset: u64,
     pub(super) next_seq: u64,
     pub(super) done: bool,
+    last_crc: u32,
     sources: Option<sources::Reader>,
 }
 
@@ -102,6 +107,7 @@ impl RecordReader {
             offset: 0,
             next_seq: 1,
             done: false,
+            last_crc: 0,
             sources: None,
         })
     }
@@ -119,6 +125,7 @@ impl RecordReader {
             offset,
             next_seq,
             done: false,
+            last_crc: 0,
             sources: None,
         })
     }
@@ -130,6 +137,11 @@ impl RecordReader {
         self.offset
     }
 
+    /// The checksum in the frame of the record read last.
+    pub(super) fn last_crc(&self) -> u32 {
+        self.last_crc
+    }
+
     /// The next record, or `None` at the end of the file (including a
     /// torn tail, which is reported on stderr and treated as the end).
     pub fn next_record(&mut self) -> io::Result<Option<WalRecord>> {
@@ -138,7 +150,10 @@ impl RecordReader {
         }
         let frame_start = self.offset;
         let frame = match read_frame(&mut self.reader, &mut self.offset)? {
-            FrameRead::Frame(payload) => payload,
+            FrameRead::Frame(payload, crc) => {
+                self.last_crc = crc;
+                payload
+            }
             FrameRead::End => {
                 self.done = true;
                 return Ok(None);

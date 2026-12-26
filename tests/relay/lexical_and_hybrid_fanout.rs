@@ -139,6 +139,7 @@ async fn a_moved_child_refuses_the_relayed_claim_and_a_refetch_restores_it() {
         visibility: None,
         terms: vec!["court".into()],
         fields: Vec::new(),
+        ..Default::default()
     };
     let stats = relay
         .term_stats(request.clone())
@@ -228,6 +229,7 @@ async fn a_parent_stop_mid_stream_yields_an_incomplete_bm25_certificate() {
             visibility: None,
             terms: vec!["court".into()],
             fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -284,10 +286,8 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
     let mut relay = NodeServiceClient::connect(relay_addr).await.unwrap();
     let stats = relay
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["court".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -296,11 +296,7 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
     // Ids from both children, out of order.
     let ids: Vec<u64> = vec![LEX_ROWS as u64 + 3, 0, 4, LEX_ROWS as u64, 5];
     let rescore = |ids: Vec<u64>, claim: u64| pipestream_search::pb::Bm25RescoreRequest {
-        visibility: None,
-        analysis_fingerprint: 0,
-        field: String::new(),
         terms: vec!["court".into()],
-        phrase: None,
         global_doc_count: stats.doc_count,
         global_total_doc_length: stats.total_doc_length,
         global_doc_frequencies: stats.doc_frequencies.clone(),
@@ -313,7 +309,7 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
         } else {
             stats.stats_incarnation.clone()
         },
-        score_stages: Vec::new(),
+        ..Default::default()
     };
     let through = relay
         .bm25_rescore(rescore(ids.clone(), claims))

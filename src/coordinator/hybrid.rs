@@ -129,7 +129,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<Vec<(u64, f64)>>, Status> {
         #[cfg(feature = "net")]
         {
-            let ranges = self.product_label_ranges().await?;
+            let ranges = self
+                .product_label_ranges(crate::pb::QueryStage::Hybrid)
+                .await?;
             let query = round.query();
             if !two_level && query.legs().vector_weight == 0.0 {
                 return Ok(vec![Vec::new(); self.node_addrs.len()]);

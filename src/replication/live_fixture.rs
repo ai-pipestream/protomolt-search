@@ -1,24 +1,30 @@
-//! Served shards and keyed rows for the tests of the live tail.
+//! Served shards and keyed rows for the tests of the live tail, and of a
+//! shard that stops and starts.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tonic::transport::Channel;
 
-use super::{client, keyed_request, LiveChild, LiveReshardState};
+use super::{client, health_of, keyed_request, LiveChild, LiveReshardState};
 use crate::coordinator::stable_routing_hash;
 use crate::harness::{
     embedded_backend_request, serve_node, test_embedding, unit_vectors, TEST_MODEL,
 };
-use crate::node::{NodeConfig, NodeServiceImpl};
+use crate::node::{write_shard, NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{AddDocumentsRequest, AddVectorsRequest, ExactVectorRescoreRequest};
+use crate::pb::{
+    AddDocumentsRequest, AddVectorsRequest, ExactVectorRescoreRequest, ExportSnapshotRequest,
+    HealthResponse, SnapshotRepositoryManifest,
+};
 
-/// A served shard with a vector backend and no rows, removed on drop.
+/// A served shard without rows, removed on drop.
 pub(super) struct Shard {
     dir: PathBuf,
     pub(super) index_path: PathBuf,
     pub(super) addr: String,
     pub(super) client: NodeServiceClient<Channel>,
+    pub(super) node: NodeServiceImpl,
+    server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
 impl Drop for Shard {
@@ -29,6 +35,29 @@ impl Drop for Shard {
 
 const DIM: usize = 8;
 
+fn config(index_path: &Path) -> NodeConfig {
+    NodeConfig {
+        index_path: Some(index_path.to_path_buf()),
+        analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.to_string()),
+        vector_embedding: test_embedding(DIM),
+        wal: true,
+        ..Default::default()
+    }
+}
+
+/// What the process of `node` does last in an orderly stop, and how many
+/// rows no segment holds then.
+pub(super) async fn rows_kept_by_a_stop(node: &NodeServiceImpl) -> u64 {
+    let last = node.flush_before_exit().await;
+    last.flushed.unwrap();
+    last.kept.unwrap();
+    last.unsealed
+}
+
+pub(super) async fn health(shard: &Shard) -> HealthResponse {
+    health_of(&shard.addr, "shard").await.unwrap()
+}
+
 impl Shard {
     pub(super) async fn start(name: &str) -> Self {
         Self::calibrated(name, 1.0).await
@@ -37,28 +66,62 @@ impl Shard {
     /// A shard with its own `scale` of the vector coordinates. Shards of
     /// different scales score differently.
     pub(super) async fn calibrated(name: &str, scale: f32) -> Self {
+        let mut shard = Self::without_vectors(name).await;
+        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[scale; DIM]);
+        let configured = shard.client.configure_vector_backend(backend).await;
+        configured.unwrap();
+        shard
+    }
+
+    /// A shard without a calibration, for documents alone.
+    pub(super) async fn without_vectors(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("live-tail-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let index_path = dir.join("shard.tv");
-        let config = NodeConfig {
-            index_path: Some(index_path.clone()),
-            analysis_addr: Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.to_string()),
-            vector_embedding: test_embedding(DIM),
-            wal: true,
-            ..Default::default()
-        };
-        let node = NodeServiceImpl::open(config, None).unwrap();
-        let (addr, _server) = serve_node(node).await;
-        let mut client = client(&addr).unwrap();
-        let backend = embedded_backend_request(DIM, 4, &[0.0; DIM], &[scale; DIM]);
-        client.configure_vector_backend(backend).await.unwrap();
+        let node = NodeServiceImpl::open(config(&index_path), None).unwrap();
+        let (addr, server) = serve_node(node.clone()).await;
         Self {
             dir,
             index_path,
+            client: client(&addr).unwrap(),
             addr,
-            client,
+            node,
+            server,
         }
+    }
+
+    /// End the shard's process in order. Returns how many rows no segment
+    /// holds then.
+    pub(super) async fn stop(&mut self) -> u64 {
+        self.server.abort();
+        rows_kept_by_a_stop(&self.node).await
+    }
+
+    /// End it in a crash that kept every record of the log.
+    pub(super) fn crash(&mut self) {
+        self.server.abort();
+        let mut guard = write_shard(&self.node.state);
+        guard.wal.as_mut().expect("a logged shard").flush().unwrap();
+    }
+
+    /// Start it again over its files, with `change` in its configuration.
+    pub(super) async fn start_again(&mut self, change: impl FnOnce(&mut NodeConfig)) {
+        let mut config = config(&self.index_path);
+        change(&mut config);
+        self.node = NodeServiceImpl::open(config, None).unwrap();
+        (self.addr, self.server) = serve_node(self.node.clone()).await;
+        self.client = client(&self.addr).unwrap();
+    }
+
+    /// Export a snapshot into the directory `name` beside the shard.
+    pub(super) async fn export(&mut self, name: &str) -> (PathBuf, SnapshotRepositoryManifest) {
+        let repository = self.dir.join(name);
+        let request = ExportSnapshotRequest {
+            directory: repository.display().to_string(),
+        };
+        let exported = self.client.export_snapshot(request).await.unwrap();
+        (repository, exported.into_inner().manifest.unwrap())
     }
 
     pub(super) async fn add_document(&mut self, row: u64, text: String) {

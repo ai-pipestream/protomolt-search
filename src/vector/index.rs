@@ -84,6 +84,20 @@ impl VectorIndex {
         }
     }
 
+    /// Refuse a backend name this build does not serve, naming the ones it
+    /// does. A node checks its own setting with this when it starts, so a
+    /// misspelled `--vector-backend` stops the start instead of the first
+    /// image that is read or written.
+    pub fn check_available(backend_kind: &str) -> Result<(), VectorError> {
+        match backend_kind {
+            EMBEDDED_TURBOVEC | crate::hnsw::HNSW => Ok(()),
+            other => Err(VectorError::new(format!(
+                "unknown vector backend {other:?}; available: {EMBEDDED_TURBOVEC}, {}",
+                crate::hnsw::HNSW
+            ))),
+        }
+    }
+
     /// Construct an empty generation from opaque backend state.
     pub fn from_backend_config(
         dimension: usize,
@@ -101,13 +115,16 @@ impl VectorIndex {
     /// Load one backend image. The manifest or configuration chooses the
     /// backend; file extensions are never used as dispatch.
     pub fn load(backend_kind: &str, path: &Path) -> Result<Self, VectorError> {
-        match backend_kind {
+        let loaded = match backend_kind {
             EMBEDDED_TURBOVEC => embedded_turbovec::load(path),
             crate::hnsw::HNSW => crate::hnsw::load(path),
-            other => Err(VectorError::new(format!(
-                "cannot load unavailable vector backend {other:?}"
-            ))),
-        }
+            other => {
+                return Err(VectorError::new(format!(
+                    "cannot load unavailable vector backend {other:?}"
+                )))
+            }
+        };
+        loaded.map_err(|error| name_other_backend(backend_kind, path, error))
     }
 
     /// Serve one backend image from its file through a memory map: the
@@ -345,4 +362,20 @@ pub fn first_invalid_coordinate(values: &[f32], dimension: usize) -> Option<(usi
                 value,
             ))
         })
+}
+
+/// A load that failed because the image is of the other backend says so,
+/// with the flag that serves it: a node takes its backend from its
+/// settings, and a shard set up under another one stops its start.
+fn name_other_backend(backend_kind: &str, path: &Path, error: VectorError) -> VectorError {
+    let other = match crate::hnsw::image::starts_as_image(path) {
+        Ok(true) if backend_kind != crate::hnsw::HNSW => crate::hnsw::HNSW,
+        Ok(false) if backend_kind == crate::hnsw::HNSW => EMBEDDED_TURBOVEC,
+        _ => return error,
+    };
+    VectorError::new(format!(
+        "{error} The node runs the {backend_kind:?} vector backend, and this image is not one of \
+         its own; if the shard was set up with {other:?}, start the node with \
+         --vector-backend={other}."
+    ))
 }

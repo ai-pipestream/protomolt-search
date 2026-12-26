@@ -40,7 +40,22 @@ fn reply(slot_offset: u64, parents: Vec<ExpandedParent>) -> ExpandParentsRespons
 
 fn merge(shares: &[ExpandParentsResponse]) -> Result<ExpandParentsResponse, Status> {
     let children: Vec<String> = (0..shares.len()).map(|i| format!("child-{i}")).collect();
-    merge_expansions(&request(None), &children, shares)
+    let shares: Vec<_> = shares.iter().cloned().enumerate().collect();
+    merge_expansions(&request(None), &children, &shares)
+}
+
+/// The merge over three children for a request that goes on without
+/// `left_out`.
+fn merge_without(
+    left_out: &str,
+    shares: &[(usize, ExpandParentsResponse)],
+) -> Result<ExpandParentsResponse, Status> {
+    let children: Vec<String> = (0..3).map(|i| format!("child-{i}")).collect();
+    let request = ExpandParentsRequest {
+        left_out: vec![left_out.to_string()],
+        ..request(None)
+    };
+    merge_expansions(&request, &children, shares)
 }
 
 fn refused(shares: &[ExpandParentsResponse], needle: &str) {
@@ -114,6 +129,28 @@ fn children_whose_slots_overlap_or_leave_a_gap_are_refused() {
 }
 
 #[test]
+fn a_node_left_out_leaves_its_slots_as_a_gap() {
+    let first = (0, reply(0, vec![parent(7, &[3])]));
+    let last = (2, reply(20, vec![parent(7, &[22])]));
+    let merged = merge_without("child-1", &[first.clone(), last.clone()]).unwrap();
+    assert_eq!(merged.parents, vec![parent(7, &[3, 22])]);
+    assert_eq!((merged.slot_offset, merged.document_slots), (0, 30));
+    // The gap is below a child that answered.
+    let short = ExpandParentsResponse {
+        document_slots: 5,
+        ..reply(10, Vec::new())
+    };
+    let merged = merge_without("grandchild", &[first.clone(), (1, short), last]).unwrap();
+    assert_eq!((merged.slot_offset, merged.document_slots), (0, 30));
+    // The children asked still may not overlap, and go by their own index.
+    let status = merge_without("child-1", &[first, (2, reply(5, Vec::new()))]).unwrap_err();
+    assert!(
+        status.message().contains("overlaps child 2 (child-2)"),
+        "{status:?}"
+    );
+}
+
+#[test]
 fn a_column_one_child_knows_is_known() {
     let request = request(Some("year > 3 && court == 'scotus'"));
     let children = ["a".to_string(), "b".to_string()];
@@ -121,10 +158,13 @@ fn a_column_one_child_knows_is_known() {
         filter_columns_known: known.to_vec(),
         ..reply(offset, Vec::new())
     };
-    let shares = [knowing(0, &[true, false]), knowing(10, &[false, false])];
+    let shares = [
+        (0, knowing(0, &[true, false])),
+        (1, knowing(10, &[false, false])),
+    ];
     let merged = merge_expansions(&request, &children, &shares).unwrap();
     assert_eq!(merged.filter_columns_known, vec![true, false]);
     // A child that answers for another number of leaves read another filter.
-    let shares = [knowing(0, &[true, false]), knowing(10, &[true])];
+    let shares = [(0, knowing(0, &[true, false])), (1, knowing(10, &[true]))];
     assert!(merge_expansions(&request, &children, &shares).is_err());
 }

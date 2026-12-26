@@ -36,10 +36,17 @@ impl NodeServiceImpl {
                 .as_ref()
                 .and_then(|view| view.filter.as_ref()),
         );
-        let label_count = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |store| store.next_doc_id() as usize);
+        // Without a filter every live row is a member, those of a shard
+        // that holds vectors and no documents included.
+        let label_count = if filter.is_none() && req.geo_filters.is_empty() {
+            usize::try_from(physical_rows(&guard))
+                .map_err(|_| Status::internal("shard row count does not fit usize"))?
+        } else {
+            guard
+                .bm25
+                .as_ref()
+                .map_or(0, |store| store.next_doc_id() as usize)
+        };
         let (_, allow, prune) = resolve_shard_filters(
             guard.bm25.as_ref(),
             guard.live_docs.words(),

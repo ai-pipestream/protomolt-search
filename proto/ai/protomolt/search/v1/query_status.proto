@@ -69,6 +69,12 @@ enum QueryIssueReason {
   // reached it, below rows the floor pruned. A request that refuses a
   // partial answer fails here too.
   QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
+  // A shard has started again and is still bringing back rows its last stop
+  // kept in the log: it answers without them. One issue for each such shard,
+  // whatever part of the query met it, so its stage is unspecified. A request
+  // that refuses a partial answer fails instead, and so does a route that
+  // needs every shard.
+  QUERY_ISSUE_REASON_ROWS_COMING_BACK = 14;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;
@@ -125,6 +131,20 @@ message QueryIssue {
   uint64 rows_retained = 6;
 }
 
+// What a shard says while it brings back rows that its last stop kept in the
+// log. A node sends it beside every answer that selects or counts rows, in
+// the response metadata `psearch-rows-coming-back-bin`, until it holds all of
+// them; an answer without it lacks none. A relay sends the sum of what its
+// children said during the call. Its `Bm25QueryStream` answers before its
+// children do, so there the sum is in the completion.
+message RowsComingBack {
+  // Rows the shard has to bring back. Some may be there already.
+  uint64 rows = 1;
+  // How many shards the rows are of: 1 from a node, and from a relay the
+  // shards below it that said so.
+  uint32 shards = 2;
+}
+
 // How many shards stand behind an answer. A shard the request's filter ruled
 // out before the search is not planned. A relay counts as the shards its
 // coverage reports. One that sends none, on a route whose answer carries no
@@ -136,7 +156,8 @@ message QueryCoverage {
   uint32 shards_planned = 1;
   // Planned shards that answered every stage in full.
   uint32 shards_complete = 2;
-  // Planned shards whose rows are in the answer but whose scan did not finish.
+  // Planned shards whose rows are in the answer but whose scan did not finish,
+  // or that answered without rows they are still bringing back.
   uint32 shards_partial = 3;
   // Planned shards with no row in the answer.
   uint32 shards_missing = 4;

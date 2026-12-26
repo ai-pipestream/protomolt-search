@@ -135,7 +135,7 @@ async fn node_values(texts: &[&str], varying: bool) -> NodeServer {
             ..Default::default()
         },
     ));
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .add_documents(tokio_stream::iter(
             texts
                 .iter()

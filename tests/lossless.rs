@@ -184,7 +184,7 @@ async fn every_shard_reports_the_seeded_calibration() {
     for addr in &cluster.node_addrs {
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let cal = client
-            .get_vector_backend(GetVectorBackendRequest {})
+            .get_vector_backend(GetVectorBackendRequest::default())
             .await
             .unwrap()
             .into_inner();
