@@ -47,7 +47,10 @@ impl ParentCollapse {
         let mut dirty = false;
         for candidate in batch {
             require_finite(&candidate)?;
-            let parent = parent_ids[&candidate.label];
+            // A row without a parent was deleted since the live rows were read.
+            let Some(&parent) = parent_ids.get(&candidate.label) else {
+                continue;
+            };
             let agg = self.parents.entry(parent).or_insert_with(|| {
                 dirty = true;
                 ParentAgg {
@@ -168,6 +171,24 @@ impl CoordinatorServiceImpl {
             };
             return Ok((empty, 0));
         }
+        loop {
+            let pass = self.parent_collapse_pass(request_id, vector, k, filters);
+            if let Some(collapsed) = pass.await? {
+                return Ok(collapsed);
+            }
+        }
+    }
+
+    /// One pass over the provider's stream. None when a shard was lost on the
+    /// way: its rows may have raised the floor, so the pass runs again with
+    /// its live rows left out.
+    async fn parent_collapse_pass(
+        &self,
+        request_id: &str,
+        vector: &[f32],
+        k: u32,
+        filters: &RequestFilters,
+    ) -> Result<Option<(CollapseStreamResult, u32)>, Status> {
         let ranges = self.product_label_ranges(QueryStage::Dense).await?;
         let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
@@ -192,6 +213,9 @@ impl CoordinatorServiceImpl {
                 ClusteredCandidateEvent::Batch(batch) => {
                     let batch_labels = collapse.admit_labels(&batch)?;
                     let parent_ids = self.product_parent_ids(&ranges, &batch_labels).await?;
+                    let Some(parent_ids) = parent_ids else {
+                        return Ok(None);
+                    };
                     if let Some(floor) = collapse.offer(batch, &parent_ids)? {
                         stream.raise_floor(floor)?;
                     }
@@ -207,7 +231,7 @@ impl CoordinatorServiceImpl {
             )));
         }
         let shards_skipped = mask.map_or(0, |mask| mask.skipped_count());
-        Ok((collapse.finish(), shards_skipped))
+        Ok(Some((collapse.finish(), shards_skipped)))
     }
 }
 

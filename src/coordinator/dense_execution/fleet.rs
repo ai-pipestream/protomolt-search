@@ -223,21 +223,16 @@ impl CoordinatorServiceImpl {
     pub(in crate::coordinator) async fn product_embedding(
         &self,
     ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        let deadline = self.fanout_deadline();
-        for (shard, addr) in self.node_addrs.iter().enumerate() {
-            let mut client = self.node_client(addr)?;
-            let asked = self.shard_call(shard, deadline);
-            tasks.push(tokio::spawn(async move {
-                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
-                asked.answer("embedding preflight", call).await
-            }));
-        }
+        let shards = 0..self.node_addrs.len();
+        let ask = |_, mut client: crate::link::NodeLink| async move {
+            let request = crate::pb::GetVectorBackendRequest {};
+            client.get_vector_backend(request).await
+        };
+        let backends = self
+            .ask_shards(QueryStage::Dense, "embedding preflight", shards, ask)
+            .await?;
         let mut held = None;
-        for (shard, task) in tasks.into_iter().enumerate() {
-            let backend = task.await.map_err(|error| {
-                Status::internal(format!("embedding preflight failed: {error}"))
-            })??;
+        for (shard, backend) in backends {
             hold_embedding(&mut held, &backend, shard)?;
         }
         Ok(held.flatten())

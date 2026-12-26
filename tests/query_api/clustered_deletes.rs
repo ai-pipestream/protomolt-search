@@ -260,3 +260,20 @@ async fn a_shard_of_vectors_alone_lists_its_live_rows() {
     assert_eq!(bitmap.label_count, N_DOCS as u64);
     assert_eq!(bitmap.bits, [0b1111_1011]);
 }
+
+/// A row deleted after the live rows were read and before its parent is, is
+/// left out of a collapsed `Search`. The delete does not fail the search, as
+/// it does not over the shards' own vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_before_the_parents_are_read_does_not_fail_a_collapse() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = clustered(&fleet).await;
+    let late = delete(fleet.node(0), vec![0]);
+    fleet.shard_0_calls.change_after("ResolveParents", 0, late);
+    let request = Request::new(search_request(&fleet, "", true));
+    let answer = coordinator.search(request).await;
+    assert!(fleet.shard_0_calls.changed());
+    let hits = answer.unwrap().into_inner().hits;
+    assert_eq!(hits.len(), K as usize);
+    assert!(hits.iter().all(|hit| hit.vector_id != 0), "{hits:?}");
+}

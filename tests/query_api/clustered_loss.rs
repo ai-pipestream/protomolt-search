@@ -49,7 +49,7 @@ pub(crate) async fn clustered_service() -> CoordinatorService {
     CoordinatorService::new(table)
 }
 
-async fn clustered_backend() -> ClusteredTurboVecBackend {
+pub(crate) async fn clustered_backend() -> ClusteredTurboVecBackend {
     ClusteredTurboVecBackend::in_process(clustered_service().await)
 }
 
@@ -231,7 +231,7 @@ async fn losing_shard_1_once_its_live_rows_are_read(
 
 /// Shard 1 goes down when the provider is asked, so after its live rows were
 /// read. A plain search needs nothing more of it, and its rows were live. A
-/// route that does need more fails for those rows, or drops them.
+/// route that does need more runs again without them, drops them or fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let fleet = FaultyFleet::start().await;
@@ -252,10 +252,13 @@ async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     assert_eq!(plain.coverage, coverage(2, 2, 0));
     assert_eq!(plain.hits.len(), N_DOCS);
 
+    // Only shard 1 knows its rows' parents, so the search runs again.
     let collapsed = coordinator.search(Request::new(search(true))).await;
     fleet.faults.heal();
-    let collapsed = collapsed.expect_err("only shard 1 knows its rows' parents");
-    assert_eq!(collapsed.code(), down, "{collapsed}");
+    let collapsed = collapsed.unwrap().into_inner();
+    assert_eq!(collapsed.coverage, coverage(2, 1, 1));
+    let mut ids = collapsed.hits.iter().map(|hit| hit.vector_id);
+    assert!(ids.all(|id| id < SHARD_DOCS as u64));
 
     let hybrid = HybridSearchRequest {
         field: "vector".into(),

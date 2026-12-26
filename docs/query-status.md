@@ -522,14 +522,15 @@ when the query pinned its read versions, fails with that shard's error under
 An answer of browse, the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
 The clustered vector backend is one index over the whole fleet, and it knows
-nothing of deletes or of shards that are away. Before it is asked, each shard
-says whether it holds deleted rows, or which of its rows pass the filter. A
-shard that fails that read, or was lost before it, has its rows left out of
-what the backend may return, and is counted as missing. A shard lost after
-that read still stands behind a plain vector `Search`, which asks it nothing
-more. A later read of it, such as the lineage read of a parent collapse or
-the closing version read of a `Query`, fails the request, as it does over the
-shards' own vectors.
+nothing of deletes or of shards that are away. Before it is asked, each
+shard says whether it holds deleted rows, or which of its rows pass the
+filter. A shard that fails that read, or was lost before it, has its rows
+left out of what the backend may return, and is counted as missing. A shard
+lost after that read still stands behind a plain vector `Search`, which asks
+it nothing more. A `Search` that collapses rows into parents reads each
+batch's lineage from its shards: when one fails that read, the pass runs
+again without its rows. A later read of a `Query`, such as its closing
+version read, fails the request, as it does over the shards' own vectors.
 
 ## What a restricted caller sees
 

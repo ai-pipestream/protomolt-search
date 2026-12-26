@@ -5,6 +5,8 @@ mod candidates;
 #[cfg(feature = "net")]
 mod parent_collapse;
 
+#[cfg(feature = "net")]
+use super::lineage::LineageFailure;
 use super::*;
 #[cfg(feature = "net")]
 use crate::pb::QueryStage;
@@ -266,11 +268,13 @@ impl CoordinatorServiceImpl {
     /// Resolve lineage in compact batches on the owning product shards. A
     /// document without stored lineage parents itself under the same tagged
     /// domain as the embedded path; raw document text never crosses this seam.
+    /// A row deleted since its shard listed the live ones has no parent here.
+    /// None when the request goes on without a shard that failed the read.
     pub(super) async fn product_parent_ids(
         &self,
         ranges: &[ProductLabelRange],
         labels: &[u64],
-    ) -> Result<HashMap<u64, u64>, Status> {
+    ) -> Result<Option<HashMap<u64, u64>>, Status> {
         let mut by_shard: HashMap<usize, Vec<u64>> = HashMap::new();
         for &label in labels {
             by_shard
@@ -280,20 +284,22 @@ impl CoordinatorServiceImpl {
         }
         let selection =
             crate::lineage::LineageSelection::new(&[crate::pb::LineageField::ParentId as i32])?;
-        let parents: HashMap<u64, u64> = self
-            .read_lineage(labels, &selection, Some(&by_shard))
-            .await?
+        let read = self
+            .read_lineage_of(labels, &selection, Some(&by_shard))
+            .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(LineageFailure {
+                shard: Some((shard, elapsed)),
+                error,
+            }) if self.lose_shard(shard, QueryStage::Dense, &error, elapsed) => return Ok(None),
+            Err(failure) => return Err(failure.error),
+        };
+        let parents = read
             .into_iter()
             .map(|(id, (parent, _))| (id, parent))
             .collect();
-        for &label in labels {
-            if !parents.contains_key(&label) {
-                return Err(Status::failed_precondition(format!(
-                    "product shard did not resolve parent identity for clustered label {label}"
-                )));
-            }
-        }
-        Ok(parents)
+        Ok(Some(parents))
     }
 
     #[cfg(feature = "net")]
