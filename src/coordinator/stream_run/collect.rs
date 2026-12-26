@@ -334,6 +334,18 @@ impl StreamRun<'_> {
                     .scan
                     .ok_or_else(|| Status::internal("IdentityReady has no scan certificate"))?
             }
+            // A shard that was told the bar and stopped while it went on
+            // (its images outdated, or the shard timeout passed) did not
+            // complete the scan past the pause: its answer up to there
+            // stands, as it would had it failed.
+            Some(stream_search_response::Payload::Summary(summary))
+                if ends_at_summary
+                    && self.together.is_paused(shard)
+                    && !summary.certified()
+                    && summary.issues.is_empty() =>
+            {
+                return self.stand(coordinator, shard);
+            }
             Some(stream_search_response::Payload::Summary(summary)) if ends_at_summary => summary,
             Some(stream_search_response::Payload::Summary(_)) => {
                 return Err(Status::failed_precondition(

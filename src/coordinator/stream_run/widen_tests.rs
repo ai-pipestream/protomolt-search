@@ -197,6 +197,37 @@ async fn the_answer_of_a_paused_shard_that_fails_stands_and_is_reported() {
     }
 }
 
+/// A shard told the bar that stops while it goes on sends an `Abandoned`
+/// summary: its answer up to the pause stands, with the late rows it sent,
+/// and it is counted as a widening skipped.
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_stops_while_it_goes_on_keeps_its_answer_to_the_pause() {
+    let filters = RequestFilters::default();
+    let coordinator = scoped(false);
+    let (mut run, mut shards) = two_shard_run(query(&filters));
+    send(&shards, A, from_a()).await;
+    send(&shards, B, from_b()).await;
+    take(&mut run, &coordinator).await.unwrap();
+    assert_eq!(bars(&mut shards.requests[0]).len(), 1);
+    let stopped = StreamSearchSummary {
+        status: QueryStatus::Warn as i32,
+        end_reason: crate::pb::StreamEndReason::Abandoned as i32,
+        ..scan(2, &[0.9, 0.5], 1)
+    };
+    let stopped = StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Summary(stopped)),
+    };
+    send(&shards, A, vec![one_row(2, 0.85, b"a2"), stopped]).await;
+    send(&shards, B, vec![settled(1, &[0.8, 0.4], 1)]).await;
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(ids(&result), [1, 2]);
+    assert_eq!(skipped(&result), 1);
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Success);
+    assert_eq!(outcome.coverage.shards_complete, 2);
+}
+
 #[tokio::test(start_paused = true)]
 async fn paused_shards_stand_when_time_runs_out() {
     let filters = RequestFilters::default();
