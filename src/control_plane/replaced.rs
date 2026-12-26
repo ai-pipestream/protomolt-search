@@ -42,7 +42,7 @@ impl<'a> OutputCopies<'a> {
         let mut nodes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for held in state.replicas.values() {
             if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
-                let ready = (held.ready && stays(state, held)).then_some(held.node_id.as_str());
+                let ready = (held.is_sure() && stays(state, held)).then_some(held.node_id.as_str());
                 nodes.entry(&held.shard_id).or_default().extend(ready);
             }
         }
@@ -196,6 +196,19 @@ impl DurableControlPlane {
         unused
     }
 
+    /// `copy` is the primary from now on, so it is not removed any more. Its
+    /// node can have removed it already and not have said so yet.
+    pub(super) fn keep_as_primary(state: &mut StoredState, copy: &StoredReplica) {
+        if stays(state, copy) {
+            return;
+        }
+        Self::keep_copy(state, copy);
+        let key = replica_key(&copy.shard_id, &copy.node_id);
+        if let Some(held) = state.replicas.get_mut(&key) {
+            held.confirmed = false;
+        }
+    }
+
     /// `copy` is needed, so it is not removed any more.
     pub(super) fn keep_copy(state: &mut StoredState, copy: &StoredReplica) {
         state.actions.retain(|action| !drops(action, copy));
@@ -204,9 +217,10 @@ impl DurableControlPlane {
     /// Whether `action` removes a copy that was replaced while no other is
     /// ready on a node that is there. The plan does not list such a removal:
     /// the node can be away for long, and the replacement can be lost by then.
-    /// The removal is listed again if that one is back. As with the copies of
-    /// a replaced shard, which [`Self::settle_leftovers`] decides on, another
-    /// copy does not count if it is to go itself.
+    /// The removal is listed again once the node of that one is back and has
+    /// reported it. As with the copies of a replaced shard, which
+    /// [`Self::settle_leftovers`] decides on, another copy does not count if it
+    /// is to go itself.
     pub(super) fn drops_the_last_copy(state: &StoredState, action: &StoredAction) -> bool {
         let is_there = |node_id: &str| {
             let node = state.nodes.get(node_id);
@@ -214,7 +228,7 @@ impl DurableControlPlane {
         };
         let is_beside = |held: &StoredReplica| {
             let is_of_shard = held.shard_id == action.shard_id;
-            is_of_shard && held.ready && is_there(&held.node_id) && stays(state, held)
+            is_of_shard && held.is_sure() && is_there(&held.node_id) && stays(state, held)
         };
         let mut left = state.replaced.iter().flat_map(|replaced| &replaced.copies);
         action.kind == DROP
@@ -230,8 +244,8 @@ impl DurableControlPlane {
             shard_id: action.shard_id.clone(),
             kind: action.kind,
             reason: format!(
-                "node {:?} keeps its copy of shard {:?} for now: no other ready copy that stays \
-                 is on a node that is there",
+                "node {:?} keeps its copy of shard {:?} for now: no node that is there has \
+                 reported another ready copy that stays",
                 action.target_node_id, action.shard_id
             ),
         };
