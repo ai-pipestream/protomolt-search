@@ -236,6 +236,36 @@ fn a_walk_that_goes_on_sends_nothing_under_the_bar() {
     assert!(went_on > 0 && compared > 0, "{went_on} and {compared}");
 }
 
+/// The live floor may have risen past the bar while the walk waited: it goes
+/// on under that floor, and sends every row it finds from there.
+#[test]
+fn a_walk_that_goes_on_sends_nothing_under_the_live_floor() {
+    let OneSided { index, far, .. } = one_sided();
+    let options = VectorSearchOptions::new().with_candidate_depth(K);
+    let mut compared = 0;
+    for query in far.as_chunks::<DIM>().0 {
+        let late = |live: Option<f32>| {
+            let paused = first(&index, query, options, f32::NEG_INFINITY).paused?;
+            let options = VectorSearchOptions {
+                minimum_score: live,
+                ..options
+            };
+            let mut late = Sent::new();
+            let bar = f32::NEG_INFINITY;
+            go_on(&index, query, options, (paused, bar), &mut late);
+            Some(late)
+        };
+        let Some(all) = late(None) else {
+            continue;
+        };
+        let floor = nth_best(&all, all.len() / 2).expect("late rows");
+        let sent = late(Some(floor)).expect("the walk pauses every time");
+        assert_eq!(sent, from(&all, floor));
+        compared += usize::from(sent.len() < all.len());
+    }
+    assert!(compared > 0);
+}
+
 /// The rows of `sent` that score at least `bar`.
 fn from(sent: &Sent, bar: f32) -> Sent {
     let rows = sent
