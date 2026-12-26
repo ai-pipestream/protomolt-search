@@ -39,8 +39,33 @@ impl CoordinatorServiceImpl {
 struct ParentAgg {
     best_score: f32,
     best_id: u64,
-    chunks: Vec<(u64, f32)>,
+    /// `(shard, chunk id, score)`.
+    chunks: Vec<(u32, u64, f32)>,
 }
+
+impl ParentAgg {
+    fn empty() -> Self {
+        Self {
+            best_score: f32::NEG_INFINITY,
+            best_id: u64::MAX,
+            chunks: Vec::new(),
+        }
+    }
+
+    /// Take a chunk in; returns whether it became the parent's best.
+    fn add(&mut self, shard: u32, doc: u64, score: f32) -> bool {
+        self.chunks.push((shard, doc, score));
+        let best = score > self.best_score || (score == self.best_score && doc < self.best_id);
+        if best {
+            self.best_score = score;
+            self.best_id = doc;
+        }
+        best
+    }
+}
+
+/// A chunk taken out of a collection: `(shard, chunk id, score, parent)`.
+pub(super) type HeldChunk = (u32, u64, f32, u64);
 
 pub(super) struct ParentCollector {
     parents: HashMap<u64, ParentAgg>,
@@ -76,27 +101,9 @@ impl ParentCollector {
         let mut dirty = false;
         for rec in bytes.as_chunks::<20>().0 {
             let doc = u64::from_le_bytes(rec[..8].try_into().expect("8-byte id"));
-            if !self.seen.insert((shard as u32, doc)) {
-                continue;
-            }
             let score = f32::from_le_bytes(rec[8..12].try_into().expect("4-byte score"));
             let parent = u64::from_le_bytes(rec[12..20].try_into().expect("8-byte parent"));
-            let agg = self.parents.entry(parent).or_insert_with(|| {
-                dirty = true;
-                ParentAgg {
-                    best_score: f32::NEG_INFINITY,
-                    best_id: u64::MAX,
-                    chunks: Vec::new(),
-                }
-            });
-            agg.chunks.push((doc, score));
-            if score > agg.best_score || (score == agg.best_score && doc < agg.best_id) {
-                if score > agg.best_score && score > self.kth {
-                    dirty = true;
-                }
-                agg.best_score = score;
-                agg.best_id = doc;
-            }
+            dirty |= self.insert((shard as u32, doc, score, parent));
         }
         let full = self.is_full(k);
         let mut raised = None;
@@ -110,6 +117,56 @@ impl ParentCollector {
             }
         }
         Ok(super::stream_run::BatchUpdate { full, kth: raised })
+    }
+
+    /// Take a chunk in when it is new; returns whether it may move the k-th
+    /// parent: a new parent, or a parent's best raised past the k-th.
+    fn insert(&mut self, (shard, doc, score, parent): HeldChunk) -> bool {
+        if !self.seen.insert((shard, doc)) {
+            return false;
+        }
+        let mut dirty = false;
+        let agg = self.parents.entry(parent).or_insert_with(|| {
+            dirty = true;
+            ParentAgg::empty()
+        });
+        let raised = score > agg.best_score && score > self.kth;
+        agg.add(shard, doc, score) && raised || dirty
+    }
+
+    /// How many parents score at least `floor`.
+    pub(super) fn hits_from(&self, floor: f32) -> usize {
+        let from = self.parents.values().filter(|agg| agg.best_score >= floor);
+        from.count()
+    }
+
+    /// Take every chunk of `shard` out of the collection and forget which
+    /// of its chunks were seen: another copy of the shard numbers its rows
+    /// on its own. The k-th parent stays a bound the floor already shared.
+    pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldChunk> {
+        let shard = shard as u32;
+        let mut taken = Vec::new();
+        self.parents.retain(|parent, agg| {
+            let chunks = std::mem::take(&mut agg.chunks);
+            *agg = ParentAgg::empty();
+            for (of, doc, score) in chunks {
+                if of == shard {
+                    taken.push((of, doc, score, *parent));
+                } else {
+                    agg.add(of, doc, score);
+                }
+            }
+            !agg.chunks.is_empty()
+        });
+        self.seen.retain(|(of, _)| *of != shard);
+        taken
+    }
+
+    /// Put back chunks [`Self::take_shard`] took.
+    pub(super) fn restore(&mut self, chunks: Vec<HeldChunk>) {
+        for chunk in chunks {
+            self.insert(chunk);
+        }
     }
 
     /// The top parents, their chunk groups, the chunk floor, and which
@@ -140,7 +197,8 @@ impl ParentCollector {
             let mut chunks: Vec<(u64, f32)> = agg
                 .chunks
                 .into_iter()
-                .filter(|&(_, score)| score >= chunk_floor)
+                .filter(|&(_, _, score)| score >= chunk_floor)
+                .map(|(_, doc, score)| (doc, score))
                 .collect();
             chunks.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
             groups.push(ParentGroup {

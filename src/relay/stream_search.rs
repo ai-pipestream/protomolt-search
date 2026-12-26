@@ -11,6 +11,7 @@ use crate::coordinator::{RequestFilters, ShardVectorRowProbe};
 use crate::metrics::Route;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{stream_search_request, StreamSearchRequest, StreamSearchResponse};
+use crate::read_to_end::ReadToEnd;
 use crate::stats_identity::{is_stale_stats_epoch, stale_stats_epoch_status};
 
 use super::map::MapSnapshot;
@@ -86,7 +87,7 @@ pub(super) fn child_error(shard: usize, addr: &str, route: &str, status: Status)
 /// The first frame of a `StreamSearch`, validated: it must be the start,
 /// carry no scoped read context, and name a valid floor and filters.
 async fn read_start(
-    inbound: &mut Streaming<StreamSearchRequest>,
+    inbound: &mut ReadToEnd<Streaming<StreamSearchRequest>>,
 ) -> Result<crate::pb::StartStreamSearch, Status> {
     let start = match inbound.message().await? {
         Some(StreamSearchRequest {
@@ -106,6 +107,7 @@ async fn read_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
+    crate::node::check_kept(&start)?;
     crate::node::validate_geo_filters(&start.geo_filters)?;
     if let Some(f) = start.filter.as_ref() {
         crate::filter::validate_filter(f)?;
@@ -140,7 +142,7 @@ fn stream_filters(start: &crate::pb::StartStreamSearch) -> RequestFilters {
 /// before the summary means the parent is gone, and the children are
 /// told so.
 fn spawn_parent_leg(
-    mut inbound: Streaming<StreamSearchRequest>,
+    mut inbound: ReadToEnd<Streaming<StreamSearchRequest>>,
     pump: Arc<RelaySignals>,
     identity_enabled: bool,
     ready: Arc<AtomicBool>,
@@ -187,7 +189,7 @@ impl RelayService {
         crate::metrics::timed_stream(Route::StreamSearch, request, |request| async move {
             let deadline =
                 grpc_timeout(request.metadata()).map(|d| tokio::time::Instant::now() + d);
-            let mut inbound = request.into_inner();
+            let mut inbound = ReadToEnd::new(request);
             let start = read_start(&mut inbound).await?;
             let filters = stream_filters(&start);
             let signals = Arc::new(RelaySignals::new(

@@ -52,6 +52,7 @@ BM25 rounds fail.
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
+| `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -108,15 +109,53 @@ both were, and as unavailable in every other case. A primary that reports
 
 A replica answers for its primary in two kinds of call.
 
-The first is the unary vector search of a request that is not pinned: a
-plain `Search` on a coordinator without `stream_search`, collapsing or not,
-and the vector leg of a cascade. The replica is asked for the same search
-once the primary has failed, or beside a primary that is slower than the
-hedge delay. The backend read that opens such a `Search` asks the replica
-of a primary that fails on its own too, without a hedge, and reports the
-failover under `QUERY_STAGE_ADMISSION`. A cascade has no backend read. On a
-coordinator with `stream_search` the backend read asks primaries only, as
-the streamed fan-out after it does.
+The first is the vector search of a request that is not pinned: a plain
+`Search`, collapsing or not, unary or streamed (on a coordinator with
+`stream_search`), and the vector leg of a cascade. On the unary route the
+replica is asked for the same search once the primary has failed, or beside
+a primary that is slower than the hedge delay. On the streamed route the
+replica is asked once the primary has failed, before it sent anything or in
+the middle of its scan. It runs the whole scan again from the floor the
+request had reached. A row id is a physical locator that each copy numbers
+on its own, so the answer takes the shard's rows from one copy only: the
+rows the primary sent are set aside, and the replica sends again each one
+the answer held. They come back only if the replica fails before sending
+anything, since floors they raised have already pruned other shards. A
+replica that fails after sending leaves its own rows, and when a floor had
+already been shared, the loss of the shard comes with a
+`PRUNED_BY_DROPPED_ROWS` issue: the answer may be short. A replica that
+answers in full opens at the shared floor and sends again every row that can
+still enter the answer; a graph walk may still miss one, and an answer left
+with fewer than `k` rows above the floor for it carries the same issue, also
+when a row from below the floor took the free place. On either route the
+main pass of a `SEEDED_CAP` search asks the copy of each shard that answered
+its seed pass first, primary or replica, so the seed's rows and the scanned
+rows carry one copy's ids. If the other copy answers after all, by a failover
+or by winning a race, or gives the shard back after it won, the pass runs
+again without anything of the seed's (`docs/hnsw.md`). A request that refuses a partial answer fails.
+
+With a hedge delay, a streamed shard whose primary has sent nothing when the
+delay passes gets its replica opened beside it, and the first copy to send
+anything answers for the shard; the other is stopped, and nothing it sends
+counts. No streamed row is kept before the race is decided, and rows held
+from the primary are set aside when the replica wins, so the shard's rows
+still come from one copy. A replica that fails in the race leaves the shard
+to its primary, its error weighed with the primary's should that fail too; a
+primary that fails in the race is a failover. A copy that won and fails later
+fails over to a fresh stream of the copy it beat, on the same rules as above:
+a primary to its replica, and a replica to the primary, which was only slower.
+When that primary answers in full it sends again every row that can still
+enter the answer. A full scan's answer is then whole and carries no issue. A
+graph walk that starts under a floor already shared may miss a row, and the
+search then runs once more, without racing the replica that broke, so none of
+its rows depend on the ones that were dropped: a `SEEDED_CAP` search always,
+and without its seed, any other search when fewer than `k` rows reach the
+shared floor. A primary that has sent
+something and then slows is not raced, nor is a shard whose stream opened on
+its replica.
+The backend read that opens a `Search` asks the replica of a primary that
+fails on its own too, without a hedge, and reports the failover under
+`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the
@@ -200,7 +239,9 @@ reranker that did not run does to the query:
 
 Two reasons give WARN even to a request that refuses a partial answer,
 because every row is still in the answer: `REPLICA_FAILOVER` and
-`MISSING_CANDIDATE`.
+`MISSING_CANDIDATE`. So does `PRUNED_BY_DROPPED_ROWS` beside no lost shard,
+where a row may be missing: every shard finished its scan, and a graph walk
+under a high floor missed a row the shard's other copy had found.
 
 A request that carries a cursor always refuses a partial answer, whatever it
 asks.
@@ -458,14 +499,29 @@ is fitted to a fleet that changed under it.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
-percentiles, suggest, rescore, candidate fetch for reranking, lineage reads,
+decomposed hybrid, cascade, the boolean fan-out, aggregations and
+percentiles, suggest, rescore, candidate fetch for reranking,
 membership reads, the clustered vector backend, the quality-profile
 preflight of a dense query, and each arm of a `VariantSearch`. An arm is
 held to every shard whatever it asks: the comparison carries no status, and
 a ranking over part of the fleet would read as a difference between arms.
 
-Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
+A browse is no such route: it lists rows, and the rows of the shards that
+answered stand in their order without the rest. It goes on without a shard
+like a scored search, whether it serves filters alone, a sorted lexical leaf
+or the unscored rows of a text that [filters stand
+for](query-api.md#filters-read-from-the-query-text). An aggregation over a
+browse is a count, so the query fails and names the shard the browse went on
+without.
+
+A lineage read, as a collapse by `parent_id` or `group_id` makes, does not
+ask a shard the request already went on without: the rows left to collapse
+are on the other shards, as for a collapse by a value column. A row kept
+from such a shard fails the read, since only that shard knows its lineage,
+and so does a shard that fails the read itself. Document expansion has its
+own [rule](query-api.md#document-mode).
+
+The boolean fan-out, decomposed hybrid and cascade hold the whole
 request to this from their first step. A shard that fails any call of
 theirs, the statistics round included, fails the query with its own error.
 A request that already went on without a shard, one that was unreachable
@@ -473,7 +529,7 @@ when the query pinned its read versions, fails with that shard's error under
 `UNAVAILABLE`, `DEADLINE_EXCEEDED` for a shard that timed out, or
 `RESOURCE_EXHAUSTED` for one that was out of capacity.
 
-An answer of browse, the boolean fan-out or decomposed hybrid counts every
+An answer of the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
 The clustered vector backend is one index over the whole fleet, so its
 answer counts every shard the request's filter did not rule out, and a
@@ -620,7 +676,8 @@ A boost or signal stage that follows an answer a relay gave without one of
 its children still asks that relay. The relay's statistics and rescore
 routes have no partial form: while the child is down the boost fails the
 query, and once it is back its statistics count although its rows are not
-in the answer.
+in the answer. Document mode's reads after the selection behave the same way
+([document mode](query-api.md#document-mode)).
 
 ## Console
 
@@ -630,13 +687,19 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 ## Evidence
 
 - `tests/query_api/shard_loss.rs`: an unreachable shard on the dense,
-  lexical and FP32 routes under each value of `allow_partial_results`,
+  lexical, FP32 and browse routes under each value of `allow_partial_results`,
   unary and streamed; zero shards answering; shard statistics; shards that
   score in different spaces; the dense receipt of an answer that went on
-  without a shard; browse, boolean and decomposed hybrid counting every
-  shard and failing without one; a membership read waiting no longer than
+  without a shard; boolean and decomposed hybrid counting every shard and
+  failing without one; a membership read waiting no longer than
   the shard timeout; a variant comparison failing without a shard whatever
   its arms accept.
+- `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
+  shard minting no cursor, the page after a cursor failing, an aggregation
+  naming the shard, and shard statistics.
+  `tests/turboembed_query/listing_loss.rs`: the same loss at admission, in the
+  scoring round and in the browse, over shards and over a relay, for every
+  kind of browse.
 - `tests/clustered_turbovec.rs`: the clustered backend and the shard
   fan-out report the same coverage.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round

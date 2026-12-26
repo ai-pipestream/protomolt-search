@@ -51,6 +51,21 @@ enum QueryIssueReason {
   QUERY_ISSUE_REASON_MISSING_CANDIDATE = 6;
   // A shard refused the call for lack of capacity.
   QUERY_ISSUE_REASON_RESOURCE_EXHAUSTED = 7;
+  // The copy of a shard that was asked first failed and its other copy
+  // answered instead: the answer keeps the second copy's rows only, since
+  // the two number their rows each on their own, but the first copy's rows
+  // had already raised the floor that pruned the other shards. A cap set by
+  // a seed pass is no such floor: when another copy answers than the one it
+  // was measured on, the search runs again without it. Reported in two cases.
+  // Beside the loss of the shard, when the second copy failed too after
+  // part of its scan: the answer may hold fewer than `k` rows, or miss rows
+  // the other shards held above the floor of the rows it keeps; a request
+  // that refuses a partial answer fails instead. And without a loss, when
+  // the second copy's graph walk did not find a row the first copy's had,
+  // and so the answer holds fewer than `k` rows above that floor: it is
+  // short, or its last rows are ones a shard sent before the floor reached
+  // it, below rows the floor pruned.
+  QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;
@@ -77,6 +92,15 @@ enum QueryStage {
   // The seed pass of a `FLOOR_PRUNE_MODE_SEEDED_CAP` vector search, which
   // seals the floor the vector search then prunes against.
   QUERY_STAGE_DENSE_SEED = 6;
+  // Document mode's expansion of the selected documents to every chunk.
+  // A shard lost here leaves the documents incomplete
+  // (`QueryGroup.complete` = false).
+  QUERY_STAGE_DOCUMENT_EXPANSION = 7;
+  // The listing of documents without a score, by id or in the order of a
+  // column: a query of filters alone, a text query sorted by a column, and
+  // the documents that follow the scored ones when filters stand for the
+  // whole text.
+  QUERY_STAGE_BROWSE = 8;
 }
 
 // One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.

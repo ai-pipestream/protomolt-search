@@ -28,13 +28,14 @@ pub(crate) use run::run;
 /// placed shard that states no slot limit one, with the node agent
 /// stopped.
 pub(crate) fn set_slot_limit(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut data_dir, mut shard, mut limit) = (None, None, None);
+    let (mut data_dir, mut collection, mut shard, mut limit) = (None, None, None, None);
     for arg in args {
         let (key, value) = arg
             .split_once('=')
             .ok_or_else(|| format!("set-slot-limit takes --key=value arguments, not {arg:?}"))?;
         match key {
             "--data-dir" => data_dir = Some(std::path::PathBuf::from(value)),
+            "--collection" => collection = Some(value.to_string()),
             "--shard" => shard = Some(value.to_string()),
             "--slot-limit" => {
                 limit = Some(
@@ -46,11 +47,19 @@ pub(crate) fn set_slot_limit(args: &[String]) -> Result<(), Box<dyn std::error::
             other => return Err(format!("set-slot-limit has no argument {other}").into()),
         }
     }
-    let usage = "usage: set-slot-limit --data-dir=DIR --shard=ID --slot-limit=N";
-    let (Some(data_dir), Some(shard), Some(limit)) = (data_dir, shard, limit) else {
+    let usage = "usage: set-slot-limit --data-dir=DIR --collection=NAME --shard=ID \
+                 --slot-limit=N (--collection= for the unnamed collection)";
+    let (Some(data_dir), Some(collection), Some(shard), Some(limit)) =
+        (data_dir, collection, shard, limit)
+    else {
         return Err(usage.into());
     };
-    let placed = pipestream_search::node_agent::set_placed_slot_limit(&data_dir, &shard, limit)?;
+    let placed = pipestream_search::node_agent::set_placed_slot_limit(
+        &data_dir,
+        &collection,
+        &shard,
+        limit,
+    )?;
     println!(
         "placed shard {:?}: ids {}..{limit}; the next start checks the ids it holds",
         placed.shard_id, placed.slot_offset
@@ -74,4 +83,9 @@ struct Startup<'a> {
     advertise: Option<(String, u16)>,
     /// Woken by every configured shard's flush.
     flush_notify: Arc<tokio::sync::Notify>,
+    /// Memory for keeping sealed vectors ready to scan, one limit for every
+    /// shard this process serves.
+    scan_memory: pipestream_search::vector::ScanMemory,
+    /// Memory for rows in no segment yet, one limit for the same shards.
+    write_memory: pipestream_search::node::WriteMemory,
 }

@@ -347,6 +347,7 @@ impl<'a> HybridRound<'a> {
             floor_prune: self.query.input.filters.floor_prune,
             floor_greediness_ppm: self.query.input.filters.floor_greediness_ppm,
             floor_clamp_min: self.query.input.filters.floor_clamp_min,
+            tie_complete: self.query.legs.cut_is_tie_complete(),
         }
     }
 }

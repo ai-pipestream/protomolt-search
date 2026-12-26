@@ -18,8 +18,13 @@
 mod append;
 mod batch;
 mod binding;
+mod child_tail;
 mod cutover;
+#[cfg(test)]
+mod half_row_tests;
 mod live;
+#[cfg(test)]
+mod live_fixture;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -30,18 +35,21 @@ use serde::{Deserialize, Serialize};
 use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
+use crate::pb::{HealthRequest, HealthResponse};
 
 pub use self::cutover::{atomic_live_cutover, source_range_in};
 pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
 pub use self::sync::sync_once;
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
-    plan_keyed_streams, MAX_STREAM_KEY_BYTES, STABLE_KEYS_METADATA, WAL_REPLAY_METADATA,
+    plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,
+    WAL_REPLAY_METADATA,
 };
 
 /// One child of a live reshard: where it serves, the hash range and
-/// slots it takes, its tips when the baseline was installed, and the
-/// rows the tail has applied to it since.
+/// slots it takes, its tips when the baseline was installed, and how far
+/// the tail has moved each of them since. The empty slot of a row without
+/// a document counts like any other.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveChild {
     pub addr: String,
@@ -53,6 +61,14 @@ pub struct LiveChild {
     pub base_document_slots: u64,
     pub applied_vectors: u64,
     pub applied_documents: u64,
+}
+
+impl LiveChild {
+    /// The rows the child has at the recorded point.
+    fn rows(&self) -> u64 {
+        let vectors = self.base_vectors + self.applied_vectors;
+        vectors.max(self.base_document_slots + self.applied_documents)
+    }
 }
 
 /// The durable cursor of a live reshard: the source and the hash range
@@ -116,6 +132,14 @@ impl LiveReshardState {
             ));
         }
         Ok(())
+    }
+
+    /// Whether `source` holds exactly the rows the children are recorded
+    /// with: nothing was written there since. A seal alone, or a compaction
+    /// that rewrites the same rows, changes nothing.
+    fn covers(&self, source: &HealthResponse) -> bool {
+        let rows: u64 = self.children.iter().map(LiveChild::rows).sum();
+        source.deleted_docs == 0 && source.num_vectors.max(source.document_slots) == rows
     }
 
     /// The child whose range holds the stable key's hash.
@@ -214,6 +238,23 @@ fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
     Ok(NodeServiceClient::new(endpoint.connect_lazy())
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
+}
+
+async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
+    Ok(client(addr)?
+        .health(HealthRequest {})
+        .await
+        .map_err(|error| format!("{what} health {addr}: {error}"))?
+        .into_inner())
+}
+
+/// A write that brings a replica what its primary has logged.
+fn to_replica<T>(write: T) -> tonic::Request<T> {
+    let mut request = tonic::Request::new(write);
+    let says_so = tonic::metadata::MetadataValue::from_static("1");
+    let metadata = request.metadata_mut();
+    metadata.insert(REPLICA_WRITE_METADATA, says_so);
+    request
 }
 
 /// A one-row append stream carrying the row's stable routing key.

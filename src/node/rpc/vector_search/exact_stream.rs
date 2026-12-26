@@ -6,6 +6,7 @@ use super::exact_scan::{
     admitted_vector_rows, collect_checked_chunk_slots, exact_part_counts, exact_row_span,
     vector_row_ranges, EXACT_SCAN_CHUNK_ROWS,
 };
+use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
     BatchPacking, StreamScanCtx, StreamScanResult,
@@ -35,6 +36,7 @@ struct ExactStreamTotals {
 }
 
 struct ChunkScratch {
+    own: Option<OwnTop>,
     slots: Vec<usize>,
     batch_slots: Vec<i64>,
     batch_scores: Vec<f32>,
@@ -61,26 +63,35 @@ fn score_and_emit_chunk(
     out.fp32_tasks = out.fp32_tasks.max(scored.tasks);
     scratch.batch_slots.clear();
     scratch.batch_scores.clear();
+    let own_floor = scratch.own.as_ref().and_then(OwnTop::floor);
+    let floor_now = own_floor.map_or(floor_now, |own| own.max(floor_now));
     for (slot, score) in scored.rows {
         if score >= floor_now {
             scratch.batch_slots.push(slot as i64);
             scratch.batch_scores.push(score);
         }
     }
-    if scratch.batch_slots.is_empty() {
-        return Ok(false);
-    }
-    out.emitted += scratch.batch_slots.len() as u64;
     let batch = crate::vector::VectorStreamBatch {
         query_index: 0,
         block_base: start,
         scores: &scratch.batch_scores,
         slots: &scratch.batch_slots,
+        opportunistic: false,
     };
-    Ok(
-        emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)
-            == VectorStreamControl::Stop,
-    )
+    let batch = match &mut scratch.own {
+        Some(own) => own.cut(&batch),
+        None => batch,
+    };
+    if batch.slots.is_empty() {
+        return Ok(false);
+    }
+    out.emitted += batch.slots.len() as u64;
+    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots);
+    if let Some(own) = &mut scratch.own {
+        own.trim(&run.ctx.scan_tx, run.packing.stride());
+        out.emitted = own.kept();
+    }
+    Ok(sent == VectorStreamControl::Stop)
 }
 
 fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, Status> {
@@ -91,6 +102,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
     };
     let mut out = ExactStreamTotals::default();
     let mut scratch = ChunkScratch {
+        own: OwnTop::of(&run.ctx.start, run.packing.parents),
         slots: Vec::new(),
         batch_slots: Vec::new(),
         batch_scores: Vec::new(),
@@ -171,6 +183,7 @@ fn build_exact_stream_summary(
         fp32_pages_touched: totals.fp32_pages,
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
+        rows_version: Vec::new(),
     }
 }
 
@@ -260,5 +273,6 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    terminal.rows_version = guard.rows_version()?;
     Ok((terminal, identities))
 }

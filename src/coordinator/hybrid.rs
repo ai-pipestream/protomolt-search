@@ -88,7 +88,17 @@ impl CoordinatorServiceImpl {
                 Err(error) => return Err(error),
                 Ok((hits, mut debug, exec)) => {
                     if let Some(debug) = debug.as_mut() {
-                        debug.terms = lexical.terms;
+                        debug.terms = lexical.terms.clone();
+                    }
+                    // A signal asks for the body's statistics, not another
+                    // field's.
+                    if lexical.field.is_empty() {
+                        self.remember_lexical_basis(super::request_scope::LexicalBasis {
+                            terms: lexical.terms,
+                            analysis_fingerprint: lexical.analysis_fingerprint,
+                            global: lexical.global,
+                            claims,
+                        });
                     }
                     return Ok((hits, debug, stats_ms, exec));
                 }
@@ -124,10 +134,12 @@ impl CoordinatorServiceImpl {
             if !two_level && query.legs().vector_weight == 0.0 {
                 return Ok(vec![Vec::new(); self.node_addrs.len()]);
             }
+            // The leg of a two-level round is cut where it is fused.
+            let tie_complete = !two_level && query.legs().cut_is_tie_complete();
             self.clustered_local_vector_legs(
                 query.input().request_id(),
                 query.input().vector(),
-                query.legs().leg_k,
+                fusion::LegCut::raw(query.legs().leg_k as usize, tie_complete),
                 query.input().filters(),
                 &ranges,
                 mask,

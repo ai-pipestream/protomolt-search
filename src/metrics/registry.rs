@@ -127,6 +127,8 @@ pub struct Reading {
     pub(super) scan: [u64; SCAN_COUNTERS.len()],
     pub(super) batches: u64,
     pub(super) batched_jobs: u64,
+    pub(super) scan_memory: crate::vector::ScanMemoryUse,
+    pub(super) write_memory: crate::node::WriteMemoryUse,
     pub(super) shards: Vec<ShardGauges>,
     pub(super) members: Vec<MemberGauges>,
 }
@@ -241,6 +243,8 @@ pub fn read_with_member(gauges: &[GaugeProvider], members: &[MemberGaugeProvider
         scan,
         batches,
         batched_jobs,
+        scan_memory: crate::vector::ScanMemory::process_use(),
+        write_memory: crate::node::WriteMemory::process_use(),
         shards: gauges.iter().map(|g| g()).collect(),
         members: members.iter().map(|g| g()).collect(),
     }

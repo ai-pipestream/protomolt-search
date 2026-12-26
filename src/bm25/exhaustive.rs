@@ -1,6 +1,6 @@
 //! Exhaustive lexical accumulation with wire-score ranking.
 
-use super::request::{Controls, Flat};
+use super::request::{Controls, Flat, Hooks};
 use super::{idf, passes, tf_norm, FieldQuery, FusedDoc, Phrase, ScoredDoc};
 use std::collections::HashMap;
 
@@ -42,21 +42,29 @@ impl Members for Vec<u32> {
 /// The production exhaustive scorer: accumulates over the doc/tf run and
 /// fetches offsets only for the `k` survivors. A finite floor drops
 /// documents below it before ranking.
-pub(super) fn flat(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<ScoredDoc> {
+pub(super) fn flat(
+    query: &Flat<'_>,
+    controls: &Controls<'_>,
+    hooks: &mut Hooks<'_>,
+) -> Vec<ScoredDoc> {
     debug_assert_eq!(query.terms.len(), query.stats.dfs.len());
     if controls.k == 0 {
         return Vec::new();
     }
     if !controls.include_offsets {
-        flat_with::<()>(query, controls)
+        flat_with::<()>(query, controls, hooks)
     } else if query.terms.len() <= 64 {
-        flat_with::<u64>(query, controls)
+        flat_with::<u64>(query, controls, hooks)
     } else {
-        flat_with::<Vec<u32>>(query, controls)
+        flat_with::<Vec<u32>>(query, controls, hooks)
     }
 }
 
-fn flat_with<M: Members>(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<ScoredDoc> {
+fn flat_with<M: Members>(
+    query: &Flat<'_>,
+    controls: &Controls<'_>,
+    hooks: &mut Hooks<'_>,
+) -> Vec<ScoredDoc> {
     let Flat {
         store,
         terms,
@@ -85,8 +93,11 @@ fn flat_with<M: Members>(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<Score
         .filter(|(_, score, _)| floor.is_none_or(|floor| *score >= floor))
         .collect();
     super::ranking::sort_truncate(&mut docs, controls.k);
-    docs.into_iter()
-        .map(|(doc_id, score, members)| {
+    hooks.offer_all(docs.iter().map(|&(doc_id, score, _)| (doc_id, score)));
+    hooks.render(
+        docs.into_iter(),
+        |&(_, score, _)| score,
+        |(doc_id, score, members)| {
             let term_offsets = if controls.include_offsets {
                 members
                     .into_positions(terms.len())
@@ -100,8 +111,8 @@ fn flat_with<M: Members>(query: &Flat<'_>, controls: &Controls<'_>) -> Vec<Score
                 score,
                 term_offsets,
             }
-        })
-        .collect()
+        },
+    )
 }
 
 /// Per-document fused accumulation state: additive base score, strongest
@@ -147,6 +158,7 @@ pub(super) fn fused(
     fields: &[FieldQuery<'_>],
     controls: &Controls<'_>,
     phrase: Option<Phrase<'_>>,
+    hooks: &mut Hooks<'_>,
 ) -> Vec<FusedDoc> {
     for fq in fields {
         debug_assert_eq!(fq.terms.len(), fq.stats.dfs.len());
@@ -156,11 +168,11 @@ pub(super) fn fused(
     }
     let total_pairs: usize = fields.iter().map(|fq| fq.terms.len()).sum();
     if !controls.include_offsets {
-        fused_with::<()>(fields, controls, phrase, total_pairs)
+        fused_with::<()>(fields, controls, phrase, total_pairs, hooks)
     } else if total_pairs <= 64 {
-        fused_with::<u64>(fields, controls, phrase, total_pairs)
+        fused_with::<u64>(fields, controls, phrase, total_pairs, hooks)
     } else {
-        fused_with::<Vec<u32>>(fields, controls, phrase, total_pairs)
+        fused_with::<Vec<u32>>(fields, controls, phrase, total_pairs, hooks)
     }
 }
 
@@ -169,6 +181,7 @@ fn fused_with<M: Members>(
     controls: &Controls<'_>,
     phrase: Option<Phrase<'_>>,
     total_pairs: usize,
+    hooks: &mut Hooks<'_>,
 ) -> Vec<FusedDoc> {
     let mut scores: HashMap<u32, FusedAccum<M>> = HashMap::new();
     let mut field_base = 0usize;
@@ -212,8 +225,11 @@ fn fused_with<M: Members>(
     } else {
         Vec::new()
     };
-    docs.into_iter()
-        .map(|(doc_id, score, members)| {
+    hooks.offer_all(docs.iter().map(|&(doc_id, score, _)| (doc_id, score)));
+    hooks.render(
+        docs.into_iter(),
+        |&(_, score, _)| score,
+        |(doc_id, score, members)| {
             let term_offsets = if controls.include_offsets {
                 members
                     .into_positions(total_pairs)
@@ -231,6 +247,6 @@ fn fused_with<M: Members>(
                 score,
                 term_offsets,
             }
-        })
-        .collect()
+        },
+    )
 }

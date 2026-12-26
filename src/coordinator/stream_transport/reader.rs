@@ -3,10 +3,10 @@
 use super::*;
 use crate::coordinator::request_entry::FanoutTerms;
 
-type StreamInboundSender = mpsc::Sender<(usize, Result<Option<StreamSearchResponse>, Status>)>;
+type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 pub(super) struct StreamReader {
-    pub(super) shard: usize,
+    pub(super) tag: super::CopyTag,
     pub(super) client: crate::link::NodeLink,
     pub(super) requests: mpsc::Receiver<StreamSearchRequest>,
     pub(super) merged: StreamInboundSender,
@@ -19,7 +19,7 @@ pub(super) struct StreamReader {
 impl StreamReader {
     pub(super) async fn run(self) {
         let Self {
-            shard,
+            tag,
             mut client,
             requests,
             merged,
@@ -28,12 +28,12 @@ impl StreamReader {
             receipt_by,
         } = self;
         let admitted = admission.as_deref().map(|barrier| (barrier, receipt_by));
-        let read = forward_stream_reader(&mut client, shard, requests, &merged, admitted);
+        let read = forward_stream_reader(&mut client, tag, requests, &merged, admitted);
         if let Err(error) = read.await {
             if let Some(admission) = &admission {
-                terms.settle(admission, shard, &error);
+                terms.settle(admission, tag.shard(), &error);
             }
-            let _ = merged.send((shard, Err(error))).await;
+            let _ = merged.send((tag, Err(error))).await;
         }
     }
 }
@@ -44,7 +44,7 @@ impl StreamReader {
 /// which alone knows which rows it holds when time runs out.
 async fn forward_stream_reader(
     client: &mut crate::link::NodeLink,
-    shard: usize,
+    tag: super::CopyTag,
     requests: mpsc::Receiver<StreamSearchRequest>,
     merged: &StreamInboundSender,
     admitted: Option<(&crate::vector_read::VectorReadBarrier, tokio::time::Instant)>,
@@ -55,14 +55,15 @@ async fn forward_stream_reader(
         Some((admission, receipt_by)) => {
             let receipt = async {
                 let mut inbound = open.await?.into_inner();
-                admission.receipt(shard, &mut inbound).await?;
+                admission.receipt(tag.shard(), &mut inbound).await?;
                 Ok::<_, Status>(inbound)
             };
             let inbound = tokio::time::timeout_at(receipt_by, receipt)
                 .await
                 .unwrap_or_else(|_| {
                     Err(Status::deadline_exceeded(format!(
-                        "shard {shard} sent no read receipt within the shard timeout"
+                        "shard {} sent no read receipt within the shard timeout",
+                        tag.shard()
                     )))
                 })?;
             admission.wait().await?;
@@ -72,12 +73,12 @@ async fn forward_stream_reader(
     loop {
         match crate::vector_read::next(&mut inbound).await? {
             Some(message) => {
-                if merged.send((shard, Ok(Some(message)))).await.is_err() {
+                if merged.send((tag, Ok(Some(message)))).await.is_err() {
                     return Ok(());
                 }
             }
             None => {
-                let _ = merged.send((shard, Ok(None))).await;
+                let _ = merged.send((tag, Ok(None))).await;
                 return Ok(());
             }
         }

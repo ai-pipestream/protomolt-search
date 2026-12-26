@@ -27,10 +27,16 @@ impl NodeAgent {
     /// grants a lease), renew a third of the granted lease after the
     /// request that granted it, report on the timer and after every
     /// flush, and run the worker every reconcile interval. Each loop
-    /// ends when `shutdown` turns true.
-    pub fn start(&self, shutdown: watch::Receiver<bool>) -> Vec<tokio::task::JoinHandle<()>> {
+    /// ends when `shutdown` turns true. A data directory in the layout
+    /// from before collection roots fails here, before the agent
+    /// registers ([`super::check_data_dir_layout`]).
+    pub fn start(
+        &self,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
+        super::check_data_dir_layout(&self.inner.config.data_dir)?;
         let agent = self.clone();
-        vec![tokio::spawn(async move { agent.run(shutdown).await })]
+        Ok(vec![tokio::spawn(async move { agent.run(shutdown).await })])
     }
 
     async fn run(self, mut shutdown: watch::Receiver<bool>) {
@@ -39,10 +45,17 @@ impl NodeAgent {
             return;
         };
         let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.open_placed().await {
-            eprintln!("node {node_id:?}: {error}");
+        match self.open_placed().await {
+            Ok(opened) if opened.is_empty() => {}
+            Ok(_) => {
+                let template = &self.inner.config.template;
+                if template.vector_mmap {
+                    eprintln!("{}", template.scan_memory.startup_report());
+                }
+            }
+            Err(error) => eprintln!("node {node_id:?}: {error}"),
         }
-        if let Err(error) = self.report_all().await {
+        if let Err(error) = self.first_report().await {
             eprintln!("node {node_id:?}: report: {error}");
         }
         let report_every = Duration::from_millis(self.inner.config.report_ms.max(100));
@@ -52,6 +65,16 @@ impl NodeAgent {
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
         let _ = tokio::join!(lease_loop, report_loop, worker_loop);
         self.stop();
+    }
+
+    /// End what splits left when the node stopped, and report every served
+    /// shard after it: a source that its children have replaced is none of
+    /// them any more.
+    async fn first_report(&self) -> Result<usize, String> {
+        let plan = self.plan().await?;
+        let settled = self.settle_splits(&plan).await;
+        let reported = self.report_all_with(&plan).await;
+        settled.and(reported)
     }
 
     /// Register, retrying every second until the plane grants a lease.

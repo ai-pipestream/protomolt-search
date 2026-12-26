@@ -105,6 +105,8 @@ pub(crate) fn physical_rows(guard: &ShardState) -> u64 {
 #[derive(Default)]
 pub(crate) struct ShardState {
     pub(crate) index: Option<VectorIndex>,
+    /// The empty image at the index path, as this process wrote it.
+    pub(crate) empty_image: crate::node::storage::vector_state::EmptyImage,
     /// Row-major FP32 vectors aligned one-for-one with provider slots.
     pub(crate) exact_vectors: Option<ExactVectorStore>,
     /// Generation-bound multi-resolution rows swapped atomically on publication.
@@ -128,6 +130,9 @@ pub(crate) struct ShardState {
     /// Monotonic BM25 mutation counter enforced via `TermStats` claims; starts
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,
+    /// Counts the changes that removed rows or numbered them anew; see
+    /// [`ShardState::rows_version`].
+    pub(crate) rows_revision: u64,
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
     pub(crate) stats_incarnation: crate::stats_identity::StatsIncarnation,
@@ -135,6 +140,9 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// What the rows outside every segment count for under the node's
+    /// write memory.
+    pub(crate) unsealed: UnsealedRows,
 }
 
 #[derive(Clone)]
@@ -179,7 +187,33 @@ impl ShardState {
     }
 
     /// Never wrap a mutation version into one a coordinator may still hold.
+    /// For a change that may remove rows or number them anew.
     pub(crate) fn advance_stats_epoch(&mut self) {
+        self.advance_stats_epoch_keeping_rows();
+        self.advance_rows_revision();
+    }
+
+    pub(crate) fn advance_rows_revision(&mut self) {
+        if let Some(next) = self.rows_revision.checked_add(1) {
+            self.rows_revision = next;
+        } else {
+            self.stats_incarnation = Default::default();
+            self.rows_revision = 0;
+        }
+    }
+
+    /// What a scan under this guard reads, as `SearchShardDone.rows_version`
+    /// states it: this copy's lifetime, whose identity is random, and the
+    /// changes to its rows other than appends.
+    pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
+        let mut version = self.stats_incarnation.bytes()?;
+        version.extend_from_slice(&self.rows_revision.to_le_bytes());
+        Ok(version)
+    }
+
+    /// As [`Self::advance_stats_epoch`], for a change that leaves every row
+    /// it finds live and under its id: an append, or a seal.
+    pub(crate) fn advance_stats_epoch_keeping_rows(&mut self) {
         self.files_current = false;
         if let Some(next) = self.stats_epoch.checked_add(1) {
             self.stats_epoch = next;

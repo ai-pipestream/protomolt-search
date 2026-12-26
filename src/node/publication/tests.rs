@@ -208,3 +208,48 @@ fn publication_cannot_bypass_wal_recovery() {
     drop(node);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A published change of rows ends what a coordinator read from them
+/// before: the version a scan names moves with it.
+#[test]
+fn a_publication_that_retires_rows_moves_the_rows_version() {
+    let (root, config, old) = fixture("rows-version");
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let version = || read_shard(&node.state).rows_version().unwrap();
+    let before = version();
+    let retired = SegmentRowRetirement {
+        segment_id: "old".into(),
+        rows: vec![0],
+    };
+    node.publish_segment_rows_blocking(claim(&node), old.epoch(), &[retired], vec![])
+        .unwrap();
+    assert_ne!(version(), before);
+    drop(node);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// It asks for the fence at its start and can wait for the shard after that.
+#[test]
+fn a_publication_that_waited_for_the_shard_does_not_get_into_a_copy() {
+    use crate::compaction::segment_staging_hook::{install_at, Point};
+    let (root, config, old) = fixture("copy");
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let publish = || {
+        let first_row = [SegmentRowRetirement {
+            segment_id: "old".into(),
+            rows: vec![0],
+        }];
+        node.publish_segment_rows_blocking(claim(&node), old.epoch(), &first_row, vec![])
+    };
+    install_at(Point::ShardAwaited, config.index_path.unwrap(), |node| {
+        node.fence_clients("it moves".to_string());
+        Ok(())
+    });
+    let refused = publish().unwrap_err();
+    assert!(refused.message().contains("holds a copy"), "{refused}");
+    assert!(!read_shard(&node.state).live_docs.is_deleted(0));
+    node.lift_ingest_fence("it moves");
+    publish().unwrap();
+    assert!(read_shard(&node.state).live_docs.is_deleted(0));
+    std::fs::remove_dir_all(root).unwrap();
+}

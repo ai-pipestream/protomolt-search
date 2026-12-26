@@ -4,6 +4,8 @@ mod collect;
 mod finish;
 mod seeded;
 
+use seeded::{KnownCopies, SeededStream};
+
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
 use super::*;
@@ -34,6 +36,9 @@ pub(super) struct StreamRunResult {
     pub skipped: Option<Vec<bool>>,
     /// The cap of a `SEEDED_CAP` seed pass.
     pub seeded_cap: Option<f32>,
+    /// Whether the fan-out that pruned under it was dropped and this one
+    /// ran as `LOCAL_ONLY`.
+    pub seeded_cap_dropped: bool,
 }
 
 impl StreamRunResult {
@@ -48,6 +53,7 @@ impl StreamRunResult {
             parents_colocated: false,
             skipped: None,
             seeded_cap: None,
+            seeded_cap_dropped: false,
         }
     }
 }
@@ -74,11 +80,11 @@ impl StreamCollector {
     fn batch(
         &mut self,
         shard: usize,
-        batch: &crate::pb::StreamSearchBatch,
+        batch: crate::pb::StreamSearchBatch,
         k: u32,
     ) -> Result<BatchUpdate, Status> {
         match self {
-            Self::Rows(rows) => rows.batch(shard, batch, k),
+            Self::Rows(rows) => rows.batch(shard, batch),
             Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
                 "shard {shard} sent identities on a collapse stream"
             ))),
@@ -86,13 +92,63 @@ impl StreamCollector {
         }
     }
 
-    fn publish(&self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
+    /// Take every row of `shard` out, for a failover to its other copy.
+    fn take_shard(&mut self, shard: usize) -> Stash {
+        match self {
+            Self::Rows(rows) => Stash::Rows(rows.take_shard(shard)),
+            Self::Parents(parents) => Stash::Parents(parents.take_shard(shard)),
+        }
+    }
+
+    /// How many hits, or parents of a collapse, score at least `floor`.
+    fn hits_from(&self, floor: f32) -> usize {
+        match self {
+            Self::Rows(rows) => rows.hits_from(floor),
+            Self::Parents(parents) => parents.hits_from(floor),
+        }
+    }
+
+    /// Put back what [`Self::take_shard`] took.
+    fn restore(&mut self, stash: Stash) -> Result<(), Status> {
+        match (self, stash) {
+            (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held),
+            (Self::Parents(parents), Stash::Parents(held)) => {
+                parents.restore(held);
+                Ok(())
+            }
+            _ => Err(Status::internal(
+                "a stash restored into another kind of collector",
+            )),
+        }
+    }
+
+    fn publish(&mut self, coordinator: &CoordinatorServiceImpl, fingerprint: &str) {
+        if coordinator.query_progress.is_none() {
+            return;
+        }
         if let Self::Rows(rows) = self {
             coordinator.publish_progress(
                 crate::pb::QueryStreamPhase::Dense,
                 rows.snapshot(),
                 fingerprint.to_string(),
             );
+        }
+    }
+}
+
+/// A failed-over shard's rows from the copy that failed, set aside: each
+/// copy numbers its rows on its own, so the answer takes the shard's rows
+/// from one copy only.
+enum Stash {
+    Rows(Vec<super::stream_search::HeldRow>),
+    Parents(Vec<super::stream_collapse::HeldChunk>),
+}
+
+impl Stash {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Rows(rows) => rows.is_empty(),
+            Self::Parents(chunks) => chunks.is_empty(),
         }
     }
 }
@@ -119,6 +175,25 @@ struct StreamCompletion {
     /// Shards this fan-out went on without: the error each was given up
     /// for, and how long it had been given.
     lost: Vec<Option<(Status, Duration)>>,
+    /// Shards whose other copy the fan-out asked after a failure, with the
+    /// error of the copy that answered until then: the primary, or a
+    /// replica that answered the seed pass or won a race.
+    failed_over: Vec<Option<Status>>,
+    /// Shards whose replica answers for them.
+    by_replica: Vec<bool>,
+    /// Per failed-over shard, the failed copy's rows set aside until the
+    /// other copy sends anything, with what `pruned_with` says without them.
+    stashed: Vec<Option<(Stash, bool)>>,
+    /// Per shard, whether rows of a copy that no longer answers for it had
+    /// already raised a floor the other shards pruned under: without them
+    /// the answer may be short.
+    pruned_with: Vec<bool>,
+    /// Per shard, the error of a replica that failed while racing its
+    /// primary, here or in a run dropped before this one, weighed with the
+    /// primary's own failure, should it fail. It is not asked again.
+    replica_error: Vec<Option<Status>>,
+    /// Shards whose answering copy has sent a message.
+    heard: Vec<bool>,
     /// Shards the fan-out asked.
     asked: Vec<bool>,
     remaining: usize,
@@ -152,6 +227,12 @@ impl StreamCompletion {
             terminal: summaries.clone(),
             summaries,
             lost: vec![None; n_nodes],
+            failed_over: vec![None; n_nodes],
+            by_replica: vec![false; n_nodes],
+            stashed: (0..n_nodes).map(|_| None).collect(),
+            pruned_with: vec![false; n_nodes],
+            replica_error: vec![None; n_nodes],
+            heard: vec![false; n_nodes],
             remaining: asked.iter().filter(|asked| **asked).count(),
             asked,
             last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
@@ -159,6 +240,18 @@ impl StreamCompletion {
             colocation: crate::colocation::FleetColocation::new(n_nodes, Some(&ruled_out)),
             skipped: None,
         }
+    }
+
+    /// The shards the fan-out opens on their replica, and those whose
+    /// replica is not asked.
+    fn asking(mut self, copies: &KnownCopies) -> Self {
+        for shard in &copies.on_replica {
+            self.by_replica[*shard as usize] = true;
+        }
+        for (shard, error) in &copies.replica_failed {
+            self.replica_error[*shard] = Some(error.clone());
+        }
+        self
     }
 
     /// Keep the skip set the fan-out opens by, for the evidence.
@@ -268,11 +361,12 @@ impl StreamQuery<'_> {
             self.collapse,
             self.filters,
             self.identity_limits(timeout_ms),
-        )?;
+        )?
+        .with_replica_failover();
         if self.collapse {
-            Ok(open)
+            Ok(open.keeping(None, Some(self.k)))
         } else {
-            open.with_inline_identities()
+            open.keeping(Some(self.k), None).with_inline_identities()
         }
     }
 }
@@ -294,10 +388,49 @@ impl CoordinatorServiceImpl {
             return Ok(StreamRunResult::empty());
         }
         self.ensure_shard_vector_rows().await?;
-        let seeded = self.stream_seed(query).await?;
-        let query = seeded.as_ref().map_or(query, |seeded| seeded.query(query));
+        let Some(seeded) = self.stream_seed(query).await? else {
+            let mut run = self.start_stream_run(query, None, &KnownCopies::default())?;
+            run.collect(self).await?;
+            if run.short_by_a_broken_replica() {
+                let known = run.drop_answer(self);
+                run = self.start_stream_run(query, None, &known)?;
+                run.collect(self).await?;
+            }
+            return run.finish(self).await;
+        };
+        let known = KnownCopies {
+            on_replica: seeded.on_replica(),
+            ..Default::default()
+        };
+        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &known)?;
+        run.collect(self).await?;
+        if run.stood_by(&seeded) {
+            let mut result = run.finish(self).await?;
+            seeded.complete(&mut result);
+            return Ok(result);
+        }
+        let known = run.drop_answer(self);
+        let mut again = self.start_stream_run(query, None, &known)?;
+        again.collect(self).await?;
+        let mut result = again.finish(self).await?;
+        result.seeded_cap_dropped = true;
+        Ok(result)
+    }
+
+    /// Open the streams of one run of `query`, whose collector starts with
+    /// the rows of its seed pass when it had one. `copies` says which
+    /// shards are asked through their replica first, and whose replica is
+    /// not asked.
+    fn start_stream_run<'q>(
+        &self,
+        query: StreamQuery<'q>,
+        seeded: Option<&SeededStream>,
+        copies: &KnownCopies,
+    ) -> Result<StreamRun<'q>, Status> {
         let timeout_ms = self.identity_window_ms();
-        let open = query.open_context(timeout_ms)?;
+        let open = query
+            .open_context(timeout_ms)?
+            .on_replicas_of(&copies.on_replica);
         // The request's one reading of `shard_pruning`: the open, the
         // completion state and the evidence all take this mask.
         #[cfg(test)]
@@ -324,13 +457,14 @@ impl CoordinatorServiceImpl {
             },
             query.initial_floor,
         )
+        .asking(copies)
         .opened_by(mask.as_ref());
-        let fanout = self.open_stream_context(open, mask.as_ref())?;
         let mut collector = StreamCollector::new(query.k, query.collapse);
-        if let Some(seeded) = &seeded {
-            collector.seed(&seeded.replies, query.k)?;
+        if let Some(seeded) = seeded {
+            collector.seed(&seeded.seed.replies)?;
         }
-        let mut run = StreamRun {
+        let fanout = self.open_stream_context(open, mask.as_ref())?;
+        Ok(StreamRun {
             query,
             fanout,
             collector,
@@ -339,11 +473,7 @@ impl CoordinatorServiceImpl {
             identity_limits: query.identity_limits(timeout_ms),
             scoring_fingerprint: None,
             started: std::time::Instant::now(),
-        };
-        run.collect(self).await?;
-        let mut result = run.finish(self).await?;
-        result.seeded_cap = seeded.and_then(|seeded| seeded.cap);
-        Ok(result)
+        })
     }
 
     fn validate_stream_query(&self, query: StreamQuery<'_>) -> Result<(), Status> {

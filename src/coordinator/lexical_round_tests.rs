@@ -43,6 +43,24 @@ fn certified_winners_require_the_same_shard_and_exact_score_bits() {
     assert!(changed.message().contains("changed score"));
 }
 
+/// A hit that only a certified response holds, and one that only a candidate
+/// stream holds, both mean that a shard's two accounts disagree.
+#[test]
+fn certified_responses_hold_no_winner_that_was_not_streamed() {
+    let responses = vec![(0, hit(7, 2.0)), (1, hit(8, 1.0))];
+    let refused = |winners, k| {
+        let error = finish_bm25_hits(responses.clone(), certified(winners), k).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::DataLoss);
+        error.message().to_string()
+    };
+    let above = refused(&[(1, 8, 1.0)], 1);
+    assert!(above.contains("no candidate stream carried"), "{above}");
+    let short = refused(&[(0, 7, 2.0)], 2);
+    assert!(short.contains("hold 2 BM25 winners"), "{short}");
+    let both = finish_bm25_hits(responses.clone(), certified(&[(0, 7, 2.0), (1, 8, 1.0)]), 2);
+    assert_eq!(both.unwrap().len(), 2);
+}
+
 #[test]
 fn certified_and_unary_winners_share_the_lexical_tie_order() {
     let mut detail = hit(9, 1.0);

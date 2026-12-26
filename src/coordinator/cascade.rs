@@ -124,6 +124,7 @@ impl CoordinatorServiceImpl {
                     shards_skipped: Vec::new(),
                     parents_colocated: false,
                     seeded_cap: None,
+                    seeded_cap_dropped: false,
                 },
                 exec,
             ));

@@ -25,6 +25,8 @@ pub(super) struct Lexical {
 pub(super) struct Storage {
     pub(super) seal_tail_docs: u32,
     pub(super) vector_mmap: bool,
+    pub(super) scan_memory_bytes: Option<u64>,
+    pub(super) write_memory_bytes: Option<u64>,
 }
 
 fn blank_dense_policy(scope: &str) -> String {
@@ -66,9 +68,27 @@ pub(super) fn resolve_storage(o: Options, file: &FileConfig) -> Result<Storage, 
             ))
         }
     };
+    let scan_memory_bytes = o.value("scan-memory-bytes", file.scan_memory_bytes)?;
+    if scan_memory_bytes.is_some() && !vector_mmap {
+        return Err(
+            "--scan-memory-bytes limits what mapped vector images keep in memory, and \
+             --vector-mmap=false loads the images whole; give one or the other"
+                .to_string(),
+        );
+    }
+    let write_memory_bytes = o.value("write-memory-bytes", file.write_memory_bytes)?;
+    if write_memory_bytes == Some(0) {
+        return Err(
+            "--write-memory-bytes must be positive: a node that holds no row in memory cannot \
+             take any"
+                .to_string(),
+        );
+    }
     Ok(Storage {
         seal_tail_docs: o.value_or("seal-tail-docs", file.seal_tail_docs, 500_000)?,
         vector_mmap,
+        scan_memory_bytes,
+        write_memory_bytes,
     })
 }
 

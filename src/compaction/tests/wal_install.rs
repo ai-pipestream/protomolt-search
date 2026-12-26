@@ -7,6 +7,14 @@ use super::*;
 /// A shard with a log over a fresh, empty segment catalog, served
 /// in-process. Returns the configuration it reopens with.
 pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    wal_shard_under(label, crate::node::WriteMemory::default())
+}
+
+/// [`wal_shard`] with a write memory limit of its own.
+pub(super) fn wal_shard_under(
+    label: &str,
+    write_memory: crate::node::WriteMemory,
+) -> (NodeConfig, NodeServiceImpl) {
     let dir = temp_shard_dir(&format!("wal-install-{label}"));
     let sample = crate::harness::unit_vectors(32, 64, 19);
     let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
@@ -14,6 +22,7 @@ pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
         index_path: Some(dir.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
+        write_memory,
         ..Default::default()
     };
     let index = VectorIndex::from_backend_config(64, &backend).unwrap();
@@ -76,7 +85,8 @@ pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<Stri
     assert_eq!(served_texts(&node), expected);
     let response = compact(&node, false).unwrap();
     let rows = expected.len() as u64;
-    assert_eq!((response.rows_before, response.rows_after), (rows, rows));
+    assert_eq!(response.rows_after, rows);
+    assert_eq!(response.rows_before, rows + response.tombstones_reclaimed);
     // The compacted generation orders rows by bucket, not by arrival.
     let (mut compacted, mut expected) = (served_texts(&node), expected);
     compacted.sort();
@@ -133,13 +143,12 @@ async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
     .unwrap();
 }
 
-/// The same failure on a shard that has never sealed, whose catalog has no
-/// manifest yet: the rollback leaves none either, rather than publish the
-/// default copy the cutover took, which the live catalog never published
-/// and would refuse to flush past until a reopen. The tail's rows are
-/// flushed after the failed run and survive a reopen.
+/// The same failure on a shard that has never sealed: the rollback writes
+/// back the empty manifest the staging began the catalog with, which the
+/// live catalog, having published nothing, flushes past. The tail's rows
+/// are flushed after the failed run and survive a reopen.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
+async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_nothing_published() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = wal_shard("marker-sync-fails-unsealed");
         append_rows(&node, "row", 4);
@@ -150,7 +159,8 @@ async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_no_manifest() {
         let status = compact(&node, true).unwrap_err();
         assert_marker_write_failed(&status);
         assert!(!marker_path(&index_path).exists());
-        assert!(!SegmentCatalog::manifest_path(&root).exists());
+        let manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+        assert_eq!(manifest, crate::segments::SegmentSetManifest::default());
         assert!(!manifest_backup_path(&root).exists());
         assert!(default_work_dir(&index_path).exists());
         std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();

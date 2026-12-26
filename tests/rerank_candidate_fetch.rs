@@ -1,8 +1,11 @@
 #![cfg(feature = "net")]
 
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+mod common;
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::stalled_peer::{deadline_in, ends_at_its_deadline};
 use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::link::NodeLink;
@@ -91,27 +94,12 @@ async fn leaves_out(coord: &CoordinatorServiceImpl, shortlist: &[(u64, f64)]) {
 
 #[tokio::test]
 async fn stalled_remote_document_fetch_obeys_the_rerank_deadline() {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let coordinator =
-        CoordinatorServiceImpl::new(vec![format!("http://{}", listener.local_addr().unwrap())]);
-    let deadline = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
-        + Duration::from_millis(500))
-    .as_micros() as u64;
-    let request = tokio::spawn(async move {
-        coordinator
+    ends_at_its_deadline(async |address, deadline| {
+        CoordinatorServiceImpl::new(vec![address])
             .fetch_rerank_candidates_with_deadline(&[(0, 1.0)], deadline)
             .await
-    });
-    // Accept the TCP connection but never answer HTTP/2 or the document RPC.
-    let (_connection, _) = tokio::time::timeout(Duration::from_secs(2), listener.accept())
-        .await
-        .unwrap()
-        .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(3), request)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(result.unwrap_err().code(), Code::DeadlineExceeded);
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -172,21 +160,19 @@ async fn routed_fallback_contacts_only_owning_shards_and_skips_unowned_siblings(
 
     let (owner_addr, owner_server) =
         pipestream_search::harness::serve_node((*owner_node).clone()).await;
-    // Sibling shard never answers HTTP/2; any broadcast RPC to it would stall until deadline.
+    // Nobody answers for the sibling shard, so a call to it would stall.
     let stalled_sibling = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let sibling_addr = format!("http://{}", stalled_sibling.local_addr().unwrap());
 
     let coordinator = CoordinatorServiceImpl::new(vec![owner_addr, sibling_addr]);
     let shortlist = [(101, 2.5), (100, 1.5), (101, 0.5)];
     let shard_owners = std::collections::HashMap::from([(100_u64, 0_usize), (101_u64, 0_usize)]);
-    let deadline = (SystemTime::now().duration_since(UNIX_EPOCH).unwrap()
-        + Duration::from_millis(500))
-    .as_micros() as u64;
-
-    let rows = coordinator
-        .fetch_rerank_candidates_routed(&shortlist, &shard_owners, deadline)
-        .await
-        .unwrap();
+    let deadline = deadline_in(Duration::from_secs(3600));
+    let fetch = coordinator.fetch_rerank_candidates_routed(&shortlist, &shard_owners, deadline);
+    let rows = tokio::select! {
+        rows = fetch => rows.unwrap(),
+        _ = stalled_sibling.accept() => panic!("the unowned sibling shard was dialed"),
+    };
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[0].doc_id, 101);
     assert_eq!(rows[0].lineage_span_start, 600);

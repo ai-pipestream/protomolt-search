@@ -155,12 +155,21 @@ impl ColumnTable {
     }
 }
 
-/// A resumed log's declaration and column table must be the node's:
-/// the same derived fingerprint, and the
-/// same tables in the same order. A manifest that recorded neither is
-/// adopted by the caller; one that recorded either and disagrees is
-/// refused naming the difference.
+/// A resumed log must be the node's: of its collection, with the same
+/// derived fingerprint, and the same tables in the same order. A manifest
+/// that recorded no collection, declaration or table is adopted by the
+/// caller; one that recorded any and disagrees is refused naming the
+/// difference. [`super::open_or_create`] runs this before it cuts the
+/// log, so a log of another collection fails the open with its records
+/// whole.
 pub fn check_manifest_tables(held: &WalManifest, fresh: &WalManifest) -> Result<(), String> {
+    if !held.collection.is_empty() && held.collection != fresh.collection {
+        return Err(format!(
+            "the log belongs to collection {:?}, but this node serves {:?}; a shard belongs \
+             to only one collection",
+            held.collection, fresh.collection
+        ));
+    }
     if !held.derived_fingerprint.is_empty() || !held.derived.is_empty() {
         if held.derived_fingerprint != fresh.derived_fingerprint {
             return Err(format!(
@@ -208,6 +217,18 @@ impl WalManifest {
             config_format: self.vector_config_format.clone(),
             payload: self.vector_config_payload.clone(),
         })
+    }
+
+    /// Whether the manifest has exactly this dimension and provider state.
+    pub(super) fn states_vectors_as(
+        &self,
+        dim: u32,
+        config: &crate::vector::VectorBackendConfig,
+    ) -> bool {
+        self.dim == dim
+            && self.vector_backend == config.backend_kind
+            && self.vector_config_format == config.config_format
+            && self.vector_config_payload == config.payload
     }
 
     pub fn set_backend_config(&mut self, config: crate::vector::VectorBackendConfig) {

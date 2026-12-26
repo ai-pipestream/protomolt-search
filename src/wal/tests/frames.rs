@@ -44,6 +44,30 @@ fn create_or_resume_adopts_an_existing_generation() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A refused opener may be looking at the log of a running peer, whose rows
+/// are past the durable point until its next flush.
+#[test]
+fn an_opener_with_other_columns_leaves_the_log_it_would_join_alone() {
+    let dir = tempdir("join_other_columns");
+    let with_facet = |facet: &str| WalManifest {
+        columns: Some(ColumnTable {
+            facets: vec![facet.to_string()],
+            ..Default::default()
+        }),
+        ..manifest(4)
+    };
+    let mut peer = WalWriter::create_or_resume(&dir, 0, with_facet("status")).unwrap();
+    peer.append(add_op(0)).unwrap();
+    peer.flush().unwrap();
+
+    let joined = WalWriter::create_or_resume(&dir, 0, with_facet("court"));
+    let path = bucket_path(&gen_dir(&dir, 0), bucket_of(0, 4) as u32);
+    assert_eq!(scan_records(&path).unwrap().last_seq, 1, "the peer's row");
+    let refused = joined.err().expect("the two declare different columns");
+    assert!(refused.to_string().contains("facet table"), "{refused}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn roundtrip_buckets_and_resume() {
     let dir = tempdir("roundtrip");

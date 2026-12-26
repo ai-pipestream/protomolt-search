@@ -1,10 +1,10 @@
 //! Fused lexical/vector leg execution and hybrid shard scoring.
 
 use super::{leg_field_index, leg_field_name, leg_phrase_gate};
+use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
-/// Raw leg hits as `(global_doc_id, raw_score)`, score-descending.
-type RawLeg = Vec<(u64, f64)>;
+use super::raw_legs::{rerank_candidates, scan_vector_leg, score_bm25_leg, RawLeg};
 
 /// Wire filters and geo regions validated at the RPC boundary.
 pub(in crate::node) struct LegFilters<'a> {
@@ -40,12 +40,14 @@ pub(in crate::node) struct LegCompute<'a> {
     pub(in crate::node) global_total_doc_length: u64,
     pub(in crate::node) global_doc_frequencies: &'a [u32],
     pub(in crate::node) params: Bm25Params,
-    pub(in crate::node) k: usize,
+    pub(in crate::node) cut: LegCut,
     pub(in crate::node) expected_stats_epoch: u64,
     pub(in crate::node) expected_stats_incarnation: &'a [u8],
     pub(in crate::node) filters: &'a LegFilters<'a>,
     pub(in crate::node) vector_read: VectorRead<'a>,
     pub(in crate::node) include_rerank_candidate: bool,
+    /// What the raw legs may weigh on the wire with their rerank candidates.
+    pub(in crate::node) max_answer_bytes: usize,
     pub(in crate::node) vector_controls: VectorLegControls,
 }
 
@@ -70,7 +72,7 @@ impl NodeServiceImpl {
         guard.check_stats_epoch(req.expected_stats_epoch, req.expected_stats_incarnation)?;
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), req.filters.geo, req.filters.tree);
-        let slots = if req.k > 0 && !req.vector.is_empty() {
+        let slots = if req.cut.k > 0 && !req.vector.is_empty() {
             guard.index.as_ref().map_or(0, VectorIndex::len)
         } else {
             0
@@ -84,11 +86,11 @@ impl NodeServiceImpl {
             self.knobs.segment_pruning(),
         )?;
 
-        let (vector_leg, vector_scan) = if req.k > 0 && !req.vector.is_empty() {
+        let (vector_leg, vector_scan) = if req.cut.k > 0 && !req.vector.is_empty() {
             self.vector_leg(
                 &guard,
                 req.vector,
-                req.k,
+                req.cut,
                 allow.as_ref(),
                 prune,
                 req.vector_controls,
@@ -97,13 +99,17 @@ impl NodeServiceImpl {
             (Vec::new(), None)
         };
         let bm25_leg = match guard.bm25.as_ref() {
-            Some(store) if req.k > 0 && !req.terms.is_empty() => {
+            Some(store) if req.cut.k > 0 && !req.terms.is_empty() => {
                 self.bm25_leg(store, &req, doc_filter)?
             }
             _ => Vec::new(),
         };
         let rerank_candidates = if req.include_rerank_candidate {
-            self.rerank_candidates(&guard, vector_leg.iter().chain(&bm25_leg))
+            let mut budget = LegBudget::new(req.cut.k, req.max_answer_bytes);
+            let legs = [("vector", &vector_leg), ("lexical", &bm25_leg)];
+            rerank_candidates(self.config.slot_offset, legs, &mut budget, |slot| {
+                guard.rerank_candidate_for(slot)
+            })?
         } else {
             HashMap::new()
         };
@@ -118,16 +124,17 @@ impl NodeServiceImpl {
         })
     }
 
-    /// The vector leg: top-k over the shard's index under `allow` and `ctl`.
+    /// The vector leg: the shard's best rows under `allow` and `ctl`.
     fn vector_leg(
         &self,
         guard: &ShardState,
         vector: &[f32],
-        k: usize,
+        cut: LegCut,
         allow: Option<&crate::boolean_bits::Bits>,
         prune: crate::segment_prune::PruneStats,
         ctl: VectorLegControls,
     ) -> Result<(RawLeg, Option<ShardScanStats>), Status> {
+        let k = cut.k;
         let Some(index) = guard.index.as_ref() else {
             return Ok((Vec::new(), None));
         };
@@ -161,7 +168,7 @@ impl NodeServiceImpl {
             ctl.floor_greediness_ppm,
             ctl.floor_clamp_min,
         )?;
-        let queries = [BatchQuery {
+        let query = BatchQuery {
             vector,
             k,
             keep_ties: false,
@@ -171,16 +178,9 @@ impl NodeServiceImpl {
             patience,
             floor_prune,
             prune_floor: None,
-        }];
-        let (hits, mut scan_stats) = crate::chunked::chunked_topk_batch(
-            index,
-            &queries,
-            self.config.chunk_blocks,
-            &mut |_| None,
-            &mut |_, _| false,
-        )
-        .pop()
-        .expect("one query in, one result out");
+        };
+        let (hits, mut scan_stats) =
+            scan_vector_leg(index, query, cut.max_ties, self.config.chunk_blocks)?;
         scan_stats.segments_total = prune.segments_total;
         scan_stats.segments_skipped = prune.segments_skipped;
         observe_scan(scan_stats.bytes_scanned, scan_stats.scan_nanos);
@@ -229,33 +229,12 @@ impl NodeServiceImpl {
             req.params,
             filter,
             self.config.block_max,
-            req.k,
-        );
+            req.cut,
+        )?;
         Ok(docs
             .into_iter()
             .map(|d| (self.config.slot_offset + u64::from(d.doc_id), d.score))
             .collect())
-    }
-
-    /// Generation-bound rerank payloads for every distinct local hit.
-    fn rerank_candidates<'a>(
-        &self,
-        guard: &ShardState,
-        hits: impl Iterator<Item = &'a (u64, f64)>,
-    ) -> HashMap<u64, crate::pb::RerankCandidatePayload> {
-        let offset = self.config.slot_offset;
-        let mut candidates = HashMap::new();
-        for &(doc_id, _) in hits {
-            if candidates.contains_key(&doc_id) || doc_id < offset {
-                continue;
-            }
-            if let Ok(local) = u32::try_from(doc_id - offset) {
-                if let Some(payload) = guard.rerank_candidate_for(local) {
-                    candidates.insert(doc_id, payload);
-                }
-            }
-        }
-        candidates
     }
 
     /// Level one of the two-level hybrid fusion: run both legs locally
@@ -295,7 +274,8 @@ impl NodeServiceImpl {
             global_total_doc_length: req.global_total_doc_length,
             global_doc_frequencies: &req.global_doc_frequencies,
             params: params_from(req.k1, req.b)?,
-            k,
+            // The shard fuses these legs itself.
+            cut: LegCut { k, max_ties: None },
             expected_stats_epoch: req.expected_stats_epoch,
             expected_stats_incarnation: &req.expected_stats_incarnation,
             filters: &LegFilters {
@@ -310,6 +290,8 @@ impl NodeServiceImpl {
                 req.read_context.as_ref(),
             ),
             include_rerank_candidate: req.include_rerank_candidate,
+            // The answer holds the best `k` of these legs, not all of them.
+            max_answer_bytes: usize::MAX,
             vector_controls: hybrid_vector_controls(&req),
         })?;
         let fused = fusion::rrf_fuse(
@@ -378,82 +360,4 @@ fn weight_or_default(value: f32, name: &str) -> Result<f64, Status> {
         return Err(Status::invalid_argument(format!("{name} must be >= 0")));
     }
     Ok(f64::from(value))
-}
-
-fn score_bm25_leg(
-    index: &dyn Bm25Index,
-    terms: &[String],
-    stats: &bm25::CorpusStats,
-    params: Bm25Params,
-    filter: bm25::FilterCtx<'_>,
-    block_max: bool,
-    k: usize,
-) -> Vec<bm25::ScoredDoc> {
-    let request = bm25::TopK::new(k)
-        .filter(filter)
-        .block_max(block_max)
-        .include_offsets(false);
-    bm25::top_k(index, terms, stats, params, request)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::score_bm25_leg;
-    use crate::bm25::{Bm25Params, CorpusStats};
-    use crate::postings::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct OffsetSpy<'a>(&'a dyn Bm25Index, AtomicUsize);
-
-    macro_rules! fwd {
-        ($($name:ident(&self $(, $arg:ident: $ty:ty)*) -> $ret:ty;)*) => {
-            $(fn $name(&self $(, $arg: $ty)*) -> $ret { self.0.$name($($arg),*) })*
-        };
-    }
-
-    impl Bm25Index for OffsetSpy<'_> {
-        fwd! {
-            doc_count(&self) -> u64;
-            total_doc_length(&self) -> u64;
-            doc_length(&self, doc_id: u32) -> u32;
-            df(&self, term: &str) -> u32;
-            for_each_posting(&self, term: &str, f: &mut PostingCallback<'_>) -> ();
-            for_each_doc_tf(&self, term: &str, f: &mut dyn FnMut(u32, u32)) -> ();
-            impacts(&self, term: &str) -> Option<ImpactCursor<'_>>;
-            text(&self, doc_id: u32) -> Option<String>;
-            lineage(&self, doc_id: u32) -> Option<DocLineage>;
-            expand_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<String>, usize>;
-            suggest_prefix(&self, prefix: &str, cap: usize) -> Result<Vec<(String, u32)>, usize>;
-            prefix_terms(&self, prefix: &str) -> Box<dyn Iterator<Item = String> + '_>;
-        }
-        fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
-            self.1.fetch_add(1, Ordering::Relaxed);
-            self.0.posting_offsets(term, doc_id)
-        }
-    }
-
-    #[test]
-    fn bm25_leg_skips_posting_offsets_on_heap_and_pruned_readers() {
-        let mut store = Bm25Store::new();
-        for d in 0..160u32 {
-            let terms = vec![("court".into(), 1 + (d % 3), vec![(0, 5)])];
-            store.add_document(d, format!("doc {d}"), AnalyzedDoc::body(terms, 3));
-        }
-        let path = std::env::temp_dir().join(format!("hybrid_leg_spy_{}.bm25", std::process::id()));
-        store.save(&path).unwrap();
-        let reader = Bm25Reader::open(&path).unwrap();
-        let terms = vec!["court".to_string()];
-        let stats = CorpusStats {
-            doc_count: 160,
-            total_doc_length: 480,
-            dfs: vec![160],
-        };
-        for target in [&store as &dyn Bm25Index, &reader as &dyn Bm25Index] {
-            let spy = OffsetSpy(target, AtomicUsize::new(0));
-            let hits = score_bm25_leg(&spy, &terms, &stats, Bm25Params::default(), None, true, 5);
-            assert_eq!((hits.len(), spy.1.load(Ordering::Relaxed)), (5, 0));
-            assert!(hits.iter().all(|h| h.term_offsets.is_empty()));
-        }
-        let _ = std::fs::remove_file(&path);
-    }
 }

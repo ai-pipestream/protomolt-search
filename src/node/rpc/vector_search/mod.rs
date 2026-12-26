@@ -2,10 +2,13 @@
 
 mod exact_scan;
 mod exact_stream;
+mod own_parents;
+mod own_top;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
 
+pub(crate) use own_top::check_kept;
 pub(crate) use search_shard::collapse_conflict;
 
 use crate::node::*;
@@ -60,6 +63,8 @@ pub(super) struct DonePayload {
     /// The scan's own guard's `ShardState::parents_colocated`; false for
     /// a scan that tags no parents.
     pub parents_colocated: bool,
+    /// The scan's own guard's `ShardState::rows_version`.
+    pub rows_version: Vec<u8>,
 }
 
 /// A plain scan's terminal payload: no parent tags, and no colocation
@@ -78,6 +83,7 @@ impl From<ScanOutcome> for DonePayload {
             geo_columns_known: outcome.geo_columns_known,
             filter_columns_known: outcome.filter_columns_known,
             parents_colocated: false,
+            rows_version: outcome.rows_version,
         }
     }
 }
@@ -103,6 +109,7 @@ pub(super) fn build_search_shard_done(
         geo_columns_known: payload.geo_columns_known,
         filter_columns_known: payload.filter_columns_known,
         parents_colocated: payload.parents_colocated,
+        rows_version: payload.rows_version,
         // A shard answers Done only for a search it finished; a relay
         // counts its children and names the ones it went on without.
         status: crate::pb::QueryStatus::Success as i32,

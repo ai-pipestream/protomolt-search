@@ -2,6 +2,7 @@
 //! accepts a partial answer, a failed query when it does not.
 
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::pb::{
     search_variant, QueryIssue, QueryIssueReason, QueryStage, QueryStatus, SearchVariant,
     SelectionQuery, VariantSearchRequest,
@@ -41,8 +42,9 @@ async fn fleets() -> Fleets {
     }
 }
 
-fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 4] {
     [
+        ("browse", cel_filter("f", "year >= 2")),
         ("dense", dense_leaf("vec", qvec)),
         ("lexical", lexical_leaf("lex", "zebra")),
         ("fp32", fp32_dense_leaf("vec", qvec)),
@@ -243,14 +245,13 @@ async fn shard_stats_list_every_shard_asked_when_the_request_wants_them() {
 
 /// Routes whose answers are exact sets, each with the start of the name it
 /// executes under.
-fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 2] {
     let both_legs = vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
     let must = vec![
         lexical_leaf("body", "document"),
         cel_filter("adult", "year >= 1"),
     ];
     [
-        ("browse", cel_filter("f", "year >= 2")),
         ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
         (
             "hybrid_search:decomposed",
@@ -341,12 +342,12 @@ async fn shards_that_score_in_different_spaces_fail_whatever_the_request_accepts
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() {
     use pipestream_search::coordinator::{FanoutLimits, RequestFilters};
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator().with_limits(FanoutLimits {
-        shard_timeout: std::time::Duration::from_millis(300),
+        shard_timeout: std::time::Duration::from_millis(SHARD_TIMEOUT_MS.into()),
         ..Default::default()
     });
     let everything = RequestFilters::default();
@@ -368,16 +369,13 @@ async fn a_membership_read_waits_for_a_shard_no_longer_than_the_shard_timeout() 
             };
             members.map(|_| ())
         };
-        read()
+        after(0, read())
             .await
             .unwrap_or_else(|error| panic!("{what}: {error}"));
         fleet.faults.hang(rpc);
-        let patience = std::time::Duration::from_secs(30);
-        let silent = tokio::time::timeout(patience, read()).await;
+        let silent = after(SHARD_TIMEOUT_MS, read()).await;
         fleet.faults.heal();
-        let error = silent
-            .unwrap_or_else(|_| panic!("{what}: nothing bounds the read"))
-            .expect_err("shard 1 did not answer");
+        let error = silent.expect_err("shard 1 did not answer");
         assert_eq!(
             error.code(),
             tonic::Code::DeadlineExceeded,

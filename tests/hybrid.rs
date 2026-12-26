@@ -167,7 +167,11 @@ async fn start_hybrid_shard(
 mod backend_and_diagnostics;
 #[path = "hybrid/determinism_and_parity.rs"]
 mod determinism_and_parity;
+#[path = "hybrid/leg_depth.rs"]
+mod leg_depth;
 #[path = "hybrid/leg_gating_and_fallback.rs"]
 mod leg_gating_and_fallback;
+#[path = "hybrid/relay_leg_rows.rs"]
+mod relay_leg_rows;
 #[path = "hybrid/score_blend_and_boost.rs"]
 mod score_blend_and_boost;

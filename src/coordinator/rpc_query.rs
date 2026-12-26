@@ -1,6 +1,7 @@
 //! Query RPC admission, execution, and response assembly.
 
 use super::*;
+use crate::pb::FloorPruneMode;
 
 impl CoordinatorServiceImpl {
     /// Public unified query adapter delegating to route handlers (`src/query.rs`).
@@ -137,16 +138,20 @@ impl CoordinatorServiceImpl {
         };
 
         #[cfg(feature = "net")]
-        let (response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {
+        let (mut response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {
             self.search_clustered(request_id, &req, k, &filters).await?
         } else {
             self.search_shards(request_id, &req, k, &filters, rows)
                 .await?
         };
         #[cfg(not(feature = "net"))]
-        let (response, exec) = self
+        let (mut response, exec) = self
             .search_shards(request_id, &req, k, &filters, rows)
             .await?;
+        if req.floor_prune == Some(true) {
+            let ran = floor_mode_run(filters.floor_prune_mode, response.seeded_cap_dropped);
+            response.set_floor_prune_mode(ran);
+        }
 
         if req.enumerate_all {
             crate::dense_execution::verify_exhaustive_scan(
@@ -277,6 +282,7 @@ impl CoordinatorServiceImpl {
         );
         let mut response = stream_search_response(request_id, &run.summaries, run.hits);
         response.shards_floor_pruned = run.shards_floor_pruned;
+        response.seeded_cap_dropped = run.seeded_cap_dropped;
         if collapse {
             response.groups = run.groups;
             response.chunk_floor = run.chunk_floor;
@@ -338,6 +344,14 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     Ok(filters)
 }
 
+/// The mode the rows of a pruning request were found under.
+fn floor_mode_run(asked: FloorPruneMode, cap_dropped: bool) -> FloorPruneMode {
+    match asked {
+        FloorPruneMode::SeededCap if !cap_dropped => FloorPruneMode::SeededCap,
+        _ => FloorPruneMode::LocalOnly,
+    }
+}
+
 /// The unary fan-out's response: hits plus the shards' summed scan stats.
 fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResponse {
     let (segments_total, segments_skipped) =
@@ -377,6 +391,7 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         groups: Vec::new(),
         chunk_floor: 0.0,
         parents_colocated: result.parents_colocated,
+        seeded_cap_dropped: result.seeded_cap_dropped,
         ..Default::default()
     }
 }

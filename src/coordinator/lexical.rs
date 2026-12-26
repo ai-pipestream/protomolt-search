@@ -1,6 +1,7 @@
 //! Flat lexical analysis, expansion, and statistics retry.
 
 use super::lexical_context::FlatLexicalQuery;
+use super::request_scope::LexicalBasis;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -75,7 +76,16 @@ impl CoordinatorServiceImpl {
                     self.stats_cache.invalidate_all();
                     fresh = true;
                 }
-                other => return other,
+                Ok(hits) => {
+                    self.remember_lexical_basis(LexicalBasis {
+                        terms,
+                        analysis_fingerprint,
+                        global,
+                        claims,
+                    });
+                    return Ok(hits);
+                }
+                Err(error) => return Err(error),
             }
         }
     }
