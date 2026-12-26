@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 mod cutover_lock;
 pub(in crate::compaction) mod failed_commit;
+mod leftovers;
 mod manifest_rollback;
 mod pending_restart;
 mod publication_rollback;

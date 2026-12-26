@@ -66,6 +66,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
             wal_generation: (1u64 << 53) + 7,
             clock: (1u64 << 53) + 9,
         }),
+        confirmed: true,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -85,6 +86,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
         log_position: None,
+        confirmed: false,
     };
     (replica_a, replica_b)
 }

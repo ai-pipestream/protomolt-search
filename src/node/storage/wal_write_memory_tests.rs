@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
-use crate::node::write_memory::Room;
+use crate::node::write_memory::{Room, UnsealedRows};
 use crate::node::WriteMemory;
 use crate::pb::CompactShardRequest;
 
@@ -182,4 +182,53 @@ async fn a_shard_that_is_sealing_holds_up_no_other() {
         drop(node);
         remove_shard(&config);
     }
+}
+
+/// With many shards compacting at once, each writes its copy out only once
+/// it is worth a segment: the copies of the others reaching a quarter of the
+/// limit makes no shard write out a few rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_small_copy_is_not_written_out_for_the_copies_of_others() {
+    let memory = WriteMemory::with_limit(1 << 20);
+    let shards: Vec<_> = (0..4)
+        .map(|shard| loaded_shard(&memory, &format!("copy-share-{shard}"), 1))
+        .collect();
+    let node = &shards[0].1;
+    let quarter = (1 << 20) / 4;
+    let mut others = UnsealedRows::in_shadow();
+    others.set(&memory, quarter);
+    assert!(!node.copy_is_due(1));
+    assert!(!node.copy_is_due(quarter / 4 - 1));
+    assert!(node.copy_is_due(quarter / 4));
+    others.set(&memory, quarter - 1);
+    assert!(!node.copy_is_due(quarter / 4));
+    drop(others);
+    for (config, node) in shards {
+        drop(node);
+        remove_shard(&config);
+    }
+}
+
+/// A compaction that has written its copy out reads the exact vectors of
+/// those rows from the segment, and holds them no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_written_out_copy_reads_its_exact_vectors_from_the_segment() {
+    tokio::task::spawn_blocking(|| {
+        let memory = WriteMemory::with_limit(1 << 30);
+        let (config, node) = loaded_shard(&memory, "copy-exact", 4);
+        let mut copy = std::mem::take(&mut *crate::node::write_shard(&node.state));
+        let reads_the_segments = |copy: &crate::node::ShardState| {
+            let index = copy.index.as_ref().unwrap().as_segmented().unwrap();
+            let exact = copy.exact_vectors.as_ref().unwrap();
+            assert_eq!(exact.len(), 4);
+            exact.matches_segments(index.snapshot())
+        };
+        assert!(!reads_the_segments(&copy));
+        assert!(node.seal_shadow_tail(&mut copy).unwrap());
+        assert!(reads_the_segments(&copy));
+        drop((copy, node));
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
 }

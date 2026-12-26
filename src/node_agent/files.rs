@@ -21,6 +21,12 @@ pub(super) fn create_dir_durably(dir: &Path) -> Result<(), String> {
         .map_err(|error| format!("fsync the place of {}: {error}", dir.display()))
 }
 
+/// Whether nothing is at `path`, not even a link that leads nowhere.
+pub(super) fn is_absent(path: &Path) -> bool {
+    let entry = std::fs::symlink_metadata(path);
+    matches!(entry, Err(error) if error.kind() == ErrorKind::NotFound)
+}
+
 /// The names of what is in `dir`, if there is one.
 pub(super) fn names_in(dir: &Path) -> Result<Vec<String>, String> {
     let entries = match std::fs::read_dir(dir) {

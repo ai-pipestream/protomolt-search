@@ -155,11 +155,12 @@ fn cut_over_behind_a_flushed_row_and_delete(label: &str) -> (NodeConfig, NodeSer
 }
 
 /// A run whose closing flush refused leaves its work directory, and the
-/// next run refuses a directory it did not empty.
+/// next run clears it.
 fn compacts_again_to_what_it_serves(config: &NodeConfig, node: &NodeServiceImpl) {
     let left = crate::compaction::default_work_dir(config.index_path.as_ref().unwrap());
-    std::fs::remove_dir_all(left).unwrap();
+    assert!(left.exists());
     compacts_to_what_it_serves(node);
+    assert!(!left.exists());
 }
 
 fn sorted(mut texts: Vec<String>) -> Vec<String> {

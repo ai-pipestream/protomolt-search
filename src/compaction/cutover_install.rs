@@ -43,9 +43,13 @@ impl NodeServiceImpl {
         live: &mut ShardState,
         cutover: &CatalogCutover<'_>,
     ) -> Result<ShardState, Status> {
-        // Whether a marker landed changes nothing here: the caller removes
-        // the staged outputs after any failure and keeps the work directory.
-        let marker = commit.land().map_err(|failed| failed.status)?;
+        // The caller removes the staged outputs after any failure, and keeps
+        // the work directory once a marker landed.
+        shadow.marker_landed = true;
+        let marker = commit.land().map_err(|failed| {
+            shadow.marker_landed = failed.landed;
+            failed.status
+        })?;
         let result = move_shadow_generation(pre, shadow)
             .and_then(|()| publish_segment_shadow(shadow, live, cutover));
         if let Err(status) = result {

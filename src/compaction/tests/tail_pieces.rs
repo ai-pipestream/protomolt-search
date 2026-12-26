@@ -3,7 +3,7 @@
 //! dies leaves none of the pieces in what the shard serves.
 
 use super::cutover_lock::compact;
-use super::staged_crash::{copy_directory, remove_what_the_run_built};
+use super::staged_crash::copy_directory;
 use super::wal_install::{append_rows, reopen_serves_and_compacts, texts, wal_shard_under};
 use super::walless_fixture::{served_texts, unpublished_outputs};
 use super::*;
@@ -200,15 +200,14 @@ async fn a_failed_run_leaves_no_piece_behind() {
             });
             compact(&node).unwrap_err();
             assert_eq!(outputs(&path), 0);
+            // Only a run that got past its commit marker leaves something to
+            // look at. The next one clears it.
+            assert_eq!(default_work_dir(&path).exists(), after_publication);
             let live = crate::node::read_shard(&node.state).unsealed_bytes();
             assert_eq!(node.config.write_memory.usage().unsealed_bytes, live);
             assert_eq!(sorted(served_texts(&node)), with_the_tail());
             node.flush_index().unwrap();
             drop(node);
-            let work = default_work_dir(&path);
-            if work.exists() {
-                std::fs::remove_dir_all(work).unwrap();
-            }
             let node = NodeServiceImpl::open(config.clone(), None).unwrap();
             let served = served_texts(&node);
             assert_eq!(sorted(served.clone()), with_the_tail());
@@ -307,16 +306,12 @@ async fn a_crash_at_any_step_of_a_piece_loses_nothing() {
             assert!(killed.iter().any(|(at, _)| *at == step), "{step:?}");
         }
         for (step, config) in killed {
-            let index_path = config.index_path.clone().unwrap();
             let node = NodeServiceImpl::open(config.clone(), None).unwrap();
             let mut expected = texts(&[("row", BEFORE)]);
             assert_eq!(served_texts(&node), expected, "killed at {step:?}");
             append_rows(&node, "after", 3);
             node.flush_index().unwrap();
             drop(node);
-            if default_work_dir(&index_path).exists() {
-                remove_what_the_run_built(&index_path);
-            }
             expected.extend(texts(&[("after", 3)]));
             reopen_serves_and_compacts(&config, expected);
             remove(&config);
