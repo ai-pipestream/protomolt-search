@@ -20,6 +20,7 @@ use super::*;
 use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod disk;
+mod nightly;
 mod work;
 
 /// At least so many, and more until each way that a copy goes came up.
@@ -416,15 +417,20 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
         if seed >= CLUSTERS && all.is_enough() {
             return;
         }
-        let mut dice = Dice(seed);
-        let mut cluster = cluster_of(seed, &mut dice);
-        for _ in 0..EVENTS {
-            cluster.something_happens(&mut dice);
-            cluster.assert_one_primary();
-        }
-        cluster.settle(&mut dice);
-        cluster.assert_served();
-        all.add(&cluster.tally);
+        all.add(&play(seed));
     }
     panic!("{all:?}");
+}
+
+/// What the cluster with this seed goes through.
+fn play(seed: u64) -> Tally {
+    let mut dice = Dice(seed);
+    let mut cluster = cluster_of(seed, &mut dice);
+    for _ in 0..EVENTS {
+        cluster.something_happens(&mut dice);
+        cluster.assert_one_primary();
+    }
+    cluster.settle(&mut dice);
+    cluster.assert_served();
+    cluster.tally
 }
