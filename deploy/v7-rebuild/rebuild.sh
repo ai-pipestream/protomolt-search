@@ -426,7 +426,14 @@ start_node() {
   # start (ingest, up, serve, restarts) names the one the shards were set
   # up with.
   : "${VECTOR_BACKEND:?set VECTOR_BACKEND (hnsw or turbovec) to the backend the shards were set up with}"
-  case $VECTOR_BACKEND in hnsw|turbovec) ;; *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;; esac
+  # court_ingest says turbovec; the node knows that backend as
+  # embedded-turbovec.
+  local node_backend
+  case $VECTOR_BACKEND in
+    hnsw) node_backend=hnsw ;;
+    turbovec) node_backend=embedded-turbovec ;;
+    *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;;
+  esac
   # glibc arenas: a node's ingest allocates a tail from whichever thread
   # serves the stream and frees it at the seal; with one arena per
   # thread the freed memory is not reused across threads and the
@@ -439,7 +446,7 @@ start_node() {
     "${NICE_PREFIX[@]}" "$BIN" --role=node \
       --node-listen="$LISTEN_HOST:$port" \
       --index="$OUT/shard-$i.tv" \
-      --vector-backend="$VECTOR_BACKEND" \
+      --vector-backend="$node_backend" \
       --vector-field=vector \
       --vector-embedding-model="$EMBED_MODEL" \
       --vector-embedding-dims="$DIM" \
