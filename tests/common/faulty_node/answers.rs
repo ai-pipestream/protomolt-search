@@ -33,23 +33,36 @@ pub(super) fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::R
     })
 }
 
-/// A `StreamSearch` answer cut before its first summary and failed there
-/// with `code`.
-pub(super) fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+/// Where [`rows_then_failed`] cuts an answer.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Cut {
+    BeforeSummary,
+    /// Right after the scan's certificate, before any candidate is asked for.
+    AfterReady,
+}
+
+/// A `StreamSearch` answer cut at `cut` and failed there with `code`.
+pub(super) fn rows_then_failed(
+    answer: http::Response<Body>,
+    cut: Cut,
+    code: Code,
+) -> http::Response<Body> {
     answer.map(|mut body| {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
+            let mut ready = false;
             while let Some(Ok(frame)) = body.frame().await {
                 let Ok(data) = frame.into_data() else { break };
                 let rows = leading_messages(&data, |message| {
-                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
-                        !matches!(
-                            answer.payload,
-                            Some(stream_search_response::Payload::Summary(_))
-                        )
-                    })
+                    use stream_search_response::Payload;
+                    let Ok(answer) = StreamSearchResponse::decode(message) else {
+                        return false;
+                    };
+                    let after = ready && cut == Cut::AfterReady;
+                    ready |= matches!(answer.payload, Some(Payload::IdentityReady(_)));
+                    !after && !matches!(answer.payload, Some(Payload::Summary(_)))
                 });
-                let cut = rows < data.len();
+                let cut = rows < data.len() || ready && cut == Cut::AfterReady;
                 let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
                 if tx.send(sent).await.is_err() {
                     return;
@@ -115,11 +128,11 @@ fn leading_floors(frame: &[u8]) -> usize {
 }
 
 /// How many bytes of whole messages that `wanted` accepts `frame` opens with.
-fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
+fn leading_messages(frame: &[u8], mut wanted: impl FnMut(&[u8]) -> bool) -> usize {
     let mut at = 0;
     while let Some(prefix) = frame.get(at + 1..at + 5) {
         let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
-        if !frame.get(at + 5..end).is_some_and(&wanted) {
+        if !frame.get(at + 5..end).is_some_and(&mut wanted) {
             break;
         }
         at = end;
