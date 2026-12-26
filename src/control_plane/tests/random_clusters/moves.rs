@@ -30,11 +30,8 @@ impl Writes {
     /// taken here is taken for one that came before.
     fn play(&mut self, source: &Writes) {
         let read = self.from.as_ref().map_or(0, |(_, _, read)| *read);
-        for id in read..source.all.len() {
-            if id >= self.all.len() {
-                self.all.push(source.all[id]);
-            }
-        }
+        let next = read.max(self.all.len());
+        self.all.extend(source.all.iter().skip(next));
     }
 
     pub(super) fn lead(&mut self) {

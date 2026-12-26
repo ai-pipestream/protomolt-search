@@ -111,18 +111,22 @@ async fn read_after(
 
 /// Whether the primary's log has a change after `cursor`: any record but the
 /// mark of a flush. Nothing is written.
+///
+/// The feed ends with the last whole row. A document that still waits for its vector
+/// is not in it, nor is what came after that, such as a delete. The log goes on beyond
+/// the feed then.
 pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
     let mut primary = client(&cursor.primary)?;
     let (source, log_id) = followed(&mut primary, cursor).await?;
     let mut stream = read_after(&mut primary, cursor, source.wal_generation, log_id).await?;
-    let mut is_complete = false;
+    let mut fed_through = None;
     while let Some(frame) = stream
         .message()
         .await
         .map_err(|error| format!("stream primary WAL: {error}"))?
     {
         if frame.completed {
-            is_complete = true;
+            fed_through = Some(frame.high_watermark);
             continue;
         }
         let record = WalRecord::decode(frame.record.as_slice())
@@ -131,9 +135,9 @@ pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
             return Ok(true);
         }
     }
-    match is_complete {
-        true => Ok(false),
-        false => Err("primary WAL stream ended without completion".to_string()),
+    match fed_through {
+        Some(clock) => Ok(source.wal_high_watermark > clock),
+        None => Err("primary WAL stream ended without completion".to_string()),
     }
 }
 

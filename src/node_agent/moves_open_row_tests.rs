@@ -20,7 +20,7 @@ use crate::pb::{FlushRequest, PlacementAction, PlacementActionKind};
 
 /// A move whose target has asked `a` to close, and the document that comes to `a`
 /// before that.
-async fn with_an_open_row(tag: &str) -> Arc<Move> {
+pub(super) async fn with_an_open_row(tag: &str) -> Arc<Move> {
     let it = Move::begun(tag, Writes::ToTheOldNode).await;
     it.c.set_before_complete(None);
     it.c.run_once().await.unwrap();
@@ -29,7 +29,11 @@ async fn with_an_open_row(tag: &str) -> Arc<Move> {
     it
 }
 
-async fn add_a_document(it: &Move, key: &str) {
+pub(super) async fn client_at(addr: &str) -> NodeServiceClient<tonic::transport::Channel> {
+    NodeServiceClient::connect(addr.to_string()).await.unwrap()
+}
+
+pub(super) async fn add_a_document(it: &Move, key: &str) {
     let added = add_documents_of(&it.old_addr, &[key.into()]).await;
     added.unwrap();
     *it.tried.lock().unwrap() += 1;
@@ -139,14 +143,38 @@ async fn a_shard_whose_last_vector_does_not_come_opens_again() {
             assert_eq!(it.plan().await.actions[0].action_id, action);
         }
         if is_flushed {
-            let client = NodeServiceClient::connect(it.old_addr.clone()).await;
-            client.unwrap().flush(FlushRequest {}).await.unwrap();
+            let mut client = client_at(&it.old_addr).await;
+            client.flush(FlushRequest {}).await.unwrap();
         } else {
             let keys = ["first", "second"].map(String::from);
             add_vectors_of(&it.old_addr, &keys).await.unwrap();
         }
         assert_moved(&it).await;
     }
+}
+
+/// The client flushes a document without a vector behind a row that has one, and `c`
+/// cannot take the two in. It tries again and again, and the shard is open meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_opens_again_when_the_copy_cannot_take_the_last_rows() {
+    let it = with_an_open_row("cannot-follow").await;
+    let mut client = client_at(&it.old_addr).await;
+    let vector = add_vectors_of(&it.old_addr, &["first".into()]).await;
+    vector.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    add_a_document(&it, "second").await;
+    client.flush(FlushRequest {}).await.unwrap();
+    it.a.run_once().await.unwrap();
+    assert_begins_no_row(&it).await;
+    for nth in 0..3 {
+        let fails = it.c.run_once().await.unwrap_err();
+        assert!(fails.contains("documents and"), "{fails}");
+        it.a.run_once().await.unwrap();
+        add_a_document(&it, &format!("{nth} of the later ones")).await;
+        assert!(begins_long_actions(&it).await);
+    }
+    it.a.stop();
+    it.ended();
 }
 
 /// Another node has taken the shard over while `a` was away. A vector that came to `a`
@@ -183,12 +211,15 @@ async fn a_shard_that_has_just_started_waits_for_the_rows_of_its_log() {
     assert_eq!(node.flush_before_exit().await.kept, Ok(()));
     drop(node);
     let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let (are_back, mut documents) = tokio::sync::mpsc::unbounded_channel();
     install_at(Point::DocumentsBack, index_path, move |_| {
+        are_back.send(()).unwrap();
         let _ = waits.recv();
         Ok(())
     });
 
     let a = started_again(&it, &it.a).await;
+    documents.recv().await.unwrap();
     a.register().await.unwrap();
     a.report_all().await.unwrap();
     // A node that registers is not to be emptied any more.

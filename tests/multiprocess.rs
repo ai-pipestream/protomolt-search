@@ -20,11 +20,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use pipestream_search::node_agent::PlacedShard;
+use pipestream_search::pb::cluster_control_client::ClusterControlClient;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest, GetDocumentsRequest,
-    HealthRequest, SearchRequest,
+    HealthRequest, RegisterNodeRequest, ReportShardRequest, SearchRequest, ShardReplicaRole,
+    ShardReplicaState,
 };
 use pipestream_search::vector::VectorIndex;
 use tokio::sync::mpsc;
@@ -434,6 +436,40 @@ async fn a_stop_beside_a_compaction_ends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Node `a` has the primary copy of the shard `placed` at `port`. The plane has
+/// that from an earlier process of the node.
+async fn report_as_primary(control: u16, configured: u16, port: u16) {
+    let control = format!("127.0.0.1:{control}");
+    wait_ready(&control).await;
+    let plane = ClusterControlClient::connect(format!("http://{control}"));
+    let mut plane = plane.await.unwrap();
+    let node = RegisterNodeRequest {
+        node_id: "a".into(),
+        // That of its first shard, as the node says it. No other gets the id
+        // while the lease lasts.
+        addr: format!("http://127.0.0.1:{configured}"),
+        ..Default::default()
+    };
+    let lease = plane.register_node(node).await.unwrap().into_inner();
+    let copy = ShardReplicaState {
+        shard_id: "placed".into(),
+        node_id: lease.node_id.clone(),
+        addr: format!("http://127.0.0.1:{port}"),
+        role: ShardReplicaRole::Primary as i32,
+        hash_hi: u64::MAX,
+        ready: true,
+        ..Default::default()
+    };
+    let report = ReportShardRequest {
+        node_id: lease.node_id,
+        lease_token: lease.lease_token,
+        replica: Some(copy),
+        number: 1,
+        ..Default::default()
+    };
+    plane.report_shard(report).await.unwrap();
+}
+
 /// A row of a shard that the node agent placed, over a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
@@ -455,8 +491,12 @@ async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
     let placed = PlacedShard {
         shard_id: "placed".into(),
         port,
+        hash_hi: u64::MAX,
+        ready: true,
+        leads: true,
         ..Default::default()
     };
+    report_as_primary(control, configured, port).await;
     let data = dir.join("data");
     let place = data.join("unnamed/shards/placed");
     std::fs::create_dir_all(&place).unwrap();

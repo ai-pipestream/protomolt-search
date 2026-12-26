@@ -12,6 +12,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
 use super::host::{node_health, rows_of};
+use super::last_rows::Asks;
 use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
@@ -27,7 +28,8 @@ impl NodeAgent {
     /// catch up, report ready, and complete with counts that match the
     /// source at the completion clock. When the copy on the source is to go, this
     /// one asks for the last rows ([`Self::why_it_does_not_ask`]) and waits until
-    /// the source takes no more writes. When this copy has become the
+    /// the source takes no more writes. When it fails after that, the source takes
+    /// writes again for a while ([`Asks::failed`]). When this copy has become the
     /// primary before, see [`Self::complete_as_primary`].
     pub async fn execute_copy(
         &self,
@@ -45,6 +47,22 @@ impl NodeAgent {
         if self.is_primary_of(&action.shard_id, plan) {
             return self.complete_as_primary(action, source, plan).await;
         }
+        let Err(why) = self.copy_from(action, source, plan).await else {
+            return Ok(());
+        };
+        self.asks_of(&action.shard_id, Asks::failed);
+        match self.asks_no_more(&action.shard_id, plan).await {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; {error}")),
+        }
+    }
+
+    async fn copy_from(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         let node = self.install_copy(action, source, plan).await?;
         let asks = action.hands_over && source.closed_for != action.action_id;
         let soon = if asks { self.round() } else { Duration::ZERO };
@@ -67,6 +85,7 @@ impl NodeAgent {
                 waits_there(&action.shard_id, &source.addr).await?
             ));
         }
+        self.asks_of(&action.shard_id, Asks::begin);
         self.update_placed(&action.shard_id, |placed| {
             placed.asks_to_close_for = action.action_id;
             if is_level {
@@ -267,7 +286,7 @@ impl NodeAgent {
         self.update_placed(&action.shard_id, |placed| {
             placed.completed_action = action.action_id
         })?;
-        self.forget_whole_rows(&action.shard_id);
+        self.asks_of(&action.shard_id, |asks| *asks = Asks::default());
         self.inner
             .stats
             .copies_completed
