@@ -137,12 +137,12 @@ fn publish_segment_shadow(
     live: &ShardState,
     cutover: &CatalogCutover<'_>,
 ) -> Result<(), Status> {
-    let live_epoch = match live.bm25.as_ref() {
-        Some(Bm25Shard::Segmented(live)) => live.snapshot().epoch(),
-        _ => shadow.epoch_at_open,
+    let epoch_of = |state: &ShardState| match state.bm25.as_ref() {
+        Some(Bm25Shard::Segmented(shard)) => shard.snapshot().epoch(),
+        _ => 0,
     };
-    let epoch = live_epoch
-        .max(shadow.epoch_at_open)
+    let epoch = epoch_of(live)
+        .max(epoch_of(&shadow.state))
         .checked_add(1)
         .ok_or_else(|| Status::out_of_range("compaction publication epoch exhausted"))?;
     let published = cutover
