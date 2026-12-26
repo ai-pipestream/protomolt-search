@@ -277,30 +277,47 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
             .into_inner();
         vectors += child.num_vectors;
         if (replica.hash_lo..=replica.hash_hi).contains(&at) {
-            owner = Some((replica.shard_id.clone(), child));
+            owner = Some((replica.addr.clone(), child));
         }
     }
-    let (owner_id, owner) = owner.expect("a child covers the row's key");
+    let (owner_addr, owner) = owner.expect("a child covers the row's key");
+    // A document sealed without its vector takes a provider row, so the
+    // vector count alone does not tell whether the vector is there; a
+    // search for it does.
+    let best = best_score(&owner_addr, &corpus[DOCS * DIM..]).await;
     match answer {
         Err(refusal) => {
             assert_eq!(refusal.code(), tonic::Code::FailedPrecondition, "{refusal}");
-            assert_eq!(
-                vectors, DOCS as u64,
-                "a refused vector reached a child: {refusal}"
+            assert!(
+                best < 0.9,
+                "a refused vector is in {owner_addr} ({best}): {refusal}"
             );
         }
         Ok(_) => {
-            assert_eq!(
-                vectors,
-                DOCS as u64 + 1,
-                "an acknowledged vector is in no child (split pass: {first:?})"
+            assert!(
+                best >= 0.9,
+                "an acknowledged vector is not in {owner_addr} ({best}, split pass: {first:?})"
             );
-            assert_eq!(
-                owner.num_vectors, owner.live_docs,
-                "child {owner_id} has the row's document and vector: {owner:?}"
-            );
+            assert_eq!(vectors, DOCS as u64 + 1, "{owner:?}");
         }
     }
+}
+
+/// The best score of a search for `vector` on the shard at `addr`.
+async fn best_score(addr: &str, vector: &[f32]) -> f32 {
+    let coordinator = CoordinatorServiceImpl::new(vec![addr.to_string()]);
+    let request = SearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: 1,
+        vector: vector.to_vec(),
+        ..Default::default()
+    };
+    let response = SearchService::search(&coordinator, Request::new(request))
+        .await
+        .unwrap()
+        .into_inner();
+    response.hits[0].score
 }
 
 /// Live documents across the children the plane now names.
