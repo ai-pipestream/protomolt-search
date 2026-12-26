@@ -25,7 +25,9 @@ use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::serve_node;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::node_agent::{NodeAgent, ServedShard};
-use pipestream_search::pb::{CompactShardRequest, DrainNodeRequest, ReadWalRequest};
+use pipestream_search::pb::{
+    ClusterNodeState, CompactShardRequest, ReadWalRequest, RenewNodeLeaseRequest,
+};
 use support::*;
 use tokio::task::JoinHandle;
 
@@ -120,20 +122,31 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
         format!("{follow:?}").contains("needs its image"),
         "{follow:?}"
     );
+    // d's agent takes the lead before its copy takes the deletes.
+    let _ = b.run_once().await;
     let addr_b = b.shard_addr("s0").unwrap();
     delete(&addr_b, 0..10).await;
     flush(&addr_b).await;
     b.report_all().await.unwrap();
     let _ = cc.run_once().await;
     cc.report_all().await.unwrap();
-    let lease = b.lease().unwrap();
-    let drain = DrainNodeRequest {
+    // d is lost: its last renewal asks for the shortest lease, and it ends.
+    let last = RenewNodeLeaseRequest {
         node_id: "d".into(),
-        lease_token: lease.lease_token,
-        collection: String::new(),
+        lease_token: b.lease().unwrap().lease_token,
+        lease_ms: 1_000,
+        ..Default::default()
     };
     let mut control = control_client(&c.control).await;
-    let plan = control.drain_node(drain).await.unwrap().into_inner();
+    control.renew_node_lease(last).await.unwrap();
+    let plan = loop {
+        let plan = reconcile(&c.control).await;
+        let d = plan.nodes.iter().find(|node| node.node_id == "d").unwrap();
+        if d.state() == ClusterNodeState::Expired {
+            break plan;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     assert_ne!(role(&plan, "s0", "c"), "primary");
     let reasons = refusals(&plan);
     assert!(reasons.contains("node \"c\" follows log"), "{reasons}");
