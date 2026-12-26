@@ -84,6 +84,20 @@ impl VectorIndex {
         }
     }
 
+    /// Refuse a backend name this build does not serve, naming the ones it
+    /// does. A node checks its own setting with this when it starts, so a
+    /// misspelled `--vector-backend` stops the start instead of the first
+    /// image that is read or written.
+    pub fn check_available(backend_kind: &str) -> Result<(), VectorError> {
+        match backend_kind {
+            EMBEDDED_TURBOVEC | crate::hnsw::HNSW => Ok(()),
+            other => Err(VectorError::new(format!(
+                "unknown vector backend {other:?}; available: {EMBEDDED_TURBOVEC}, {}",
+                crate::hnsw::HNSW
+            ))),
+        }
+    }
+
     /// Construct an empty generation from opaque backend state.
     pub fn from_backend_config(
         dimension: usize,

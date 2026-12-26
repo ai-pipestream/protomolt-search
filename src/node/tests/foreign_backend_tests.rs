@@ -147,3 +147,26 @@ fn a_start_over_another_backends_shard_names_the_flag() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A backend name this build does not serve stops the start, whether or
+/// not the shard has files yet: the court tools say `turbovec`, the node
+/// knows that backend only as `embedded-turbovec`.
+#[test]
+fn a_start_naming_an_unknown_backend_is_refused() {
+    let root = scratch("unknown");
+    let fresh = root.join("fresh.tv");
+    let used = root.join("used.tv");
+    graph_shard(&used, 3);
+    for path in [&fresh, &used] {
+        let refused = NodeServiceImpl::open(config(path, "turbovec"), None)
+            .map(|_| ())
+            .unwrap_err();
+        assert!(
+            refused.contains("unknown vector backend \"turbovec\"")
+                && refused.contains(EMBEDDED_TURBOVEC),
+            "{refused}"
+        );
+    }
+    assert!(!fresh.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
