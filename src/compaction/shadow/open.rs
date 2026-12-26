@@ -31,6 +31,12 @@ pub(in crate::compaction) struct StageImagesSpec<'a> {
     pub parents_colocated: Option<bool>,
 }
 
+/// How the names of the segments start that the compaction into WAL
+/// generation `id_generation` writes.
+pub(in crate::compaction) fn output_prefix(id_generation: u64) -> String {
+    format!("{COMPACTED}{id_generation:06}-")
+}
+
 pub(in crate::compaction) fn stage_compacted_images(
     spec: StageImagesSpec<'_>,
 ) -> Result<Vec<SegmentMetadata>, Status> {
@@ -58,7 +64,7 @@ pub(in crate::compaction) fn stage_compacted_images(
         live_paths.push(path);
     }
     let ids: Vec<String> = (0..spec.images.len())
-        .map(|i| format!("{COMPACTED}{:06}-{i:04}", spec.id_generation))
+        .map(|i| format!("{}{i:04}", output_prefix(spec.id_generation)))
         .collect();
     let sources: Vec<SegmentSource<'_>> = spec
         .images
@@ -220,7 +226,8 @@ impl NodeServiceImpl {
         )
         .map_err(Status::failed_precondition)?;
         let catalog = SegmentCatalog::open_staged(root, manifest, self.config.vector_load())
-            .map_err(|e| Status::internal(format!("open the compacted set: {e}")))?;
+            .map_err(|e| Status::internal(format!("open the compacted set: {e}")))?
+            .into_shadow(output_prefix(pre.cutoff_generation + 1));
         let tail = crate::node::heap_store(&self.config).map_err(Status::failed_precondition)?;
         let shard = crate::segmented::SegmentedShard::open_catalog(catalog, tail)
             .map_err(|e| Status::internal(format!("open the compacted shard: {e}")))?;
@@ -268,7 +275,6 @@ impl NodeServiceImpl {
             id_map: BTreeMap::new(),
             staged: staged.to_vec(),
             tail_records: 0,
-            epoch_at_open,
             tailed_retirements: Vec::new(),
         })
     }
