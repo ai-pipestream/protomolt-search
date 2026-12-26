@@ -8,10 +8,7 @@ use tonic::{Code, Request};
 
 use crate::node::NodeServiceImpl;
 use crate::pb::node_service_server::NodeService;
-use crate::pb::{
-    ClusterPlan, HealthRequest, InstallSnapshotFromRequest, PlacementAction, ShardReplicaRole,
-    ShardReplicaState,
-};
+use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
@@ -51,7 +48,7 @@ impl NodeAgent {
                 action.shard_id, source.addr
             ));
         }
-        self.update_placed(&action.shard_id, |placed| placed.ready = true)?;
+        self.update_placed(&action.shard_id, PlacedShard::has_caught_up)?;
         self.report_shard_with(&action.shard_id, plan).await?;
         self.before_complete().await;
         // Complete only with counts that match the source now: a source
@@ -95,7 +92,8 @@ impl NodeAgent {
     }
 
     /// Place the copy if it is new, and install the source's image when
-    /// it has none for the action's generation. Returns the copy's node.
+    /// it has none of that node for the action's generation. Returns the
+    /// copy's node.
     ///
     /// A shard of that name can be here from a split that this node did not
     /// finish and another one did, at the same generation: its rows have
@@ -121,38 +119,26 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        if placed.installed && placed.source_generation == action.target_generation {
-            return Ok(node);
+        let is_of_source = placed.image_of == source.node_id;
+        let is_current = placed.installed
+            && placed.source_generation == action.target_generation
+            && is_of_source;
+        let has_rows = placed.installed || placed.ready;
+        if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
+            self.take_image(action, source, plan, &node).await?;
         }
-        let request = InstallSnapshotFromRequest {
-            source: Some(crate::pb::install_snapshot_from_request::Source::PeerAddr(
-                source.addr.clone(),
-            )),
-            expected_manifest_sha256: String::new(),
-            bearer_token: String::new(),
-        };
-        let installed = NodeService::install_snapshot_from(&node, Request::new(request))
-            .await
-            .map_err(|e| format!("install from {}: {e}", source.addr))?
-            .into_inner();
-        let manifest = installed
-            .manifest
-            .ok_or_else(|| "install returned no manifest".to_string())?;
-        if !manifest.wal_clocked {
-            return Err(format!(
-                "source {} has no fully clocked WAL; a replica cannot catch up from it",
-                source.addr
-            ));
-        }
-        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
-        self.update_placed(&action.shard_id, |placed| {
-            placed.installed = true;
-            placed.source_generation = action.target_generation;
-            placed.cursor_generation = manifest.wal_generation;
-            placed.cursor_clock = manifest.wal_high_watermark;
-            placed.ready = false;
-        })?;
         Ok(node)
+    }
+
+    /// Whether the plan has the copy of `shard_id` here as the primary. It takes
+    /// writes then that no other copy has, so no image goes over it.
+    pub(super) fn is_primary_of(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let node_id = &self.inner.config.node_id;
+        plan.replicas.iter().any(|record| {
+            record.shard_id == shard_id
+                && &record.node_id == node_id
+                && record.role == ShardReplicaRole::Primary as i32
+        })
     }
 
     /// One completion round: sync once more, and complete when the copy's
@@ -259,8 +245,8 @@ impl NodeAgent {
     }
 
     /// Stop serving this node's placed copy of `shard_id` and remove its
-    /// files; `None` when no copy is served. A shard from the
-    /// configuration is refused.
+    /// files; `None` when there is no copy. A shard from the configuration
+    /// is refused, and so is a closed one.
     pub(super) async fn drop_placed(&self, shard_id: &str) -> Result<Option<PathBuf>, String> {
         let removed = {
             let mut shards = self.shards();
@@ -276,11 +262,11 @@ impl NodeAgent {
             }
         };
         match removed {
+            None => self.check_not_closed(shard_id).map(|()| None),
             Some(shard) => {
                 let dir = self.remove_placed(shard, shard_id).await?;
                 Ok(Some(dir))
             }
-            None => Ok(None),
         }
     }
 }
@@ -309,3 +295,7 @@ fn copy_source<'a>(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod tests;

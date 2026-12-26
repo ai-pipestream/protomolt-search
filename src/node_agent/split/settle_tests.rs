@@ -273,6 +273,9 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     });
     agent.settle_splits(&plan).await.unwrap();
     running.assert_source_is_closed("before the image").await;
+    // Nobody counts on the copy, so the image goes over it without a word from
+    // the plane. There is none here.
+    agent.update_placed("s0", |it| it.ready = false).unwrap();
     let copy = PlacementAction {
         shard_id: "s0".to_string(),
         source_node_id: "b".to_string(),

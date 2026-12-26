@@ -31,6 +31,17 @@ impl SegmentPaths {
             retained: crate::multi_res::sidecar_path(path),
         }
     }
+
+    /// What a generation can have beside its catalog.
+    pub(super) fn beside_catalog(&self) -> [PathBuf; 5] {
+        [
+            self.vector.clone(),
+            self.exact.clone(),
+            self.live.clone(),
+            self.retained.clone(),
+            crate::multi_res_storage::declaration_path(&self.retained),
+        ]
+    }
 }
 
 pub(super) struct PreparedSegments {
@@ -163,11 +174,57 @@ impl PreparedSegments {
         Ok(())
     }
 
-    pub(super) fn activate(self, guard: &mut ShardState) -> (u64, u64) {
-        let counts = (
+    /// The vectors and the documents.
+    fn counts(&self) -> (u64, u64) {
+        (
             self.index.as_ref().map_or(0, |index| index.len() as u64),
             self.shard.doc_count(),
-        );
+        )
+    }
+
+    /// Start the log of a shard that gets this image, in `logs` and as the
+    /// generation after `previous`, whose records describe other contents.
+    pub(super) fn start_log(
+        &self,
+        previous: &wal::WalManifest,
+        config: &NodeConfig,
+        logs: &Path,
+    ) -> std::io::Result<WalWriter> {
+        let counts = self.counts();
+        // What a reopen counts as sealed: the catalog's rows, or the
+        // vector image's when it holds more.
+        let sealed_rows = u64::from(self.shard.tail_base()).max(counts.0);
+        // The installed image is state this fresh log does NOT
+        // contain: record it as preexisting so the reshard tool
+        // refuses a log-only replay that would drop the image. The
+        // document count is the row tip, as at a first open over a
+        // populated shard: a crash before the marker below is synced
+        // reopens a log that started over exactly the rows the catalog
+        // seals.
+        let preexisting = (counts.0, sealed_rows);
+        let source_generation = previous.generation;
+        let index = self.index.as_ref();
+        let mut manifest = wal_manifest(index, config, source_generation + 1, preexisting);
+        manifest.bucket_bits = previous.bucket_bits;
+        manifest.bucket_count = previous.bucket_count;
+        let mut log = WalWriter::create(logs, manifest)?;
+        log.append(wal_record::Op::Snapshot(SnapshotMarker {
+            source_generation,
+        }))?;
+        let rows = counts.0.max(u64::from(self.shard.next_doc_id()));
+        if let Some(bind) = ShardState::bind_record_over(self.shard.binding(), rows) {
+            log.append(bind)?;
+        }
+        // The installed image seals its rows already: the new log's last
+        // record here is its durable point.
+        log.append(wal_record::Op::Flush(FlushMarker { sealed_rows }))?;
+        log.flush()?;
+        log.flush_marker_in_force(sealed_rows);
+        Ok(log)
+    }
+
+    pub(super) fn activate(self, guard: &mut ShardState) -> (u64, u64) {
+        let counts = self.counts();
         guard.mapped_binding = self.shard.binding().cloned();
         guard.bm25 = Some(Bm25Shard::Segmented(self.shard));
         guard.index = self.index;

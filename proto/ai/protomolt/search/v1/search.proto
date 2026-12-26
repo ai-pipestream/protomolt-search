@@ -7778,6 +7778,18 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // Why the node does not serve this copy although it has not removed it:
+  // the record, the files or the listener did not open, or the files are
+  // not there, as when a disk is not mounted. Empty for a copy that is
+  // served or that the node has removed. `ready` is false beside it, and the
+  // other fields are what the plane had on record.
+  //
+  // A closed replica counts as lost: no route leads to it, and it is copied
+  // to another node. A closed primary keeps its place while its node holds a
+  // lease, because it can have writes that no other copy has: its route
+  // stays, so searches go on to a replica and writes fail, and no copy,
+  // split, merge or removal is planned from it.
+  string closed = 19;
 }
 
 message ReportShardRequest {

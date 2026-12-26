@@ -10,6 +10,7 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio::time::Instant;
+use tonic::transport::server::Router;
 use tonic::transport::{Channel, Endpoint, Server, Uri};
 use tonic::{Code, Request, Response, Status};
 
@@ -42,7 +43,7 @@ pub(super) struct ScriptedPlane {
     register_after: Duration,
     answer_after: Duration,
     plan_after: Duration,
-    unavailable: usize,
+    pub(super) unavailable: usize,
     failed: Option<(usize, Code)>,
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
@@ -172,12 +173,13 @@ impl ClusterControl for ScriptedPlane {
 
 /// A channel to `plane` over an in-memory pipe.
 pub(super) fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
+    channel_over(Server::builder().add_service(plane))
+}
+
+pub(super) fn channel_over(services: Router) -> Channel {
     let (near, far) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(
-        Server::builder()
-            .add_service(plane)
-            .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(far))),
-    );
+    let far = tokio_stream::once(Ok::<_, std::io::Error>(far));
+    tokio::spawn(services.serve_with_incoming(far));
     let mut near = Some(near);
     Endpoint::from_static("http://plane.invalid").connect_with_connector_lazy(tower::service_fn(
         move |_: Uri| {

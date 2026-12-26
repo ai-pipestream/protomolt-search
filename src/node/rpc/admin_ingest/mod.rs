@@ -4,6 +4,9 @@ mod documents;
 mod snapshot;
 mod wal_feed;
 
+#[cfg(feature = "net")]
+pub(crate) use snapshot::StagedImage;
+
 use crate::node::write_memory::InFlight;
 use crate::node::*;
 

@@ -78,7 +78,7 @@ pub(super) async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, Stri
         ..Default::default()
     };
     let addr = agent.serve_placed(placed).await?;
-    let port = super::placed::listener_port(&addr).expect("a placed address ends in its port");
+    let port = super::ports::listener_port(&addr).expect("a placed address ends in its port");
     assert_eq!(addr, format!("http://127.0.0.1:{port}"));
     assert_eq!(agent.placed(shard_id).map(|placed| placed.port), Some(port));
     Ok(port)
