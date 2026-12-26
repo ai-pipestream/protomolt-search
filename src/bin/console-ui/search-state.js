@@ -25,7 +25,7 @@ export const state = {
 export const FORM_IDS = [
   'q', 'shape', 'phrase', 'slop', 'prefix', 'prefix-max', 'synonyms', 'synonyms-off',
   'boost-text', 'boost-window', 'boost-base', 'boost-weight', 'fusion', 'rrf-k', 'blend-norm', 'blend-comb', 'w-dense', 'w-lex', 'precision', 'exec-mode', 'vector-field', 'scorer-op',
-  'msm', 'filter', 'k', 'selection-k', 'sort', 'collapse', 'inner-hits', 'columns', 'highlight',
+  'msm', 'msm-max', 'filter', 'k', 'selection-k', 'sort', 'collapse', 'inner-hits', 'columns', 'highlight',
   'hl-mode', 'explain', 'profile', 'fetch-text', 'group-by', 'hist-expr', 'hist-interval',
   'hist-calendar', 'pct-expr', 'pct-list', 'ab-a', 'ab-b',
 ];
