@@ -319,7 +319,8 @@ async fn a_stream_leaves_out_the_rows_under_its_own_best() {
 }
 
 /// A stream of every row starts once there is room for them, or for half of
-/// what the budget allows, and then sends them all.
+/// what the budget allows, and then sends them all. It keeps no lane while it
+/// waits.
 #[tokio::test(start_paused = true)]
 async fn a_stream_of_every_row_waits_for_room_and_is_answered() {
     for scan in Scan::BOTH {
@@ -328,16 +329,21 @@ async fn a_stream_of_every_row_waits_for_room_and_is_answered() {
         let room = other.make_room(u64::MAX).await.unwrap();
         let (more, _rx) = backlog::<StreamSearchResponse>(&budget);
         let _room = more.make_room(u64::MAX).await.unwrap();
+        let mut service = shard();
+        let lanes = ExactLanes::new(1);
+        service.exact_lanes = lanes.clone();
         let (leg, inbound) = mpsc::channel(1);
         leg.send(start(scan)).await.unwrap();
         let (tx, mut rx) = backlog(&budget);
         let stream = tokio::spawn(drive_stream_search(
             ReceiverStream::new(inbound),
             tx,
-            shard().stream_driver(),
+            service.stream_driver(),
         ));
         let early = tokio::time::timeout(HANDLER_WAIT, rx.recv()).await;
         assert!(early.is_err(), "{scan:?}: there is no room yet: {early:?}");
+        let lane = tokio::time::timeout(HANDLER_WAIT, lanes.hold()).await;
+        drop(lane.unwrap_or_else(|_| panic!("{scan:?}: waits for room with a lane")));
         drop(room);
         let (done, batches) = terminal(&mut rx).await;
         assert_eq!(records(&batches), ROWS as u64, "{scan:?}");

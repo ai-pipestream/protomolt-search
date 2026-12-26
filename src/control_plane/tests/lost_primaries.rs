@@ -94,6 +94,30 @@ impl Cluster {
     }
 }
 
+/// `b` has started again when `a` is lost, maybe with another disk. The plane goes by
+/// what its node says of the copy since, and not by what it said before.
+#[test]
+fn a_copy_takes_over_once_its_node_has_reported_it_since_its_start() {
+    for lost_files in ["", "its files are not here"] {
+        let cluster = Cluster::new(ControlPolicy {
+            replication_factor: 2,
+            ..Default::default()
+        });
+        let b = register(&cluster.plane, "b", "http://b", "b", 200);
+        let cluster = Cluster { b, ..cluster };
+        cluster.lose(&cluster.a);
+        assert_eq!(cluster.primary(EXPIRED).0, "a");
+        let copy = ShardReplicaState {
+            ready: lost_files.is_empty(),
+            closed: lost_files.into(),
+            ..copy_of("s0", ShardReplicaRole::Replica, 100)
+        };
+        report_replica(&cluster.plane, &cluster.b, copy, EXPIRED);
+        let leads = if lost_files.is_empty() { "b" } else { "a" };
+        assert_eq!(cluster.primary(EXPIRED).0, leads, "{lost_files:?}");
+    }
+}
+
 /// `c` has all that `a` had, and reaches the plane after `b` has taken over.
 #[test]
 fn a_copy_of_a_lost_primary_does_not_take_over() {

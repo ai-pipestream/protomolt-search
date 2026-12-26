@@ -1,8 +1,10 @@
-//! A phrase clause of a `BooleanQuery`: the single lexical leaf's phrase
-//! analysis and routing, resolved into the clause's shard plan.
+//! A phrase outside the single lexical leaf, in a clause of a `BooleanQuery`
+//! or the lexical leg of a hybrid search: the leaf's phrase analysis and
+//! routing, resolved into one lexical leg.
 
 use super::lexical_context::FusedLexicalQuery;
 use super::lexical_fused_plan::FusedProbe;
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 /// One analyzed phrase clause. Its route, the source field's token positions
@@ -43,27 +45,29 @@ impl PhraseClause {
         })
     }
 
-    /// Choose the clause's route from the fleet's statistics and write its
-    /// field, terms, window and global statistics into `leaf`. Returns the
-    /// claims the statistics were read under.
+    /// Choose the phrase's route from the fleet's statistics. Returns the
+    /// leg it is scored as and the claims the statistics were read under.
     pub(crate) async fn resolve(
         &self,
         coordinator: &CoordinatorServiceImpl,
         fresh: bool,
-        leaf: &mut crate::pb::BooleanPlanLexical,
-    ) -> Result<Vec<StatsClaim>, Status> {
+    ) -> Result<(LexicalLeg, Vec<StatsClaim>), Status> {
         let globals = coordinator
             .fused_stats_probing(self.probe.stats_fields(), fresh, self.probe.probe_from())
             .await?;
         let query = FusedLexicalQuery::body_phrase(&self.request, 0, None)?;
         let mut resolved = self.probe.resolve(query.fields(), &globals)?;
-        leaf.field = resolved.fields.remove(0).field;
-        leaf.terms = resolved.terms.remove(0);
-        leaf.phrase = resolved.phrase_legs.remove(0);
-        leaf.analysis_fingerprint = resolved.fingerprints[0];
-        leaf.global_doc_count = resolved.globals.doc_count;
-        leaf.global_total_doc_length = resolved.globals.totals[0];
-        leaf.global_doc_frequencies = resolved.globals.dfs.remove(0);
-        Ok(globals.epochs)
+        let leg = LexicalLeg {
+            field: resolved.fields.remove(0).field,
+            terms: resolved.terms.remove(0),
+            phrase: resolved.phrase_legs.remove(0),
+            analysis_fingerprint: resolved.fingerprints[0],
+            global: CorpusStats {
+                doc_count: resolved.globals.doc_count,
+                total_doc_length: resolved.globals.totals[0],
+                dfs: resolved.globals.dfs.remove(0),
+            },
+        };
+        Ok((leg, globals.epochs))
     }
 }

@@ -150,7 +150,9 @@ fn a_replica_takes_over_when_the_node_of_a_closed_primary_is_lost() {
             primary.unwrap().node_id
         };
         let lost = pair.a.expires_unix_ms;
-        register(&pair.plane, "b", "http://b", "b", lost - 1);
+        let b = register(&pair.plane, "b", "http://b", "b", lost - 1);
+        let copy = copy_of("s0", ShardReplicaRole::Replica);
+        report_replica(&pair.plane, &b, copy, lost - 1);
         assert_eq!(primary(lost - 1), "a", "{is_draining}");
         assert_eq!(primary(lost), "b", "{is_draining}");
         // It comes back, and its copy is still closed.

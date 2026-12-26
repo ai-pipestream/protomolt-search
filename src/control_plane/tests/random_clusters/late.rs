@@ -77,6 +77,7 @@ impl Cluster {
             }
         };
         self.plane.reconcile(false, self.now).unwrap();
+        self.mend_new_primaries();
         answer
     }
 }

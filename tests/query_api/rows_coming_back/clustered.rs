@@ -1,0 +1,156 @@
+//! The clustered vector backend knows every row of a shard that has started
+//! again, also those the shard is still bringing back.
+
+use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
+use pipestream_search::pb::{DenseExecutionMode, DensePrecisionRequest};
+
+use super::*;
+
+/// A coordinator over `shards` whose backend holds the vector of the kept row
+/// too: the query vector's own, so it is among the best of every search.
+async fn clustered(fleet: &Restarted, shards: Vec<String>) -> CoordinatorServiceImpl {
+    let mut corpus = fleet_corpus();
+    corpus.extend_from_slice(&fleet.qvec);
+    let service = clustered_loss::clustered_service_of(&corpus).await;
+    fleet.over(shards).with_clustered_turbovec(
+        ClusteredTurboVecBackend::in_process(service),
+        "vector",
+        pipestream_search::harness::embedding(TEST_MODEL, DIM),
+    )
+}
+
+/// Whether the backend serves `route` of [`ask_all`], behind a relay or not. It
+/// certifies no exhaustive scan of its codes, and a relay serves no two-level
+/// fusion.
+fn serves(route: &str, relayed: bool) -> bool {
+    let certifies = route.ends_with("dense") || route.ends_with("fused");
+    let certifies = certifies || route.contains("dense,") || route.contains("fused,");
+    !certifies && !(relayed && route.contains("TwoLevel"))
+}
+
+/// The routes of [`ask_all`] that the backend serves, and those that read
+/// parents or FP32 rows of the shards.
+async fn ask_the_backend(
+    fleet: &CoordinatorServiceImpl,
+    qvec: &[f32],
+    partial: Option<bool>,
+    relayed: bool,
+) -> Vec<(String, Result<Said, Status>)> {
+    let mut said = ask_all(fleet, qvec, partial).await;
+    said.retain(|(route, _)| serves(route, relayed));
+    for filter in ["", "year >= 0"] {
+        let grouped = SearchRequest {
+            field: "vector".into(),
+            embedding_model: TEST_MODEL.into(),
+            vector: qvec.to_vec(),
+            k: 10,
+            filter: filter.into(),
+            collapse_parents: true,
+            allow_partial_results: partial,
+            ..Default::default()
+        };
+        let answer = fleet.search(Request::new(grouped)).await;
+        let answer = answer.map(|answer| answer.into_inner().into());
+        said.push((format!("grouped Search {filter:?}"), answer));
+    }
+    let dense = |mode: DenseExecutionMode, precision: DensePrecisionRequest| {
+        common::dense_selection("vec", qvec.to_vec(), mode as i32, precision as i32)
+    };
+    let quantized = || dense(DenseExecutionMode::Balanced, DensePrecisionRequest::Auto);
+    let rrf = selection_score_strategy::Strategy::Rrf(RrfScore::default());
+    let both = vec![quantized(), lexical_leaf("lex", "zebra")];
+    for (shape, selection) in [
+        ("balanced", quantized()),
+        ("both", composite(SelectionOperator::Or, both, Some(rrf))),
+        (
+            "exhaustive fp32",
+            dense(DenseExecutionMode::Exhaustive, DensePrecisionRequest::Fp32),
+        ),
+    ] {
+        let request = QueryRequest {
+            allow_partial_results: partial,
+            k: 10,
+            selection: Some(selection),
+            ..Default::default()
+        };
+        let answer = query(fleet, request).await.map(Said::from);
+        said.push((shape.into(), answer));
+    }
+    said
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_the_backend_knows_and_the_shard_does_not_yet_is_no_deleted_one() {
+    let fleet = Restarted::start("coming_back_clustered").await;
+    let (relay, _, _relay) = start_relay(vec![fleet.addrs[1].clone()]).await;
+    let near = clustered(&fleet, fleet.addrs.clone()).await;
+    let relayed = clustered(&fleet, vec![fleet.addrs[0].clone(), relay]).await;
+    let fleets = [(&near, false), (&relayed, true)];
+    for (coordinator, far) in fleets {
+        for (route, answer) in ask_the_backend(coordinator, &fleet.qvec, None, far).await {
+            let said = answer.unwrap_or_else(|error| panic!("{route}: {error}"));
+            let asked = said.issues.first().map_or("", |issue| &issue.target);
+            assert_says_so(&route, &said, asked);
+            assert_eq!(said.coverage, counted(2, 1, 1), "{route}");
+        }
+        for (route, answer) in ask_the_backend(coordinator, &fleet.qvec, Some(false), far).await {
+            assert_refused(&route, &answer.expect_err(&route));
+        }
+    }
+    fleet.bring_back().await;
+    for (coordinator, far) in fleets {
+        for (route, answer) in ask_the_backend(coordinator, &fleet.qvec, Some(false), far).await {
+            let said = answer.unwrap_or_else(|error| panic!("{route}: {error}"));
+            assert_eq!(said.status, QueryStatus::Success as i32, "{route}");
+            assert_eq!(said.coverage, counted(2, 2, 0), "{route}");
+            let back = said.rows.iter().any(|row| *row >= N_DOCS as u64);
+            assert!(back, "{route}: {:?}", said.rows);
+        }
+    }
+}
+
+/// The provider hands out the late row, and the shard does not know its
+/// parent. A collapse without that row has every other one, in their order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_collapse_does_not_take_a_late_row_for_a_deleted_one() {
+    let fleet = Restarted::start("coming_back_collapse").await;
+    let direct = fleet.addrs[1].clone();
+    let (relay, _, _relay) = start_relay(vec![direct.clone()]).await;
+    let mut fleets = Vec::new();
+    for shard in [direct, relay] {
+        let shards = vec![fleet.addrs[0].clone(), shard.clone()];
+        fleets.push((shard, clustered(&fleet, shards).await));
+    }
+    let request = |partial| SearchRequest {
+        field: "vector".into(),
+        embedding_model: TEST_MODEL.into(),
+        vector: fleet.qvec.clone(),
+        k: N_DOCS as u32 + 1,
+        collapse_parents: true,
+        allow_partial_results: Some(partial),
+        ..Default::default()
+    };
+    let mut asked = Vec::new();
+    for (shard, coordinator) in &fleets {
+        let partial = coordinator.search(Request::new(request(true))).await;
+        let strict = coordinator.search(Request::new(request(false))).await;
+        asked.push((shard, partial, strict));
+    }
+    fleet.bring_back().await;
+    let mut whole = Vec::new();
+    for (_, coordinator) in &fleets {
+        let answer = coordinator.search(Request::new(request(false))).await;
+        whole.push(Said::from(answer.unwrap().into_inner()));
+    }
+    let late = N_DOCS as u64;
+    for ((shard, partial, strict), whole) in asked.into_iter().zip(whole) {
+        assert_eq!(whole.status, QueryStatus::Success as i32);
+        assert!(whole.rows.contains(&late));
+        let mut there = whole.rows;
+        there.retain(|row| *row != late);
+        let partial = Said::from(partial.unwrap().into_inner());
+        assert_says_so("Search", &partial, shard);
+        assert_eq!(partial.rows, there);
+        assert_refused("Search", &strict.map(drop).unwrap_err());
+    }
+}

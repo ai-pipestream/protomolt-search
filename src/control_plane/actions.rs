@@ -89,7 +89,7 @@ impl DurableControlPlane {
             confirmed: true,
             closed: String::new(),
             closed_for: 0,
-            caught_up_for: output.caught_up_for,
+            asks_to_close_for: output.asks_to_close_for,
             removed: false,
             configured: false,
         })

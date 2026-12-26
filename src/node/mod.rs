@@ -17,6 +17,7 @@ mod aggregate;
 mod backlog;
 mod boolean;
 mod config;
+mod exact_lanes;
 mod ingest;
 mod lexical;
 pub(in crate::node) mod projection;
@@ -47,12 +48,12 @@ pub use self::scan::{
     observe_scan, scan_batch_counters, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES,
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
-pub use self::service::NodeServiceImpl;
+pub use self::service::{Closing, NodeServiceImpl};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, refuse_unnamed_logs,
-    segments_root, unnamed_log,
+    segments_root, unnamed_log, LastFlush,
 };
 pub use self::vectors::MatryoshkaRead;
 pub(crate) use self::write_memory::UnsealedRows;
@@ -80,6 +81,8 @@ pub(crate) use self::shard::{
     validate_geo_filters, validate_range_facet_fields, write_shard, ParentMap, ScoreStageSpec,
     ShardState,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::storage::open_rows_told;
 pub(crate) use self::storage::{
     generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
 };
@@ -102,13 +105,14 @@ pub(in crate::node) use self::config::{
     check_placement_columns, declare_derived_columns, declare_placement_column, node_knobs,
     resolved_rerank_parallel, source_tables, validate_column_tables,
 };
+pub(in crate::node) use self::exact_lanes::{ExactLanes, HeldLane};
 pub(in crate::node) use self::ingest::{
     geography_wanted, quality_wanted, replay_first_id, CompiledMaterialize, IngestDoc,
     IngestSource, MappedSource, StreamKeys,
 };
 pub(in crate::node) use self::lexical::{
     bm25_scoring_fingerprint, cut_snippets, explain_terms, highlight_plan, params_from, LegCompute,
-    LegFilters, VectorLegControls,
+    LegFilters, LegResults, VectorLegControls,
 };
 #[cfg(all(test, feature = "net"))]
 pub(in crate::node) use self::scan::apply_stream_datagram;
@@ -130,8 +134,8 @@ pub(in crate::node) use self::shard::{
 pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
-    refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,
-    wire_backend_descriptor, SealedRows,
+    persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,
+    wire_backend_config, wire_backend_descriptor, SealedRows,
 };
 pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 

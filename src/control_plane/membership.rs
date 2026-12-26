@@ -208,7 +208,7 @@ impl DurableControlPlane {
                 confirmed: true,
                 closed: replica.closed,
                 closed_for,
-                caught_up_for: replica.caught_up_for,
+                asks_to_close_for: replica.asks_to_close_for,
                 removed: replica.removed,
                 configured: replica.configured,
             },

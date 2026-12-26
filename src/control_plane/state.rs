@@ -131,10 +131,10 @@ pub(super) struct StoredReplica {
     /// lets them in.
     #[serde(default)]
     pub(super) closed_for: u64,
-    /// The copy action for which this copy has caught up with its source; 0 for
-    /// none.
+    /// The copy action for which this copy asks its source to take no more writes;
+    /// 0 for none.
     #[serde(default)]
-    pub(super) caught_up_for: u64,
+    pub(super) asks_to_close_for: u64,
     /// Nothing of this copy is on its node any more, by what that has recorded.
     #[serde(default)]
     pub(super) removed: bool,
@@ -194,7 +194,8 @@ pub(super) struct StoredForcedPromotion {
 }
 
 impl StoredReplica {
-    /// Whether another copy can be removed because this one is there.
+    /// Whether this one is there, so that another copy can be removed or this one
+    /// can become the primary.
     pub(super) fn is_sure(&self) -> bool {
         self.ready && self.confirmed
     }

@@ -173,6 +173,65 @@ fn echoed_negative_live_floor_keeps_later_better_negative_hit() {
     assert!(stats.blocks_total > 0);
 }
 
+/// The rows a scan offers, and the floor it last ruled rows out under.
+struct Offered {
+    rows: Vec<(u32, f32)>,
+    floor: f32,
+}
+
+impl bm25::CandidateSink for Offered {
+    fn offer(&mut self, doc: u32, score: f32) {
+        self.rows.push((doc, score));
+    }
+
+    fn rule_out(&mut self, floor: f32) {
+        assert!(!floor.is_nan());
+        self.floor = self.floor.max(floor);
+    }
+}
+
+/// The scan rules offered rows out by its own k-th best and by the floor of
+/// the others, and never one of its answer: not a row that ties with either.
+#[test]
+fn a_scan_rules_out_no_row_of_its_answer() {
+    // The last row is there for the scan to go on once it has its best four.
+    let scores = [1.0, 7.0, 3.0, 7.0, 5.0, 2.0, 7.0, 6.0, 0.5];
+    let fixture = Fixture::new(&scores);
+    let columns = ReaderNumerics(&fixture.reader);
+    for (others, floor, answer) in [
+        (None, 6.0, vec![1, 3, 6, 7]),
+        (Some(7.0_f32), 7.0, vec![1, 3, 6]),
+        (
+            Some(7.0_f32.next_down()),
+            7.0_f32.next_down(),
+            vec![1, 3, 6],
+        ),
+    ] {
+        let mut offered = Offered {
+            rows: Vec::new(),
+            floor: f32::NEG_INFINITY,
+        };
+        let mut shared = |_: Option<f32>| others;
+        let request = TopK::new(4)
+            .live(Some(&mut shared))
+            .candidate(Some(&mut offered));
+        let mut hits: Vec<u32> = fixture
+            .pruned(&columns, request)
+            .iter()
+            .map(|hit| hit.doc_id)
+            .collect();
+        hits.sort_unstable();
+        assert_eq!(hits, answer);
+        assert_eq!(offered.floor, floor);
+        let left = offered
+            .rows
+            .iter()
+            .filter(|(_, score)| *score >= offered.floor);
+        let left: Vec<u32> = left.map(|(doc, _)| *doc).collect();
+        assert_eq!(left, answer);
+    }
+}
+
 #[test]
 fn signed_zero_heap_and_pruning_bounds_use_the_same_tie() {
     let negative = HeapEntry {

@@ -227,10 +227,10 @@ impl NodeAgent {
             log_position,
             closed: String::new(),
             closed_for: self.closed_for(shard),
-            caught_up_for: shard
+            asks_to_close_for: shard
                 .placed
                 .as_ref()
-                .map_or(0, |placed| placed.caught_up_for),
+                .map_or(0, |placed| placed.asks_to_close_for),
             removed: false,
             configured: shard.placed.is_none(),
         }))

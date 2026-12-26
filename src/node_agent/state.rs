@@ -53,10 +53,10 @@ pub struct PlacedShard {
     pub cursor_log: String,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
-    /// The action for which the copy caught up last, unless it needs another
-    /// image since.
+    /// The action for which the copy asks its source to take no more writes; 0 for
+    /// none.
     #[serde(default)]
-    pub caught_up_for: u64,
+    pub asks_to_close_for: u64,
     /// The generation that a ready copy had before another image went over it,
     /// until it has caught up with that one's source. It is reported with this
     /// one meanwhile: it can take over, and a primary of a later generation
@@ -85,12 +85,10 @@ impl PlacedShard {
         self.installed && !self.leads && self.image_of == node_id
     }
 
-    /// The copy has what its primary has, up to the lag bound, as `action` asks
-    /// for.
-    pub(super) fn has_caught_up(&mut self, action: u64) {
+    /// The copy has what its primary has, up to the lag bound.
+    pub(super) fn becomes_ready(&mut self) {
         self.ready = true;
         self.generation_before = None;
-        self.caught_up_for = action;
     }
 
     pub fn path(dir: &Path) -> PathBuf {

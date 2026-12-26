@@ -10,8 +10,6 @@ use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, Bm25SearchRequest, FacetValue, FlushRequest,
     HealthRequest, HealthResponse, SearchRequest,
 };
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
 
 use crate::common::{unit_vectors, DIM};
@@ -33,28 +31,25 @@ pub(crate) async fn client(addr: &str) -> NodeServiceClient<tonic::transport::Ch
     NodeServiceClient::connect(addr.to_string()).await.unwrap()
 }
 
-/// Documents `from..to` with a court facet, then the matching vectors.
+/// Documents `from..to` with a court facet, all but the last with a vector.
+///
+/// The rows that come after them in this file have no vectors. Until a
+/// `Flush` call says so, a shard with vectors waits for theirs and hands
+/// the documents to no copy. The caller flushes once the last one here is
+/// in, and that says it.
 pub(crate) async fn ingest_range(addr: &str, from: usize, to: usize) {
-    ingest_documents(addr, from, to).await;
-    let mut c = client(addr).await;
-    let corpus = unit_vectors(to, DIM, 0x5EED_CA11);
-    let (tx, rx) = mpsc::channel(8);
-    tokio::spawn(async move {
-        let _ = tx
-            .send(AddVectorsRequest::vectors_only(
-                corpus[from * DIM..to * DIM].to_vec(),
-                DIM as u32,
-                pipestream_search::harness::TEST_MODEL,
-            ))
-            .await;
-    });
-    let added = c
-        .add_vectors(ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner()
-        .added;
-    assert_eq!(added as usize, to - from);
+    let last = to - 1;
+    ingest_documents(addr, from, last).await;
+    let vectors = unit_vectors(last, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
+    let vectors = tokio_stream::iter([AddVectorsRequest::vectors_only(
+        vectors,
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    )]);
+    let added = client(addr).await.add_vectors(vectors).await.unwrap();
+    assert_eq!(added.into_inner().added as usize, last - from);
+    flush(addr).await;
+    ingest_documents(addr, last, to).await;
 }
 
 pub(crate) async fn ingest_documents(addr: &str, from: usize, to: usize) {

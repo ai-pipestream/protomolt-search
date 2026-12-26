@@ -14,8 +14,8 @@ const MISSING: &str = "its files are not here";
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct ClosedPrimary {
     node_id: String,
-    /// The node gets another one when the plane has taken it for lost.
-    lease_token: u64,
+    /// The plane does not wait for the copy any more once it takes the node for lost.
+    losses: usize,
     shard_id: String,
 }
 
@@ -24,12 +24,6 @@ fn is_primary(copy: &ShardReplicaState) -> bool {
 }
 
 impl Node {
-    /// The node starts again.
-    pub(super) fn forget(&mut self) {
-        self.round.clear();
-        (self.seen, self.done) = (None, None);
-    }
-
     pub(super) fn is_closed(&self, shard_id: &str) -> bool {
         let held = self.disk.get(shard_id);
         held.is_some_and(|held| !held.closed.is_empty())
@@ -83,7 +77,7 @@ impl Cluster {
         let held = &mut open[nth];
         (held.ready, held.closed) = (false, DAMAGED.into());
         let told = format!("{} of {} is closed,", held.shard_id, node.lease.node_id);
-        node.forget();
+        self.start(at);
         self.tell(told);
         self.report(at);
         self.tally.closed += 1;
@@ -99,8 +93,8 @@ impl Cluster {
             opened.push(held.shard_id.clone());
         }
         if !opened.is_empty() {
-            node.forget();
             let told = format!("{} opens {opened:?},", node.lease.node_id);
+            self.start(at);
             self.tell(told);
         }
     }
@@ -109,11 +103,12 @@ impl Cluster {
     pub(super) fn start_without_the_disk(&mut self, at: usize) {
         let node = &mut self.nodes[at];
         let (disk, removed) = (take(&mut node.disk), take(&mut node.removed));
+        self.start(at);
         self.report(at);
         self.assert_closed_primaries_stay();
         let node = &mut self.nodes[at];
         (node.disk, node.removed) = (disk, removed);
-        node.forget();
+        self.start(at);
     }
 
     /// Another copy can lack writes that a closed primary has. So it stays the
@@ -126,7 +121,7 @@ impl Cluster {
             for copy in node.closed(&plan) {
                 closed.insert(ClosedPrimary {
                     node_id: node.lease.node_id.clone(),
-                    lease_token: node.lease.lease_token,
+                    losses: node.losses,
                     shard_id: copy.shard_id,
                 });
             }

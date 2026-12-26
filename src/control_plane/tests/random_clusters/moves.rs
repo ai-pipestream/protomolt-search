@@ -9,7 +9,7 @@ use crate::node_agent::moves::closes_for;
 pub(super) struct Writes {
     /// Each under the id that it has as a row.
     all: Vec<usize>,
-    /// Its log, which a compaction starts anew.
+    /// The number of its log. An image and a compaction begin the next one.
     log: usize,
     /// How far it has read which log of which node.
     from: Option<(String, usize, usize)>,
@@ -259,10 +259,10 @@ impl Cluster {
         let writes = node.writes.get(shard_id);
         let goes_on = writes.is_some_and(|writes| writes.goes_on_from(from, log));
         let held = node.disk.get_mut(shard_id);
-        let Some(held) = held.filter(|held| held.caught_up_for != 0 && !goes_on) else {
+        let Some(held) = held.filter(|held| held.asks_to_close_for != 0 && !goes_on) else {
             return Some(false);
         };
-        held.caught_up_for = 0;
+        held.asks_to_close_for = 0;
         self.report(at);
         self.tally.began_anew += 1;
         Some(true)
@@ -281,10 +281,13 @@ impl Cluster {
             addr: work::addr(&self.nodes[at].lease.node_id, shard_id),
             role: ShardReplicaRole::Replica as i32,
             closed_for: 0,
-            caught_up_for: action.action_id,
+            asks_to_close_for: action.action_id,
             configured: false,
             ..held.clone()
         };
+        // A copy made again from an image follows another log.
+        self.named += 1;
+        let fresh = self.named;
         let node = &mut self.nodes[at];
         node.removed.remove(shard_id);
         node.disk.insert(shard_id.clone(), copied.clone());
@@ -292,7 +295,10 @@ impl Cluster {
         self.tally.led += u64::from(writes.leads);
         match writes.goes_on_from(from, source.log) {
             true => writes.play(&source),
-            false => writes.all.clone_from(&source.all),
+            false => {
+                writes.all.clone_from(&source.all);
+                writes.log = fresh;
+            }
         }
         writes.from = Some((from.clone(), source.log, source.all.len()));
         (writes.leads, writes.follows) = (false, true);

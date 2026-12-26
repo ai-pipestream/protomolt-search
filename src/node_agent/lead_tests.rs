@@ -28,7 +28,7 @@ async fn refusal(agent: &NodeAgent) -> String {
 }
 
 /// The node starts again, and has not reached the plane yet.
-async fn started_again(it: &Move, agent: &NodeAgent) -> NodeAgent {
+pub(super) async fn started_again(it: &Move, agent: &NodeAgent) -> NodeAgent {
     // Another test can take the port in between.
     let any_port = |placed: &mut PlacedShard| placed.port = 0;
     agent.update_placed("s0", any_port).unwrap();

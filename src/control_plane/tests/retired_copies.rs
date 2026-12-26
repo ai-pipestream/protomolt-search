@@ -129,7 +129,8 @@ fn a_copy_of_another_shard_does_not_count() {
 fn a_copy_that_is_the_primary_again_is_not_removed() {
     let (plane, [_, b]) = moved_away();
     let lost = b.expires_unix_ms;
-    register(&plane, "a", "http://a", "a", lost);
+    let a = register(&plane, "a", "http://a", "a", lost);
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost);
     assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
     register(&plane, "b", "http://b", "b", lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
@@ -143,14 +144,17 @@ fn a_copy_that_became_the_primary_while_it_was_removed_gives_way() {
     let (plane, [_, b]) = moved_away();
     let lost = b.expires_unix_ms;
     let a = register(&plane, "a", "http://a", "a", lost - 1);
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost - 1);
     let listed = (vec!["a".into()], "b".into());
     assert_eq!(removals_at(&plane, lost - 1), listed);
     assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
-    register(&plane, "b", "http://b", "b", lost + 1);
+    let b = register(&plane, "b", "http://b", "b", lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
     let mut gone = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
     gone.ready = false;
     report_replica(&plane, &a, gone, lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
+    report(&plane, &b, "s0", ShardReplicaRole::Replica, 10, 1, lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "b".into()));
 }
 
@@ -264,7 +268,8 @@ fn a_report_with_an_old_role_makes_no_second_primary() {
         assert_eq!(copies_at(&plane, 5), first);
 
         let late = a.expires_unix_ms;
-        register(&plane, "b", "http://b", "b", late - 1);
+        let b = register(&plane, "b", "http://b", "b", late - 1);
+        report(&plane, &b, "s0", Replica, 10, 1, late - 1);
         let promoted = vec![("a".into(), Replica, true), ("b".into(), Primary, true)];
         assert_eq!(copies_at(&plane, late), promoted);
 

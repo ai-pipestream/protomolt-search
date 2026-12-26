@@ -73,7 +73,7 @@ short form, 4 with no name at all).
 ```bash
 WAVE=2 ./rebuild.sh plan       # corpus math, cut plan, disk model
 WAVE=2 ./rebuild.sh up         # sidecar + N empty nodes
-WAVE=2 ./rebuild.sh calibrate  # fit the seed calibration once
+WAVE=2 ./rebuild.sh calibrate  # fit the seed calibration once (turbovec only)
 WAVE=2 ./rebuild.sh ingest     # the long one
 WAVE=2 ./rebuild.sh down       # nodes flush on SIGTERM
 WAVE=2 ./rebuild.sh serve      # nodes on the built shards + coordinator
@@ -242,6 +242,18 @@ profile or execution policy then has to name the same `EMBED_MODEL`.
 The `calibrate` and `ingest` stages pass `EMBED_MODEL` to `court_ingest`
 only when `$EMB` has no `$EMB.model` record beside it, and then require
 it; with a record, `court_ingest` takes the model from the record.
+
+The vector backend has no default either. Set `VECTOR_BACKEND` to `hnsw` or
+`turbovec`, and with `hnsw` also `HNSW_M` and `HNSW_EF_CONSTRUCTION`. The
+calibrate and ingest stages stop when one is unset. Every stage that starts a
+node (`ingest`, `up`, `serve` and any restart) passes `--vector-backend` from
+`VECTOR_BACKEND` and stops when it is unset: a node reopens a shard with the
+backend its settings name, so a graph shard started without it is refused. Every shard is set up with
+the backend before its first vector, and a driver stops if a shard reports
+another setup, which matters most for a resumed shard. Each driver's log ends
+by naming the backend and its settings. The hnsw backend has no calibration,
+so `calibrate` has nothing to fit. The settings can't change once a shard
+holds a vector, so a change means a new build.
 
 `SIDECAR_ADDR=turbo` (or `native`) runs analysis in each process, with no
 sidecar. With `TURBO_EMBED_BUNDLE` set, `turbo` embeds in-process and must

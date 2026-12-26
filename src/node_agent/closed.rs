@@ -166,7 +166,7 @@ fn wanted_copies<'a>(
             ready: false,
             closed: String::new(),
             closed_for: 0,
-            caught_up_for: 0,
+            asks_to_close_for: 0,
             removed: false,
             ..primary.clone()
         })
