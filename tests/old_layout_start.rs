@@ -9,6 +9,8 @@
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "common/held_port.rs"]
+mod held_port;
 
 use std::net::TcpListener;
 use std::path::Path;
@@ -20,15 +22,6 @@ use pipestream_search::test_support::{without_core_files, ForkGuarded as _};
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const LIMIT: Duration = Duration::from_secs(30);
-
-/// A free port on the loopback interface.
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 /// The old layout after a split of configured shard s0 into s0-0 and
 /// s0-1: the children placed at the top of the data directory, and the
@@ -58,7 +51,8 @@ fn the_old_layout_ends_the_process_before_it_listens_or_registers() {
     let control = TcpListener::bind("127.0.0.1:0").unwrap();
     control.set_nonblocking(true).unwrap();
     let control_addr = control.local_addr().unwrap();
-    let node_port = free_port();
+    let held = held_port::hold();
+    let node_port = held.addr.port();
     let log = scratch.join("node.log");
     let mut process = without_core_files(BIN)
         .arg("--role=node")

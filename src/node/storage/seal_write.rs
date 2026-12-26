@@ -1,9 +1,12 @@
 //! Write frozen segment artifacts after checking their catalog generation.
 
-use super::SealPlan;
+use super::{SealPlan, TailSealer};
 use crate::node::*;
 
-impl NodeServiceImpl {
+/// FP32 rows a seal reads into heap at a time.
+const EXACT_ROWS: usize = 4096;
+
+impl TailSealer {
     pub(in crate::node) fn write_segment(
         &self,
         plan: &SealPlan,
@@ -29,11 +32,8 @@ impl NodeServiceImpl {
                 image
                     .write(&vector_path)
                     .map_err(|e| Status::internal(format!("seal vectors: {e}")))?;
-                let (dim, values) = self.sealed_exact_rows(plan)?;
                 let exact_path = plan.stage.join("vectors.f32");
-                ExactVectorStore::from_values(dim, values)
-                    .and_then(|store| store.write(&exact_path))
-                    .map_err(|e| io("exact rows", e))?;
+                self.write_exact_rows(plan, &exact_path)?;
                 (Some(vector_path), Some(exact_path))
             }
             None => (None, None),
@@ -65,7 +65,28 @@ impl NodeServiceImpl {
             .map_err(|e| Status::internal(format!("seal segment: {e}")))
     }
 
-    fn sealed_exact_rows(&self, plan: &SealPlan) -> Result<(usize, Vec<f32>), Status> {
+    /// Copy the sealed rows' FP32 vectors to `path` in pieces, reading each
+    /// under the shard lock and writing it with the lock free.
+    fn write_exact_rows(&self, plan: &SealPlan, path: &Path) -> Result<(), Status> {
+        let io = |e: std::io::Error| Status::internal(format!("seal exact rows: {e}"));
+        let end = plan.base + plan.rows;
+        let mut out: Option<ExactVectorStore> = None;
+        for from in (plan.base..end).step_by(EXACT_ROWS) {
+            let (dim, values) = self.exact_rows(from, end.min(from + EXACT_ROWS), end)?;
+            let store = match &mut out {
+                Some(store) => store,
+                None => out.insert(ExactVectorStore::spilling(path, Some(dim)).map_err(io)?),
+            };
+            store.append(&values, dim).map_err(io)?;
+        }
+        if let Some(store) = out {
+            store.write(path).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// Rows `from..to` of a seal that covers every row below `end`.
+    fn exact_rows(&self, from: usize, to: usize, end: usize) -> Result<(usize, Vec<f32>), Status> {
         let guard = read_shard(&self.state);
         let exact = guard.exact_vectors.as_ref().ok_or_else(|| {
             Status::failed_precondition(
@@ -73,22 +94,18 @@ impl NodeServiceImpl {
                              its FP32 rows; the node has none",
             )
         })?;
-        if exact.len() < plan.base + plan.rows {
+        if exact.len() < end {
             return Err(Status::failed_precondition(format!(
-                "the exact-vector sidecar has {} rows, fewer than the {} the seal \
-                             covers",
+                "the exact-vector sidecar has {} rows, fewer than the {end} the seal covers",
                 exact.len(),
-                plan.base + plan.rows
             )));
         }
         let dim = exact
             .dim()
             .ok_or_else(|| Status::failed_precondition("exact-vector sidecar has no dim"))?;
-        Ok((
-            dim,
-            exact
-                .row_values(plan.base, plan.base + plan.rows)
-                .map_err(|e| Status::internal(format!("seal exact rows: {e}")))?,
-        ))
+        let values = exact
+            .row_values(from, to)
+            .map_err(|e| Status::internal(format!("seal exact rows: {e}")))?;
+        Ok((dim, values))
     }
 }

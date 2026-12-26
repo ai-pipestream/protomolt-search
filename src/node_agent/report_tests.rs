@@ -39,6 +39,7 @@ fn agent_over(dir: &Path, shard: ServedShard) -> NodeAgent {
         template: NodeConfig::default(),
         phrase_index: None,
         tls: None,
+        keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
     NodeAgent::new(config, vec![shard])

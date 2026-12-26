@@ -6,9 +6,9 @@ use crate::pb::QueryStage;
 
 /// A shard's vector backend, with the primary's error when its replica
 /// answered for it.
-type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
+pub(super) type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
 
-type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
+pub(super) type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
 
 fn backend_read_timed_out() -> Status {
     Status::deadline_exceeded("provider preflight exceeded the shard timeout")
@@ -142,20 +142,9 @@ impl CoordinatorServiceImpl {
         replicas: bool,
     ) -> Result<FleetVectorIdentity, Status> {
         let mut agreement = FleetAgreement::default();
-        for (shard, task) in self.spawn_backend_reads(replicas)? {
-            let (elapsed, read) = task
-                .await
-                .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
-            let backend = match read {
-                Ok((backend, None)) => backend,
-                Ok((backend, Some(primary_error))) => {
-                    self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
-                    backend
-                }
-                Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
-                    continue;
-                }
-                Err(error) => return Err(error),
+        for (shard, task) in self.spawn_backend_reads(replicas, self.request_deadline())? {
+            let Some(backend) = self.backend_answer(shard, task).await? else {
+                continue;
             };
             let addr = &self.node_addrs[shard];
             self.note_leaf_shards(shard, &backend)?;
@@ -183,12 +172,38 @@ impl CoordinatorServiceImpl {
         Ok(agreement.identity.unwrap_or_default())
     }
 
+    /// What a backend read brought, or `None` for a shard the request goes
+    /// on without. A replica that answered is reported.
+    pub(super) async fn backend_answer(
+        &self,
+        shard: usize,
+        read: BackendRead,
+    ) -> Result<Option<crate::pb::GetVectorBackendResponse>, Status> {
+        let (elapsed, read) = read
+            .await
+            .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
+        match read {
+            Ok((backend, None)) => Ok(Some(backend)),
+            Ok((backend, Some(primary_error))) => {
+                self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
+                Ok(Some(backend))
+            }
+            Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// One backend read per shard the request still asks, each bounded by
-    /// the request's shard timeout. With `replicas`, a replica answers for
-    /// a primary that fails on its own.
-    fn spawn_backend_reads(&self, replicas: bool) -> Result<Vec<(usize, BackendRead)>, Status> {
+    /// `deadline`. With `replicas`, a replica answers for a primary that
+    /// fails on its own.
+    pub(super) fn spawn_backend_reads(
+        &self,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<(usize, BackendRead)>, Status> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        let deadline = self.request_deadline();
         for (shard, addr) in self.node_addrs.iter().enumerate() {
             if self.shard_lost(shard) {
                 continue;

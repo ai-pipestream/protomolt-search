@@ -261,17 +261,22 @@ fn a_plane_that_starts_again_after_a_split_goes_on_from_it() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The upper half of the hash space on the node of `lease`. While it is not
-/// `ready`, no topology is complete, and the last one stays.
-fn report_upper_half(plane: &DurableControlPlane, lease: &NodeLease, ready: bool) {
+/// The upper half of the hash space on the node of `lease`.
+fn report_upper_half(plane: &DurableControlPlane, lease: &NodeLease) {
     let range = HALF + 1..=u64::MAX;
     let upper = ShardReplicaState {
         slot_offset: 8 << 20,
         slot_limit: Some(9 << 20),
-        ready,
         ..replica_state("upper", ShardReplicaRole::Primary, 1_000, 1, range)
     };
     report_replica(plane, lease, upper, 100);
+}
+
+/// No shard has the upper half from now on, so no topology is complete, and the
+/// last one stays.
+fn forget_upper_half(plane: &DurableControlPlane) {
+    let mut state = plane.lock_state().unwrap();
+    state.replicas.retain(|_, held| held.shard_id != "upper");
 }
 
 /// The two quarters below it, on the ids that a split gets behind it.
@@ -301,7 +306,7 @@ fn a_replica_that_is_still_routed_to_is_not_dropped() {
     };
     report_replica(&plane, &a, lower(ShardReplicaRole::Primary), 100);
     report_replica(&plane, &b, lower(ShardReplicaRole::Replica), 100);
-    report_upper_half(&plane, &c, true);
+    report_upper_half(&plane, &c);
     let (plan, _) = plane.reconcile(false, 100).unwrap();
     let routes: Vec<_> = plan.topology.iter().map(|route| &route.replica).collect();
     assert_eq!(routes, ["http://b", ""]);
@@ -311,12 +316,12 @@ fn a_replica_that_is_still_routed_to_is_not_dropped() {
         .find(|action| action.kind == PlacementActionKind::SplitShard as i32)
         .expect("the split of the lower half");
 
-    report_upper_half(&plane, &c, false);
+    forget_upper_half(&plane);
     let outputs = quarters(["left", "right"]).to_vec();
     complete(&plane, &a, split.action_id, outputs.clone(), 100).unwrap();
     copy_again(&plane, &b, &outputs);
     assert!(drops_of(&plane, "parent").is_empty());
-    report_upper_half(&plane, &c, true);
+    report_upper_half(&plane, &c);
     the_drop(&plane, "parent", &b);
 }
 
@@ -333,12 +338,12 @@ fn a_source_of_a_merge_that_is_still_routed_to_is_not_dropped() {
     let [left, right] = quarters(["left", "right"]);
     report_replica(&plane, &a, left, 100);
     report_replica(&plane, &b, right, 100);
-    report_upper_half(&plane, &c, true);
+    report_upper_half(&plane, &c);
     let merge = action_of(&plane, PlacementActionKind::MergeShards);
-    report_upper_half(&plane, &c, false);
+    forget_upper_half(&plane);
     let merged = action_output("merged", 9, 0, HALF, 101);
     complete(&plane, &a, merge, vec![merged], 100).unwrap();
     assert!(drops_of(&plane, "right").is_empty());
-    report_upper_half(&plane, &c, true);
+    report_upper_half(&plane, &c);
     the_drop(&plane, "right", &b);
 }

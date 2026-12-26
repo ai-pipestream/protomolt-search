@@ -114,4 +114,6 @@ struct Startup<'a> {
     /// Memory for keeping sealed vectors ready to scan, one limit for every
     /// shard this process serves.
     scan_memory: pipestream_search::vector::ScanMemory,
+    /// Memory for rows in no segment yet, one limit for the same shards.
+    write_memory: pipestream_search::node::WriteMemory,
 }

@@ -44,6 +44,9 @@
 #                  ready to scan (--scan-memory-bytes). A node's own default
 #                  is half of the machine; default here: that half shared
 #                  by the LOCAL_SHARDS nodes
+#   WRITE_MEMORY_BYTES  what each local node may hold of rows in no segment
+#                  yet (--write-memory-bytes); default here: a quarter of
+#                  the machine, shared the same way
 #   LISTEN_HOST    the address the local nodes bind (default 127.0.0.1);
 #                  off-loopback listeners get --allow-plaintext unless
 #                  TLS_ARGS carries the certificate flags
@@ -419,6 +422,7 @@ start_node() {
       --slot-offset="${OFFSETS[i]}" \
       --chunk-blocks="$CHUNK_BLOCKS" \
       --scan-memory-bytes="${SCAN_MEMORY_BYTES:-$((machine / 2 / ${#LOCAL[@]}))}" \
+      --write-memory-bytes="${WRITE_MEMORY_BYTES:-$((machine / 4 / ${#LOCAL[@]}))}" \
       --dim="$DIM" --bit-width=4 \
       --bm25-fields="$FIELDS" \
       --stream-search \

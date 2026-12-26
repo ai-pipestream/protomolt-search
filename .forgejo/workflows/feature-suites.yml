@@ -35,7 +35,7 @@ env:
   # Its own target dir: the feature set differs from rust-ci's, so sharing
   # would rebuild the engine back and forth.
   CARGO_TARGET_DIR: /tmp/forgejo-ci/psearch-feature-suites-target
-  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/rustc-slots
+  PIPESTREAM_RUSTC_SLOT_DIR: /tmp/forgejo-ci/rustc-slots
   PIPESTREAM_RUSTC_SLOTS: "12"
   TARGET_DIR_CAP_GB: "60"
   FEATURES: raft,tls,fault-injection

@@ -139,7 +139,9 @@ async fn assert_negative_only_plan_stays_in_universe(
         }),
         ..Default::default()
     };
-    let planned = crate::query::execute(reader, query).await.unwrap();
+    let planned = crate::query::execute(reader, query, reader.query_moment())
+        .await
+        .unwrap();
     assert_eq!(
         planned
             .hits

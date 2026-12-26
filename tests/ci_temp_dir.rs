@@ -109,6 +109,11 @@ fn a_killed_jobs_directory_goes_and_a_running_jobs_stays() {
     std::fs::write(running.dir.join("kept"), b"kept").unwrap();
     std::fs::create_dir_all(killed.dir.join("deep/er")).unwrap();
     std::fs::write(killed.dir.join("deep/er/left"), b"left").unwrap();
+    // Somebody's own directory, linked to among the jobs'.
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("kept"), b"kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("job.link")).unwrap();
 
     let while_both_run = Job::new(&root);
     assert!(killed.dir.join("deep/er/left").is_file());
@@ -119,6 +124,7 @@ fn a_killed_jobs_directory_goes_and_a_running_jobs_stays() {
     let next = Job::new(&root);
 
     assert!(!left.exists());
+    assert_eq!(std::fs::read(elsewhere.join("kept")).unwrap(), b"kept");
     assert_eq!(std::fs::read(running.dir.join("kept")).unwrap(), b"kept");
     assert!(while_both_run.dir.is_dir());
     assert_ne!(next.dir, running.dir);
@@ -132,7 +138,13 @@ fn a_callers_locks_are_free_once_the_script_and_the_caller_are_done() {
     let locks = scratch_path(&format!("ci-temp-dir-locks-{}", std::process::id()));
     std::fs::create_dir_all(&*locks).unwrap();
     // Numbers below and above the ones bash hands out, and its own highest.
+    // What the test inherits is closed first: with a file already open at 3,
+    // as under `flock FILE cargo test`, the `exec` below leaves 10 closed.
     let caller = r#"
+        for open in /proc/$$/fd/*; do
+          open=${open##*/}
+          if ((open > 2)); then exec {open}>&-; fi
+        done 2>/dev/null
         cd "$2"
         exec 3>three 10>ten 57>fifty-seven 255>highest
         flock 3 && flock 10 && flock 57 && flock 255 && "$0" "$1"

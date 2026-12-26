@@ -291,6 +291,12 @@ impl VectorProvider for SegmentedProvider {
         self.tail.backend_config()
     }
 
+    /// The tail's, and the frozen image's until its segment is published.
+    fn unsealed_bytes(&self) -> u64 {
+        let frozen = self.frozen.as_ref().map_or(0, |f| f.image.unsealed_bytes());
+        self.tail.unsealed_bytes() + frozen
+    }
+
     fn len(&self) -> usize {
         self.tail_base + self.tail.len()
     }

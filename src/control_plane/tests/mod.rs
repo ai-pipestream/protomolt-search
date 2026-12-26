@@ -6,6 +6,7 @@ mod closed;
 mod late_reports;
 mod leftover_copies;
 mod lost_primaries;
+mod lost_shards;
 mod moves;
 mod needed_copies;
 mod random_clusters;

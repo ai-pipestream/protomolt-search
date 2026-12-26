@@ -17,6 +17,8 @@ mod install_crash;
 mod late_calibration;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
+#[path = "overlapping_compactions_tests.rs"]
+mod overlapping_compactions;
 #[path = "seal_crash_tests.rs"]
 mod seal_crash;
 #[path = "stat_error_tests.rs"]
@@ -33,6 +35,8 @@ mod wal_collection;
 mod wal_cutover;
 #[path = "wal_fence_tests.rs"]
 mod wal_fence;
+#[path = "wal_write_memory_tests.rs"]
+mod wal_write_memory;
 
 const DIM: usize = 64;
 

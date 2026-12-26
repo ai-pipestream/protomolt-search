@@ -7,6 +7,7 @@ mod wal_feed;
 #[cfg(feature = "net")]
 pub(crate) use snapshot::StagedImage;
 
+use crate::node::write_memory::InFlight;
 use crate::node::*;
 
 /// Whether the exact-vector sidecar covers every row the shard serves.
@@ -23,6 +24,27 @@ fn exact_vectors_available(guard: &ShardState) -> bool {
 }
 
 impl NodeServiceImpl {
+    /// Wait for room for `batch` and count it until the returned value
+    /// drops. Vectors for documents the tail already holds always get in:
+    /// until they arrive those documents cannot be written out.
+    async fn vector_room(&self, batch: &AddVectorsRequest) -> Result<InFlight, Status> {
+        let awaited = {
+            let guard = read_shard(&self.state);
+            let vectors = guard.index.as_ref().map_or(0, |i| i.len() as u64);
+            guard
+                .bm25
+                .as_ref()
+                .is_some_and(|shard| u64::from(shard.next_doc_id()) > vectors)
+        };
+        if !awaited {
+            self.write_room().await?;
+        }
+        Ok(self
+            .config
+            .write_memory
+            .receive(prost::Message::encoded_len(batch) as u64))
+    }
+
     pub(super) async fn handle_compact_shard(
         &self,
         request: Request<crate::pb::CompactShardRequest>,
@@ -189,10 +211,14 @@ impl NodeServiceImpl {
             while let Some(batch) = inbound.message().await? {
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
+                let _in_flight = self.vector_room(&batch).await?;
                 let mutation = self.mutation_gate.clone().read_owned().await;
                 let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
                     let _mutation = mutation;
-                    service.apply_batch(batch, key)
+                    let applied = service.apply_batch(batch, key)?;
+                    let memory = &service.config.write_memory;
+                    memory.vectors_landed(&service.sealer);
+                    Ok::<_, Status>(applied)
                 })
                 .await
                 .map_err(|e| Status::internal(format!("add task failed: {e}")))??;

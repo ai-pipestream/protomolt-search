@@ -85,7 +85,8 @@ service configuration selects a unary route:
   monotone inclusive floor;
 - vector shards emit provider candidates above the same kind of proven floor,
   and a shard that scans every row leaves out those under its own best
-  `keep_rows`, which it can tell before the first floor arrives;
+  `keep_rows`, which it can tell before the first floor arrives, as a parent
+  collapse does with the chunks under its own best `keep_parents`;
 - the coordinator owns the authoritative global heap;
 - every successful shard terminates with `status = QUERY_STATUS_SUCCESS` and
   a non-empty score-space fingerprint.
