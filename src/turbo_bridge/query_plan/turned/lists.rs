@@ -170,6 +170,30 @@ pub(super) const EXCLUDES_LAST: &[&str] = &["not", "aside"];
 /// Words that exclude what stands anywhere before them in their clause.
 pub(super) const EXCLUDES_CLAUSE: &[&str] = &["excluded", "excepted", "ausgenommen", "exclus"];
 
+/// Words between two commas that end no clause: "except, of course, Berlin".
+pub(super) const ASIDES: &[&str] = &[
+    "of",
+    "course",
+    "obviously",
+    "naturally",
+    "please",
+    "say",
+    "namely",
+    "for",
+    "example",
+    "instance",
+    "e",
+    "g",
+    "i",
+    "eg",
+    "ie",
+    "natürlich",
+    "bien",
+    "sûr",
+    "por",
+    "supuesto",
+];
+
 /// Words between things of which one is enough.
 pub(super) const ALTERNATIVES: &[&str] = &["or", "either", "oder", "entweder", "ou", "o", "oppure"];
 /// Words that join two things, or two ends of a range.

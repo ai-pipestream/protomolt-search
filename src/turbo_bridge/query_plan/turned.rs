@@ -315,8 +315,30 @@ fn closes(c: char) -> bool {
 
 /// Where the last clause of `gap` begins, 0 if there is no other.
 fn clause_start(gap: &str) -> usize {
-    let breaks = clause_breaks(gap);
-    breaks.last().map_or(0, |(at, c)| at + c.len_utf8())
+    let mut from = 0;
+    let mut start = 0;
+    for (at, end) in clause_breaks(gap) {
+        let behind = at + end.len_utf8();
+        if !leads_on(&gap[from..at], end) {
+            start = behind;
+        }
+        from = behind;
+    }
+    start
+}
+
+/// Whether `clause` goes on behind its `end`: "excluding the following: ",
+/// "except, ". The "of course" in "except, of course, " is only an aside, and
+/// "No, " an answer.
+fn leads_on(clause: &str, end: char) -> bool {
+    let words: Vec<String> = words(clause).collect();
+    match (end, words.last()) {
+        (':', _) => excludes(clause),
+        (',', Some(last)) => {
+            (is_negation(last) && last != "no") || words.iter().all(|word| is(Some(word), ASIDES))
+        }
+        _ => false,
+    }
 }
 
 /// Where the first clause of `gap` ends, its length if there is no other.
