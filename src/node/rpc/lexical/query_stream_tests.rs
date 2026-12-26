@@ -111,7 +111,7 @@ async fn certificate(cancelled: bool) -> Bm25StreamCompletion {
     let (tx, mut rx) = backlog(&StreamBacklog::default());
     let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
     let cancelled = Arc::new(AtomicBool::new(cancelled));
-    scan_and_certify(service, request, tx, cancelled, floor_rx).await;
+    scan_and_certify(service, Bm25Start::Query(request), tx, cancelled, floor_rx).await;
     terminal(&mut rx).await.0
 }
 

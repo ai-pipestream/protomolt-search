@@ -1,6 +1,7 @@
 //! BM25 term/phrase queries, rescoring, highlighting, and dictionary scans.
 
 use super::{leg_field_index, leg_field_name, leg_phrase_gate};
+use crate::bm25_start::Bm25Start;
 use crate::node::*;
 
 mod dictionary;
@@ -17,8 +18,8 @@ use fused_fields::{FusedFields, FusedPhrase};
 pub(in crate::node) use snippets::{cut_snippets, highlight_plan};
 
 /// Identify the score space, excluding delivery, filters, projections, and epoch claims.
-pub(in crate::node) fn bm25_scoring_fingerprint(req: &Bm25QueryRequest) -> String {
-    let mut canonical = req.clone();
+pub(in crate::node) fn bm25_scoring_fingerprint(start: &Bm25Start) -> String {
+    let mut canonical = start.query().clone();
     canonical.k = 0;
     canonical.min_score = 0.0;
     canonical.expected_stats_epoch = 0;
@@ -31,7 +32,25 @@ pub(in crate::node) fn bm25_scoring_fingerprint(req: &Bm25QueryRequest) -> Strin
     canonical.stats_fields.clear();
     canonical.cardinality_fields.clear();
     canonical.projections.clear();
-    turbo_sha256::sha256(&prost::Message::encode_to_vec(&canonical)).to_hex()
+    let encoded = match start {
+        Bm25Start::Query(_) => prost::Message::encode_to_vec(&canonical),
+        Bm25Start::Phrase(_, phrase) => {
+            prost::Message::encode_to_vec(&crate::pb::Bm25PhraseQueryRequest {
+                query: Some(canonical),
+                ..phrase.as_ref().clone()
+            })
+        }
+    };
+    turbo_sha256::sha256(&encoded).to_hex()
+}
+
+fn check_min_score(req: &Bm25QueryRequest) -> Result<(), Status> {
+    if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
+        return Err(Status::invalid_argument(
+            "min_score must be finite (NaN and -inf are not valid floors)",
+        ));
+    }
+    Ok(())
 }
 
 /// Validate BM25 parameters required for sound bounds; zero selects the default.
@@ -72,9 +91,33 @@ impl NodeServiceImpl {
         &self,
         request: crate::pb::Bm25PhraseQueryRequest,
     ) -> Result<Bm25QueryResponse, Status> {
-        let req = request
-            .query
-            .ok_or_else(|| Status::invalid_argument("phrase query is missing its BM25 query"))?;
+        self.run_bm25_start(Bm25Start::phrase(request)?, None, None)
+    }
+
+    /// Run the scan a stream was opened with, or a unary request as one.
+    pub(in crate::node) fn run_bm25_start(
+        &self,
+        start: Bm25Start,
+        live: Option<bm25::LiveFloorHook>,
+        candidate: Option<bm25::CandidateHook>,
+    ) -> Result<Bm25QueryResponse, Status> {
+        match start {
+            Bm25Start::Query(req) => self.run_bm25_query_live(req, live, candidate),
+            Bm25Start::Phrase(req, phrase) => {
+                self.run_bm25_phrase_live(&req, &phrase, live, candidate)
+            }
+        }
+    }
+
+    /// Score a query whose `phrase_leg` counts only its strongest concept.
+    fn run_bm25_phrase_live(
+        &self,
+        req: &Bm25QueryRequest,
+        request: &crate::pb::Bm25PhraseQueryRequest,
+        live: Option<bm25::LiveFloorHook>,
+        candidate: Option<bm25::CandidateHook>,
+    ) -> Result<Bm25QueryResponse, Status> {
+        check_min_score(req)?;
         let phrase_leg = request.phrase_leg as usize;
         let Some(leg) = req.fields.get(phrase_leg) else {
             return Err(Status::invalid_argument(format!(
@@ -115,10 +158,10 @@ impl NodeServiceImpl {
             )));
         }
         self.bm25_query_fused(
-            &req,
+            req,
             Some((phrase_leg, &request.phrase_term_weights)),
-            None,
-            None,
+            live,
+            candidate,
         )
     }
 
@@ -129,11 +172,7 @@ impl NodeServiceImpl {
         live: Option<bm25::LiveFloorHook>,
         candidate: Option<bm25::CandidateHook>,
     ) -> Result<Bm25QueryResponse, Status> {
-        if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
-            return Err(Status::invalid_argument(
-                "min_score must be finite (NaN and -inf are not valid floors)",
-            ));
-        }
+        check_min_score(&req)?;
         if !req.fields.is_empty() {
             if !req.score_stages.is_empty() {
                 return Err(Status::invalid_argument(

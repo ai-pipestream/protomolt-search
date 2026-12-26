@@ -132,14 +132,26 @@ impl From<usize> for TopK<'_> {
     }
 }
 
-/// A phrase group for [`top_k_fused_exhaustive`]: field `field` contributes
-/// only its strongest weighted term, `weights` parallel to its terms.
+/// A phrase group: field `field` contributes only its strongest weighted
+/// term instead of a sum, `weights` (finite and not negative) parallel to
+/// its terms.
 #[derive(Debug, Clone, Copy)]
 pub struct Phrase<'a> {
     /// Index of the phrase field in the `fields` slice.
     pub field: usize,
     /// Per-term multipliers, parallel to that field's terms.
     pub weights: &'a [f64],
+}
+
+impl Phrase<'_> {
+    fn check(&self, fields: &[FieldQuery<'_>]) {
+        assert!(self.field < fields.len(), "phrase field index out of range");
+        assert_eq!(
+            fields[self.field].terms.len(),
+            self.weights.len(),
+            "phrase weights must be parallel to phrase terms"
+        );
+    }
 }
 
 /// The scalar part of a [`TopK`] request.
@@ -288,7 +300,20 @@ pub fn top_k<'a>(
 pub fn top_k_fused<'a>(fields: &[FieldQuery], request: impl Into<TopK<'a>>) -> Vec<FusedDoc> {
     let request = request.into();
     assert!(request.chain.is_none(), "fused scoring takes no chain");
-    pruned::fused(fields, request)
+    pruned::fused(fields, request, None)
+}
+
+/// [`top_k_fused`] with a phrase group, pruned the same way and
+/// bit-identical to [`top_k_fused_exhaustive`] with that group.
+pub fn top_k_fused_phrase<'a>(
+    fields: &[FieldQuery],
+    request: impl Into<TopK<'a>>,
+    phrase: Phrase<'_>,
+) -> Vec<FusedDoc> {
+    let request = request.into();
+    assert!(request.chain.is_none(), "fused scoring takes no chain");
+    phrase.check(fields);
+    pruned::fused(fields, request, Some(phrase))
 }
 
 /// The single-field exhaustive scorer and exactness oracle. Honors `k`, the
@@ -323,15 +348,7 @@ pub fn top_k_fused_exhaustive<'a>(
     let (controls, mut hooks, _) = request.into().split();
     assert!(controls.chain.is_none(), "fused scoring takes no chain");
     if let Some(phrase) = phrase {
-        assert!(
-            phrase.field < fields.len(),
-            "phrase field index out of range"
-        );
-        assert_eq!(
-            fields[phrase.field].terms.len(),
-            phrase.weights.len(),
-            "phrase weights must be parallel to phrase terms"
-        );
+        phrase.check(fields);
     }
     exhaustive::fused(fields, &controls, phrase, &mut hooks)
 }

@@ -4178,10 +4178,15 @@ message Bm25QueryResponse {
 // One message on the client-to-shard leg of `Bm25QueryStream`.
 message Bm25QueryStreamRequest {
   oneof payload {
-    // Opens the scan. Exactly one per stream, first message; the same
-    // request the unary Bm25Query takes, `min_score` included (the
-    // relay's floors arrive on top of it, never instead of it).
+    // Opens the scan with the request the unary Bm25Query takes,
+    // `min_score` included (the relay's floors arrive on top of it, never
+    // instead of it). Exactly one of `start` and `phrase_start` per
+    // stream, as the first message; one sent later is ignored.
     Bm25QueryRequest start = 1;
+    // Opens the scan with the request the unary Bm25PhraseQuery takes, for
+    // a PhraseSearch. Its candidates and floors carry the phrase leg's
+    // evidence, and its completion's response is the unary one.
+    Bm25PhraseQueryRequest phrase_start = 4;
     // Raises the shard's score floor mid-scan. Same monotone contract
     // as the vector relay: senders only raise, receivers ignore
     // non-raises. Values are emission-safe seeds (one f32 ULP below a
@@ -4221,7 +4226,8 @@ message Bm25StreamCompletion {
   // projections, facets, and known-column flags.
   Bm25QueryResponse response = 2;
   // SHA-256 identity of the BM25 score space: analyzed terms/field order,
-  // global statistics, k1/b, field weights/fingerprints, and score stages.
+  // global statistics, k1/b, field weights/fingerprints, score stages, and a
+  // `phrase_start`'s leg and term weights.
   // k, min_score, filters, projections, and stats epochs do not change a
   // score and are deliberately excluded. Every shard must report the same
   // non-empty value.
