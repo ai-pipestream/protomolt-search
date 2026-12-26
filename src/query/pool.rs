@@ -27,6 +27,9 @@ pub(super) enum Routed {
     Done(Box<QueryResponse>),
     /// The pool depth the entry point re-runs the request at.
     Deepen(u32),
+    /// A shard was lost after rows of it were selected: the entry point runs
+    /// the request again without it.
+    Again,
 }
 
 /// Reorder the selected pool, cut the page (or the page of collapse
