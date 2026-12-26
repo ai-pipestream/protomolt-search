@@ -132,14 +132,17 @@ pub fn stage_reason(status: &Status) -> QueryIssueReason {
 /// Whether a replica may answer for a primary that failed with `error`.
 /// A primary that refused the request leaves its replica nothing to add:
 /// the request is malformed, not allowed, or asks for a state the shard is
-/// not in, and a copy that said otherwise would hide that. Every other
+/// not in, and a copy that said otherwise would hide that. A copy of a shard
+/// that is bringing back rows lacks them as well. Every other
 /// failure is the copy's own, and the other copy holds the same rows.
 pub fn replica_may_answer(error: &Status) -> bool {
     let refused = matches!(
         shard_reason(error),
         QueryIssueReason::InvalidRequest | QueryIssueReason::Unauthorized
     );
-    !refused && error.code() != Code::FailedPrecondition
+    !refused
+        && error.code() != Code::FailedPrecondition
+        && !crate::rows_coming_back::is_refusal(error)
 }
 
 /// Whether an answer may stand without the shard or stage a reason names.
@@ -155,6 +158,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::MissingCandidate
             | QueryIssueReason::ResourceExhausted
             | QueryIssueReason::PrunedByDroppedRows
+            | QueryIssueReason::RowsComingBack
     )
 }
 
@@ -338,9 +342,17 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
 }
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose
-/// replica answered for it is not one.
+/// replica answered for it is not one, nor is one that answers without rows
+/// it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
-    issue.shard.is_some() && issue.reason != QueryIssueReason::ReplicaFailover as i32
+    issue.shard.is_some()
+        && issue.reason != QueryIssueReason::ReplicaFailover as i32
+        && !lacks_rows(issue)
+}
+
+/// Whether `issue` names a shard that is still bringing back rows.
+pub fn lacks_rows(issue: &QueryIssue) -> bool {
+    issue.reason == QueryIssueReason::RowsComingBack as i32
 }
 
 /// The code a query fails under for the shards `lost` names: the code of
@@ -361,12 +373,16 @@ fn loss_code<'a>(mut lost: impl Iterator<Item = &'a QueryIssue>) -> Code {
 }
 
 /// The failure of a route that needs every shard, in a request that already
-/// goes on without the shard `issue` names.
+/// goes on without the shard `issue` names, or without some of its rows.
 pub fn lost_shard_failure(route: &str, issue: &QueryIssue) -> Status {
     let shard = issue.shard.unwrap_or_default();
+    let found = if lacks_rows(issue) {
+        "does not hold all its rows"
+    } else {
+        "stopped answering earlier in this request"
+    };
     let message = format!(
-        "{route} needs every shard, and shard {shard} stopped answering earlier in this request: \
-         {}",
+        "{route} needs every shard, and shard {shard} {found}: {}",
         issue.detail
     );
     Status::new(loss_code(std::iter::once(issue)), message)

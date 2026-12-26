@@ -1,17 +1,23 @@
 //! What a node makes of a plan that has moves.
 
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
 use super::closed_tests::over;
 use super::files::leave_mark;
+use super::last_rows::Asks;
 use super::lifecycle_tests::{channel_to, ScriptedPlane};
 use super::moves::{closes_for, is_awaited, record_of_move, MOVES};
+use super::moves_tests::{Move, Writes};
 use super::split::restore_fences;
 use super::split::retry_tests::{agent_with, directory, shard_config};
+use super::worker::Behind;
 use super::PlacedShard;
 use crate::node::NodeServiceImpl;
 use crate::pb::cluster_control_server::ClusterControlServer;
 use crate::pb::{
     ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction, PlacementActionKind,
-    ShardReplicaRole, ShardReplicaState,
+    RegisterNodeRequest, ShardReplicaRole, ShardReplicaState,
 };
 
 /// The record of a shard that moves closes that one when the node starts, also
@@ -53,7 +59,7 @@ async fn nothing_long_begins_while_a_shard_waits_for_its_last_rows() {
         ("a", "b", MOVE, Primary, false),
     ];
     for kind in [CopyReplica, SplitShard] {
-        for (from, to, caught_up_for, old_role, waits) in cases {
+        for (from, to, asks_to_close_for, old_role, waits) in cases {
             let mut before = a_move("s0", from, to);
             let long = PlacementAction {
                 kind: kind as i32,
@@ -64,14 +70,14 @@ async fn nothing_long_begins_while_a_shard_waits_for_its_last_rows() {
             before.actions = vec![long.clone()];
             let mut now = a_move("s0", from, to);
             now.actions.push(long);
-            now.replicas[0].caught_up_for = caught_up_for;
+            now.replicas[0].asks_to_close_for = asks_to_close_for;
             now.replicas[1].role = old_role as i32;
             *plane.plans.lock().unwrap() = [before, now].into();
             let round = agent.run_once().await;
             assert_eq!(
                 round.is_ok(),
                 waits,
-                "{kind:?} {from} {to} {caught_up_for} {old_role:?}: {round:?}"
+                "{kind:?} {from} {to} {asks_to_close_for} {old_role:?}: {round:?}"
             );
         }
     }
@@ -100,7 +106,7 @@ fn a_move(shard_id: &str, from: &str, to: &str) -> ClusterPlan {
         }],
         replicas: vec![
             ShardReplicaState {
-                caught_up_for: MOVE,
+                asks_to_close_for: MOVE,
                 ..copy(to, ShardReplicaRole::Replica)
             },
             copy(from, ShardReplicaRole::Primary),
@@ -123,13 +129,13 @@ fn a_move(shard_id: &str, from: &str, to: &str) -> ClusterPlan {
 fn a_copy_is_closed_once_another_one_waits_for_it_or_has_replaced_it() {
     let changes: [(Change, u64); 6] = [
         (|_| (), MOVE),
-        (|plan| plan.replicas[0].caught_up_for = 0, 0),
+        (|plan| plan.replicas[0].asks_to_close_for = 0, 0),
         (|plan| plan.actions[0].hands_over = false, 0),
         (|plan| plan.actions[0].shard_id = "s1".into(), 0),
         // `a` was lost, and `c` is to compare the logs yet.
         (
             |plan| {
-                plan.replicas[0].caught_up_for = 0;
+                plan.replicas[0].asks_to_close_for = 0;
                 plan.replicas[1].role = ShardReplicaRole::Replica as i32;
             },
             MOVE,
@@ -182,7 +188,7 @@ async fn a_shard_is_closed_for_the_newest_move() {
     for action in [MOVE, MOVE + 1] {
         let mut plan = a_move("s0", "a", "c");
         plan.actions[0].action_id = action;
-        plan.replicas[0].caught_up_for = action;
+        plan.replicas[0].asks_to_close_for = action;
         agent.settle_moves(&plan).await.unwrap();
         assert_eq!(closed_for(), action);
     }
@@ -190,6 +196,83 @@ async fn a_shard_is_closed_for_the_newest_move() {
     assert_eq!(closed_for(), 0);
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The shard takes no writes from when the new copy asks until that has all. So one
+/// that lacks much waits until a catch-up takes less than a round, or lacks nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_is_far_behind_does_not_ask_for_the_last_rows() {
+    let it = Move::begun("far-behind", Writes::ToTheOldNode).await;
+    let plan = it.plan().await;
+    let (action, source) = (&plan.actions[0], &plan.replicas[0]);
+    let round = it.c.round();
+    let within = round - Duration::from_millis(1);
+    for (clocks, since, asks) in [(1, round, false), (1, within, true), (0, round, true)] {
+        let behind = Behind { clocks, since };
+        let why = it.c.why_it_does_not_ask(action, source, &behind).await;
+        let why = why.unwrap().unwrap_or_default();
+        let is_far = why.contains("gets more writes than the copy here can follow");
+        assert_eq!((is_far, why.is_empty()), (!asks, asks), "{why}");
+    }
+    it.ended();
+}
+
+#[test]
+fn a_shard_is_open_for_longer_than_it_was_closed_for_nothing() {
+    let left = |asks: &Asks| asks.not_before.map(|it| it - Instant::now());
+    let mut asks = Asks::default();
+    asks.failed();
+    assert_eq!(left(&asks), None, "it had not asked");
+    asks.since = Instant::now().checked_sub(Duration::from_secs(10));
+    asks.begin();
+    asks.failed();
+    let near = Duration::from_secs(80)..Duration::from_secs(100);
+    assert!(near.contains(&left(&asks).unwrap()));
+    // A short try does not make up for a long one.
+    asks.begin();
+    asks.failed();
+    assert!(near.contains(&left(&asks).unwrap()));
+}
+
+/// The plane does not take the end of the move from `c`. The shard opens, and stays
+/// open for as long as `c` is to wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_failed_does_not_ask_again_at_once() {
+    let it = Move::begun("asks-later", Writes::ToTheOldNode).await;
+    let (control, addr) = (it.control(), it.c.inner.config.node_addr.clone());
+    it.c.set_before_complete(Some(Arc::new(move || {
+        // Whoever has this lease now, it is not `c`.
+        let (mut control, addr) = (control.clone(), addr.clone());
+        Box::pin(async move {
+            let anew = RegisterNodeRequest {
+                node_id: "c".into(),
+                addr,
+                ..Default::default()
+            };
+            control.register_node(anew).await.unwrap();
+        })
+    })));
+    it.c.run_once().await.unwrap();
+    it.a.run_once().await.unwrap();
+    let old = it.a.served("s0").unwrap().node;
+    assert!(old.ingest_fence().is_some());
+    it.c.run_once().await.unwrap_err();
+    let not_before = it.c.asks_of("s0", |asks| asks.not_before);
+    assert!(not_before.is_some());
+    let hour = Some(Instant::now() + Duration::from_secs(3_600));
+    it.c.asks_of("s0", |asks| asks.not_before = hour);
+    for _ in 0..3 {
+        it.a.run_once().await.unwrap();
+        assert_eq!(old.ingest_fence(), None);
+        let waits = it.c.run_once().await.unwrap_err();
+        assert!(waits.contains("It asks again in"), "{waits}");
+    }
+    it.c.asks_of("s0", |asks| asks.not_before = None);
+    it.c.set_before_complete(None);
+    it.done().await;
+    let since = it.c.asks_of("s0", |asks| asks.since);
+    assert_eq!(since, None, "another move begins anew");
+    it.ended();
 }
 
 /// The old node goes on taking writes until the copy that it waits for is there.
@@ -205,7 +288,7 @@ fn a_copy_is_awaited_once_its_node_is_there_and_has_caught_up() {
     assert!(!is_awaited(&is_copied, &plan));
     let changes: [Change; 4] = [
         |plan| plan.nodes[0].state = ClusterNodeState::Expired as i32,
-        |plan| plan.replicas[0].caught_up_for = MOVE - 1,
+        |plan| plan.replicas[0].asks_to_close_for = MOVE - 1,
         |plan| plan.replicas[0].node_id = "b".into(),
         |plan| plan.replicas[0].shard_id = "s1".into(),
     ];

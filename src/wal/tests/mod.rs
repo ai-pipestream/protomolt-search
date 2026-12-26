@@ -225,6 +225,7 @@ fn invalid_vector_bindings_leave_no_record() {
 mod clocked;
 mod frames;
 mod identity;
+mod kept;
 mod marker_sync;
 mod recover;
 mod sources;

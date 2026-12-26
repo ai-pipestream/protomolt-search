@@ -356,26 +356,17 @@ struct ShardDriver {
     config: NodeConfig,
     knobs: Arc<crate::diagnostics::Knobs>,
     scan_queue: Option<mpsc::Sender<ScanJob>>,
-    rerank_slots: Arc<tokio::sync::Semaphore>,
+    exact_lanes: ExactLanes,
 }
 
 async fn run_exact_fp32_driver(
     drv: &ShardDriver,
     exec: SearchShardExec,
 ) -> Result<DonePayload, Status> {
-    let parallel = resolved_rerank_parallel(drv.config.rerank_parallel);
-    let permits = drv
-        .rerank_slots
-        .clone()
-        .acquire_many_owned(parallel as u32)
+    let lane = drv.exact_lanes.hold().await?;
+    tokio::task::spawn_blocking(move || run_exact_fp32_shard_scan(exec, &lane))
         .await
-        .map_err(|_| Status::unavailable("exact rerank worker budget closed"))?;
-    tokio::task::spawn_blocking(move || {
-        let _permits = permits;
-        run_exact_fp32_shard_scan(exec, parallel)
-    })
-    .await
-    .map_err(|e| Status::internal(format!("exact FP32 scan task failed: {e}")))?
+        .map_err(|e| Status::internal(format!("exact FP32 scan task failed: {e}")))?
 }
 
 async fn recv_start_shard_search(
@@ -480,7 +471,7 @@ impl NodeServiceImpl {
                 config: self.config.clone(),
                 knobs: Arc::clone(&self.knobs),
                 scan_queue: self.config.coalesce.then(|| self.scan_queue()),
-                rerank_slots: Arc::clone(&self.rerank_slots),
+                exact_lanes: self.exact_lanes.clone(),
             };
             tokio::spawn(drive_search_shard(inbound, tx, drv));
             Ok(Response::new(ReceiverStream::new(rx)))

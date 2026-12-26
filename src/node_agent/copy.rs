@@ -3,14 +3,16 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use tonic::{Code, Request};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
 use super::host::{node_health, rows_of};
+use super::last_rows::Asks;
 use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
@@ -24,8 +26,10 @@ enum Completion {
 impl NodeAgent {
     /// `COPY_REPLICA`: place the shard, install the primary's image,
     /// catch up, report ready, and complete with counts that match the
-    /// source at the completion clock. When the copy on the source is to go, that
-    /// waits until the source takes no more writes. When this copy has become the
+    /// source at the completion clock. When the copy on the source is to go, this
+    /// one asks for the last rows ([`Self::why_it_does_not_ask`]) and waits until
+    /// the source takes no more writes. When it fails after that, the source takes
+    /// writes again for a while ([`Asks::failed`]). When this copy has become the
     /// primary before, see [`Self::complete_as_primary`].
     pub async fn execute_copy(
         &self,
@@ -43,19 +47,50 @@ impl NodeAgent {
         if self.is_primary_of(&action.shard_id, plan) {
             return self.complete_as_primary(action, source, plan).await;
         }
+        let Err(why) = self.copy_from(action, source, plan).await else {
+            return Ok(());
+        };
+        self.asks_of(&action.shard_id, Asks::failed);
+        match self.asks_no_more(&action.shard_id, plan).await {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; {error}")),
+        }
+    }
+
+    async fn copy_from(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         let node = self.install_copy(action, source, plan).await?;
-        let lag = self
-            .catch_up(&action.shard_id, source, CATCH_UP_ROUNDS)
+        let asks = action.hands_over && source.closed_for != action.action_id;
+        let soon = if asks { self.round() } else { Duration::ZERO };
+        let behind = self
+            .catch_up(&action.shard_id, source, CATCH_UP_ROUNDS, soon)
             .await?;
-        if lag > self.inner.config.lag_bound {
+        let is_level = behind.clocks <= self.inner.config.lag_bound;
+        if asks {
+            if let Some(why) = self.why_it_does_not_ask(action, source, &behind).await? {
+                self.asks_no_more(&action.shard_id, plan).await?;
+                return Err(format!("{why}; continuing next tick"));
+            }
+        } else if !is_level {
             return Err(format!(
-                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds; \
+                "replica {:?} is still {} clocks behind {} after {CATCH_UP_ROUNDS} rounds{}; \
                  continuing next tick",
-                action.shard_id, source.addr
+                action.shard_id,
+                behind.clocks,
+                source.addr,
+                waits_there(&action.shard_id, &source.addr).await?
             ));
         }
+        self.asks_of(&action.shard_id, Asks::begin);
         self.update_placed(&action.shard_id, |placed| {
-            placed.has_caught_up(action.action_id)
+            placed.asks_to_close_for = action.action_id;
+            if is_level {
+                placed.becomes_ready();
+            }
         })?;
         self.report_shard_with(&action.shard_id, plan).await?;
         // The report makes it the primary if the source's node is lost.
@@ -69,7 +104,7 @@ impl NodeAgent {
         if self.is_primary_of(&action.shard_id, plan) {
             return self.complete_as_primary(action, source, plan).await;
         }
-        if !self.has_the_last_rows(action, source) {
+        if !is_level || !self.has_the_last_rows(action, source) {
             return Ok(());
         }
         self.complete_caught_up(action, plan, &node, source).await
@@ -94,9 +129,10 @@ impl NodeAgent {
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds; \
-             continuing next tick",
-            source.addr
+            "source {} still has other rows than the copy after {COMPLETION_ROUNDS} \
+             completion rounds{}; continuing next tick",
+            source.addr,
+            waits_there(&action.shard_id, &source.addr).await?
         ))
     }
 
@@ -154,11 +190,8 @@ impl NodeAgent {
             && self.follows_the_log(&placed, source).await?;
         let has_rows = placed.installed || placed.ready;
         if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
-            if placed.caught_up_for != 0 {
-                // The source does not stop its writes for as long as this takes.
-                self.update_placed(&action.shard_id, |placed| placed.caught_up_for = 0)?;
-                self.report_shard_with(&action.shard_id, plan).await?;
-            }
+            // The source does not stop its writes for as long as this takes.
+            self.asks_no_more(&action.shard_id, plan).await?;
             self.take_image(action, source, plan, &node).await?;
         }
         Ok(node)
@@ -192,7 +225,8 @@ impl NodeAgent {
         node: &NodeServiceImpl,
         source: &ShardReplicaState,
     ) -> Result<Completion, String> {
-        self.catch_up(&action.shard_id, source, 1).await?;
+        self.catch_up(&action.shard_id, source, 1, Duration::ZERO)
+            .await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("local health: {e}"))?
@@ -252,13 +286,14 @@ impl NodeAgent {
         self.update_placed(&action.shard_id, |placed| {
             placed.completed_action = action.action_id
         })?;
+        self.asks_of(&action.shard_id, |asks| *asks = Asks::default());
         self.inner
             .stats
             .copies_completed
             .fetch_add(1, Ordering::Relaxed);
         eprintln!(
             "node {:?}: replica {:?} bootstrapped from {} (action {})",
-            self.inner.config.node_id, action.shard_id, source.addr, action.action_id
+            self.inner.config.node_id, action.shard_id, source_addr, action.action_id
         );
         // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);
@@ -332,6 +367,14 @@ impl NodeAgent {
             }
         }
     }
+}
+
+/// Which rows of the primary at `addr` are not whole, for a message, or nothing.
+/// No copy gets the rows from there on before they are.
+async fn waits_there(shard_id: &str, addr: &str) -> Result<String, String> {
+    let open = node_health(addr).await?.open_rows;
+    let told = |open| open_rows_told(&open, &format!("shard {shard_id:?}"));
+    Ok(open.map_or_else(String::new, |open| format!(" ({})", told(open))))
 }
 
 /// The plan's record of the copy's source: the action's source node,

@@ -29,7 +29,8 @@ pub struct TopK<'a> {
     pub k: usize,
     /// Inclusive raw-score floor.
     pub floor: f64,
-    /// Score-function chain applied before ranking (single-field only).
+    /// Score-function chain applied to a document's whole BM25 score, over
+    /// every field, before ranking.
     pub chain: ChainCtx<'a>,
     /// Document filters gating heap insertion.
     pub filter: FilterCtx<'a>,
@@ -132,14 +133,26 @@ impl From<usize> for TopK<'_> {
     }
 }
 
-/// A phrase group for [`top_k_fused_exhaustive`]: field `field` contributes
-/// only its strongest weighted term, `weights` parallel to its terms.
+/// A phrase group: field `field` contributes only its strongest weighted
+/// term instead of a sum, `weights` (finite and not negative) parallel to
+/// its terms.
 #[derive(Debug, Clone, Copy)]
 pub struct Phrase<'a> {
     /// Index of the phrase field in the `fields` slice.
     pub field: usize,
     /// Per-term multipliers, parallel to that field's terms.
     pub weights: &'a [f64],
+}
+
+impl Phrase<'_> {
+    fn check(&self, fields: &[FieldQuery<'_>]) {
+        assert!(self.field < fields.len(), "phrase field index out of range");
+        assert_eq!(
+            fields[self.field].terms.len(),
+            self.weights.len(),
+            "phrase weights must be parallel to phrase terms"
+        );
+    }
 }
 
 /// The scalar part of a [`TopK`] request.
@@ -184,6 +197,27 @@ impl Hooks<'_> {
     fn raised(&mut self, floor: f64) -> f64 {
         let live = self.live.as_mut().and_then(|live| live(None));
         live.map_or(floor, |live| floor.max(super::inclusive_floor(live)))
+    }
+
+    /// Publish the scan's own `kth` best and take the floor the other shards
+    /// have reached, never under `floor`. The candidate sink learns which of
+    /// its rows the two leave out.
+    pub fn exchange(&mut self, kth: Option<f32>, floor: f64) -> f64 {
+        let Some(live) = self.live.as_mut() else {
+            return floor;
+        };
+        let external = live(kth.map(f32::next_down));
+        if let Some(sink) = self.candidate.as_mut() {
+            if let Some(kth) = kth {
+                sink.rule_out(kth);
+            }
+            if let Some(external) = external {
+                sink.reached(external);
+            }
+        }
+        external.map_or(floor, |external| {
+            floor.max(super::inclusive_floor(external))
+        })
     }
 
     /// Offer a finished exhaustive top-k as candidates, best first, and stop
@@ -263,11 +297,20 @@ pub fn top_k<'a>(
 
 /// Fused multi-field top-k, block-max pruned over every (field, term)
 /// pair. Bit-identical to [`top_k_fused_exhaustive`] without a phrase
-/// group. Fused scoring takes no chain.
+/// group.
 pub fn top_k_fused<'a>(fields: &[FieldQuery], request: impl Into<TopK<'a>>) -> Vec<FusedDoc> {
-    let request = request.into();
-    assert!(request.chain.is_none(), "fused scoring takes no chain");
-    pruned::fused(fields, request)
+    pruned::fused(fields, request.into(), None)
+}
+
+/// [`top_k_fused`] with a phrase group, pruned the same way and
+/// bit-identical to [`top_k_fused_exhaustive`] with that group.
+pub fn top_k_fused_phrase<'a>(
+    fields: &[FieldQuery],
+    request: impl Into<TopK<'a>>,
+    phrase: Phrase<'_>,
+) -> Vec<FusedDoc> {
+    phrase.check(fields);
+    pruned::fused(fields, request.into(), Some(phrase))
 }
 
 /// The single-field exhaustive scorer and exactness oracle. Honors `k`, the
@@ -293,24 +336,16 @@ pub fn top_k_exhaustive<'a>(
 /// The fused exhaustive scorer and oracle: weighted per-field sum, each
 /// field saturating independently, accumulated in field-id then
 /// term-index order. With a `phrase` group that field contributes only
-/// its strongest weighted term. Honors `k`, the filter, and the floor.
+/// its strongest weighted term. Honors `k`, the chain, the filter, and the
+/// floor.
 pub fn top_k_fused_exhaustive<'a>(
     fields: &[FieldQuery],
     request: impl Into<TopK<'a>>,
     phrase: Option<Phrase<'_>>,
 ) -> Vec<FusedDoc> {
     let (controls, mut hooks, _) = request.into().split();
-    assert!(controls.chain.is_none(), "fused scoring takes no chain");
     if let Some(phrase) = phrase {
-        assert!(
-            phrase.field < fields.len(),
-            "phrase field index out of range"
-        );
-        assert_eq!(
-            fields[phrase.field].terms.len(),
-            phrase.weights.len(),
-            "phrase weights must be parallel to phrase terms"
-        );
+        phrase.check(fields);
     }
     exhaustive::fused(fields, &controls, phrase, &mut hooks)
 }

@@ -38,6 +38,8 @@ format 1) records:
   clock is in the image, none after it, and `wal_log_id`, the random
   identity of the log that clock counts in (empty exactly when
   `wal_clocked` is false);
+- `unsealed_rows`, when there are any: how many rows of the shard the image
+  lacks, because one of them has a document and still waits for its vector;
 - `artifacts`: each file's repository-relative path, byte size, and
   lower-case hex SHA-256.
 
@@ -51,8 +53,15 @@ to the same digest as the file it was written from.
 mutation and catalog publication wait. After acquiring both locks, export
 checks an internal flag proving the current state was flushed and, when a WAL
 exists, that it is clean. A write between flush and copy or a fresh unsealed
-tail triggers another flush, up to eight attempts, then `ABORTED`. The same
-check protects shards without WAL; their cutoff is zero with
+tail triggers one more flush, with the writes held off until the copy is
+done. The copy then takes the rows that are sealed. That is every row, unless
+a document still waits for its vector: this row and the ones behind it stay
+in the shard, the manifest counts them in `unsealed_rows`, and
+`HealthResponse.open_rows` of the shard names them. A replica gets
+them from the log once they are sealed. For an image with every row, send the
+vector, or call `Flush` to seal the document without one, and export again.
+A shard that has not sealed a row yet refuses with `FAILED_PRECONDITION`.
+The same check protects shards without WAL; their cutoff is zero with
 `wal_clocked=false`. `copy_millis` includes lock acquisition and any additional flush retries.
 Budget one read plus one write of the generation at the disk's copy rate.
 

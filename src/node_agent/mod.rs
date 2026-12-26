@@ -25,6 +25,7 @@ pub(crate) mod gone;
 mod gone_tests;
 mod host;
 mod image;
+mod last_rows;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -34,6 +35,10 @@ mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
 pub(crate) mod moves;
+#[cfg(test)]
+mod moves_given_up_tests;
+#[cfg(test)]
+mod moves_open_row_tests;
 #[cfg(test)]
 mod moves_order_tests;
 #[cfg(test)]
@@ -52,6 +57,8 @@ mod report_tests;
 mod reports;
 mod split;
 mod state;
+#[cfg(test)]
+mod stop_tests;
 #[cfg(test)]
 mod turn_tests;
 mod worker;
@@ -76,6 +83,7 @@ use crate::pb::NodeLease;
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
 pub use self::split::restore_fences;
 use self::state::check_path_component;
@@ -146,6 +154,9 @@ pub struct ServedShard {
     connections: Option<connections::ConnectionCloser>,
     /// The UDP signal lane of a placed shard, on its listener's port.
     signal_lane: Option<tokio::task::JoinHandle<()>>,
+    /// Brings back the rows that the last stop kept in the log of a placed
+    /// shard.
+    restoration: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ServedShard {
@@ -165,6 +176,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 
@@ -180,6 +192,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 }
@@ -224,6 +237,8 @@ struct Inner {
     closed: Mutex<BTreeMap<String, ClosedShard>>,
     /// The ports that the plan last read lists for this node's shards.
     plan_ports: Mutex<BTreeMap<u16, String>>,
+    /// How the copy of each shard that moves here has asked for the last rows.
+    asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
 }
@@ -267,6 +282,7 @@ impl NodeAgent {
                 unranged: Mutex::new(BTreeSet::new()),
                 closed: Mutex::new(BTreeMap::new()),
                 plan_ports: Mutex::new(BTreeMap::new()),
+                asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
             }),
         }
@@ -319,11 +335,24 @@ impl NodeAgent {
     /// shards' are; only a removal closes them.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
-            let tasks = [shard.server.take(), shard.signal_lane.take()];
+            let tasks = [
+                shard.server.take(),
+                shard.signal_lane.take(),
+                shard.restoration.take(),
+            ];
             for task in tasks.into_iter().flatten() {
                 task.abort();
             }
         }
+    }
+
+    /// The shards the worker placed here, for the last flush of the process.
+    pub fn placed_nodes(&self) -> Vec<NodeServiceImpl> {
+        self.shards()
+            .values()
+            .filter(|shard| shard.placed.is_some())
+            .map(|shard| shard.node.clone())
+            .collect()
     }
 
     fn shards(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ServedShard>> {

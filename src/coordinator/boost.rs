@@ -1,5 +1,6 @@
 //! Post-fusion query boosting and signal retrieval.
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -112,15 +113,9 @@ impl CoordinatorServiceImpl {
             let rescored = loop {
                 let (global, epochs) = self.body_stats(terms, fresh).await?;
                 let claims = epochs;
+                let lexical = LexicalLeg::body(terms.to_vec(), analysis_fingerprint, global);
                 match self
-                    .fanout_bm25_rescore_scores(
-                        terms,
-                        analysis_fingerprint,
-                        &global,
-                        &claims,
-                        by_shard.clone(),
-                        &[],
-                    )
+                    .fanout_bm25_rescore_scores(&lexical, &claims, by_shard.clone(), &[])
                     .await
                 {
                     Err(e) if !fresh && is_stale_stats(&e) => {

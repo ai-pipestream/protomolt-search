@@ -116,12 +116,13 @@ impl CoordinatorServiceImpl {
             if only.is_some_and(|s| s != shard) {
                 continue;
             }
-            let layout = match self.node_client(addr) {
-                Ok(crate::link::NodeLink::Local(node)) => {
+            let link = self.node_client(addr);
+            let layout = match link.as_ref().map(crate::link::NodeLink::way) {
+                Ok(crate::link::NodeWay::Local(node)) => {
                     node.shard_diagnostics(shard, addr.clone())
                 }
                 #[cfg(feature = "net")]
-                Ok(crate::link::NodeLink::Remote(_)) => match self.connect(addr) {
+                Ok(crate::link::NodeWay::Remote(_)) => match self.connect(addr) {
                     Ok(channel) => {
                         let mut client =
                             crate::pb::diagnostics_service_client::DiagnosticsServiceClient::new(

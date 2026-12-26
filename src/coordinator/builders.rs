@@ -38,6 +38,7 @@ impl CoordinatorServiceImpl {
             limits: FanoutLimits::default(),
             allow_partial_results: false,
             request_scope: None,
+            outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
             bm25_stream: false,
@@ -61,6 +62,7 @@ impl CoordinatorServiceImpl {
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,
+            backends_at_pin: None,
             vector_read_field: None,
             vector_read_model: None,
             #[cfg(feature = "net")]
@@ -95,7 +97,7 @@ impl CoordinatorServiceImpl {
     }
 
     /// A coordinator over nodes living in this process, reached through
-    /// [`crate::link::NodeLink::Local`]: no network fallback, no UDP lane.
+    /// [`crate::link::NodeWay::Local`]: no network fallback, no UDP lane.
     pub fn with_local_nodes(nodes: Vec<Arc<crate::node::NodeServiceImpl>>) -> Self {
         let node_addrs: Vec<String> = (0..nodes.len())
             .map(|shard| format!("in-process://shard-{shard}"))

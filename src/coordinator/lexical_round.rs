@@ -1,13 +1,13 @@
 //! Shared flat and fused BM25 fan-out and certified winner reduction.
 
 use super::*;
+use crate::bm25_start::Bm25Start;
 use crate::pb::QueryStage;
 
 struct PreparedRound<'a> {
     request: Bm25QueryRequest,
     claims: &'a [StatsClaim],
     phrase: Option<(usize, &'a [f32], u64)>,
-    flat: bool,
     timing: Option<FusedTiming>,
 }
 
@@ -36,11 +36,6 @@ impl CoordinatorServiceImpl {
             global,
             claims,
         } = round;
-        let input = query.input();
-        let score_stages = &input.score_stages;
-        let stats_fields = &input.stats_fields;
-        let cardinality_fields = &input.cardinality_fields;
-        let projections = query.projections();
         if self.node_addrs.is_empty() {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
@@ -52,17 +47,12 @@ impl CoordinatorServiceImpl {
             global_doc_frequencies: global.dfs.clone(),
             k1: self.bm25_params.k1 as f32,
             b: self.bm25_params.b as f32,
-            projections: projections.to_vec(),
-            score_stages: score_stages.to_vec(),
-            stats_fields: stats_fields.to_vec(),
-            cardinality_fields: cardinality_fields.to_vec(),
             ..query.options().request()
         };
         self.execute_bm25_round(PreparedRound {
             request,
             claims,
             phrase: None,
-            flat: true,
             timing: None,
         })
         .await
@@ -99,7 +89,7 @@ impl CoordinatorServiceImpl {
     pub(super) async fn bm25_fused_round(
         &self,
         round: FusedRound<'_>,
-    ) -> Result<(FacetedHits, RoundPrune), Status> {
+    ) -> Result<AggregatedHits, Status> {
         let legs = self.build_fused_legs(&round);
         let FusedRound {
             query,
@@ -134,20 +124,17 @@ impl CoordinatorServiceImpl {
             fields: legs,
             ..query.request()
         };
-        let result = self
-            .execute_bm25_round(PreparedRound {
-                request,
-                claims,
-                phrase,
-                flat: false,
-                timing: Some(FusedTiming {
-                    timing,
-                    fields: fields.len(),
-                    terms: field_terms.iter().map(Vec::len).sum(),
-                }),
-            })
-            .await?;
-        Ok(((result.0, result.1, result.2), result.5))
+        self.execute_bm25_round(PreparedRound {
+            request,
+            claims,
+            phrase,
+            timing: Some(FusedTiming {
+                timing,
+                fields: fields.len(),
+                terms: field_terms.iter().map(Vec::len).sum(),
+            }),
+        })
+        .await
     }
     /// Score one round on every shard the request still asks, under the
     /// statistics the round was prepared with. A shard that fails is left
@@ -170,7 +157,7 @@ impl CoordinatorServiceImpl {
         round: &PreparedRound<'_>,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<AggregatedHits>, Status> {
-        let stream_enabled = self.bm25_stream && round.phrase.is_none();
+        let stream_enabled = self.bm25_stream;
         let relay = stream_enabled
             .then(|| watch::channel(super::lexical_stream::start_floor(&round.request)))
             .map(|(tx, rx)| (Arc::new(tx), rx));
@@ -200,7 +187,7 @@ impl CoordinatorServiceImpl {
             self.require_an_answer()?;
         }
         replies.sort_by_key(|(_, reply)| reply.shard);
-        let mut merged = super::lexical_reduce::RoundMerge::new(&round.request, round.flat);
+        let mut merged = super::lexical_reduce::RoundMerge::new(&round.request);
         for (elapsed, reply) in replies {
             self.shard_answered(ShardReport {
                 shard: reply.shard as usize,
@@ -249,17 +236,20 @@ impl CoordinatorServiceImpl {
             let mut request = round.request.clone();
             request.expected_stats_epoch = round.claims[shard].epoch;
             request.expected_stats_incarnation = round.claims[shard].incarnation();
-            let phrase = round
-                .phrase
-                .map(|(leg, weights, _)| crate::pb::Bm25PhraseQueryRequest {
-                    query: Some(request.clone()),
-                    phrase_leg: leg as u32,
-                    phrase_term_weights: weights.to_vec(),
-                });
+            let start = match round.phrase {
+                Some((leg, weights, _)) => Bm25Start::Phrase(
+                    request,
+                    Box::new(crate::pb::Bm25PhraseQueryRequest {
+                        query: None,
+                        phrase_leg: leg as u32,
+                        phrase_term_weights: weights.to_vec(),
+                    }),
+                ),
+                None => Bm25Start::Query(request),
+            };
             let transport = ShardRound {
                 shard: shard as u32,
-                request,
-                phrase,
+                start,
                 client: self.node_client(node)?,
                 relay: relay.clone(),
                 heap: heap.clone(),
@@ -275,6 +265,9 @@ impl CoordinatorServiceImpl {
         heap: Option<&Arc<Mutex<Bm25StreamHeap>>>,
         fingerprint: Option<&String>,
     ) {
+        if self.query_progress.is_none() {
+            return;
+        }
         if let (Some(heap), Some(fingerprint)) = (heap, fingerprint) {
             let snapshot = super::lexical_stream::lexical_snapshot(
                 &heap.lock().expect("BM25 stream heap poisoned"),
@@ -295,8 +288,7 @@ type RoundTask = (usize, Duration, Result<Bm25Reply, Status>);
 /// One shard's part of a round.
 struct ShardRound {
     shard: u32,
-    request: Bm25QueryRequest,
-    phrase: Option<crate::pb::Bm25PhraseQueryRequest>,
+    start: Bm25Start,
     client: crate::link::NodeLink,
     relay: Option<FloorRelay>,
     heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
@@ -323,9 +315,9 @@ impl ShardRound {
         if let Some((tx, rx)) = self.relay {
             let run = stream_bm25_shard(
                 self.shard,
-                self.request.k as usize,
+                self.start.query().k as usize,
                 self.client,
-                self.request,
+                self.start,
                 tx,
                 rx,
                 self.heap.expect("relay has heap"),
@@ -340,13 +332,17 @@ impl ShardRound {
                 })??;
             return Ok((result.response, Some(result.scoring_fingerprint)));
         }
-        let response = match self.phrase {
-            Some(request) => {
+        let response = match self.start {
+            Bm25Start::Phrase(query, phrase) => {
+                let request = crate::pb::Bm25PhraseQueryRequest {
+                    query: Some(query),
+                    ..*phrase
+                };
                 let call = self.client.bm25_phrase_query(request);
                 self.asked.answer("BM25 phrase query", call).await
             }
-            None => {
-                let call = self.client.bm25_query(self.request);
+            Bm25Start::Query(request) => {
+                let call = self.client.bm25_query(request);
                 self.asked.answer("BM25 query", call).await
             }
         }?;

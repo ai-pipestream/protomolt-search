@@ -303,7 +303,8 @@ For the plane, a closed copy is one that is lost:
   search gives when a primary does not answer, and without a replica the shard
   is reported as lost. Writes to the shard fail. `refused_actions` names it as a
   promotion that waits, with the reason. When the lease of the node ends, a
-  ready replica takes over as for every lost node.
+  ready replica takes over as for every lost node. Its own node must have reported
+  it since that registered last: it can have come back with another disk.
 - No split, merge or copy is made from it.
 
 If the files of a missing or closed copy are lost for good, say so on its node,
@@ -497,8 +498,10 @@ rebalancing takes it to a node with more room. The plan has a `COPY_REPLICA` wit
 if there is one, because that lacks no more than the last rows. The old node stays
 the primary and takes writes until the copy has caught up:
 
-1. The target installs the image, unless it has it, catches up and reports the
-   action's id as `caught_up_for`. It does not become the primary with that.
+1. The target installs the image, unless it has it, and catches up. Once it lacks
+   no more than what came in less than one reconcile interval, it reports the
+   action's id as `asks_to_close_for`. It does not become the primary with that,
+   and it is not ready before it lacks nothing.
 2. The old node sees this in the plan and stops the writes of clients. Each row
    is in the shard before that, or its write fails, naming the move. The node
    then reports the action's id as `closed_for`.
@@ -517,13 +520,27 @@ now is refused, because it has a lower number than the one with 0. No row can co
 to the old copy after the target has read the last one, in whatever order the
 reports arrive and however old the plan is that a node goes by.
 
-The shard takes no writes from step 2 until the new routes are out, about two
-reconcile intervals. Searches go on. So that nothing makes this longer, neither
-node begins another copy or a split while one of its moves is at step 2 or 3, and
-a node that is to receive many shards takes them over one after the other. If
-the target cannot get the last rows, for example because its disk is full, the
-writes to the shard fail for as long as that lasts. The worker of the target logs
-the reason on every tick.
+A refused call gets `UNAVAILABLE`, which says that nothing of it was stored and that
+it can be sent again. A delete or a replacement that names a log generation
+(`expected_wal_generation`) needs the one of the new node then, whose log counts for
+itself. A call that is under way when the target asks has a reconcile
+interval to come to its end, and its client gets the answer of any other call. Only
+a stream that goes on for longer is cut off in the middle. It gets
+`FAILED_PRECONDITION`, and its rows up to then are in the shard.
+
+The shard takes no writes from step 2 until the new routes are out, about three
+reconcile intervals, and longer only while missing vectors come in. When the target
+is lost in the middle, the old node takes writes again one interval after the plane
+has noticed, which is when the lease of the target ends. Searches go on. So that
+nothing makes this longer, neither node begins another copy or a split while one of
+its moves is at step 2 or 3, and a node that is to receive many shards takes them
+over one after the other.
+
+If the target cannot get the last rows, for example because its disk is full, it
+reports 0 as `asks_to_close_for`, and the old node takes writes again one interval
+later. The target asks anew once it can follow the log, and not before the shard was
+open for nine times as long as it had been closed for nothing. Its worker logs the
+reason on every tick.
 
 A node that cannot reach the plane neither hands a shard over nor opens one
 again, because it cannot know what the other node has done since:
@@ -538,8 +555,24 @@ again, because it cannot know what the other node has done since:
   with the new routes write to it.
 
 When the log of the old shard starts anew before the end, as with a compaction,
-the target cannot go on from where it was. It reports 0 as `caught_up_for` and
+the target cannot go on from where it was. It reports 0 as `asks_to_close_for` and
 takes another image, and the old node lets clients in until that has caught up.
+
+A client can bring its rows in two calls, the documents and then their vectors.
+While a row has only one of them (`open_rows` in the shard's health), no copy
+gets that row, and nobody could bring the other part to a closed shard. So at step 2
+the old node first refuses calls that would begin new rows. It lets a call that is
+under way go on, and takes the vectors that are missing. It closes the shard in the
+first round that finds every row whole, or one round later if a call is still under
+way. When no row has become whole for a round, what is missing may never come: the
+node takes new rows again, and the target reports 0 as `asks_to_close_for` until more
+rows become whole. Meanwhile both nodes do their other work, the action keeps its
+number, and the target keeps its image. A `Flush` to the old node seals documents
+without vectors, and ends the wait as well. A copy that also has rows with vectors to
+take in cannot follow such documents yet. The move stops there then, while the old node
+takes writes. A node that has just started closes no shard before the rows that its log kept
+are back, because `open_rows` is not set until then.
+
 A copy to a node that is itself to be emptied is called off, and the shard goes to
 another one. So is a copy to a node that has the shard closed or in its own
 configuration (`configured` in its report): that node neither replaces nor removes
@@ -685,7 +718,8 @@ the same split:
    row waits for its other half is not fenced, and a fence that found one
    comes off again, because that half may never come; the next tick goes
    on when the row is whole. A document whose vector never comes holds the
-   split off.
+   split off. A `Flush` call on the source ends that, and with it the
+   ingest of vectors on this shard.
 
    The fence is in `split.toml` before the last drain. A node that restarts
    puts it up again before the source's listener accepts, so no write gets

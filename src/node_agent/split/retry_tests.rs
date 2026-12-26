@@ -8,6 +8,7 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio_stream::Iter;
 use tonic::metadata::MetadataValue;
+use tonic::transport::Channel;
 use tonic::{Request, Status};
 
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
@@ -46,7 +47,7 @@ mod restart;
 #[path = "settle_tests.rs"]
 mod settle;
 
-const DIM: usize = 8;
+pub(in crate::node_agent) const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
 pub(in crate::node_agent) const ROWS: u64 = 8;
 pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
@@ -111,25 +112,45 @@ pub(in crate::node_agent) async fn fill(addr: &str) {
 /// Write a row for each of `keys` to the shard at `addr`: the documents, then
 /// the vectors.
 pub(in crate::node_agent) async fn add_rows(addr: &str, keys: &[String]) -> Result<(), Status> {
-    let unreachable = |error: tonic::transport::Error| Status::unavailable(error.to_string());
-    let mut client = NodeServiceClient::connect(addr.to_string())
-        .await
-        .map_err(unreachable)?;
+    add_documents_of(addr, keys).await?;
+    add_vectors_of(addr, keys).await
+}
+
+async fn client_of(addr: &str) -> Result<NodeServiceClient<Channel>, Status> {
+    let client = NodeServiceClient::connect(addr.to_string()).await;
+    client.map_err(|error| Status::unavailable(error.to_string()))
+}
+
+fn bytes_of(keys: &[String]) -> Vec<Vec<u8>> {
+    keys.iter().map(|key| key.clone().into_bytes()).collect()
+}
+
+pub(in crate::node_agent) async fn add_documents_of(
+    addr: &str,
+    keys: &[String],
+) -> Result<(), Status> {
     let documents = keys.iter().map(|key| AddDocumentsRequest {
         text: format!("document {key}"),
         analysis: Some(body_spec()),
         ..Default::default()
     });
+    let request = keyed(documents.collect(), &bytes_of(keys));
+    client_of(addr).await?.add_documents(request).await?;
+    Ok(())
+}
+
+pub(in crate::node_agent) async fn add_vectors_of(
+    addr: &str,
+    keys: &[String],
+) -> Result<(), Status> {
     let vectors = (0..keys.len() as u64).map(|i| AddVectorsRequest {
         vectors: unit_vectors(1, DIM, i),
         dim: DIM as u32,
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
-    let (documents, vectors) = (documents.collect(), vectors.collect());
-    let keys: Vec<Vec<u8>> = keys.iter().map(|key| key.clone().into_bytes()).collect();
-    client.add_documents(keyed(documents, &keys)).await?;
-    client.add_vectors(keyed(vectors, &keys)).await?;
+    let request = keyed(vectors.collect(), &bytes_of(keys));
+    client_of(addr).await?.add_vectors(request).await?;
     Ok(())
 }
 

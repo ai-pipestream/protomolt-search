@@ -341,7 +341,9 @@ fn a_replaced_copy_stays_when_its_replacement_is_lost() {
         (vec!["a".into()], "b".into())
     );
     assert_eq!(removals_at(&plane, lost), (vec![], "b".into()));
-    register(&plane, "a", "http://a", "a", lost + 1);
+    let a = register(&plane, "a", "http://a", "a", lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "b".into()));
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
 }
 

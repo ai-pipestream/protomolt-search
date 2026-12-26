@@ -47,7 +47,8 @@ enum Fault {
     StallAfterRows,
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
-    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
+    /// Pass a streamed call's rows on and fail it at the cut: at what certifies
+    /// them, or right after a scan says its candidates are ready.
     RowsThenFail(Cut, Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
@@ -77,6 +78,7 @@ enum AfterFloor {
 #[derive(Default)]
 struct Plan {
     every_call: Option<Fault>,
+    down_at: Option<(&'static str, Code)>,
     by_rpc: HashMap<&'static str, Fault>,
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
@@ -146,6 +148,13 @@ impl Faults {
     /// Refuse every call with `code` until [`Faults::heal`].
     pub fn take_down(&self, code: Code) {
         self.plan().every_call = Some(Fault::Refuse(code));
+    }
+
+    /// Refuse the first call of the RPC named `rpc` and every call of any
+    /// RPC after it with `code`, until [`Faults::heal`]: a node that dies in
+    /// the middle of a query and stays away.
+    pub fn go_down_at(&self, rpc: &'static str, code: Code) {
+        self.plan().down_at = Some((rpc, code));
     }
 
     /// Refuse every call of the RPC named `rpc` with `code` until
@@ -289,6 +298,12 @@ impl Faults {
         self.plan().by_rpc.insert("StreamSearch", fault);
     }
 
+    /// [`Faults::rows_then_fail`] for every `Bm25QueryStream` call.
+    pub fn bm25_rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
+        self.plan().by_rpc.insert("Bm25QueryStream", fault);
+    }
+
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
     /// arrives, until [`Faults::heal`]: a node that is slow before its work.
     pub fn slow_start(&self, rpc: &'static str, delay: std::time::Duration) {
@@ -307,6 +322,7 @@ impl Faults {
     pub fn heal(&self) {
         let mut plan = self.plan();
         plan.every_call = None;
+        plan.down_at = None;
         plan.by_rpc.clear();
         drop(plan);
         self.healed.notify_waiters();
@@ -348,6 +364,9 @@ impl Faults {
         let calls = plan.calls.entry(rpc.to_string()).or_default();
         *calls += 1;
         let calls = *calls;
+        if let Some((_, code)) = plan.down_at.filter(|(at, _)| *at == rpc) {
+            plan.every_call = Some(Fault::Refuse(code));
+        }
         let fault = plan.by_rpc.get(rpc).or(plan.every_call.as_ref()).cloned();
         drop(plan);
         self.arrived.notify_waiters();
@@ -477,7 +496,7 @@ where
             }
             Some(Fault::RowsThenFail(cut, code)) => {
                 let answer = self.node.call(request);
-                Box::pin(async move { Ok(rows_then_failed(answer.await?, cut, code)) })
+                Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

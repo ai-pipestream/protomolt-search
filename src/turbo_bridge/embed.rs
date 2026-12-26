@@ -107,6 +107,7 @@ pub(crate) fn unit_rows(flat: Vec<f32>, rows: usize, dim: usize) -> Result<Owned
 #[derive(Clone)]
 pub struct LocalBatchEmbedder {
     engine: std::sync::Arc<turbo_client::LocalEmbedEngine>,
+    runs: std::sync::Arc<super::joined_runs::JoinedRuns>,
 }
 
 #[cfg(feature = "local-core")]
@@ -116,15 +117,15 @@ impl LocalBatchEmbedder {
         dir: &std::path::Path,
         handshake: Option<&turbo_client::IndexGenerationHandshake>,
     ) -> Result<Self, Status> {
-        let engine = turbo_client::LocalEmbedEngine::open(
-            dir,
-            &turbo_client::LocalEncoderOptions::default(),
-            None,
-            handshake,
-        )
-        .map_err(|e| Status::failed_precondition(format!("embedding bundle: {e}")))?;
+        let options = turbo_client::LocalEncoderOptions::default();
+        let engine = turbo_client::LocalEmbedEngine::open(dir, &options, None, handshake)
+            .map_err(|e| Status::failed_precondition(format!("embedding bundle: {e}")))?;
+        // The CPU computes each row of a batch from its own tokens, in one
+        // order. A GPU's rows only come close to what they are alone.
+        let same_in_any_batch = options.device == turbo_analysis_embed::Device::Cpu;
         Ok(Self {
             engine: std::sync::Arc::new(engine),
+            runs: std::sync::Arc::new(super::joined_runs::JoinedRuns::new(same_in_any_batch)),
         })
     }
 
@@ -167,6 +168,9 @@ impl LocalBatchEmbedder {
     }
 }
 
+/// The turn to compute on the process's processors. An embedding session runs
+/// on all of them, so one run at a time is what they can carry, whichever
+/// bundle it is for.
 #[cfg(feature = "local-core")]
 pub(crate) async fn local_permit(
     timeout: Option<std::time::Duration>,
@@ -196,17 +200,15 @@ impl BatchEmbedder for LocalBatchEmbedder {
             pin.verify_bundle(&self.engine.scoring_spec().fingerprint())
                 .map_err(|e| Status::failed_precondition(format!("embedding bundle: {e}")))?;
         }
-        let permit = local_permit(options.call.timeout).await?;
-        let owned: Vec<String> = texts.iter().map(|&text| text.to_owned()).collect();
-        let role = options.role;
         let this = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let texts: Vec<&str> = owned.iter().map(String::as_str).collect();
-            this.embed_blocking(&texts, role)
-        })
-        .await
-        .map_err(|e| Status::internal(format!("local embedding join error: {e}")))?
+        self.runs
+            .embed(
+                texts,
+                options.role,
+                local_permit(options.call.timeout),
+                move |texts, role| this.embed_blocking(texts, role),
+            )
+            .await
     }
 }
 

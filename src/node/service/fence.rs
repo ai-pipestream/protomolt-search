@@ -2,6 +2,7 @@
 
 use std::sync::RwLockWriteGuard;
 
+use super::hand_over::HandsOver;
 use crate::node::*;
 use crate::replication_wire::REPLICA_WRITE_METADATA;
 
@@ -16,6 +17,8 @@ pub(in crate::node) struct IngestFences {
     /// order in which it came. They are let in after the last of these is gone, and
     /// stay out also while another fence is up, and after that.
     copy: Vec<String>,
+    /// The shard moves to another node.
+    pub(super) hands_over: Option<HandsOver>,
     /// The shard is a copy, and another node has the primary one.
     follows: bool,
 }
@@ -60,12 +63,19 @@ impl IngestFences {
         self.copy.push(reason);
     }
 
+    /// Why clients stay out, each reason by itself.
+    fn for_clients(&self) -> impl Iterator<Item = &String> {
+        let closed = self.hands_over.iter().filter(|it| it.is_closed());
+        self.copy.iter().chain(closed.map(HandsOver::reason))
+    }
+
     /// Whether a fence with `reason` was up.
     fn lift(&mut self, reason: &str) -> bool {
         let raised = self.raised.take_if(|fence| fence.reason == reason);
+        let moves = self.hands_over.take_if(|it| it.reason() == reason);
         let before = self.copy.len();
         self.copy.retain(|copy| copy != reason);
-        raised.is_some() || self.copy.len() < before
+        raised.is_some() || moves.is_some() || self.copy.len() < before
     }
 
     /// Refuse what a copy does not take: all that is not from its primary.
@@ -157,13 +167,14 @@ impl NodeServiceImpl {
 
     /// Why clients stay out ([`Self::fence_clients`]), if they do.
     pub fn fence_of_clients(&self) -> Option<String> {
-        self.ingest_fence.borrow().copy.first().cloned()
+        self.ingest_fence.borrow().for_clients().next().cloned()
     }
 
     /// Whether they stay out for `reason`, maybe among others.
     pub fn keeps_clients_out(&self, reason: &str) -> bool {
         let fences = self.ingest_fence.borrow();
-        fences.copy.iter().any(|copy| copy == reason)
+        let mut reasons = fences.for_clients();
+        reasons.any(|it| it == reason)
     }
 
     /// The fence reason, when the shard is fenced. That of a copy comes last,
@@ -171,7 +182,8 @@ impl NodeServiceImpl {
     pub fn ingest_fence(&self) -> Option<String> {
         let fences = self.ingest_fence.borrow().clone();
         let raised = fences.raised.map(|fence| fence.reason);
-        raised.or(fences.copy.into_iter().next())
+        let moves = fences.hands_over.map(|it| it.reason().clone());
+        raised.or(fences.copy.into_iter().next()).or(moves)
     }
 
     /// Refuse to rewrite a fenced shard.
@@ -187,6 +199,9 @@ impl NodeServiceImpl {
     /// [`Self::check_ingest_fence`] for a write of `brings`.
     pub(in crate::node) fn check_fence_for(&self, brings: Brings) -> Result<(), Status> {
         let fences = self.ingest_fence.borrow().clone();
+        if let Some(moves) = &fences.hands_over {
+            moves.check_start(brings, || self.awaited_part())?;
+        }
         fences.check_as_copy(brings)?;
         let Some(fence) = fences.raised else {
             return Ok(());
@@ -232,7 +247,11 @@ impl NodeServiceImpl {
     }
 
     fn check_stream_goes_on(&self) -> Result<(), Status> {
-        self.ingest_fence.borrow().check_as_copy(self.stream_brings)
+        let fences = self.ingest_fence.borrow();
+        if let Some(moves) = &fences.hands_over {
+            moves.check_goes_on(self.stream_brings)?;
+        }
+        fences.check_as_copy(self.stream_brings)
     }
 
     /// This node for one stream, which brings `brings`.
@@ -246,18 +265,22 @@ impl NodeServiceImpl {
     /// Answer the stream that this handle is for ([`Self::for_stream`]): with
     /// what `served` makes of it, or with the refusal of a fence that ends it.
     /// The refusal does not wait for the next row, because the shard has one
-    /// place for streams, and another one may be let in.
+    /// place for streams, and another one may be let in. A stream that comes when
+    /// the fence is up gets the refusal of a call that brought nothing yet.
     pub(in crate::node) async fn unless_fenced<T>(
         &self,
         served: impl std::future::Future<Output = Result<T, Status>>,
     ) -> Result<T, Status> {
+        self.check_fence_for(self.stream_brings)?;
         let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),
             answer = served => answer,
         }?;
-        // The shard can have become a copy while `served` came to its end.
-        self.check_stream_goes_on()?;
+        // The shard can have become a copy while `served` came to its end. One that
+        // has only closed to move has all that the stream brought, and takes it along.
+        let fences = self.ingest_fence.borrow();
+        fences.check_as_copy(self.stream_brings)?;
         Ok(answer)
     }
 
@@ -271,7 +294,7 @@ impl NodeServiceImpl {
         }
     }
 
-    fn write_awaited(&self) -> RwLockWriteGuard<'_, ShardState> {
+    pub(super) fn write_awaited(&self) -> RwLockWriteGuard<'_, ShardState> {
         #[cfg(test)]
         if let Some(path) = self.config.index_path.as_deref() {
             use crate::compaction::segment_staging_hook::{run_in_call, Point};

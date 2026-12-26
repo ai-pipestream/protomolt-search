@@ -18,6 +18,8 @@
 
 mod call_policy;
 pub mod embed;
+#[cfg(any(feature = "local-core", test))]
+mod joined_runs;
 mod materialize;
 mod multi_res;
 mod nlp_columns;

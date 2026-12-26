@@ -71,7 +71,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         confirmed: true,
         closed: String::new(),
         closed_for: 1,
-        caught_up_for: 2,
+        asks_to_close_for: 2,
         removed: false,
         configured: false,
     };
@@ -96,7 +96,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         confirmed: false,
         closed: "the log is damaged".into(),
         closed_for: 0,
-        caught_up_for: 0,
+        asks_to_close_for: 0,
         removed: true,
         configured: true,
     };

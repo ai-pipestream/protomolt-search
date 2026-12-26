@@ -27,7 +27,7 @@ async fn a_closed_shard_that_the_plane_wants_copied_here_is_reported() {
     for copy in &mut plan.replicas {
         copy.set_role(ShardReplicaRole::Primary);
         // What another node says of its own copy is not said of this one.
-        (copy.closed_for, copy.caught_up_for) = (8, 7);
+        (copy.closed_for, copy.asks_to_close_for) = (8, 7);
         plan.actions.push(PlacementAction {
             shard_id: copy.shard_id.clone(),
             target_node_id: "a".into(),
@@ -44,7 +44,7 @@ async fn a_closed_shard_that_the_plane_wants_copied_here_is_reported() {
         ready: false,
         closed: agent.closed_shards()["s0"].reason.clone(),
         closed_for: 0,
-        caught_up_for: 0,
+        asks_to_close_for: 0,
         ..plan.replicas[0].clone()
     };
     assert_eq!(*plane.reported.lock().unwrap(), [report]);

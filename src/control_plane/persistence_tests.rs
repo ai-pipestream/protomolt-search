@@ -369,6 +369,7 @@ fn report_copy(plane: &DurableControlPlane, node: &str, role: ShardReplicaRole, 
         node_id: node.into(),
         lease_token: lease.lease_token,
         replica: Some(replica),
+        number: super::tests::next_number(),
     };
     plane.report(request, now).unwrap();
 }

@@ -386,13 +386,17 @@ the selected profile and depth. The profile describes an all-live
 generation: any tombstone refuses the measured policy until compaction
 produces a new generation and that generation is remeasured.
 
-Exact rows are scheduled by 4 KiB page and scored through a bounded worker
-pool shared across concurrent requests (`--rerank-parallel`, automatic and
-capped at four by default; explicit values stop at 64), then restored to
-request order. Each dot product retains scalar accumulation order, so parallel
-and serial score bits match. `--max-rerank-mib` (256 MiB by default) bounds
-logical FP32 row bytes before fan-out; the shard timeout applies to every
-rescore RPC. Query profiles report rows, logical bytes, mmap pages, and tasks.
+Exact rows are scheduled by 4 KiB page and scored on the processor lanes of
+`--rerank-parallel`: half the processors by default, at most 64 when set, and
+one pool for all the shards of a process. A request keeps one lane until its
+shard has its result and takes the lanes that are free for each piece of rows it
+scores, so a lone exact scan runs on all of them and several run side by side.
+How fast the caller reads does not matter: a scan never waits for it. The rows
+are then restored to request order. Each dot product retains scalar
+accumulation order, so parallel and serial score bits match. `--max-rerank-mib`
+(256 MiB by default) bounds logical FP32 row bytes before fan-out; the shard
+timeout applies to every rescore RPC. Query profiles report rows, logical
+bytes, mmap pages, and tasks.
 
 The configured file uses this strict shape (unknown keys are refused;
 `format_version = 1` files with points only still load):
@@ -924,12 +928,11 @@ the shard's error, and so does a decomposed hybrid, which
 [needs every shard](query-status.md#routes-that-need-every-shard). A primary that is down when the query admits its
 versions is read through its replica for both phases.
 
-A relay that answered the selection without one of its nodes is still asked
-to list the chunks. When it can, the groups may list that node's chunks too,
-but still report `complete` = false, because the selection never saw them. A
-relay lists and scores chunks only with every node below it: if the node is
-still away, the lineage read fails the request, and a node that fails during
-the expansion alone takes its whole relay out of the answer.
+A node below a relay that is lost during the selection counts like a shard: the
+relay is asked for the lineage, the chunks and their scores without that node,
+so no group lists the node's chunks and every group has `complete` = false. A
+node that first fails during the expansion takes its whole relay out of the
+answer.
 
 Expansion cost: each shard part keeps the rows of every lineage parent,
 so expanding a page costs about the chunks it returns, whatever the shard

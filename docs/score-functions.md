@@ -168,10 +168,12 @@ bitwise (the test gates), and `SearchVariant` A/Bs a chain against its
 absence with rankdiff for free, since variants carry whole
 `Bm25SearchRequest`s.
 
-Scope: the flat BM25 route first. The fused route needs nothing new in
-principle (the chain applies to the fused sum; bounds lift the same
-way) and lands when something needs it. Hybrid composition waits for
-the same filter groundwork facets wait for.
+Scope: every `Bm25Search` and `PhraseSearch`. On several fields the chain
+applies to the weighted sum over them, a glossary phrase's strongest
+concept included, and a block's bound over that sum lifts the same way.
+`tests/lexical_outputs.rs` checks each route against stages applied by
+hand. Hybrid composition waits for the same filter groundwork facets wait
+for.
 
 ## Numeric columns
 

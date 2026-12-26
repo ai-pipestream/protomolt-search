@@ -93,6 +93,15 @@ pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), St
             state.source
         ));
     }
+    // On a shard that takes vectors, no reader of the log gets an open row.
+    if source.dim != 0 && source.document_slots > source.num_vectors {
+        return Err(format!(
+            "the source {} holds {} documents and {} vectors: a document waits for its vector, \
+             and the children do not get the row before it has one; send the vector, or call \
+             Flush on the source to seal the document without one, and cut over again",
+            state.source, source.document_slots, source.num_vectors
+        ));
+    }
     Err(format!(
         "the source {} was written to during the cutover, past the freeze of routed writes, and \
          the children do not have those writes; stop the writer and cut over again",

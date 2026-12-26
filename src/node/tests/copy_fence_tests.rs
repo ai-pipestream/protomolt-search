@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::RwLockWriteGuard;
 
+use tonic::Code;
+
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 
@@ -123,7 +125,7 @@ fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
 /// Who takes the write lock of a shard without asking for the fence on the
 /// way, how often, and what keeps the write of a client out there. Everything
 /// else goes through `write_unfenced` or `write_in_stream`.
-const OTHER_WAYS: [(&str, usize, &str); 13] = [
+const OTHER_WAYS: [(&str, usize, &str); 16] = [
     ("compaction/cutover.rs", 1, "asks right before it installs"),
     (
         "compaction/from_segments.rs",
@@ -138,6 +140,16 @@ const OTHER_WAYS: [(&str, usize, &str); 13] = [
     ("node/service/fence.rs", 1, "is the way that asks"),
     ("node/service/mod.rs", 1, "keeps what it read from the rows"),
     ("node/service/open.rs", 1, "opens the shard"),
+    (
+        "node/storage/kept_rows.rs",
+        2,
+        "brings back what its log has",
+    ),
+    (
+        "node/storage/last_flush.rs",
+        2,
+        "puts to disk what the shard has",
+    ),
     ("node/storage/seal.rs", 2, "puts to disk what the shard has"),
     (
         "node/storage/seal_flush.rs",
@@ -145,6 +157,7 @@ const OTHER_WAYS: [(&str, usize, &str); 13] = [
         "puts to disk what the shard has",
     ),
     ("node/vectors/mod.rs", 1, "asks on the next line"),
+    ("replication/live_fixture.rs", 1, "belongs to tests"),
 ];
 
 /// A write that takes the lock in a new place fails here until somebody has
@@ -188,6 +201,41 @@ fn a_shard_that_is_the_primary_again_is_no_copy() {
     for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
         let refused = node.check_fence_for(brings).expect_err(sent);
         assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
+/// Its client hears what the shard has, also when the shard closes as the call comes to
+/// its end. A call that goes on for longer is cut off, because the shard would never
+/// move, and a new one can be sent again.
+#[tokio::test]
+async fn a_call_has_a_round_to_end_before_its_shard_closes() {
+    let (node, _) = node("last-call");
+    let close = || node.close_after_open_rows(REASON);
+    let begin = || node.for_stream(Brings::Part(RowPart::Document));
+    for (closes, ends) in [(false, true), (true, true), (true, false)] {
+        let served = async {
+            let _call = node.claim_ingest().unwrap();
+            assert_eq!(close(), crate::node::Closing::WaitsForClients);
+            let too_late = begin().unless_fenced(async { Ok(()) }).await;
+            assert_eq!(too_late.unwrap_err().code(), Code::Unavailable);
+            if closes {
+                assert_eq!(close(), crate::node::Closing::Closed);
+            }
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        match begin().unless_fenced(served).await {
+            Ok(()) => assert!(ends),
+            Err(cut_off) => {
+                assert!(!ends, "{cut_off}");
+                assert_eq!(cut_off.code(), Code::FailedPrecondition);
+                assert!(cut_off.message().contains("so far is in the shard"));
+            }
+        }
+        assert_eq!(close(), crate::node::Closing::Closed);
+        node.lift_ingest_fence(REASON);
     }
 }
 

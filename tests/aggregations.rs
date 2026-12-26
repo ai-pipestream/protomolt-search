@@ -247,7 +247,7 @@ async fn stats_and_cardinality_aggregate_the_match_set() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn aggregation_typos_and_the_fused_route_refuse_by_name() {
+async fn aggregation_typos_refuse_by_name_on_either_route() {
     let (coordinator, _handles) = start().await;
 
     let err = search(
@@ -295,14 +295,14 @@ async fn aggregation_typos_and_the_fused_route_refuse_by_name() {
                 weight: 1.0,
                 ..Default::default()
             }],
-            stats_fields: vec!["score".into()],
+            stats_fields: vec!["scoer".into()],
             ..Default::default()
         },
     )
     .await
     .unwrap_err();
     assert!(
-        err.message().contains("fused multi-field"),
+        err.message().contains("scoer") && err.message().contains("--numeric-fields"),
         "{}",
         err.message()
     );
