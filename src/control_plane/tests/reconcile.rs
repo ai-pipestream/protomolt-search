@@ -158,7 +158,8 @@ fn drain_places_a_copy_across_failure_domains_without_a_competing_rewrite() {
     complete(&plane, &primary, drop_action.action_id, Vec::new(), 100).unwrap();
     let (published, changed) = plane.reconcile(false, 100).unwrap();
     assert!(changed);
-    assert_eq!(published.topology_generation, 1);
+    // The first map led to the node that was to be emptied.
+    assert_eq!(published.topology_generation, 2);
     assert_eq!(published.replicas.len(), 1);
     assert_eq!(published.replicas[0].node_id, target.node_id);
     assert_eq!(published.replicas[0].role, ShardReplicaRole::Primary as i32);

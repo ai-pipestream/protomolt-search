@@ -231,38 +231,54 @@ async fn each_shard_sends_only_rows_among_its_own_best() {
                 .fanout_stream_search(&id, &query, K, None, &Default::default())
                 .await
                 .expect("stream fanout");
+            // Here every row is a document of its own, so a collapse keeps
+            // the same ones, by way of the documents' best rows.
+            let collapsed = coordinator
+                .fanout_stream_search_collapse(&id, &query, K, &Default::default())
+                .await
+                .expect("collapse fanout");
             let want = monolithic_topk(&monolithic, &query, K as usize);
-            assert_eq!(bits(&streamed.hits), want, "{id}");
-            let emitted: u64 = streamed.summaries.iter().map(|s| s.emitted).sum();
             // Each chunk's best k and a few ties.
             let most = (N / CHUNK) as u64 * u64::from(K) * 2;
-            assert!(emitted <= most, "{id}: {emitted} rows, at most {most}");
+            for (hits, summaries) in [
+                (streamed.hits, streamed.summaries),
+                (collapsed.hits, collapsed.summaries),
+            ] {
+                assert_eq!(bits(&hits), want, "{id}");
+                let emitted: u64 = summaries.iter().map(|s| s.emitted).sum();
+                assert!(emitted <= most, "{id}: {emitted} rows, at most {most}");
+            }
         }
     }
 }
 
-/// A number of rows that cannot be cut by is refused, by a relay too.
+/// A number to keep that a scan cannot cut by is refused, by a relay too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_bad_keep_rows_is_refused() {
+async fn a_bad_number_to_keep_is_refused() {
     use pipestream_search::pb::node_service_client::NodeServiceClient;
     use pipestream_search::pb::{stream_search_request, StartStreamSearch, StreamSearchRequest};
 
     let (addrs, _monolithic) = multi_chunk_cluster().await;
     let node = addrs[0].clone();
     let (relay, _service, _handle) = pipestream_search::harness::start_relay(addrs).await;
-    for (addr, keep_rows, collapse_parents) in [
-        (&node, 0, false),
-        (&node, 5, true),
-        (&relay, 0, false),
-        (&relay, 5, true),
-    ] {
+    let numbers = [
+        (Some(0), None, false),
+        (Some(5), None, true),
+        (None, Some(0), true),
+        (None, Some(5), false),
+    ];
+    let at = |addr| numbers.map(|numbers| (addr, numbers));
+    for (addr, (keep_rows, keep_parents, collapse_parents)) in
+        at(&node).into_iter().chain(at(&relay))
+    {
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let start = StartStreamSearch {
             vector_field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
             request_id: "bad-keep".to_string(),
             vector: unit_vectors(1, DIM, 0xBAD),
-            keep_rows: Some(keep_rows),
+            keep_rows,
+            keep_parents,
             collapse_parents,
             ..Default::default()
         };
@@ -274,7 +290,8 @@ async fn a_bad_keep_rows_is_refused() {
             Err(refused) => refused,
         };
         assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{refused}");
-        assert!(refused.message().contains("keep_rows"), "{refused}");
+        let of = keep_rows.map_or("keep_parents", |_| "keep_rows");
+        assert!(refused.message().contains(of), "{refused}");
     }
 }
 

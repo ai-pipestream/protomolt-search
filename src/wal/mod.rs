@@ -64,5 +64,7 @@ pub use manifest::{
     WalManifest,
 };
 pub use recover::durable_clock;
+#[cfg(test)]
+pub(crate) use tail::LARGEST_READ;
 pub use tail::{read_clocked_records, ClockedTail};
 pub use writer::{open_or_create, WalWriter};

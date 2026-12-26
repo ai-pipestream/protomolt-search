@@ -81,8 +81,10 @@ async fn a_configured_shard_that_was_split_starts_closed_and_readable() {
             std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        let (port, coord) = (free_port(), format!("127.0.0.1:{}", free_port()));
-        let node = format!("127.0.0.1:{port}");
+        // Held until the turn ends: the node binds its own twice.
+        let (held, held_coord) = (common::held_port::hold(), common::held_port::hold());
+        let (port, coord) = (held.addr.port(), held_coord.addr);
+        let node = held.addr.to_string();
         let http = format!("http://{node}");
         let process = Proc::spawn(&member_args(port, &dir));
         let _coordinator = Proc::spawn(&[
@@ -139,10 +141,11 @@ async fn a_shard_that_was_split_is_closed_before_it_listens() {
             index.display()
         )
     };
-    let port = free_port();
+    let (held, never_bound) = (common::held_port::hold(), common::held_port::hold());
+    let port = held.addr.port();
     let shards = [
         shard("s0", port, 0, &dir.join("s0.tv")),
-        shard("s1", free_port(), 1 << 20, &pipe),
+        shard("s1", never_bound.addr.port(), 1 << 20, &pipe),
     ];
     let config = dir.join("node.toml");
     std::fs::write(&config, shards.concat()).unwrap();
@@ -154,7 +157,7 @@ async fn a_shard_that_was_split_is_closed_before_it_listens() {
     args.extend(membership_args(&dir));
 
     let _process = Proc::spawn(&args);
-    let node = format!("127.0.0.1:{port}");
+    let node = held.addr.to_string();
     wait_ready(&node).await;
     let refused = write_a_row(&format!("http://{node}")).await.unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);

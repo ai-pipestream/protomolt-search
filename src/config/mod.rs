@@ -212,6 +212,12 @@ pub struct Config {
     /// Coordinator: HTTP/2 streams one connection to the public listener
     /// may hold open at once (`--max-concurrent-streams`). At least 1.
     pub max_concurrent_streams: u32,
+    /// Node: the memory of all the shards of this process for stream results
+    /// that clients have not read (`--stream-backlog-mib`).
+    pub stream_backlog: crate::node::StreamBacklog,
+    /// How the listeners notice that a client's machine is gone
+    /// (`--http2-keepalive-ms`, `--http2-keepalive-timeout-ms`).
+    pub keepalive: crate::http2::Keepalive,
     /// Issue one demo search against the coordinator at startup.
     pub demo_query: bool,
     /// Dimension of the demo-query vector.
@@ -363,6 +369,10 @@ pub struct Config {
     /// to scan (`--scan-memory-bytes`), over all its shards; unset is half
     /// of the memory the process may use.
     pub scan_memory_bytes: Option<u64>,
+    /// Memory this process may spend on rows in no segment yet
+    /// (`--write-memory-bytes`), over all its shards; unset is a quarter of
+    /// the memory the process may use.
+    pub write_memory_bytes: Option<u64>,
     /// Documents per vocabulary window before automatic rollover (only
     /// relevant to shards with `vocab` enabled).
     pub vocab_window_docs: u64,

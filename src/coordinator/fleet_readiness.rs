@@ -18,8 +18,9 @@ pub struct FleetReadiness {
     pub unanswered: Vec<String>,
     /// One line per obstacle that no amount of waiting clears: a listing
     /// whose primary count is not the expected one, an empty listing, a
-    /// primary that answers with an error of its own (it serves another
-    /// collection), and primaries that do not score in one space. Nothing
+    /// primary or replica that answers but cannot be the shard it is listed
+    /// as (it serves another collection or holds another shard's rows), and
+    /// primaries that do not score in one space. Nothing
     /// a starting fleet does changes these; each stands until the
     /// topology, the expectation, or a node's configuration is changed.
     pub misconfigured: Vec<String>,
@@ -40,10 +41,15 @@ impl FleetReadiness {
             .filter(|t| !t.reachable)
             .map(|t| format!("shard {} at {} unreachable: {}", t.shard, t.addr, t.error))
             .collect();
-        let mut misconfigured: Vec<String> = primaries
+        let mut misconfigured: Vec<String> = health
+            .targets
             .iter()
             .filter(|t| t.reachable && !t.error.is_empty())
-            .map(|t| format!("shard {} at {} answers, but: {}", t.shard, t.addr, t.error))
+            .map(|t| {
+                let copy = if t.is_replica { "replica of " } else { "" };
+                let (shard, addr, error) = (t.shard, &t.addr, &t.error);
+                format!("{copy}shard {shard} at {addr} answers, but: {error}")
+            })
             .collect();
         if primaries.len() != expected {
             misconfigured.push(format!(
@@ -225,6 +231,26 @@ mod tests {
         assert_eq!(
             state.misconfigured,
             ["shard 1 at 10.0.0.1:59300 answers, but: node serves collection \"a\", but this coordinator is \"b\""]
+        );
+        assert!(!state.is_ready() && !state.can_become_ready());
+    }
+
+    /// A replica that is down leaves its shard to the primary. One that
+    /// answers as another shard would answer for it with wrong rows.
+    #[test]
+    fn a_replica_of_another_shard_keeps_the_fleet_from_being_ready() {
+        let mut replica = target(1, true, true);
+        replica.error = "replica's ids start at 0".to_string();
+        let answer = health(vec![
+            target(0, false, true),
+            target(1, false, true),
+            replica,
+        ]);
+        let state = FleetReadiness::of(&answer, 2);
+        assert_eq!((state.reachable, state.expected), (2, 2));
+        assert_eq!(
+            state.misconfigured,
+            ["replica of shard 1 at 10.0.0.1:59300 answers, but: replica's ids start at 0"]
         );
         assert!(!state.is_ready() && !state.can_become_ready());
     }

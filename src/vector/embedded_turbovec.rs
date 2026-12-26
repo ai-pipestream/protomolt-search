@@ -248,6 +248,16 @@ impl VectorProvider for EmbeddedTurboVec {
         Ok(())
     }
 
+    /// The packed rows and the copy arranged for scanning, which a search
+    /// or a write builds beside them.
+    fn unsealed_bytes(&self) -> u64 {
+        if self.index.is_mapped() {
+            return 0;
+        }
+        let codes = self.index.bit_width() * self.index.dim_opt().unwrap_or(0) / 8;
+        (self.index.len() * 2 * (codes + size_of::<f32>())) as u64
+    }
+
     fn representation_materialized(&self) -> Option<bool> {
         Some(self.index.packed_ready())
     }

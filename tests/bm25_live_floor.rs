@@ -222,7 +222,7 @@ fn live_floor_matches_the_seeded_contract_exactly() {
 
 /// An infinite floor, which is what a stopped stream's hook answers, ends the
 /// scan at the poll that returns it: the hook is not polled again, and a
-/// scan polls before every document it scores.
+/// scan polls before the first document it scores.
 #[test]
 fn an_infinite_floor_from_the_hook_ends_the_scan_at_that_poll() {
     let (dir, reader) = open_reader("stop");

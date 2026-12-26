@@ -10,7 +10,7 @@ use segment_staging_hook::{install_at, Point};
 
 /// Copy the directory `from` to `to`: what the next open finds when the
 /// process dies now.
-fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
@@ -26,7 +26,7 @@ fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// The next run refuses the segments and the work directory of one that did
 /// not finish, by name, until they are removed by hand.
-fn remove_what_the_run_built(index_path: &Path) {
+pub(super) fn remove_what_the_run_built(index_path: &Path) {
     std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
     let segments = crate::node::segments_root(index_path).join("segments");
     for entry in std::fs::read_dir(segments).unwrap() {

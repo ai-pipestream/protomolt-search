@@ -37,9 +37,14 @@ host coordination, and the complete gate matrix. Broader workspace policy is in
 
 - Wrap every Cargo command, including scripts that invoke Cargo, in
   `flock /tmp/psearch-import-evidence/GATE-LOCK`; create its parent directory first.
-- Build hosts run every rustc through `scripts/rustc-slot.sh` (a host-wide cap on
-  concurrent compiles and links, shared with Forgejo CI through `/tmp/rustc-slots`).
-  Do not override `RUSTC_WRAPPER` or `build.rustc-wrapper` to get around it.
+- Build hosts run every rustc through `scripts/rustc-slot.sh`, a cap on concurrent
+  compiles and links among all builds that share a slot directory. Do not override
+  `RUSTC_WRAPPER` or `build.rustc-wrapper` to get around it.
+- Forgejo CI keeps its slots in `/tmp/forgejo-ci/rustc-slots`, as seen inside a job's
+  container. On the host that is `/mnt/usb4-builds/forgejo-ci/rustc-slots` on krick and
+  `/tmp/forgejo-ci/rustc-slots` on krick-1. A build on the host shares the cap with CI
+  only with `PIPESTREAM_RUSTC_SLOT_DIR` set to that directory, and leaves a CI job the
+  four slots it needs only with `PIPESTREAM_RUSTC_SLOTS=8` (CI may use all 12).
 - Use an isolated `CARGO_TARGET_DIR=/tmp/target-<agent>-<task>` and
   `CARGO_BUILD_JOBS=2`. Honor the task's exact target path when one is supplied.
 - Pass `-- --test-threads=2` to tests. Use workspace/library and targeted integration

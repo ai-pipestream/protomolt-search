@@ -2,6 +2,7 @@
 
 use super::gauges::{
     GaugeProvider, MemberGaugeProvider, MemberGauges, ShardGauges, SCAN_MEMORY, SHARD_GAUGES,
+    WRITE_MEMORY,
 };
 use super::registry::{
     read, read_with_member, HistogramReading, Reading, BUCKETS, ERROR_CODES, SCAN_COUNTERS,
@@ -207,6 +208,10 @@ fn write_scan_rows(out: &mut String, reading: &Reading) {
     for (name, kind, help, read) in SCAN_MEMORY {
         header(out, name, kind, help);
         write_metric(out, name, "", read(&reading.scan_memory));
+    }
+    for (name, kind, help, read) in WRITE_MEMORY {
+        header(out, name, kind, help);
+        write_metric(out, name, "", read(&reading.write_memory));
     }
 }
 

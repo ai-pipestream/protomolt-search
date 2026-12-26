@@ -58,7 +58,9 @@ impl NodeServiceImpl {
         first_id: &mut u64,
     ) -> Result<(), Status> {
         let req = DocumentCommit::new(document, added, first_id);
-        self.commit_document(guard, req)
+        let outcome = self.commit_document(guard, req);
+        guard.count_unsealed(&self.config.write_memory);
+        outcome
     }
 
     fn commit_document(

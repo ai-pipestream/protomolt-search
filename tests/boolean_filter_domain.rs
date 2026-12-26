@@ -355,15 +355,15 @@ fn boolean(
     minimum_should_match: u32,
     aggregate: Option<AggregateRequest>,
 ) -> SelectionQuery {
-    SelectionQuery {
-        node: Some(selection_query::Node::Boolean(BooleanQuery {
-            must,
-            should,
-            must_not,
-            minimum_should_match,
-            aggregate,
-        })),
-    }
+    let node = Some(selection_query::Node::Boolean(BooleanQuery {
+        must,
+        should,
+        must_not,
+        minimum_should_match,
+        maximum_should_match: 0,
+        aggregate,
+    }));
+    SelectionQuery { node }
 }
 
 fn request(selection: SelectionQuery, k: u32) -> QueryRequest {

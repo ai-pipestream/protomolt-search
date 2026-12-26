@@ -229,6 +229,16 @@ which the node's lease renewal reports in a bounded window
 
     turbovec_documents_added_total
     turbovec_vectors_added_total
+    turbovec_write_memory_limit_bytes        limit on rows in no segment yet
+    turbovec_write_memory_unsealed_bytes     rows in tails, and those a seal is writing out
+    turbovec_write_memory_in_flight_bytes    received and not yet applied
+    turbovec_write_memory_early_seals_total  tails sealed to make room
+    turbovec_write_memory_refused_total      writes refused for want of room
+
+The `write_memory` series cover the whole process, whichever shards it serves
+(`docs/immutable-segments.md`). Early seals are normal under a steady load.
+`write_memory_refused_total` rises when documents wait for vectors that do not
+come, or when a shard keeps its rows in memory for want of an index path.
 
 ### Dense fan-out passes
 

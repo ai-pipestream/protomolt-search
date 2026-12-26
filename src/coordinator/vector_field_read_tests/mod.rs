@@ -29,6 +29,21 @@ fn node_rows_with_private_terms(
     rows: usize,
     private_terms: u32,
 ) -> Arc<crate::node::NodeServiceImpl> {
+    let config = crate::node::NodeConfig {
+        vector_field: "semantic".into(),
+        slot_offset: offset,
+        facet_fields: vec!["audience".into()],
+        ..crate::harness::stated_embedding("test-model", 16)
+    };
+    node_of(config, fingerprint_override, docs, rows, private_terms)
+}
+fn node_of(
+    node_config: crate::node::NodeConfig,
+    fingerprint_override: bool,
+    docs: u32,
+    rows: usize,
+    private_terms: u32,
+) -> Arc<crate::node::NodeServiceImpl> {
     let plan = crate::mapping::derive_plan(
         include_bytes!("../../../tests/fixtures/vector-binding/descriptor.bin"),
         "vector_binding.Named",
@@ -71,20 +86,12 @@ fn node_rows_with_private_terms(
     let mut index = crate::vector::VectorIndex::from_backend_config(16, &config).unwrap();
     index.add(&vectors, 16).unwrap();
     Arc::new(
-        crate::node::NodeServiceImpl::new(
-            Some(index),
-            crate::node::NodeConfig {
-                vector_field: "semantic".into(),
-                slot_offset: offset,
-                facet_fields: vec!["audience".into()],
-                ..crate::harness::stated_embedding("test-model", 16)
-            },
-        )
-        .with_bm25(Some(crate::node::Bm25Shard::Building(store)))
-        .with_exact_vectors(Some(
-            crate::exact_vectors::ExactVectorStore::from_values(16, vectors).unwrap(),
-        ))
-        .unwrap(),
+        crate::node::NodeServiceImpl::new(Some(index), node_config)
+            .with_bm25(Some(crate::node::Bm25Shard::Building(store)))
+            .with_exact_vectors(Some(
+                crate::exact_vectors::ExactVectorStore::from_values(16, vectors).unwrap(),
+            ))
+            .unwrap(),
     )
 }
 fn access(field: &str, action: FieldAction) -> AccessDecision {

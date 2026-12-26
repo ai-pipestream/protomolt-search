@@ -1,7 +1,9 @@
 //! Document sources feeding the ingest pipeline: plain, mapped, and prepared.
 
 use crate::domain_error::DomainError;
+use crate::node::write_memory::InFlight;
 use crate::node::*;
+use prost::Message;
 
 /// One document held between submission and apply: the request itself,
 /// plus its extra fields filling in as their results arrive.
@@ -21,6 +23,8 @@ pub(in crate::node) struct PendingDoc {
     /// Extras still unfilled. The document is ready to apply when this is
     /// zero AND its body result has arrived.
     pub(in crate::node) outstanding: usize,
+    /// What the request and its analyses take until they are applied.
+    pub(in crate::node) in_flight: InFlight,
 }
 
 /// One document entering the shared ingest pipeline: the ordinary
@@ -33,6 +37,14 @@ pub(in crate::node) struct IngestDoc {
     pub(in crate::node) stable_routing_key: Option<Vec<u8>>,
     /// True only for a document of a WAL replay stream.
     pub(in crate::node) logged: bool,
+}
+
+impl IngestDoc {
+    /// The heap the request and its vector take, within its field overhead.
+    pub(in crate::node) fn heap_bytes(&self) -> u64 {
+        let vector = self.vector.as_ref().map_or(0, |v| size_of_val(&v[..]));
+        (self.req.encoded_len() + vector) as u64
+    }
 }
 
 /// Where the ingest pipeline's documents come from: the ordinary
@@ -73,6 +85,8 @@ pub(in crate::node) struct MappedSource<'a> {
     /// Rows decoded but not yet handed to the pipeline: a chunked
     /// document explodes into one row per chunk.
     pub(in crate::node) rows: std::collections::VecDeque<IngestDoc>,
+    /// What those rows take.
+    pub(in crate::node) queued: InFlight,
     pub(in crate::node) original_source: crate::pb::ProtobufSource,
 }
 
@@ -123,6 +137,7 @@ impl MappedSource<'_> {
         use crate::pb::ingest_mapped_request::Payload;
         loop {
             if let Some(mut row) = self.rows.pop_front() {
+                self.queued.shrink(row.heap_bytes());
                 row.req.original_source = Some(self.original_source.clone());
                 return Ok(Some(row));
             }
@@ -186,12 +201,14 @@ impl MappedSource<'_> {
                 field.analysis = self.field_analysis.get(&field.field).cloned();
             }
             req.materialize = self.materialize.clone();
-            self.rows.push_back(IngestDoc {
+            let row = IngestDoc {
                 req,
                 vector: Some(extracted.vector),
                 stable_routing_key: stable_routing_key.clone(),
                 logged: false,
-            });
+            };
+            self.queued.grow(row.heap_bytes());
+            self.rows.push_back(row);
         }
         Ok(())
     }
