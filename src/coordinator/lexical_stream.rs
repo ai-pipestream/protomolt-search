@@ -46,7 +46,7 @@ pub(super) async fn stream_bm25_shard(
     global_heap: Arc<Mutex<Bm25StreamHeap>>,
 ) -> Result<Bm25StreamShardResult, Status> {
     let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
-    let started = start_floor(&request);
+    let started = start_floor(start.query());
     out_tx
         .send(start.into_message())
         .await

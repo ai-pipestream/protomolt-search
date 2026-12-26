@@ -1,6 +1,7 @@
 //! Appending analyzed documents to the heap store.
 
-use super::{Bm25Store, FieldStore};
+use super::{heap, Bm25Store, FieldStore};
+use crate::heap_size::{allocated, vec_bytes};
 use crate::postings::{clone_parallel_ordinals, AnalyzedDoc, AnalyzedField, DocLineage, Posting};
 
 impl Bm25Store {
@@ -47,6 +48,7 @@ impl Bm25Store {
             }
         }
         self.texts.resize_with(slot + 1, || None);
+        self.text_bytes += allocated(text.capacity());
         self.texts[slot] = Some(text);
         for (fi, analyzed) in doc.fields.into_iter().enumerate() {
             self.fields[fi].record_analyzed(doc_id, analyzed);
@@ -97,6 +99,7 @@ impl FieldStore {
                     self.name
                 )
             });
+            self.entry_bytes += vec_bytes(&self.doc_sentences[slot]);
         }
         let positions = if self.positions {
             Some(analyzed.positions.unwrap_or_else(|| {
@@ -121,18 +124,20 @@ impl FieldStore {
                 .get_or_insert_with(Default::default)
                 .insert_doc(doc_id, analyzed.splade_scale_bits, &analyzed.splade)
                 .expect("valid SPLADE document impacts");
+            self.entry_bytes += heap::impacts(&analyzed.splade);
         }
         for (ti, (term, tf, offsets)) in analyzed.terms.into_iter().enumerate() {
             let positions = clone_parallel_ordinals(&positions, ti, offsets.len(), "positions");
             let pos_lengths =
                 clone_parallel_ordinals(&pos_lengths, ti, offsets.len(), "pos_lengths");
-            self.postings.entry(term).or_default().push(Posting {
+            let posting = Posting {
                 doc_id,
                 tf,
                 offsets,
                 positions,
                 pos_lengths,
-            });
+            };
+            self.entry_bytes += heap::append(&mut self.postings, term, posting);
         }
     }
 }
