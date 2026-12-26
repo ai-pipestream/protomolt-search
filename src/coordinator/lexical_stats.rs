@@ -251,7 +251,7 @@ impl CoordinatorServiceImpl {
                 .store_scoped(i, terms, &[], &scope, &resp)?;
             shares[i] = Some(crate::stats_cache::BodyShare {
                 visibility_columns_known: resp.visibility_columns_known.clone(),
-                epoch: StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?,
+                epoch: StatsClaim::just_read(&resp)?,
                 doc_count: resp.doc_count,
                 total_doc_length: resp.total_doc_length,
                 dfs: resp.doc_frequencies,

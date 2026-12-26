@@ -172,34 +172,18 @@ async fn bm25_query_enforces_the_stats_epoch_claim() {
         .unwrap()
         .into_inner();
     let request = |claim: u64| Bm25QueryRequest {
-        analysis_fingerprint: 0,
-        explain: false,
-        highlight: None,
-        projections: Vec::new(),
-        filter: None,
-        map_facet_fields: Vec::new(),
-        score_stages: Vec::new(),
-        facet_fields: Vec::new(),
         terms: vec!["rust".into()],
         k: 10,
         global_doc_count: stats.doc_count,
         global_total_doc_length: stats.total_doc_length,
         global_doc_frequencies: stats.doc_frequencies.clone(),
-        k1: 0.0,
-        b: 0.0,
-        min_score: 0.0,
-        fields: Vec::new(),
         expected_stats_epoch: claim,
         expected_stats_incarnation: if claim == 0 {
             vec![]
         } else {
             stats.stats_incarnation.clone()
         },
-        range_facet_fields: Vec::new(),
-        geo_filters: Vec::new(),
-        stats_fields: Vec::new(),
-        cardinality_fields: Vec::new(),
-        phrase: None,
+        ..Default::default()
     };
 
     let with_claim = client

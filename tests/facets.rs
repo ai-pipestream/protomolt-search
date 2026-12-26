@@ -534,7 +534,7 @@ async fn spilled_shard_serves_facets_after_flush() {
             geo_filters: Vec::new(),
             stats_fields: Vec::new(),
             cardinality_fields: Vec::new(),
-            phrase: None,
+            ..Default::default()
         })
         .await
         .unwrap()

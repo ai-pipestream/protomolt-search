@@ -2,8 +2,12 @@
 
 use crate::node::*;
 
+mod as_of;
 mod reads;
+mod rows_history;
+pub(in crate::node) use self::as_of::RowsRead;
 pub(in crate::node) use self::reads::VectorRead;
+pub(crate) use self::rows_history::RowsHistory;
 
 /// Corpus shares after tombstones and the mandatory document view.
 pub(in crate::node) fn live_field_stats(
@@ -130,9 +134,9 @@ pub(crate) struct ShardState {
     /// Monotonic BM25 mutation counter enforced via `TermStats` claims; starts
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,
-    /// Counts the changes that removed rows or numbered them anew; see
+    /// The changes that removed rows or numbered them anew; see
     /// [`ShardState::rows_version`].
-    pub(crate) rows_revision: u64,
+    pub(crate) rows_history: RowsHistory,
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
     pub(crate) stats_incarnation: crate::stats_identity::StatsIncarnation,
@@ -194,12 +198,30 @@ impl ShardState {
     }
 
     pub(crate) fn advance_rows_revision(&mut self) {
-        if let Some(next) = self.rows_revision.checked_add(1) {
-            self.rows_revision = next;
-        } else {
-            self.stats_incarnation = Default::default();
-            self.rows_revision = 0;
+        if !self.rows_history.renumber() {
+            self.start_rows_history_anew();
         }
+    }
+
+    /// As [`Self::advance_stats_epoch`], for a change that took the rows
+    /// `ids` out and left every other row live and under its id.
+    pub(crate) fn advance_stats_epoch_retiring(&mut self, ids: &[u64]) {
+        self.advance_stats_epoch_keeping_rows();
+        self.advance_rows_revision_retiring(ids);
+    }
+
+    /// As [`Self::advance_rows_revision`], for a change that took the rows
+    /// `ids` out and left every other row live and under its id.
+    pub(crate) fn advance_rows_revision_retiring(&mut self, ids: &[u64]) {
+        if !self.rows_history.retire(ids) {
+            self.start_rows_history_anew();
+        }
+    }
+
+    /// The count of changes has run out: begin another lifetime.
+    fn start_rows_history_anew(&mut self) {
+        self.stats_incarnation = Default::default();
+        self.rows_history = RowsHistory::default();
     }
 
     /// What a scan under this guard reads, as `SearchShardDone.rows_version`
@@ -207,7 +229,7 @@ impl ShardState {
     /// changes to its rows other than appends.
     pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
         let mut version = self.stats_incarnation.bytes()?;
-        version.extend_from_slice(&self.rows_revision.to_le_bytes());
+        version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
         Ok(version)
     }
 

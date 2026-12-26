@@ -11,7 +11,7 @@ use crate::stats_identity::StatsClaim;
 
 use super::fanout::{echo_known, fan_out, fan_out_claimed, same_requests, shares_only};
 use super::merge_dictionary::{merge_prefix_expansions, merge_suggest_terms};
-use super::merge_lexical::{merge_bm25_responses, merge_term_stats, refuse_bm25_aggregates};
+use super::merge_lexical::{merge_bm25_responses, merge_term_stats, refuse_unmerged_bm25};
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
@@ -123,7 +123,7 @@ impl RelayService {
         crate::metrics::timed(Route::Bm25Query, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            refuse_bm25_aggregates("Bm25Query", &req.stats_fields, &req.cardinality_fields)?;
+            refuse_unmerged_bm25("Bm25Query", &req)?;
             let opened = self.open_children(
                 "Bm25Query",
                 None,
@@ -160,11 +160,7 @@ impl RelayService {
                 .query
                 .as_ref()
                 .ok_or_else(|| Status::invalid_argument("Bm25PhraseQuery: query is absent"))?;
-            refuse_bm25_aggregates(
-                "Bm25PhraseQuery",
-                &query.stats_fields,
-                &query.cardinality_fields,
-            )?;
+            refuse_unmerged_bm25("Bm25PhraseQuery", query)?;
             let opened = self.open_children(
                 "Bm25PhraseQuery",
                 None,

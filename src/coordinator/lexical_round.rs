@@ -249,6 +249,7 @@ impl CoordinatorServiceImpl {
             let mut request = round.request.clone();
             request.expected_stats_epoch = round.claims[shard].epoch;
             request.expected_stats_incarnation = round.claims[shard].incarnation();
+            request.as_of = round.claims[shard].as_of();
             let phrase = round
                 .phrase
                 .map(|(leg, weights, _)| crate::pb::Bm25PhraseQueryRequest {
