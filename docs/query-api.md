@@ -726,6 +726,22 @@ for leave the searched text, and every other word stays in it. A phrase that
 names no value to filter by stays too: "for 3 days" is no interval, and a time
 of day without a day ("3pm") no instant.
 
+A phrase that the words beside it turn into something else stays as well, since
+the filter would leave out what was asked for:
+
+- one that is excluded: "not in Berlin", "except in 2024", "no hotels from
+  Berlin", "avoid Berlin", "far from Berlin". A comma, or the end of a sentence,
+  ends the reach of the "not";
+- one of several: "in Berlin or Paris", "before 2024 or after 2025";
+- an end of a range that the analyzer read as one value: "between $5000 and
+  $7000", "10-25 kg", "from $5000", "$5000 or less", "starting in 2024". A range
+  it does read, such as "between 2023 and 2024", "over $5000", "from 2024" or
+  "not before March 2024", filters;
+- a time with its zone behind it ("3pm EST", "15:00 +02:00"). One written
+  together with its offset, "2024-03-01T15:00:00+02:00", filters by the moment it
+  names;
+- filters that no document can pass together: "2023, 2025".
+
 Relative dates ("today", "last week", "2 hours ago") count from the moment the
 coordinator gets the query, on its own clock and in UTC. It reads the clock once
 per query. Relays and shards get the finished filter and read no clock, and the

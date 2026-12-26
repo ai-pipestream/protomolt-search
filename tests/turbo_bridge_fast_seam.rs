@@ -7,6 +7,8 @@ use turbo_client::{OnePassQueryBuilder, QueryComparisonOp as Op, StructuredFilte
 
 #[path = "turbo_bridge_fast_seam/filters_and_words.rs"]
 mod filters_and_words;
+#[path = "turbo_bridge_fast_seam/turned_filters.rs"]
+mod turned_filters;
 
 fn columns() -> NlpColumnSpec {
     NlpColumnSpec {

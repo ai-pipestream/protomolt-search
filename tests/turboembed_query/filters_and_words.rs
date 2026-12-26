@@ -87,6 +87,7 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("before 3pm on 2024-03-01", 0..4),
         ("2024-03-01T15:00:00Z or earlier", 0..5),
         ("after 2024-03-01T15:00:00Z", 5..10),
+        ("after 2024-03-01T17:00:00+02:00", 5..10),
         ("after 2024-03-01", 6..10),
         ("after 2024", 9..10),
         ("since 2024-03-01", 3..10),
@@ -137,6 +138,28 @@ async fn words_no_filter_stands_for_are_searched() {
     }
     let ids = found(&coordinator(with_dates, docs).await, "recalls for 3 days").await;
     assert_eq!(ids[0], 1);
+}
+
+/// A date that the words beside it turn into something else filters nothing:
+/// every document has "recalls", so every one is returned.
+#[tokio::test]
+async fn a_date_that_its_neighbours_turn_leaves_no_document_out() {
+    let docs = DATES.map(|seconds| ("product recalls".to_string(), seconds));
+    let columns = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let coordinator = coordinator(columns, docs.to_vec()).await;
+    for phrase in [
+        "not in 2024",
+        "except in March 2024",
+        "before 2024 or after 2024",
+        "2024-03-01..2024-03-05",
+        "2023, 2025",
+    ] {
+        let ids = found(&coordinator, &format!("recalls {phrase}")).await;
+        assert_eq!(ids.len(), DATES.len(), "recalls {phrase}");
+    }
 }
 
 /// A time of day names no instant without a day, so it filters no date and
