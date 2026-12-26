@@ -22,8 +22,10 @@ use crate::pb::{
 /// Execute one public query.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
-/// pool; the request is then run again at that depth from here, so each
-/// run's futures are dropped before the next begins.
+/// pool, and a route that lost a shard whose rows it had already selected
+/// asks to run without it. The request is then run again from here, so each
+/// run's futures are dropped before the next begins. A lost shard is not
+/// asked again, so losses run a request again at most once per shard.
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
@@ -33,6 +35,10 @@ pub(crate) async fn execute(
         let depth = match execute_once(coordinator, &req).await? {
             Routed::Done(response) => return Ok(*response),
             Routed::Deepen(depth) => depth,
+            Routed::Again => {
+                coordinator.forget_dropped_run();
+                continue;
+            }
         };
         if deepened_to.is_some_and(|last| depth <= last) {
             return Err(Status::internal(format!(

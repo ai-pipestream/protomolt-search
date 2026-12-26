@@ -129,15 +129,28 @@ fn a_span_that_is_no_part_of_the_query_is_an_error() {
     }
 }
 
-/// Stop words alone would match a document for its grammar.
+/// When filters stand for all but stop words, the whole query ranks and no
+/// document has to contain it. Without a filter, or with a word or a phrase
+/// that no filter stands for, the words decide.
 #[test]
 fn a_query_that_filters_stand_for_is_searched_whole() {
     let analyzer = OnePassQueryBuilder::new().build().unwrap();
-    for query in ["in 2024", "from Berlin", "the $5000"] {
+    for (query, text, filters, alone) in [
+        ("in 2024", "in 2024", true, true),
+        ("from Berlin", "from Berlin", true, true),
+        ("the $5000", "the $5000", true, true),
+        ("from Berlin in 2024", "from Berlin in 2024", true, true),
+        ("the who in 2024", "the who in 2024", true, true),
+        ("batteries in 2024", "batteries", true, false),
+        ("in 2024 for 3 days", "for 3 days", true, false),
+        ("at 3pm", "at 3pm", false, false),
+        ("the who", "the who", false, false),
+    ] {
         let plan = analyzer.analyze(query).unwrap();
         let bound = bind_one_pass_query(&plan, &columns(), None).unwrap();
-        assert!(bound.filter_expr.is_some(), "{query}");
-        assert_eq!(bound.residual_text, query);
+        assert_eq!(bound.filter_expr.is_some(), filters, "{query}");
+        assert_eq!(bound.residual_text, text, "{query}");
+        assert_eq!(bound.filters_alone, alone, "{query}");
     }
 }
 

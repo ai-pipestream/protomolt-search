@@ -7,18 +7,27 @@ use turbo_client::OnePassQueryPlan;
 use super::BoundOnePassQuery;
 use crate::analyzer::{analyze_document_turbo, body_spec, SessionLayers};
 
+/// What is left to search once predicates stand for parts of the query.
+pub(super) struct Left {
+    pub(super) text: String,
+    /// The predicates stand for the whole query, stop words aside.
+    pub(super) nothing: bool,
+}
+
 /// The query without the `bound` spans, which predicates stand for.
 /// Everything else stays as written: a word in neither the text nor a
 /// predicate would vanish from the search. When the predicates leave stop
 /// words at most, there is nothing else to search for, and the text is the
-/// whole query.
-pub(super) fn left_to_match(plan: &OnePassQueryPlan, bound: &[Span]) -> Result<String, Status> {
+/// whole query: it ranks the documents that contain it, and leaves none of
+/// the others out (see [`BoundOnePassQuery::filters_alone`]).
+pub(super) fn left_to_match(plan: &OnePassQueryPlan, bound: &[Span]) -> Result<Left, Status> {
     let left = without(&plan.query, bound)?;
     let every_filter_bound = bound.len() == plan.filters.len();
-    if left.is_empty() || (every_filter_bound && plan.free_text.trim().is_empty()) {
-        return Ok(plan.query.clone());
-    }
-    Ok(left)
+    let nothing = left.is_empty() || (every_filter_bound && plan.free_text.trim().is_empty());
+    Ok(Left {
+        text: if nothing { plan.query.clone() } else { left },
+        nothing: nothing && !bound.is_empty(),
+    })
 }
 
 /// `query` without `spans`, which are in order and may overlap. The spans
