@@ -102,32 +102,50 @@ impl CoordinatorServiceImpl {
             || recorded.iter().any(|r| !confirmed.contains(&r.first_id)))
     }
 
-    /// Refuse to score the rows `ids`, which the product shards named, on a
-    /// backend that knows them under other ids. A shard that fails the check
-    /// and holds none of them changes nothing. One that may hold some is not
-    /// left out: its rows are in the pool already.
-    pub(in crate::coordinator) async fn require_backend_rows(
+    /// Which of the rows `ids`, which the product shards named, the backend
+    /// has: those that their own shard's entry of the record covers. A row
+    /// the shard was given since may have an id that the backend knows as
+    /// another row's. A shard that fails the check and holds none of `ids`
+    /// changes nothing. One that may hold some is not left out: its rows are
+    /// in the pool already, so the `stage` is refused.
+    pub(in crate::coordinator) async fn rows_the_backend_has(
         &self,
         ids: &[u64],
-    ) -> Result<(), Status> {
+        stage: &str,
+    ) -> Result<Vec<u64>, Status> {
+        self.refuse_kept_rows(ids, stage)?;
         let mut unclaimed: HashSet<u64> = ids.iter().copied().collect();
+        let mut known = Vec::with_capacity(unclaimed.len());
         let mut refused = None;
         for (shard, _, answer) in self.asked_backend_rows(|_| true).await? {
-            match answer {
-                Ok(rows) => {
-                    let before = unclaimed.len();
-                    let end = rows.first_id.saturating_add(rows.rows);
-                    unclaimed.retain(|id| !(rows.first_id..end).contains(id));
-                    if unclaimed.len() < before {
-                        self.note_backend_read(shard, true);
-                    }
+            let rows = match answer {
+                Ok(rows) => rows,
+                Err(error) => {
+                    refused = refused.or(Some(error));
+                    continue;
                 }
-                Err(error) => refused = refused.or(Some(error)),
+            };
+            let end = rows.first_id.saturating_add(rows.rows);
+            let own: Vec<u64> = unclaimed
+                .extract_if(|id| (rows.first_id..end).contains(id))
+                .collect();
+            if !own.is_empty() {
+                self.note_backend_read(shard, true);
             }
+            let recorded = self.clustered_built_from.shards.iter();
+            let recorded: Vec<_> = recorded
+                .filter(|entry| rows.recorded_first_ids.contains(&entry.first_id))
+                .map(|entry| entry.first_id..entry.first_id.saturating_add(entry.rows))
+                .collect();
+            let has = |id: &u64| recorded.iter().any(|range| range.contains(id));
+            known.extend(own.into_iter().filter(has));
         }
         match refused {
             Some(error) if !unclaimed.is_empty() => Err(error),
-            _ => Ok(()),
+            _ => {
+                known.sort_unstable();
+                Ok(known)
+            }
         }
     }
 

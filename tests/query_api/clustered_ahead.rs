@@ -73,6 +73,24 @@ async fn hybrid(coordinator: &CoordinatorServiceImpl) {
     }
 }
 
+/// Which of the rows that a search by words finds have a vector score.
+async fn boosted(coordinator: &CoordinatorServiceImpl) -> Vec<u64> {
+    let vector = vector_of_the_last_row();
+    let request = QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(lexical_leaf("words", "zebra")),
+        boosts: vec![common::dense_boost("boost", "vector", vector, 0)],
+        ..Default::default()
+    };
+    let answer = coordinator.query(Request::new(request)).await.unwrap();
+    let hits = answer.into_inner().hits.into_iter();
+    let scored = hits.filter(|hit| {
+        let mut signals = hit.signals.iter();
+        signals.any(|signal| signal.id == "boost" && signal.score != 0.0)
+    });
+    scored.map(|hit| hit.doc_id).collect()
+}
+
 /// How many rows the backend holds, and how many are recorded.
 async fn held_and_recorded(coordinator: &CoordinatorServiceImpl) -> (u64, u64) {
     let request = Request::new(ClusterHealthRequest::default());
@@ -122,6 +140,8 @@ async fn searches_go_on_while_rows_newer_than_the_record_are_written() {
             queried.sort_unstable();
             assert_eq!(queried, ids);
             hybrid(&coordinator).await;
+            let boosted = boosted(&coordinator).await;
+            assert!(!boosted.is_empty() && boosted.iter().all(|id| ids.contains(id)));
             if last {
                 return during;
             }

@@ -149,7 +149,9 @@ not find them until it is rebuilt. That is not a wrong row, and the check
 does not report it. A backend that was given newer rows before `built_from`
 was updated answers the same way: rows outside every recorded range are left
 out, with or without a filter, and no search fails because of them. No answer
-says so. The coordinator's `ClusterHealth` does: when `clustered_vector.rows`
+says so. A row that a word search finds has no vector score until it is
+recorded: its id may name another shard's row in the backend. The
+coordinator's `ClusterHealth` does: when `clustered_vector.rows`
 is larger than `clustered_vector.recorded_rows`, the backend holds rows that
 no answer has. Only an
 FP32 `EXHAUSTIVE` query still refuses while the shards and the backend hold
