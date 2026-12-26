@@ -299,8 +299,7 @@ impl CoordinatorServiceImpl {
         replicas: bool,
     ) -> Result<DenseProviderFacts, Status> {
         let mut backends = Vec::with_capacity(self.node_addrs.len());
-        let deadline = Some(self.fanout_deadline());
-        for read in self.read_backends(replicas, deadline).await? {
+        for read in self.dense_backends(replicas).await? {
             let shard = read.shard;
             if let Some(backend) = self.backend_answer(read)? {
                 backends.push((shard, backend));

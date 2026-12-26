@@ -2,12 +2,15 @@
 
 use super::*;
 
+mod at_pin;
 mod beside;
 mod exact;
 mod fleet;
 mod provider;
 mod quality;
 mod resolve;
+
+pub(in crate::coordinator) use at_pin::BackendsAtPin;
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,

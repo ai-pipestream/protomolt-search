@@ -11,10 +11,11 @@ type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
 type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
 
 /// What shard `shard` said of its vector backend, and how long that took.
+#[derive(Clone)]
 pub(super) struct ShardRead {
     pub(super) shard: usize,
     elapsed: Duration,
-    backend: Result<BackendAnswer, Status>,
+    pub(super) backend: Result<BackendAnswer, Status>,
 }
 
 impl ShardRead {
