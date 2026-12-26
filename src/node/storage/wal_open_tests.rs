@@ -15,6 +15,8 @@ use crate::vector::EMBEDDED_TURBOVEC;
 mod late_calibration;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
+#[path = "overlapping_compactions_tests.rs"]
+mod overlapping_compactions;
 #[path = "seal_crash_tests.rs"]
 mod seal_crash;
 #[path = "stat_error_tests.rs"]
