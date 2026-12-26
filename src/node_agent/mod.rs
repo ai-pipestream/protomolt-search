@@ -15,6 +15,9 @@ mod connections;
 mod control;
 mod copy;
 mod files;
+pub(crate) mod gone;
+#[cfg(test)]
+mod gone_tests;
 mod host;
 mod layout;
 #[cfg(test)]

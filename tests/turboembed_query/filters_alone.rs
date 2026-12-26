@@ -87,14 +87,6 @@ pub(super) async fn loaded_node(slot_offset: u64, vectors: &[f32]) -> NodeServic
     node
 }
 
-/// `coordinator` reading filters from the text of a query.
-pub(super) fn reading_filters(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
-    let analyzer = OnePassQueryBuilder::new().build().unwrap();
-    coordinator
-        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
-        .with_one_pass_query(analyzer, full_nlp_spec())
-}
-
 /// One shard over [`DOCS`] behind the one-pass analyzer, and its vectors.
 async fn coordinator() -> (CoordinatorServiceImpl, Vec<f32>) {
     let vectors = unit_vectors(DOCS.len(), DIM, 11);

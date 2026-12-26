@@ -142,9 +142,7 @@ async fn one_pass_analyze_query_binds_structured_filters_across_lexical_dense_an
         nodes.push(node);
     }
 
-    let coord = CoordinatorServiceImpl::with_local_nodes(nodes)
-        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
-        .with_one_pass_query(OnePassQueryBuilder::new().build().unwrap(), nlp_spec);
+    let coord = reading_filters(CoordinatorServiceImpl::with_local_nodes(nodes));
 
     // 1. Lexical shape: inline `$5000 25 kg in 2024` filters out Docs 1 & 2 even though all three
     //    contain `"lithium batteries"`, leaving ONLY Doc 0!

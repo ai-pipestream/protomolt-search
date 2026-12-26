@@ -172,6 +172,10 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
+        let key = crate::control_plane::state::replica_key(shard_id, node_id);
+        if let Some(promoted) = state.replicas.get(&key).cloned() {
+            Self::keep_as_primary(state, &promoted);
+        }
     }
 
     /// Queue a replica copy when the shard is under its replication
@@ -206,6 +210,17 @@ impl DurableControlPlane {
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
         let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
+            if primary_state == StoredNodeState::Draining {
+                state.refused.push(StoredRefusal {
+                    shard_id: primary.shard_id.clone(),
+                    kind: PlacementActionKind::CopyReplica as i32,
+                    reason: format!(
+                        "node {:?} cannot be emptied: it serves shard {:?}, and no other active \
+                         node is there to take a copy",
+                        primary.node_id, primary.shard_id
+                    ),
+                });
+            }
             return Ok(());
         };
         Self::push_action(
@@ -280,7 +295,6 @@ impl DurableControlPlane {
             match reserve_split_ranges(state, primary) {
                 Ok(ranges) => child_slot_ranges = ranges,
                 Err(reason) => {
-                    eprintln!("warning: control plane: {reason}");
                     state.refused.push(StoredRefusal {
                         shard_id: primary.shard_id.clone(),
                         kind: kind as i32,

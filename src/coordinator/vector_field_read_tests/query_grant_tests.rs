@@ -256,7 +256,7 @@ async fn document_query_executor_redacts_physical_details_across_selection_shape
     for mut request in selection_shape_requests() {
         request.profile = true;
         let (pinned, _) = reader.pin_read_versions().await.unwrap();
-        let raw = crate::query::execute(&pinned, request.clone())
+        let raw = crate::query::execute(&pinned, request.clone(), pinned.query_moment())
             .await
             .unwrap();
         let reply = reader

@@ -54,7 +54,8 @@ async fn coordinator_on(
     .unwrap();
     CoordinatorServiceImpl::with_local_nodes(vec![node])
         .with_bm25(Some(backend.to_string()), Default::default())
-        .with_one_pass_query(OnePassQueryBuilder::new().build().unwrap(), columns)
+        .with_one_pass_query(OnePassQueryBuilder::new, columns)
+        .unwrap()
 }
 
 async fn found(coordinator: &CoordinatorServiceImpl, text: &str) -> Vec<u64> {
@@ -79,10 +80,14 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("not later than 2024-03-01", 0..6),
         ("before March 2024", 0..3),
         ("until March 2024", 0..8),
+        ("til March 2024", 0..8),
+        ("until the end of March 2024", 0..8),
+        ("til the end of March 2024", 0..8),
         ("before 2024", 0..1),
         ("before 3pm on 2024-03-01", 0..4),
         ("2024-03-01T15:00:00Z or earlier", 0..5),
         ("after 2024-03-01T15:00:00Z", 5..10),
+        ("after 2024-03-01T17:00:00+02:00", 5..10),
         ("after 2024-03-01", 6..10),
         ("after 2024", 9..10),
         ("since 2024-03-01", 3..10),
@@ -90,6 +95,14 @@ async fn a_date_phrase_returns_the_documents_of_its_interval() {
         ("on 2024-03-01", 3..6),
         ("in March 2024", 3..8),
         ("in 2024", 1..9),
+        ("from 2024-03-01 to 1.5 days after 2024-03-01", 3..7),
+        ("2024-03-01 through 1.5 days after 2024-03-01", 3..7),
+        ("de 2024-03-01 a 1,5 días después de 2024-03-01", 3..7),
+        ("from 0.5 days after 2024-02-29 to 2024-03-02", 2..7),
+        (
+            "from 0.5 days after 2024-02-29 to the start of 2024-03-02",
+            2..6,
+        ),
     ] {
         let mut ids = found(&coordinator, &format!("recalls {phrase}")).await;
         ids.sort_unstable();
@@ -125,6 +138,28 @@ async fn words_no_filter_stands_for_are_searched() {
     }
     let ids = found(&coordinator(with_dates, docs).await, "recalls for 3 days").await;
     assert_eq!(ids[0], 1);
+}
+
+/// A date that the words beside it turn into something else filters nothing:
+/// every document has "recalls", so every one is returned.
+#[tokio::test]
+async fn a_date_that_its_neighbours_turn_leaves_no_document_out() {
+    let docs = DATES.map(|seconds| ("product recalls".to_string(), seconds));
+    let columns = NlpColumnSpec {
+        date_column: "doc_date".into(),
+        ..Default::default()
+    };
+    let coordinator = coordinator(columns, docs.to_vec()).await;
+    for phrase in [
+        "not in 2024",
+        "except in March 2024",
+        "before 2024 or after 2024",
+        "2024-03-01..2024-03-05",
+        "2023, 2025",
+    ] {
+        let ids = found(&coordinator, &format!("recalls {phrase}")).await;
+        assert_eq!(ids.len(), DATES.len(), "recalls {phrase}");
+    }
 }
 
 /// A time of day names no instant without a day, so it filters no date and

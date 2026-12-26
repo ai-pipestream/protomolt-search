@@ -114,6 +114,11 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// Whether the node has reported or made the copy since it registered last,
+    /// and since a removal of it was last called off. Before that, the node can
+    /// have another disk, or have removed the copy.
+    #[serde(default)]
+    pub(super) confirmed: bool,
 }
 
 /// A WAL position: comparable only within one log, named by its random
@@ -167,6 +172,11 @@ pub(super) struct StoredForcedPromotion {
 }
 
 impl StoredReplica {
+    /// Whether another copy can be removed because this one is there.
+    pub(super) fn is_sure(&self) -> bool {
+        self.ready && self.confirmed
+    }
+
     /// Whether this shard and `other` can hold the same rows, or a part of
     /// them, as far as their analyzers tell. A node reports one fingerprint
     /// per text field, all zeros while no row uses it. Which rows a split

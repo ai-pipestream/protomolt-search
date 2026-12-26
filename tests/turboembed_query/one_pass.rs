@@ -7,9 +7,18 @@ use pipestream_search::pb::QuerySort;
 mod filters_alone;
 mod filters_and_words;
 mod listing_loss;
+mod relative_dates;
 
 /// Two words and three filters.
 pub(super) const FILTERED_TEXT: &str = "lithium batteries $5000 25 kg in 2024";
+
+/// `coordinator` reading filters from the text of a query.
+pub(super) fn reading_filters(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+    coordinator
+        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
+        .with_one_pass_query(OnePassQueryBuilder::new, full_nlp_spec())
+        .unwrap()
+}
 
 /// `bind_one_pass_query` across money, quantity, year, place, entity and a
 /// caller CEL: every structured filter lands in the synthesized CEL.

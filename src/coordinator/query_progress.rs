@@ -120,7 +120,7 @@ impl CoordinatorServiceImpl {
                 .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
         }
         let result = async {
-            let mut response = crate::query::execute(&scoped, request).await?;
+            let mut response = crate::query::execute(&scoped, request, cursor.moment()).await?;
             if self
                 .field_permissions
                 .as_ref()
@@ -380,6 +380,7 @@ impl CoordinatorServiceImpl {
                 topology_generation: self.topology_generation,
                 routes,
             },
+            self.query_moment(),
         )
     }
 }

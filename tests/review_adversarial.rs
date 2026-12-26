@@ -621,10 +621,10 @@ async fn one_pass_query_executes_lexical_with_zero_reanalysis_and_selects_hnsw_s
     // Coordinator has `analysis_addr = None`! If `query.rs` attempted a second lexical analysis pass,
     // `bm25_search` would fail with `FailedPrecondition` ("Coordinator has no analysis_addr configured").
     // Passing solely via `pre_analyzed_terms` from `OnePassQueryAnalyzer` proves single-pass execution!
-    let analyzer = OnePassQueryBuilder::new().build().unwrap();
     let coord = CoordinatorServiceImpl::with_local_nodes(vec![node])
         .with_bm25(None, Default::default())
-        .with_one_pass_query(analyzer, nlp_spec);
+        .with_one_pass_query(OnePassQueryBuilder::new, nlp_spec)
+        .unwrap();
 
     let resp = SearchService::query(
         &coord,
