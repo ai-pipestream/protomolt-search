@@ -2277,6 +2277,14 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The version of the rows this answer describes, as TermStatsResponse names
+  // it: equal to the version a query pinned only when the answer stands for
+  // that query. A node's is its stats_epoch and stats_incarnation. A relay's
+  // is the token it gives for its children's versions, which a restart
+  // changes, so no fingerprint a policy keeps may cover it. 0 and empty from
+  // a relay that was told to leave a node out.
+  uint64 read_epoch = 13;
+  bytes read_incarnation = 14;
 }
 
 message ConfigureVectorBackendRequest {

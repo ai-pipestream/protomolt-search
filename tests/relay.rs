@@ -123,6 +123,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "relay/aggregates_and_browse.rs"]
 mod aggregates_and_browse;
+#[path = "relay/backend_beside_pin.rs"]
+mod backend_beside_pin;
 #[path = "relay/backend_capability_intersection.rs"]
 mod backend_capability_intersection;
 #[path = "relay/child_loss.rs"]
