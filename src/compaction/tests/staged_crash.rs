@@ -4,7 +4,7 @@
 
 use super::cutover_lock::{compact, staged_markers};
 use super::wal_install::{append_rows, wal_shard};
-use super::walless_fixture::{open_walless, served_texts, walless_fixture};
+use super::walless_fixture::{open_walless, served_texts, unpublished_outputs, walless_fixture};
 use super::*;
 use segment_staging_hook::{install_at, Point};
 
@@ -22,19 +22,6 @@ pub(super) fn copy_directory(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
-}
-
-/// The next run refuses the segments and the work directory of one that did
-/// not finish, by name, until they are removed by hand.
-pub(super) fn remove_what_the_run_built(index_path: &Path) {
-    std::fs::remove_dir_all(default_work_dir(index_path)).unwrap();
-    let segments = crate::node::segments_root(index_path).join("segments");
-    for entry in std::fs::read_dir(segments).unwrap() {
-        let entry = entry.unwrap();
-        if entry.file_name().to_string_lossy().starts_with("cmp-") {
-            std::fs::remove_dir_all(entry.path()).unwrap();
-        }
-    }
 }
 
 fn delete_row(node: &NodeServiceImpl, row: u64) {
@@ -73,8 +60,12 @@ fn run_crash_before_the_marker_lands(
     assert!(!live_docs_backup_path(&index_path).exists());
     assert!(!manifest_backup_path(&crate::node::segments_root(&index_path)).exists());
 
-    remove_what_the_run_built(&index_path);
+    // The crashed run left what it built, and the next one clears it.
+    assert!(default_work_dir(&index_path).join("build").exists());
+    assert_ne!(unpublished_outputs(&index_path), Vec::<String>::new());
     compact(&reopened).unwrap();
+    assert!(!default_work_dir(&index_path).exists());
+    assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
     let sorted = |mut texts: Vec<String>| {
         texts.sort();
         texts

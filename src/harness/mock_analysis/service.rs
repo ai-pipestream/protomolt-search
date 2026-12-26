@@ -18,11 +18,13 @@ use turbo_client::proto::result::{
     DocumentGraphRequest, DocumentGraphResponse, DocumentWindowRequest, DocumentWindowResponse,
     ExtractionResult, FormatDocumentRequest, FormatDocumentResponse, InspectDocumentGraphRequest,
     LayerError, LayerErrorKind, ListOutputFormatsRequest, ListOutputFormatsResponse,
-    LoadBundleRequest, LoadBundleResponse, MultiResVectorsResult, ProcessingReceipt,
-    ProfileCapabilities, ProjectChunksRequest, ProjectChunksResponse, ProjectSearchDocumentRequest,
-    RecordsResult, ReloadConfigRequest, ReloadConfigResponse, RerankAndHighlightRequest,
-    RerankAndHighlightResponse, RerankScoresResult, SearchDocumentProjection, SparseTermsResult,
-    TokenVectorsResult, TypedDocumentResult, UnloadBundleRequest, UnloadBundleResponse,
+    LoadBundleRequest, LoadBundleResponse, LoadConceptSchemeRequest, LoadConceptSchemeResponse,
+    MultiResVectorsResult, ProcessingReceipt, ProfileCapabilities, ProjectChunksRequest,
+    ProjectChunksResponse, ProjectSearchDocumentRequest, RecordsResult, ReloadConfigRequest,
+    ReloadConfigResponse, RerankAndHighlightRequest, RerankAndHighlightResponse,
+    RerankScoresResult, SearchDocumentProjection, SparseTermsResult, TokenVectorsResult,
+    TypedDocumentResult, UnloadBundleRequest, UnloadBundleResponse, UnloadConceptSchemeRequest,
+    UnloadConceptSchemeResponse,
 };
 
 use crate::analyzer::wire::{
@@ -183,6 +185,7 @@ impl AnalysisService for MockAnalysis {
             methods: Vec::new(),
             devices: Vec::new(),
             backends: Vec::new(),
+            concept_schemes: Vec::new(),
         }))
     }
 
@@ -264,6 +267,24 @@ impl AnalysisService for MockAnalysis {
     ) -> Result<Response<UnloadBundleResponse>, Status> {
         Err(Status::unimplemented(
             "MockAnalysis does not serve UnloadBundle",
+        ))
+    }
+
+    async fn load_concept_scheme(
+        &self,
+        _request: Request<LoadConceptSchemeRequest>,
+    ) -> Result<Response<LoadConceptSchemeResponse>, Status> {
+        Err(Status::unimplemented(
+            "MockAnalysis does not serve LoadConceptScheme",
+        ))
+    }
+
+    async fn unload_concept_scheme(
+        &self,
+        _request: Request<UnloadConceptSchemeRequest>,
+    ) -> Result<Response<UnloadConceptSchemeResponse>, Status> {
+        Err(Status::unimplemented(
+            "MockAnalysis does not serve UnloadConceptScheme",
         ))
     }
 

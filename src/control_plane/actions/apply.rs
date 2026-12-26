@@ -71,6 +71,7 @@ impl DurableControlPlane {
             replica_key(&output.shard_id, &output.node_id),
             output.clone(),
         );
+        Self::keep_copy(state, output);
         let source_state = state
             .nodes
             .get(&source.node_id)
