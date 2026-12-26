@@ -166,6 +166,9 @@ This is the standard, layout-invariant reciprocal rank fusion (RRF) mode.
    prunes only rows that are not in the merged leg, and a row that ties the
    last one is kept, so the fused hits are the same. Neither leg can prune the
    other: a row at the end of one leg can be first in the other.
+   A shard then answers two calls, and names the state of its data in both. If
+   something was written to it in between, the search asks again, so no answer
+   mixes two states.
 2. **Global Merge & Total Order**: The coordinator merges each leg across shards
    into a single ranked sequence sorted deterministically by:
    $$\text{Total Order: } (\text{score } \downarrow, \text{doc\_id } \uparrow)$$

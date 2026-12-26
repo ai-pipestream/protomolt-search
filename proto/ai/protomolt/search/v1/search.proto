@@ -2169,6 +2169,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
+  // As `ShardLegsResponse.data_version`, read under this scan's lock.
+  bytes data_version = 60;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -5576,6 +5578,14 @@ message ShardLegsResponse {
   VectorReadReceipt read_receipt = 5;
   // Per-part execution stats reported by the vector leg when it ran.
   ShardScanStats vector_scan = 6;
+  // Names the shard copy that answered and the state of its data, read under
+  // the same lock as the legs. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, and nothing was written to it in between,
+  // appended rows included. Opaque. A relay combines its children's, and
+  // leaves it empty when any child it asked gave none or was left out. Empty
+  // proves nothing. A coordinator that asks a shard for its two legs in two
+  // calls fuses them only when their versions are equal.
+  bytes data_version = 7;
 }
 
 message BroadcastVectorBackendRequest {

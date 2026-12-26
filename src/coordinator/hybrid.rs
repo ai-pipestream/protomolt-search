@@ -15,6 +15,15 @@ use super::*;
 /// did.
 type FusedRound = (Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution);
 
+/// How a round of raw legs ended.
+enum RawRound {
+    Fused(FusedRound),
+    /// A shard was lost while the vector leg streamed.
+    LostShard,
+    /// A shard's data changed between its two calls.
+    Written,
+}
+
 impl CoordinatorServiceImpl {
     /// Hybrid vector + BM25 search:
     ///
@@ -244,13 +253,15 @@ impl CoordinatorServiceImpl {
     /// `GLOBAL_RANK` and `SCORE_BLEND`: both legs of every shard, merged by
     /// raw score and fused once. A round whose vector leg streamed and that
     /// lost a shard runs again over the shards that are left: the others
-    /// pruned that leg under a floor the lost shard's rows had a part in.
+    /// pruned that leg under a floor the lost shard's rows had a part in. One
+    /// that read a shard before and after a write runs again with both legs
+    /// in one call, which reads them under one lock.
     pub(super) async fn fanout_hybrid_global_rank(
         &self,
         round: HybridRound<'_>,
     ) -> Result<FusedRound, Status> {
         let query = round.query();
-        let vector_leg = if self.hybrid_is_clustered() {
+        let mut vector_leg = if self.hybrid_is_clustered() {
             VectorLeg::Clustered
         } else if self.hybrid_vector_leg_streams(query.legs(), query.input().filters()) {
             VectorLeg::Streamed
@@ -258,19 +269,20 @@ impl CoordinatorServiceImpl {
             VectorLeg::WithLexical
         };
         loop {
-            if let Some(answer) = self.raw_legs_round(round, vector_leg).await? {
-                return Ok(answer);
+            match self.raw_legs_round(round, vector_leg).await? {
+                RawRound::Fused(answer) => return Ok(answer),
+                RawRound::LostShard => {}
+                RawRound::Written => vector_leg = VectorLeg::WithLexical,
             }
         }
     }
 
-    /// One round of raw legs, fused. `None` when a streamed round lost a
-    /// shard.
+    /// One round of raw legs, fused if its legs belong together.
     async fn raw_legs_round(
         &self,
         round: HybridRound<'_>,
         vector_leg: VectorLeg,
-    ) -> Result<Option<FusedRound>, Status> {
+    ) -> Result<RawRound, Status> {
         let started = std::time::Instant::now();
         let query = round.query();
         let clustered = vector_leg == VectorLeg::Clustered;
@@ -295,8 +307,11 @@ impl CoordinatorServiceImpl {
                 legs.collect(self, &admission, tasks)
             )?;
             let Some(stream) = stream.filter(|_| self.lost_shards() == lost) else {
-                return Ok(None);
+                return Ok(RawRound::LostShard);
             };
+            if !legs.read_as_one(&stream) {
+                return Ok(RawRound::Written);
+            }
             Some(legs.take_stream(self, stream))
         } else {
             legs.collect(self, &admission, tasks).await?;
@@ -323,7 +338,7 @@ impl CoordinatorServiceImpl {
         let fusion_started = std::time::Instant::now();
         let hits = legs.merged.finish(query);
         let debug = hybrid_debug(query, legs.debug, legs_ms, fusion_started);
-        Ok(Some((hits, debug, exec)))
+        Ok(RawRound::Fused((hits, debug, exec)))
     }
 
     /// The shards the request goes on without.

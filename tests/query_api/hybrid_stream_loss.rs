@@ -2,7 +2,7 @@
 //! calls: whichever of its two calls fails, and whenever, the shard is out
 //! of both legs. The others answer again without the floor its rows had
 //! raised, so the answer is the one a coordinator that does not stream
-//! gives without that shard.
+//! gives without that shard. And a shard written to between its two calls.
 
 use super::*;
 use pipestream_search::pb::{HybridHit, HybridSearchResponse, QueryIssueReason, QueryStatus};
@@ -127,5 +127,33 @@ async fn the_first_hybrid_search_of_a_coordinator_streams_its_full_scan() {
         let got = ask(&streaming, &request).await.unwrap();
         assert_eq!(told(&got.hits), told(&want.hits));
         assert_eq!(fleet.faults.calls("StreamSearch"), search);
+    }
+}
+
+/// A row deleted between a shard's two calls would be in one leg of the
+/// answer and not in the other. The search asks again instead, whichever
+/// call came first, and answers as one that began after the delete.
+#[tokio::test(start_paused = true)]
+async fn a_row_deleted_between_the_two_calls_is_in_neither_leg() {
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        for held_up in ["StreamSearch", "ShardLegs"] {
+            let fleet = FaultyFleet::start().await;
+            let request = request(&fleet, mode, 8);
+            let coordinator = fleet.coordinator().with_stream_search(true);
+            let before = ask(&coordinator, &request).await.unwrap();
+            let both = |hit: &&HybridHit| {
+                hit.shard == 1 && hit.vector_rank.is_some() && hit.bm25_rank.is_some()
+            };
+            let row = before.hits.iter().find(both).expect("a row of both legs");
+            let row = row.doc_id;
+            let late = super::round_trips::delete_a_row(&fleet, row);
+            fleet.faults.change_after(held_up, 0, late);
+            let got = ask(&coordinator, &request).await.unwrap();
+            assert!(fleet.faults.changed(), "{held_up}");
+            let unary = fleet.coordinator().with_stream_search(false);
+            let want = ask(&unary, &request).await.unwrap();
+            assert!(want.hits.iter().all(|hit| hit.doc_id != row));
+            assert_eq!(told(&got.hits), told(&want.hits), "{mode:?} {held_up}");
+        }
     }
 }

@@ -9,6 +9,7 @@ use crate::stats_identity::StatsClaim;
 
 use super::fanout::{fan_out, shares_only, Opened};
 use super::merge_util::merge_known;
+use super::rows_versions::RowsVersions;
 use super::shard_scan::{add_scan_stats, check_child_part_stats, clear_part_counts};
 use super::{grpc_timeout, RelayService};
 
@@ -156,6 +157,7 @@ fn merge_leg_shares(
     let mut binding = None;
     let runs_vector = req.k > 0 && !req.vector.is_empty();
     let mut missing_parts = false;
+    let mut versions = RowsVersions::default();
     for (shard, share) in shares.into_iter().enumerate() {
         match (&req.read_context, share.read_receipt.as_ref()) {
             (Some(_), Some(receipt)) => {
@@ -193,6 +195,7 @@ fn merge_leg_shares(
                 missing_parts = true;
             }
         }
+        versions.answer(shard, share.data_version);
         if let Some(scan) = share.vector_scan {
             check_child_part_stats(&scan, shard, false)?;
             add_scan_stats(
@@ -211,6 +214,7 @@ fn merge_leg_shares(
     }
     merged.geo_columns_known = geo_known.unwrap_or_default();
     merged.filter_columns_known = filter_known.unwrap_or_default();
+    merged.data_version = versions.combined(&[]);
     Ok((merged, receipts, binding))
 }
 

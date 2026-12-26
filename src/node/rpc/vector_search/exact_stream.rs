@@ -184,6 +184,7 @@ fn build_exact_stream_summary(
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
         rows_version: Vec::new(),
+        data_version: Vec::new(),
     }
 }
 
@@ -274,5 +275,6 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
+    terminal.data_version = guard.data_version()?;
     Ok((terminal, identities))
 }

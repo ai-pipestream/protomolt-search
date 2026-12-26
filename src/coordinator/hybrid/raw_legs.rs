@@ -29,6 +29,8 @@ pub(super) struct RawLegs<'a> {
     /// Per shard, the rows of a vector leg that came another way.
     pub(super) vector_counts: Vec<u32>,
     pub(super) answered: usize,
+    /// Per shard that answered, the state of its data under the call.
+    data_versions: Vec<(usize, Vec<u8>)>,
 }
 
 impl<'a> RawLegs<'a> {
@@ -47,6 +49,7 @@ impl<'a> RawLegs<'a> {
             scans: Vec::new(),
             vector_counts: vec![0; coordinator.node_addrs.len()],
             answered: 0,
+            data_versions: Vec::new(),
         }
     }
 
@@ -97,8 +100,19 @@ impl<'a> RawLegs<'a> {
                 self.merged.collect_raw(shard, response.vector_hits, true);
             }
             self.merged.collect_raw(shard, response.bm25_hits, false);
+            self.data_versions
+                .push((shard as usize, response.data_version));
         }
         Ok(())
+    }
+
+    /// Whether every shard's two calls read the same data. A row's number is
+    /// its place in the shard, so a compaction between them gives it to
+    /// another row, and a row written between them is in one leg only.
+    pub(super) fn read_as_one(&self, run: &StreamRunResult) -> bool {
+        self.data_versions.iter().all(|(shard, version)| {
+            !version.is_empty() && *version == run.summaries[*shard].data_version
+        })
     }
 
     /// Take the streamed vector leg, and tell what its scan did. A shard's

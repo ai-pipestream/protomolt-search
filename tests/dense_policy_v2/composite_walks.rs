@@ -5,6 +5,7 @@ use super::composite_shapes::{composite_request, streaming_walk_policy};
 use super::selectivity_once::counted_fleet;
 use super::*;
 use common::faulty_node::Faults;
+use pipestream_search::harness::start_relay;
 use pipestream_search::pb::{
     selection_score_strategy::Strategy, BlendScore, DenseUnaryReason, FusionMode, HybridLegOptions,
     HybridSearchRequest, RrfScore,
@@ -89,6 +90,58 @@ async fn a_composite_query_runs_its_walk_over_the_transport_of_its_receipt() {
             assert_eq!(receipt.policy_qualified, mode == DenseExecutionMode::Auto);
             let want: Vec<usize> = before.iter().map(|n| n + opened).collect();
             assert_eq!(streams(&calls), want, "{case}");
+        }
+    }
+}
+
+/// A relay says of its two answers that they read the same data, so a hybrid
+/// over it, too, asks each shard once for either leg.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_over_a_relay_asks_each_shard_once_for_either_leg() {
+    let (fleet, calls) = counted_fleet(0x4A5E_B005).await;
+    let (near, _, _near) = start_relay(fleet.addrs.clone()).await;
+    let (far, _, _far) = start_relay(vec![near.clone()]).await;
+    let request = |mode: FusionMode| HybridSearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        text: "appellate review".into(),
+        vector: unit_vectors(1, DIM, 0x4A5E_B006),
+        k: K,
+        analysis: Some(body_spec()),
+        legs: Some(HybridLegOptions {
+            fusion_mode: mode as i32,
+            ..Default::default()
+        }),
+        enumerate_all: true,
+        ..Default::default()
+    };
+    let asked = || -> Vec<[usize; 2]> {
+        let shards = calls.iter();
+        shards
+            .map(|shard| ["StreamSearch", "ShardLegs"].map(|rpc| shard.calls(rpc)))
+            .collect()
+    };
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        let flat = Request::new(request(mode));
+        let flat = fleet.coordinator.hybrid_search(flat).await.unwrap();
+        let flat = flat.into_inner().hits;
+        assert_eq!(flat.len(), K as usize);
+        for relay in [&near, &far] {
+            let over = CoordinatorServiceImpl::new(vec![relay.clone()])
+                .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
+                .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+                .with_stream_search(true);
+            let before = asked();
+            let relayed = over.hybrid_search(Request::new(request(mode))).await;
+            let relayed = relayed.unwrap().into_inner().hits;
+            let bits = |hits: &[pipestream_search::pb::HybridHit]| -> Vec<(u64, u32)> {
+                let hits = hits.iter();
+                hits.map(|hit| (hit.doc_id, hit.fused_score.to_bits()))
+                    .collect()
+            };
+            assert_eq!(bits(&relayed), bits(&flat), "{mode:?}");
+            let once: Vec<_> = before.iter().map(|n| n.map(|n| n + 1)).collect();
+            assert_eq!(asked(), once, "{mode:?}");
         }
     }
 }
