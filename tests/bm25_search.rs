@@ -261,280 +261,147 @@ async fn bm25_store_persists_through_flush() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The first shard's two documents on two nodes, one of each storage shape.
+struct TwoShapes {
+    /// No index path: the in-memory builder, where a floor is a filter.
+    heap: String,
+    /// Flushed: the resident v5 reader, where a floor prunes blocks.
+    resident: String,
+    tasks: Vec<tokio::task::AbortHandle>,
+    dir: std::path::PathBuf,
+}
+
+impl TwoShapes {
+    async fn start(name: &str) -> Self {
+        let (analysis, mock) = start_mock_analysis().await;
+        let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("tvbm25_{name}_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (heap, heap_node) = start_empty_node(NodeConfig {
+            analysis_addr: Some(analysis.clone()),
+            ..Default::default()
+        })
+        .await;
+        let (resident, resident_node) = start_empty_node(NodeConfig {
+            analysis_addr: Some(analysis),
+            index_path: Some(dir.join("shard.tv")),
+            ..Default::default()
+        })
+        .await;
+        add_documents(&heap, SHARD_DOCS[0], None).await;
+        add_documents(&resident, SHARD_DOCS[0], None).await;
+        let mut client = NodeServiceClient::connect(resident.clone()).await.unwrap();
+        let flushed = client.flush(pipestream_search::pb::FlushRequest {}).await;
+        assert!(flushed.unwrap().into_inner().written);
+        Self {
+            heap,
+            resident,
+            tasks: vec![
+                mock.abort_handle(),
+                heap_node.abort_handle(),
+                resident_node.abort_handle(),
+            ],
+            dir,
+        }
+    }
+
+    fn stop(self) {
+        self.tasks.iter().for_each(tokio::task::AbortHandle::abort);
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Ask a node of [`TwoShapes`] for "rust", with the statistics of its two
+/// documents.
+async fn ask_rust(
+    addr: &str,
+    k: u32,
+    min_score: f32,
+) -> Result<pipestream_search::pb::Bm25QueryResponse, tonic::Status> {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let request = Bm25QueryRequest {
+        terms: vec!["rust".into()],
+        k,
+        global_doc_count: 2,
+        global_total_doc_length: 7,
+        global_doc_frequencies: vec![2],
+        min_score,
+        ..Default::default()
+    };
+    Ok(client.bm25_query(request).await?.into_inner())
+}
+
 /// `Bm25QueryRequest.min_score` (the lexical twin of the vector leg's
 /// initial_threshold): a seeded floor filters the result identically to
-/// filtering the unseeded result, on BOTH storage shapes — the heap
-/// store (filter fallback) and, after Flush, the resident v5 reader
-/// (block-max path). Also proves the field round-trips over gRPC.
+/// filtering the unseeded result, on both storage shapes. Also proves the
+/// field round-trips over gRPC.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn bm25_query_min_score_seeds_floor() {
-    let (analysis, mock) = start_mock_analysis().await;
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("tvbm25_floor_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-
-    // Node A: heap-store shape (no index path → in-memory builder).
-    let (addr_a, node_a) = start_empty_node(NodeConfig {
-        analysis_addr: Some(analysis.clone()),
-        ..Default::default()
-    })
-    .await;
-    // Node B: spilling builder; becomes resident v5 at Flush.
-    let (addr_b, node_b) = start_empty_node(NodeConfig {
-        analysis_addr: Some(analysis),
-        index_path: Some(dir.join("shard.tv")),
-        ..Default::default()
-    })
-    .await;
-    add_documents(&addr_a, SHARD_DOCS[0], None).await;
-    add_documents(&addr_b, SHARD_DOCS[0], None).await;
-
-    let query = |addr: &str, min_score: f32| {
-        let addr = addr.to_string();
-        async move {
-            let mut c = NodeServiceClient::connect(addr).await.unwrap();
-            c.bm25_query(Bm25QueryRequest {
-                analysis_fingerprint: 0,
-                explain: false,
-                highlight: None,
-                projections: Vec::new(),
-                filter: None,
-                map_facet_fields: Vec::new(),
-                score_stages: Vec::new(),
-                facet_fields: Vec::new(),
-                expected_stats_epoch: 0,
-                expected_stats_incarnation: Vec::new(),
-                terms: vec!["rust".into()],
-                k: 10,
-                global_doc_count: 2,
-                global_total_doc_length: 7,
-                global_doc_frequencies: vec![2],
-                k1: 0.0,
-                b: 0.0,
-                min_score,
-                fields: Vec::new(),
-                range_facet_fields: Vec::new(),
-                geo_filters: Vec::new(),
-                stats_fields: Vec::new(),
-                cardinality_fields: Vec::new(),
-                phrase: None,
-            })
-            .await
-            .unwrap()
-            .into_inner()
-            .hits
-        }
-    };
-
-    let unseeded = query(&addr_a, 0.0).await;
+    let shapes = TwoShapes::start("floor").await;
+    let unseeded = ask_rust(&shapes.heap, 10, 0.0).await.unwrap().hits;
     assert_eq!(unseeded.len(), 2);
     assert!(unseeded[0].score > unseeded[1].score);
-    // The filter expectation must use the docs' TRUE f64 scores (the
-    // node compares the floor against those, not against the
-    // f32-rounded hit scores). The corpus is known: N=2, avgdl=3.5,
-    // doc0 rust tf=2 dl=4, doc1 rust tf=1 dl=3, k1/b defaults.
+    // The corpus is known: N=2, avgdl=3.5, doc0 rust tf=2 dl=4, doc1 rust
+    // tf=1 dl=3, k1/b defaults.
     let idf = pipestream_search::bm25::idf(2, 2);
     let params = pipestream_search::bm25::Bm25Params::default();
-    let true_scores = [
-        idf * pipestream_search::bm25::tf_norm(params, 2, 4, 3.5),
-        idf * pipestream_search::bm25::tf_norm(params, 1, 3, 3.5),
+    let scores = [
+        (idf * pipestream_search::bm25::tf_norm(params, 2, 4, 3.5)) as f32,
+        (idf * pipestream_search::bm25::tf_norm(params, 1, 3, 3.5)) as f32,
     ];
-    assert_eq!(unseeded[0].score, true_scores[0] as f32);
-    assert_eq!(unseeded[1].score, true_scores[1] as f32);
-    let filtered = |floor: f32| -> Vec<(u64, u32)> {
-        true_scores
-            .iter()
-            .enumerate()
-            .filter(|&(_, &s)| s >= f64::from(floor))
-            .map(|(id, &s)| (id as u64, (s as f32).to_bits()))
-            .collect()
-    };
+    assert_eq!([unseeded[0].score, unseeded[1].score], scores);
     let floors = [
-        unseeded[1].score,                             // the weakest hit itself
-        (unseeded[0].score + unseeded[1].score) / 2.0, // between the two
-        unseeded[0].score + 1.0,                       // above everything
+        0.0,                           // unseeded
+        scores[0],                     // the best hit itself
+        scores[1],                     // the weakest hit itself
+        (scores[0] + scores[1]) / 2.0, // between the two
+        scores[0] + 1.0,               // above everything
     ];
-
-    // Heap-store shape (Building): filter fallback.
     for floor in floors {
-        assert_eq!(
-            hit_signature(&query(&addr_a, floor).await),
-            filtered(floor),
-            "heap shape, floor {floor}"
-        );
+        // A floor keeps every hit whose score, as the answer shows it, is
+        // the floor or more.
+        let kept = unseeded.iter().filter(|hit| hit.score >= floor).cloned();
+        let kept = hit_signature(&kept.collect::<Vec<_>>());
+        for (shape, addr) in [("heap", &shapes.heap), ("resident v5", &shapes.resident)] {
+            let hits = ask_rust(addr, 10, floor).await.unwrap().hits;
+            assert_eq!(hit_signature(&hits), kept, "{shape} shape, floor {floor}");
+        }
     }
-    // Resident v5 shape (after Flush): the block-max pruned path must
-    // produce the same filtered results.
-    let mut client = NodeServiceClient::connect(addr_b.clone()).await.unwrap();
-    let flushed = client
-        .flush(pipestream_search::pb::FlushRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(flushed.written);
-    // The resident unseeded result matches the heap one...
-    assert_eq!(
-        hit_signature(&query(&addr_b, 0.0).await),
-        hit_signature(&unseeded)
-    );
-    // ...and every seeded floor filters identically.
-    for floor in floors {
-        assert_eq!(
-            hit_signature(&query(&addr_b, floor).await),
-            filtered(floor),
-            "resident v5 shape, floor {floor}"
-        );
-    }
+    shapes.stop();
+}
 
-    // kth_best: the last hit's score when the shard fills k, else 0.
-    let mut client = NodeServiceClient::connect(addr_b.clone()).await.unwrap();
-    let resp = client
-        .bm25_query(Bm25QueryRequest {
-            analysis_fingerprint: 0,
-            explain: false,
-            highlight: None,
-            projections: Vec::new(),
-            filter: None,
-            map_facet_fields: Vec::new(),
-            score_stages: Vec::new(),
-            facet_fields: Vec::new(),
-            expected_stats_epoch: 0,
-            expected_stats_incarnation: Vec::new(),
-            terms: vec!["rust".into()],
-            k: 2,
-            global_doc_count: 2,
-            global_total_doc_length: 7,
-            global_doc_frequencies: vec![2],
-            k1: 0.0,
-            b: 0.0,
-            min_score: 0.0,
-            fields: Vec::new(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(resp.hits.len(), 2);
-    assert!(
-        resp.kth_best < resp.hits[1].score
-            && f64::from(resp.kth_best) > f64::from(resp.hits[1].score) - 1e-6,
-        "kth_best is one f32 ULP below the k-th hit"
-    );
-    let resp = client
-        .bm25_query(Bm25QueryRequest {
-            analysis_fingerprint: 0,
-            explain: false,
-            highlight: None,
-            projections: Vec::new(),
-            filter: None,
-            map_facet_fields: Vec::new(),
-            score_stages: Vec::new(),
-            facet_fields: Vec::new(),
-            expected_stats_epoch: 0,
-            expected_stats_incarnation: Vec::new(),
-            terms: vec!["rust".into()],
-            k: 10,
-            global_doc_count: 2,
-            global_total_doc_length: 7,
-            global_doc_frequencies: vec![2],
-            k1: 0.0,
-            b: 0.0,
-            min_score: 0.0,
-            fields: Vec::new(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(resp.hits.len(), 2);
-    assert_eq!(resp.kth_best, 0.0, "fewer than k hits: no seedable floor");
-
-    // NaN and -inf floors are rejected at the RPC boundary (NaN used to
-    // silently disable pruning and return nothing after a full scan).
-    for bad in [f32::NAN, f32::NEG_INFINITY] {
-        let err = client
-            .bm25_query(Bm25QueryRequest {
-                analysis_fingerprint: 0,
-                explain: false,
-                highlight: None,
-                projections: Vec::new(),
-                filter: None,
-                map_facet_fields: Vec::new(),
-                score_stages: Vec::new(),
-                facet_fields: Vec::new(),
-                expected_stats_epoch: 0,
-                expected_stats_incarnation: Vec::new(),
-                terms: vec!["rust".into()],
-                k: 10,
-                global_doc_count: 2,
-                global_total_doc_length: 7,
-                global_doc_frequencies: vec![2],
-                k1: 0.0,
-                b: 0.0,
-                min_score: bad,
-                fields: Vec::new(),
-                range_facet_fields: Vec::new(),
-                geo_filters: Vec::new(),
-                stats_fields: Vec::new(),
-                cardinality_fields: Vec::new(),
-                phrase: None,
-            })
-            .await
-            .expect_err("non-finite min_score must be rejected");
-        assert_eq!(err.code(), tonic::Code::InvalidArgument, "min_score {bad}");
-    }
-    // The kth_best emission rule: one f32 ULP below the k-th hit, so a
-    // re-query seeded with it keeps the boundary hit.
-    let resp = client
-        .bm25_query(Bm25QueryRequest {
-            analysis_fingerprint: 0,
-            explain: false,
-            highlight: None,
-            projections: Vec::new(),
-            filter: None,
-            map_facet_fields: Vec::new(),
-            score_stages: Vec::new(),
-            facet_fields: Vec::new(),
-            expected_stats_epoch: 0,
-            expected_stats_incarnation: Vec::new(),
-            terms: vec!["rust".into()],
-            k: 2,
-            global_doc_count: 2,
-            global_total_doc_length: 7,
-            global_doc_frequencies: vec![2],
-            k1: 0.0,
-            b: 0.0,
-            min_score: 0.0,
-            fields: Vec::new(),
-            range_facet_fields: Vec::new(),
-            geo_filters: Vec::new(),
-            stats_fields: Vec::new(),
-            cardinality_fields: Vec::new(),
-            phrase: None,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(resp.kth_best < resp.hits[1].score, "kth_best is ULP-down");
-    let seeded = query(&addr_b, resp.kth_best).await;
+/// `kth_best` is one f32 ULP below the last hit when the shard fills `k`, so
+/// that a query seeded with it keeps the boundary hit, and 0 otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bm25_query_kth_best_seeds_the_same_query() {
+    let shapes = TwoShapes::start("kth").await;
+    let full = ask_rust(&shapes.resident, 2, 0.0).await.unwrap();
+    assert_eq!(full.hits.len(), 2);
+    assert_eq!(full.kth_best, full.hits[1].score.next_down());
+    let seeded = ask_rust(&shapes.resident, 10, full.kth_best).await.unwrap();
     assert_eq!(
-        hit_signature(&seeded),
-        hit_signature(&resp.hits),
+        hit_signature(&seeded.hits),
+        hit_signature(&full.hits),
         "ULP-down seed round trip"
     );
 
-    node_a.abort();
-    node_b.abort();
-    mock.abort();
-    let _ = std::fs::remove_dir_all(&dir);
+    let short = ask_rust(&shapes.resident, 10, 0.0).await.unwrap();
+    assert_eq!(short.hits.len(), 2);
+    assert_eq!(short.kth_best, 0.0, "fewer than k hits: no seedable floor");
+    shapes.stop();
+}
+
+/// NaN and -inf floors are rejected at the RPC boundary: NaN would disable
+/// pruning and return nothing after a full scan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bm25_query_refuses_a_min_score_that_is_no_floor() {
+    let shapes = TwoShapes::start("bad").await;
+    for bad in [f32::NAN, f32::NEG_INFINITY] {
+        let refused = ask_rust(&shapes.resident, 10, bad).await.unwrap_err();
+        let code = refused.code();
+        assert_eq!(code, tonic::Code::InvalidArgument, "min_score {bad}");
+    }
+    shapes.stop();
 }
 
 /// The stage-4 factorial across the fleet: {block-max on, off} x
@@ -668,6 +535,20 @@ async fn bm25_stream_relay_matches_unary_exactly() {
             hit_signature(&live),
             "streamed != unary ({query:?}, k={k})"
         );
+
+        // A minimum score is inclusive on both routes: the hit it was read
+        // from is kept, whichever way its score was rounded.
+        for (kept, hit) in reference.iter().enumerate() {
+            for route in [&unary, &streamed] {
+                let hits = route
+                    .fanout_bm25_seeded(query, k, None, hit.score)
+                    .await
+                    .unwrap();
+                let hits = hit_signature(&hits);
+                assert!(hits.len() > kept, "{query:?}: min_score {}", hit.score);
+                assert_eq!(hits, hit_signature(&reference)[..hits.len()]);
+            }
+        }
 
         // Client-seeded through the streaming route: the relay's floors
         // arrive on top of the seed, and seeded must equal unseeded

@@ -107,6 +107,7 @@ async fn read_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
+    crate::node::check_kept(&start)?;
     crate::node::validate_geo_filters(&start.geo_filters)?;
     if let Some(f) = start.filter.as_ref() {
         crate::filter::validate_filter(f)?;

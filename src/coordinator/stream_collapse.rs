@@ -134,6 +134,12 @@ impl ParentCollector {
         agg.add(shard, doc, score) && raised || dirty
     }
 
+    /// How many parents score at least `floor`.
+    pub(super) fn hits_from(&self, floor: f32) -> usize {
+        let from = self.parents.values().filter(|agg| agg.best_score >= floor);
+        from.count()
+    }
+
     /// Take every chunk of `shard` out of the collection and forget which
     /// of its chunks were seen: another copy of the shard numbers its rows
     /// on its own. The k-th parent stays a bound the floor already shared.

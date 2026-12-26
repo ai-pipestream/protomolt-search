@@ -63,6 +63,8 @@ mod health_marks;
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
+#[path = "query_api/listing_loss.rs"]
+mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]
@@ -73,7 +75,11 @@ mod replica_failover;
 mod shard_faults;
 #[path = "query_api/shard_loss.rs"]
 mod shard_loss;
+#[path = "query_api/should_bounds.rs"]
+mod should_bounds;
 #[path = "query_api/stack_depth.rs"]
 mod stack_depth;
 #[path = "query_api/streamed_failover.rs"]
 mod streamed_failover;
+#[path = "query_api/streamed_hedge.rs"]
+mod streamed_hedge;

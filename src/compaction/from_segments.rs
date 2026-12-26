@@ -57,8 +57,7 @@ impl NodeServiceImpl {
             });
         }
         super::probe_hard_links(&pre.index_path)?;
-        std::fs::create_dir_all(&pre.work_dir)
-            .map_err(|e| Status::internal(format!("mkdir {}: {e}", pre.work_dir.display())))?;
+        let work_dir = self.clear_and_claim(&pre.index_path, &pre.work_dir)?;
         let mut marker_written = false;
         let outcome = self.build_stage_and_cut_over_segments(
             &mut pre,
@@ -74,12 +73,7 @@ impl NodeServiceImpl {
             // inspect. Once the marker is written the directory stays after
             // a failure: a failed publication rolls back and leaves it for
             // inspection, and so does a closing flush that fails.
-            if let Err(error) = std::fs::remove_dir_all(&pre.work_dir) {
-                eprintln!(
-                    "compaction: removing the work directory {} failed: {error}",
-                    pre.work_dir.display()
-                );
-            }
+            work_dir.remove();
         }
         outcome
     }
@@ -308,6 +302,7 @@ impl NodeServiceImpl {
                 }
                 continue;
             }
+            self.check_ingest_fence()?;
             let carried_rows = prepared.carried_rows;
             let previous =
                 self.install_segments(pre, prepared, commit, &mut guard, marker_written)?;

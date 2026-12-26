@@ -13,10 +13,12 @@ pub mod catalog;
 pub mod fanout;
 pub mod faulty_node;
 pub mod files;
+pub mod held_port;
 pub mod in_process_node;
 pub mod mock;
 pub mod policy;
 pub mod sealed_bm25;
+pub mod stalled_peer;
 
 pub fn protobuf_source(text: &str, key: &str) -> pipestream_search::pb::ProtobufSource {
     let mut payload = Vec::new();

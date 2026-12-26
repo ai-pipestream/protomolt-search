@@ -25,12 +25,14 @@ use tonic::{Code, Status};
 mod answers;
 use answers::{
     broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window,
-    rows_then_failed, slow_answer, stalled_after_rows,
+    rows_then_failed, slow_answer, stalled_after_rows, Cut,
 };
 
 #[derive(Clone)]
 enum Fault {
     Refuse(Code),
+    /// Refuse the call this long after it arrives.
+    RefuseLate(std::time::Duration, Code),
     /// Refuse every call after this many of its RPC arrived.
     RefuseAfter(usize, Code),
     /// Refuse every call until this many of its RPC arrived.
@@ -46,7 +48,7 @@ enum Fault {
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
     /// Pass a `StreamSearch` call's rows on and fail it at its summary.
-    RowsThenFail(Code),
+    RowsThenFail(Cut, Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -158,6 +160,14 @@ impl Faults {
     /// [`Faults::heal`].
     pub fn refuse(&self, rpc: &'static str, code: Code) {
         self.plan().by_rpc.insert(rpc, Fault::Refuse(code));
+    }
+
+    /// Refuse every call of the RPC named `rpc` with `code`, `delay` after it
+    /// arrives, until [`Faults::heal`].
+    pub fn refuse_late(&self, rpc: &'static str, delay: std::time::Duration, code: Code) {
+        self.plan()
+            .by_rpc
+            .insert(rpc, Fault::RefuseLate(delay, code));
     }
 
     /// Answer the next `answered` calls of the RPC named `rpc` and refuse
@@ -276,7 +286,14 @@ impl Faults {
     /// `code` in place of its first summary, until [`Faults::heal`]: a node
     /// that stops before it certifies the scan its rows came from.
     pub fn rows_then_fail(&self, code: Code) {
-        let fault = Fault::RowsThenFail(code);
+        let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
+    /// [`Faults::rows_then_fail`], but as soon as a scan that is to resolve
+    /// candidates is certified.
+    pub fn scan_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(Cut::AfterReady, code);
         self.plan().by_rpc.insert("StreamSearch", fault);
     }
 
@@ -441,6 +458,13 @@ where
                 let refused = Status::new(code, format!("{rpc} refused by the test"));
                 Box::pin(async move { Ok(refused.into_http()) })
             }
+            Some(Fault::RefuseLate(delay, code)) => {
+                let refused = Status::new(code, format!("{rpc} refused by the test"));
+                Box::pin(async move {
+                    tokio::time::sleep(delay).await;
+                    Ok(refused.into_http())
+                })
+            }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {
                 let (faults, answer) = (self.faults.clone(), self.node.call(request));
@@ -463,9 +487,9 @@ where
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
-            Some(Fault::RowsThenFail(code)) => {
+            Some(Fault::RowsThenFail(cut, code)) => {
                 let answer = self.node.call(request);
-                Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
+                Box::pin(async move { Ok(rows_then_failed(answer.await?, cut, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

@@ -357,12 +357,10 @@ async fn a_batch_whose_spans_do_not_fit_is_refused_whole() {
     std::fs::remove_dir_all(&*fixture.dir).ok();
 }
 
-/// Vectors with spans for rows that sealed without vectors. After a
-/// restart the vector index is empty, so the batch lands on the sealed
-/// document rows, which cannot take a span: the batch is refused before
-/// any vector is stored or logged, and the next restart finds the same
-/// shard. (Before the restart the index counts the sealed rows, so the
-/// batch lands past the documents and is refused for having no text.)
+/// Vectors with spans for rows that sealed without vectors. The shard
+/// takes no vector any more, and says so by the count of those rows before
+/// any vector is stored or logged. A restart changes neither what the
+/// shard says of itself nor the refusal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spans_for_sealed_rows_are_refused_before_anything_changes() {
     let fixture = Fixture::new("span-sealed").await;
@@ -378,15 +376,8 @@ async fn spans_for_sealed_rows_are_refused_before_anything_changes() {
         )
     };
     let mut server = Some(server);
-    let mut after_refusal = None;
-    for (round, needle) in [
-        "(shard row 4)",
-        "row 0 is already sealed",
-        "row 0 is already sealed",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    let sealed = state(client.health(HealthRequest {}).await.unwrap().into_inner());
+    for round in 0..3 {
         if round > 0 {
             drop(client);
             let running = server.take().expect("a node is running");
@@ -398,22 +389,24 @@ async fn spans_for_sealed_rows_are_refused_before_anything_changes() {
             client = NodeServiceClient::connect(addr).await.unwrap();
         }
         let before = state(client.health(HealthRequest {}).await.unwrap().into_inner());
-        if round == 2 {
-            assert_eq!(
-                Some(before),
-                after_refusal,
-                "the restart finds the same shard"
-            );
-        }
+        assert_eq!(
+            before, sealed,
+            "round {round}: a restart finds the same shard"
+        );
         let spans = (0..4).map(span).collect();
         let status = add_vectors(&mut client, fixture.vectors(0..4), spans)
             .await
             .unwrap_err();
-        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{status:?}");
-        assert!(status.message().contains(needle), "{}", status.message());
+        assert_eq!(status.code(), tonic::Code::FailedPrecondition, "{status:?}");
+        assert!(
+            status
+                .message()
+                .contains("4 rows are sealed in segments without vectors"),
+            "{}",
+            status.message()
+        );
         let after = state(client.health(HealthRequest {}).await.unwrap().into_inner());
         assert_eq!(after, before, "round {round}: nothing was stored or logged");
-        after_refusal = Some(after);
     }
     server.expect("a node is running").abort();
     std::fs::remove_dir_all(&*fixture.dir).ok();

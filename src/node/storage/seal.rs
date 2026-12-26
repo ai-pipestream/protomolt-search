@@ -9,6 +9,8 @@ mod seal_flush;
 #[path = "seal_write.rs"]
 mod seal_write;
 
+pub(in crate::node) use self::seal_fence::durable_live_docs;
+
 /// What a seal does with a tail whose documents and vectors disagree.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::node) enum TailSeal {
@@ -21,6 +23,13 @@ pub(in crate::node) enum TailSeal {
     /// Leave a tail whose documents and vectors disagree in place for the
     /// next flush (a compaction's closing flush).
     Deferred,
+}
+
+/// One of the two parts a row can come in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RowPart {
+    Document,
+    Vector,
 }
 
 /// What a seal in flight writes out (`NodeServiceImpl::seal_tail`):
@@ -39,6 +48,12 @@ pub(in crate::node) struct SealPlan {
     pub(in crate::node) segment_id: String,
     pub(in crate::node) generation: u64,
     pub(in crate::node) parents_colocated: bool,
+}
+
+impl SealPlan {
+    fn heap_bytes(&self) -> u64 {
+        self.documents.heap_bytes() + self.image.as_ref().map_or(0, |i| i.unsealed_bytes())
+    }
 }
 
 /// Freeze the vector tail over the same `rows` as the documents (or pick
@@ -72,11 +87,25 @@ fn freeze_vector_image(
     }
 }
 
-/// In Aligned and Deferred modes a provider-backed tail with
-/// documents but no vectors yet is mid-row: its vectors are still
-/// coming, so it must not seal documents-only.
-fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bool {
-    matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && has_provider && vectors == 0
+/// In Aligned and Deferred modes a tail with documents but no vectors yet
+/// is mid-row on a shard that `takes_vectors`: they are still coming, so it
+/// must not seal documents-only.
+fn tail_awaits_vectors(mode: TailSeal, takes_vectors: bool, vectors: usize) -> bool {
+    matches!(mode, TailSeal::Aligned | TailSeal::Deferred) && takes_vectors && vectors == 0
+}
+
+/// Whether a vector that comes now has a row to join or to open. The
+/// sealed rows without vectors hold every later one off.
+fn takes_vectors(provider: &SegmentedProvider) -> bool {
+    let set = provider.snapshot();
+    (0..set.len()).all(|i| set.vector(i).is_some())
+}
+
+/// Whether a tail of `docs` documents and `vectors` vectors stops inside a
+/// row. Documents alone do where the shard `takes_vectors`: theirs can
+/// still come.
+fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool {
+    docs != 0 && docs != vectors && (vectors != 0 || takes_vectors)
 }
 
 /// The rows a freeze of a tail with `docs` documents and `vectors` vectors
@@ -85,15 +114,15 @@ fn tail_awaits_vectors(mode: TailSeal, has_provider: bool, vectors: usize) -> bo
 /// tail by name.
 fn rows_to_freeze(
     mode: TailSeal,
-    has_provider: bool,
+    takes_vectors: bool,
     docs: usize,
     vectors: usize,
 ) -> Result<Option<usize>, Status> {
     if docs == 0 && vectors == 0 {
         return Ok(None);
     }
-    let awaits_vectors = tail_awaits_vectors(mode, has_provider, vectors);
-    if docs != 0 && (vectors != 0 || awaits_vectors) && docs != vectors {
+    let awaits_vectors = tail_awaits_vectors(mode, takes_vectors, vectors);
+    if stops_inside_a_row(awaits_vectors, docs, vectors) {
         if mode == TailSeal::Deferred {
             return Ok(None);
         }
@@ -105,6 +134,58 @@ fn rows_to_freeze(
         )));
     }
     Ok(Some(docs.max(vectors)))
+}
+
+/// What writing a shard's tail out takes, without the services around it,
+/// so that a node at its write memory limit can seal any shard's tail.
+pub(crate) struct TailSealer {
+    pub(in crate::node) state: Arc<RwLock<ShardState>>,
+    pub(in crate::node) config: NodeConfig,
+    /// Serializes tail seals on this shard while a frozen part is in flight.
+    pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+}
+
+impl NodeServiceImpl {
+    /// Write the tail of a compaction's shadow into the shadow's own set.
+    /// Whether it did; a tail caught between a row's documents and its
+    /// vectors stays until the vectors are in.
+    pub(crate) fn seal_shadow_tail(&self, shadow: &mut ShardState) -> Result<bool, Status> {
+        if sealable_rows(shadow).is_none_or(|rows| rows == 0) {
+            return Ok(false);
+        }
+        let state = Arc::new(RwLock::new(std::mem::take(shadow)));
+        let sealer = TailSealer {
+            state: Arc::clone(&state),
+            config: self.config.clone(),
+            seal_lock: Arc::default(),
+        };
+        let sealed = sealer.seal_tail_with(TailSeal::Deferred);
+        drop(sealer);
+        *shadow = Arc::into_inner(state)
+            .expect("the seal kept no handle on the shadow")
+            .into_inner()
+            .expect("the seal did not panic under the lock");
+        if sealed? {
+            seal_flush::adopt_sealed_exact_vectors(shadow)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+}
+
+/// The rows a tail holds that a seal could take now, or `None` while its
+/// documents and vectors disagree. A segment's artifacts cover the same
+/// rows, so such a tail waits for the vectors rather than sealing a
+/// document-only segment the vectors could never join.
+fn sealable_rows(guard: &ShardState) -> Option<usize> {
+    let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+        return None;
+    };
+    let docs = shard.tail().next_doc_id() as usize;
+    let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+    let vectors = provider.map_or(0, |p| p.tail().len());
+    let takes_vectors = provider.is_some_and(takes_vectors);
+    (!stops_inside_a_row(takes_vectors, docs, vectors)).then_some(docs.max(vectors))
 }
 
 impl NodeServiceImpl {
@@ -146,6 +227,49 @@ impl NodeServiceImpl {
     }
 
     pub(in crate::node) fn seal_tail_with(&self, mode: TailSeal) -> Result<bool, Status> {
+        self.sealer.seal_tail_with(mode)
+    }
+}
+
+impl TailSealer {
+    /// The shard, for messages.
+    pub(in crate::node) fn name(&self) -> String {
+        match &self.config.index_path {
+            Some(path) => format!("shard {}", path.display()),
+            None => "an in-memory shard".to_string(),
+        }
+    }
+
+    /// Whether the tail holds documents that only their vectors keep from
+    /// being written out.
+    pub(in crate::node) fn awaits_vectors(&self) -> bool {
+        let guard = read_shard(&self.state);
+        self.config.index_path.is_some()
+            && matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(_)))
+            && sealable_rows(&guard).is_none()
+    }
+
+    /// What a seal would take off the count now; `None` when it would free
+    /// no heap.
+    pub(in crate::node) fn sealable_bytes(&self) -> Option<u64> {
+        self.config.index_path.as_ref()?;
+        let guard = read_shard(&self.state);
+        let left_frozen =
+            matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(s)) if s.frozen().is_some());
+        let rows = sealable_rows(&guard);
+        (left_frozen || rows.is_some_and(|rows| rows > 0)).then(|| guard.unsealed_bytes())
+    }
+
+    /// Whether a seal or a cutover is under way.
+    pub(in crate::node) fn is_sealing(&self) -> bool {
+        matches!(
+            self.seal_lock.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
+    }
+
+    /// See `NodeServiceImpl::seal_tail`.
+    pub(in crate::node) fn seal_tail_with(&self, mode: TailSeal) -> Result<bool, Status> {
         let _one_at_a_time = self.seal_lock.lock().expect("seal lock poisoned");
         let Some((plan, log)) = self.freeze_tail(mode)? else {
             return Ok(false);
@@ -173,7 +297,11 @@ impl NodeServiceImpl {
             wal.flush_marker_in_force((plan.base + plan.rows) as u64);
         }
         guard.advance_stats_epoch_keeping_rows();
+        let freeing = self.config.write_memory.receive(plan.heap_bytes());
+        guard.count_unsealed(&self.config.write_memory);
         drop(guard);
+        drop(plan);
+        drop(freeing);
         // The frozen tail just went out of scope: hand its freed pages
         // back to the kernel. glibc keeps freed small chunks in the
         // arena that allocated them, and a long ingest touches a
@@ -244,6 +372,7 @@ impl NodeServiceImpl {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         self.check_no_stranded_marker(&guard)?;
+        seal_flush::check_vectors_can_seal(&guard)?;
         seal_fence::publish_binding(&mut guard)?;
         let ShardState {
             bm25,
@@ -264,7 +393,8 @@ impl NodeServiceImpl {
                 let base = shard.tail_base() as usize;
                 let docs = shard.tail().next_doc_id() as usize;
                 let vectors = provider.as_deref().map_or(0, |p| p.tail().len());
-                let Some(rows) = rows_to_freeze(mode, provider.is_some(), docs, vectors)? else {
+                let takes_vectors = provider.as_deref().is_some_and(takes_vectors);
+                let Some(rows) = rows_to_freeze(mode, takes_vectors, docs, vectors)? else {
                     return Ok(None);
                 };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;
@@ -285,6 +415,7 @@ impl NodeServiceImpl {
         // Assign `epoch + 1` as a monotonic segment ID so post-compaction seals
         // cannot collide with unretired pre-compaction segment directories.
         let generation = shard.snapshot().epoch() + 1;
+        let segment_id = shard.catalog().next_segment_id(generation);
         let plan = SealPlan {
             retained: multi_res_vectors
                 .range(base as u32, rows as u32)
@@ -302,14 +433,41 @@ impl NodeServiceImpl {
             image,
             backend_kind,
             catalog: shard.catalog().clone(),
-            stage: shard.stage_dir(&format!("{generation:08}")),
-            segment_id: format!("seg-{generation:08}"),
+            stage: shard.stage_dir(segment_id.strip_prefix("seg-").unwrap_or(&segment_id)),
+            segment_id,
             generation,
             parents_colocated: shard
                 .frozen_parents_colocated()
                 .expect("the seal froze the tail above"),
         };
         Ok(Some((plan, log)))
+    }
+}
+
+impl NodeServiceImpl {
+    /// See [`TailSealer::check_no_stranded_marker`].
+    pub(in crate::node) fn check_no_stranded_marker(
+        &self,
+        guard: &ShardState,
+    ) -> Result<(), Status> {
+        self.sealer.check_no_stranded_marker(guard)
+    }
+
+    /// What the shard's last row still waits for, if it has only its document
+    /// or only its vector.
+    pub(crate) fn awaited_part(&self) -> Option<RowPart> {
+        let guard = read_shard(&self.state);
+        let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
+            return None;
+        };
+        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
+        let docs = shard.tail().next_doc_id() as usize;
+        let vectors = provider.map_or(0, |provider| provider.tail().len());
+        let awaited = match docs > vectors {
+            true => RowPart::Vector,
+            false => RowPart::Document,
+        };
+        stops_inside_a_row(provider.is_some_and(takes_vectors), docs, vectors).then_some(awaited)
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or
@@ -319,31 +477,7 @@ impl NodeServiceImpl {
             return false;
         }
         let bound = self.config.seal_tail_docs as usize;
-        let guard = read_shard(&self.state);
-        let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
-            return false;
-        };
-        let docs = shard.tail().next_doc_id() as usize;
-        let vectors = guard
-            .index
-            .as_ref()
-            .and_then(VectorIndex::as_segmented)
-            .map_or(0, |p| p.tail().len());
-        // A segment's artifacts cover the same rows, so a tail that holds
-        // both documents and vectors seals only at a moment when the two
-        // agree: AddVectors has not yet caught up with AddDocuments
-        // otherwise, and the seal waits for the vectors rather than
-        // sealing a document-only segment the vectors could never join.
-        if docs == 0 {
-            vectors >= bound
-        } else if guard.index.is_some() {
-            // A provider is configured, so the documents' vectors are
-            // coming; a document-only segment would leave them nowhere
-            // to go (their call is refused by name), so the seal waits.
-            docs == vectors && docs >= bound
-        } else {
-            docs >= bound
-        }
+        sealable_rows(&read_shard(&self.state)).is_some_and(|rows| rows >= bound)
     }
 
     /// Seal the tail when it reached the configured size, so a long

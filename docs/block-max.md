@@ -269,21 +269,33 @@ is a bidirectional candidate stream:
 
 1. The coordinator sends the ordinary globally scored request, including
    any caller-supplied `min_score`.
-2. On the block-max path, each shard emits every fully evaluated candidate at
-   or above its current inclusive floor as packed 12-byte
-   `(u64 doc_id, f32 score)` records. An exhaustive compatibility fallback may
-   emit its complete local top-k frontier after scoring; that remains exact
-   because a global top-k winner cannot fall outside its shard's top-k.
+2. On the block-max path, each shard emits every candidate that enters its own
+   running top-k at or above its current inclusive floor, as packed 12-byte
+   `(u64 doc_id, f32 score)` records. An exhaustive fallback emits its local
+   top-k after scoring, best first, down to the live floor. Both are exact
+   because a global top-k winner cannot fall outside its shard's top-k. A batch
+   leaves once it holds a quarter of `k`, so that the coordinator can raise a
+   floor while the scans still run.
 3. The coordinator maintains the only authoritative global top-k heap. Its
    emission-safe k-th score is conflated into one watch cell and relayed to
    every shard. `bm25::LiveFloorHook` adopts raises between block-bound tests.
+   The scan never waits for a floor, and takes no lock unless one arrived. It
+   offers its own k-th best when nothing else waits on the response leg, and
+   offers it again later when something did. Every one of these messages wakes
+   both processes in the middle of a scan, so none is sent that can raise
+   nothing: a shard keeps a k-th best at or under the shared floor to itself,
+   and the coordinator does not send a shard a floor that shard reported. A
+   relay passes one child's floor on to its other children itself.
 4. Each shard terminates with `status = QUERY_STATUS_SUCCESS`, a non-empty scoring
    fingerprint, the emitted-candidate count, and its ordinary local response.
    The coordinator rejects EOF, cancellation, an obsolete uncertified terminal
    response, count drift, score drift, or a mismatched fingerprint.
 5. The local responses enrich the certified global winners with offsets,
-   projections, facets, and column handshakes. They do not define the global
-   result heap.
+   projections, facets, and column handshakes. A shard puts its response
+   together best first and ends it at the first hit under the floor of that
+   moment, so it does not look up offsets for hits that other shards have
+   already beaten. The best `k` of the responses must be the rows of the
+   coordinator's heap, with the same score bits; anything else fails the query.
 
 Exactness is structural. A relayed floor is a proven lower bound on the final
 global k-th score, the seed is one f32 ULP below that score, and scorer tests

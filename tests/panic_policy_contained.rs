@@ -297,13 +297,12 @@ async fn fragile_cluster() -> pipestream_search::coordinator::CoordinatorService
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let analyzer = turbo_client::OnePassQueryBuilder::new()
-        .with_gazetteer(Arc::new(FragileGazetteer))
-        .build()
-        .unwrap();
+    let analyzer =
+        || turbo_client::OnePassQueryBuilder::new().with_gazetteer(Arc::new(FragileGazetteer));
     CoordinatorServiceImpl::with_local_nodes(vec![node])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default())
         .with_one_pass_query(analyzer, Default::default())
+        .unwrap()
 }
 
 /// A lexical search for `text`.

@@ -19,10 +19,14 @@ use std::time::{Duration, Instant};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{AddVectorsRequest, FlushRequest, SearchRequest};
+use pipestream_search::vector::VectorIndex;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
 use common::{monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
+
+#[path = "multiprocess/split_fence.rs"]
+mod split_fence;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;
@@ -70,14 +74,6 @@ impl Drop for Proc {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 fn node_args(port: u16, index: &Path, slot_offset: u64) -> Vec<String> {
@@ -152,53 +148,41 @@ async fn coordinator_topk(coord: &str, query: &[f32], k: u32) -> Vec<(u64, u32)>
         .collect()
 }
 
-async fn flush(node0: &str) {
-    let flushed = NodeServiceClient::connect(format!("http://{node0}"))
-        .await
-        .unwrap()
-        .flush(FlushRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(flushed.written && flushed.num_vectors == 3_000);
+/// Fit one calibration on `corpus` and push it to both nodes.
+async fn seed_calibration(nodes: [&str; 2], corpus: &[f32]) -> (Vec<f32>, Vec<f32>) {
+    let (shift, scale) = common::fit_calibration(DIM, BIT_WIDTH, &corpus[..2_000 * DIM]);
+    for addr in nodes {
+        let mut client = NodeServiceClient::connect(format!("http://{addr}"))
+            .await
+            .unwrap();
+        let resp = client
+            .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
+                DIM, BIT_WIDTH, &shift, &scale,
+            ))
+            .await
+            .unwrap()
+            .into_inner();
+        assert!(!resp.already_configured, "first seed must lock, not no-op");
+    }
+    (shift, scale)
 }
 
-async fn seed_backend(addr: &str, shift: &[f32], scale: &[f32]) {
-    let mut client = NodeServiceClient::connect(format!("http://{addr}"))
-        .await
-        .unwrap();
-    let resp = client
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, BIT_WIDTH, shift, scale,
-        ))
-        .await
-        .unwrap()
-        .into_inner();
-    assert!(!resp.already_configured, "first seed must lock, not no-op");
+/// The cluster's top-k equals the monolithic reference, for several queries
+/// and two k values.
+async fn assert_lossless(coord: &str, monolithic: &VectorIndex, when: &str) {
+    for qi in 0..3u64 {
+        for k in [10u32, 100] {
+            let query = unit_vectors(1, DIM, 0x9C33_1000 + qi);
+            let got = coordinator_topk(coord, &query, k).await;
+            let want = monolithic_topk(monolithic, &query, k as usize);
+            assert_eq!(got, want, "{when}: query {qi} k={k}: cluster != monolithic");
+        }
+    }
 }
 
-/// Ingest disjoint halves over the wire.
-async fn ingest_halves(node0: &str, node1: &str, corpus: &[f32]) {
-    let resp0 = add_vectors(
-        &format!("http://{node0}"),
-        corpus[..SHARD_VECTORS * DIM].to_vec(),
-    )
-    .await;
-    let resp1 = add_vectors(
-        &format!("http://{node1}"),
-        corpus[SHARD_VECTORS * DIM..].to_vec(),
-    )
-    .await;
-    assert_eq!((resp0.added, resp0.total, resp0.first_id), (3000, 3000, 0));
-    assert_eq!(
-        (resp1.added, resp1.total, resp1.first_id),
-        (3000, 3000, 3000)
-    );
-}
-
-/// The restarted node (its process was `pid`) has its vectors and calibration.
-async fn kept_across_a_restart(node1: &str, shift: &[f32], pid: u32) {
-    let cal = NodeServiceClient::connect(format!("http://{node1}"))
+/// The restarted node at `addr` holds its rows and its calibration.
+async fn assert_restored(addr: &str, shift: &[f32], earlier_pid: u32) {
+    let cal = NodeServiceClient::connect(format!("http://{addr}"))
         .await
         .unwrap()
         .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
@@ -207,13 +191,20 @@ async fn kept_across_a_restart(node1: &str, shift: &[f32], pid: u32) {
         .into_inner();
     assert_eq!(
         cal.num_vectors, 3_000,
-        "restarted node lost vectors (pid was {pid})"
+        "restarted node lost vectors (pid was {earlier_pid})"
     );
     assert_eq!(
         pipestream_search::harness::reported_calibration(&cal).0,
         shift,
         "restarted node lost its calibration"
     );
+}
+
+/// Whether the shard at `path` has a published segment catalog.
+fn sealed(path: &Path) -> bool {
+    pipestream_search::node::segments_root(path)
+        .join("segments.json")
+        .exists()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -224,10 +215,13 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     let shard0_path = dir.join("shard-0.tv");
     let shard1_path = dir.join("shard-1.tv");
 
-    let (p0, p1, pc) = (free_port(), free_port(), free_port());
-    let node0 = format!("127.0.0.1:{p0}");
-    let node1 = format!("127.0.0.1:{p1}");
-    let coord = format!("127.0.0.1:{pc}");
+    // Held until the test ends: each process binds its own by number, node
+    // 1 twice.
+    let [held0, held1, held_coord] = std::array::from_fn(|_| common::held_port::hold());
+    let (p0, p1) = (held0.addr.port(), held1.addr.port());
+    let node0 = held0.addr.to_string();
+    let node1 = held1.addr.to_string();
+    let coord = held_coord.addr;
 
     let proc0 = Proc::spawn(&node_args(p0, &shard0_path, 0));
     let mut proc1 = Proc::spawn(&node_args(p1, &shard1_path, SHARD_VECTORS as u64));
@@ -239,40 +233,34 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     wait_ready(&node0).await;
     wait_ready(&node1).await;
 
-    // Fit one calibration and push it to both nodes.
     let corpus = unit_vectors(2 * SHARD_VECTORS, DIM, 0x9C33_0001);
-    let (shift, scale) = common::fit_calibration(DIM, BIT_WIDTH, &corpus[..2_000 * DIM]);
-    for addr in [&node0, &node1] {
-        seed_backend(addr, &shift, &scale).await;
-    }
+    let (shift, scale) = seed_calibration([&node0, &node1], &corpus).await;
 
-    ingest_halves(&node0, &node1, &corpus).await;
+    // Ingest disjoint halves over the wire.
+    let (half0, half1) = corpus.split_at(SHARD_VECTORS * DIM);
+    let resp0 = add_vectors(&format!("http://{node0}"), half0.to_vec()).await;
+    let resp1 = add_vectors(&format!("http://{node1}"), half1.to_vec()).await;
+    assert_eq!((resp0.added, resp0.total, resp0.first_id), (3000, 3000, 0));
+    assert_eq!(
+        (resp1.added, resp1.total, resp1.first_id),
+        (3000, 3000, 3000)
+    );
 
     // Monolithic reference: same corpus, same calibration.
     let monolithic =
         pipestream_search::harness::build_monolithic(&corpus, DIM, BIT_WIDTH, &shift, &scale);
-
-    // Lossless over ingested data, for several queries and two k values.
     let coord_http = format!("http://{coord}");
-    for qi in 0..3u64 {
-        for k in [10u32, 100] {
-            let query = unit_vectors(1, DIM, 0x9C33_1000 + qi);
-            let got = coordinator_topk(&coord_http, &query, k).await;
-            let want = monolithic_topk(&monolithic, &query, k as usize);
-            assert_eq!(
-                got, want,
-                "query {qi} k={k}: ingested cluster != monolithic"
-            );
-        }
-    }
+    assert_lossless(&coord_http, &monolithic, "after ingest").await;
 
     // Flush works on demand (node 0) ...
-    flush(&node0).await;
-    let sealed = |path: &Path| {
-        pipestream_search::node::segments_root(path)
-            .join("segments.json")
-            .exists()
-    };
+    let flushed = NodeServiceClient::connect(format!("http://{node0}"))
+        .await
+        .unwrap()
+        .flush(FlushRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(flushed.written && flushed.num_vectors == 3_000);
     assert!(sealed(&shard0_path));
 
     // ... and save-on-shutdown persists node 1: SIGTERM, restart, re-verify.
@@ -283,12 +271,8 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
 
     proc1 = Proc::spawn(&node_args(p1, &shard1_path, SHARD_VECTORS as u64));
     wait_ready(&node1).await;
-    kept_across_a_restart(&node1, &shift, pid).await;
-
-    let query = unit_vectors(1, DIM, 0x9C33_1000);
-    let got = coordinator_topk(&coord_http, &query, 10).await;
-    let want = monolithic_topk(&monolithic, &query, 10);
-    assert_eq!(got, want, "after restart: cluster != monolithic");
+    assert_restored(&node1, &shift, pid).await;
+    assert_lossless(&coord_http, &monolithic, "after restart").await;
 
     drop(proc0);
     drop(proc1);

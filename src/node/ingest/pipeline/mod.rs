@@ -196,7 +196,7 @@ impl NodeServiceImpl {
         let (doc, analyzed) =
             self.materialize_document(doc, analyzed, stable_routing_key.as_deref(), logged)?;
         let _mutation = self.mutation_gate.read().await;
-        let mut guard = write_shard(&self.state);
+        let mut guard = self.write_in_stream()?;
         self.apply_document_locked(
             &mut guard,
             crate::node::MaterializedDocument {
@@ -227,6 +227,7 @@ impl NodeServiceImpl {
             if !ready || self.tail_full() {
                 return Ok(());
             }
+            self.document_room().await?;
             let analyzed = results.remove(next_apply).expect("readiness just checked");
             let held = pending.remove(next_apply).expect("readiness just checked");
             let cased = cased_field_index(&self.config, self.phrase_index.as_deref(), &held.doc)?;
@@ -239,6 +240,7 @@ impl NodeServiceImpl {
                 logged: held.logged,
             };
             self.apply_analyzed_document(row, added, first_id).await?;
+            drop(held.in_flight);
             *next_apply += 1;
         }
     }
