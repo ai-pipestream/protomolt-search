@@ -44,7 +44,8 @@ fn append_blocks(node: &NodeServiceImpl, prefix: &str, rows: u64) {
         }
         let count = (block.end - block.start) as usize;
         let vectors = crate::harness::unit_vectors(count, 64, from);
-        let batch = crate::pb::AddVectorsRequest::vectors_only(vectors, 64, crate::harness::TEST_MODEL);
+        let batch =
+            crate::pb::AddVectorsRequest::vectors_only(vectors, 64, crate::harness::TEST_MODEL);
         let mut guard = crate::node::write_shard(&node.state);
         node.apply_batch_locked(&mut guard, batch, None).unwrap();
     }
