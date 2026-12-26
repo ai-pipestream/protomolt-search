@@ -59,7 +59,7 @@ fn widen_filter_domain(
 /// filter: dense leaves resolve after the filters, so a filter that
 /// empties its group never pays a dense membership. The bound narrows
 /// down a MUST chain of groups; a SHOULD or MUST_NOT position keeps its
-/// incoming bound — a minimum-should-match count reads every SHOULD
+/// incoming bound — a bounded SHOULD count reads every SHOULD
 /// clause wherever the group can still admit, so no sibling narrows a
 /// filter there. A leaf the tree reaches under MUST with no lexical
 /// sibling and no ancestor bound stays whole-shard (`unbounded`), as

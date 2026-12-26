@@ -24,6 +24,7 @@ mod materialize;
 mod multi_res;
 mod nlp_columns;
 pub mod query_plan;
+pub(crate) mod query_reader;
 pub mod rerank;
 pub mod splade;
 pub mod tensor;

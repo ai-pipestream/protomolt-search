@@ -161,7 +161,10 @@ something and then slows is not raced, nor is a shard whose stream opened on
 its replica.
 The backend read that opens a `Search` asks the replica of a primary that
 fails on its own too, without a hedge, and reports the failover under
-`QUERY_STAGE_ADMISSION`. A cascade has no backend read.
+`QUERY_STAGE_ADMISSION`. So does the read a `Search` with raw dense controls
+makes before it, to check the controls against every shard; the answer tells
+of the failover once for both. A cascade has no backend read, and a
+`HybridSearch` with raw dense controls reads primaries only.
 
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the
@@ -182,8 +185,7 @@ FP32 scoring pass pin by the same rule. Only a `Query` leads there, and a
 and `HybridSearch` accept no grant, a grant is served on in-process shards
 only, and nothing but a `Query` runs browse or the exact pass.
 
-In no other call does a replica answer for its primary: not in the
-streamed vector fan-out or the backend read before it, and outside a pinned
+In no other call does a replica answer for its primary: outside a pinned
 request not in a `Bm25Search`, a statistics round, a BM25 rescore or a
 lexical boost. A `HybridSearch` runs
 the cascade unless it names another fusion. With a primary down its vector
@@ -504,12 +506,20 @@ is fitted to a fleet that changed under it.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, cascade, the boolean fan-out, browse, aggregations and
+decomposed hybrid, cascade, the boolean fan-out, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking,
 membership reads, the clustered vector backend, the quality-profile
 preflight of a dense query, and each arm of a `VariantSearch`. An arm is
 held to every shard whatever it asks: the comparison carries no status, and
 a ranking over part of the fleet would read as a difference between arms.
+
+A browse is no such route: it lists rows, and the rows of the shards that
+answered stand in their order without the rest. It goes on without a shard
+like a scored search, whether it serves filters alone, a sorted lexical leaf
+or the unscored rows of a text that [filters stand
+for](query-api.md#filters-read-from-the-query-text). An aggregation over a
+browse is a count, so the query fails and names the shard the browse went on
+without.
 
 A lineage read, as a collapse by `parent_id` or `group_id` makes, does not
 ask a shard the request already went on without: the rows left to collapse
@@ -518,7 +528,7 @@ from such a shard fails the read, since only that shard knows its lineage,
 and so does a shard that fails the read itself. Document expansion has its
 own [rule](query-api.md#document-mode).
 
-Browse, the boolean fan-out, decomposed hybrid and cascade hold the whole
+The boolean fan-out, decomposed hybrid and cascade hold the whole
 request to this from their first step. A shard that fails any call of
 theirs, the statistics round included, fails the query with its own error.
 A request that already went on without a shard, one that was unreachable
@@ -526,7 +536,7 @@ when the query pinned its read versions, fails with that shard's error under
 `UNAVAILABLE`, `DEADLINE_EXCEEDED` for a shard that timed out, or
 `RESOURCE_EXHAUSTED` for one that was out of capacity.
 
-An answer of browse, the boolean fan-out or decomposed hybrid counts every
+An answer of the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
 The clustered vector backend is one index over the whole fleet, so its
 answer counts every shard the request's filter did not rule out, and a
@@ -554,13 +564,21 @@ follows the same rule with `INVALID_ARGUMENT`.
 `HEALTH_STATUS_WARN` or `HEALTH_STATUS_CRITICAL`.
 
 - A target the probe cannot reach is CRITICAL.
+- So is a target that answers but cannot be the shard it is listed as. It
+  serves another collection, it is a replica whose ids do not start where its
+  primary's do, or it holds ids that another shard holds too. An address that
+  names the wrong node, in the node list, in the shard map or after a node
+  moved, shows up this way. `error` says what the target reported and which
+  target contradicts it. When two shards hold the same ids, both are named,
+  since the reports do not show which of the two is wrong. A shard without
+  rows shares no ids yet and is not named.
 - A target is WARN when it answers the probe, but a query on this
   coordinator timed out on its shard, found it unavailable or was served by
   its replica. The issue stands until the shard's primary has answered both a
   health probe and a query cleanly since. `standing_issue` gives the reason.
 - The fleet takes the worst status among its targets, except that a shard
-  with one reachable and one unreachable target is WARN: its queries are
-  still answered.
+  with one CRITICAL target and one that is not is WARN: its queries are still
+  answered.
 
 A query marks a shard it went on without, a shard whose replica answered
 for it, and a shard whose timeout or unavailability failed it, whichever
@@ -684,13 +702,19 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 ## Evidence
 
 - `tests/query_api/shard_loss.rs`: an unreachable shard on the dense,
-  lexical and FP32 routes under each value of `allow_partial_results`,
+  lexical, FP32 and browse routes under each value of `allow_partial_results`,
   unary and streamed; zero shards answering; shard statistics; shards that
   score in different spaces; the dense receipt of an answer that went on
-  without a shard; browse, boolean and decomposed hybrid counting every
-  shard and failing without one; a membership read waiting no longer than
+  without a shard; boolean and decomposed hybrid counting every shard and
+  failing without one; a membership read waiting no longer than
   the shard timeout; a variant comparison failing without a shard whatever
   its arms accept.
+- `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
+  shard minting no cursor, the page after a cursor failing, an aggregation
+  naming the shard, and shard statistics.
+  `tests/turboembed_query/listing_loss.rs`: the same loss at admission, in the
+  scoring round and in the browse, over shards and over a relay, for every
+  kind of browse.
 - `tests/clustered_turbovec.rs`: the clustered backend and the shard
   fan-out report the same coverage.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
