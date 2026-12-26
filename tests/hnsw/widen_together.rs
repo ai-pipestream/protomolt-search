@@ -101,6 +101,22 @@ fn start(q: u64, offer: Option<StreamWidenOffer>) -> StartStreamSearch {
     }
 }
 
+/// What a coordinator asks each shard for an answer of `k` rows that widens
+/// together: the best `k` rows of each, and its best `k` scores when the bar
+/// lies deeper than the answer.
+fn start_for(q: u64, k: u32) -> StartStreamSearch {
+    let reported = if k < 100 { k } else { 0 };
+    StartStreamSearch {
+        candidate_depth: Some(k),
+        keep_rows: Some(k),
+        widen_together: Some(StreamWidenOffer {
+            max_wait_ms: 60_000,
+            best_scores: reported,
+        }),
+        ..start(q, None)
+    }
+}
+
 fn offer(max_wait_ms: u32) -> Option<StreamWidenOffer> {
     Some(StreamWidenOffer {
         max_wait_ms,
@@ -243,24 +259,30 @@ async fn a_bar_no_late_row_reaches_ends_the_scan_where_it_paused() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wait_that_ends_without_a_bar_leaves_the_first_answer() {
-    let shard = shard("wait", 0, None).await;
-    let q = widening_query(&shard.addr, 0).await;
-    // Its time is up, or the caller has nothing more to say.
-    for closes in [false, true] {
-        let wait = if closes { 60_000 } else { 300 };
-        let asked = Instant::now();
-        let mut talk = Talk::open(&shard.addr, start(q, offer(wait))).await;
-        let paused = talk.paused().await;
-        if closes {
-            talk.tell = None;
+    // A wait with no end of its own would hang here: fail by name instead.
+    let ends = async {
+        let shard = shard("wait", 0, None).await;
+        let q = widening_query(&shard.addr, 0).await;
+        // Its time is up, or the caller has nothing more to say.
+        for closes in [false, true] {
+            let wait = if closes { 60_000 } else { 300 };
+            let asked = Instant::now();
+            let mut talk = Talk::open(&shard.addr, start(q, offer(wait))).await;
+            let paused = talk.paused().await;
+            if closes {
+                talk.tell = None;
+            }
+            let summary = talk.summary().await;
+            assert_eq!(closes, asked.elapsed() < Duration::from_millis(300));
+            assert_eq!(work(&summary), work(&paused));
+            assert_eq!(summary.emitted, talk.rows.len() as u64);
+            let widening = summary.widening.unwrap();
+            assert_eq!((widening.skipped_wait_ended, widening.skipped()), (1, 1));
         }
-        let summary = talk.summary().await;
-        assert_eq!(closes, asked.elapsed() < Duration::from_millis(300));
-        assert_eq!(work(&summary), work(&paused));
-        assert_eq!(summary.emitted, talk.rows.len() as u64);
-        let widening = summary.widening.unwrap();
-        assert_eq!((widening.skipped_wait_ended, widening.skipped()), (1, 1));
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(120), ends)
+        .await
+        .expect("a wait without a bar ends by itself within the time it was given");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -542,6 +564,102 @@ async fn a_relay_tells_its_parent_what_its_children_found_and_passes_the_bar_dow
             assert_eq!(talk.rows, whole);
         }
     }
+    drop(shards);
+}
+
+/// The bar of an answer of `k` rows, worked out by hand from what the shards
+/// said before they paused: under 100 rows, the place-`2k` score among the
+/// best scores they reported (place 100 at most); from 100 rows, the `k`-th
+/// score of the rows they sent.
+fn bar_by_hand(k: u32, said: &[(StreamSearchSummary, BTreeMap<u64, u32>)]) -> Option<f32> {
+    let k = k as usize;
+    let mut scores: Vec<f32> = if k < 100 {
+        said.iter()
+            .flat_map(|(scan, _)| scan.best_scores.clone())
+            .collect()
+    } else {
+        let rows = said.iter().flat_map(|(_, rows)| rows.values());
+        rows.map(|&bits| f32::from_bits(bits)).collect()
+    };
+    scores.sort_unstable_by(|a, b| b.total_cmp(a));
+    let place = if k < 100 { (2 * k).min(100) } else { k };
+    scores.get(place - 1).copied()
+}
+
+/// How far each shard walked when its paused walks went on under `bar`.
+async fn walked_under(addrs: &[String], q: u64, k: u32, bar: Bar) -> Vec<(u32, u32, u64)> {
+    let mut talks = Vec::new();
+    let mut said = Vec::new();
+    for addr in addrs {
+        let mut talk = Talk::open(addr, start_for(q, k)).await;
+        let (paused, scan) = match talk.next().await.unwrap() {
+            Said::Unsettled(paused) => (true, paused.scan.unwrap()),
+            Said::Summary(summary) => (false, summary),
+            other => panic!("{other:?}"),
+        };
+        said.push((scan, talk.rows.clone()));
+        talks.push((paused, talk));
+    }
+    let score = match bar {
+        Bar::ByHand => bar_by_hand(k, &said),
+        Bar::Missing => None,
+    };
+    let mut walked = Vec::new();
+    for ((paused, mut talk), (scan, _)) in talks.into_iter().zip(said) {
+        let summary = if paused {
+            talk.bar(score).await;
+            talk.summary().await
+        } else {
+            scan
+        };
+        walked.push((
+            summary.beam_doublings,
+            summary.widest_beam,
+            summary.blocks_scanned,
+        ));
+    }
+    walked
+}
+
+#[derive(Clone, Copy)]
+enum Bar {
+    ByHand,
+    Missing,
+}
+
+/// A whole search tells its paused shards the bar the rule puts, below 100
+/// rows and from 100 on: each shard walks as far as it does when told that
+/// bar by hand. A bar left out would have walked further.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_whole_search_tells_its_shards_the_bar_the_rule_puts() {
+    let mut shards = Vec::new();
+    for at in 0..3 {
+        shards.push(shard("bar_rule", at, None).await);
+    }
+    let addrs: Vec<String> = shards.iter().map(|it| it.addr.clone()).collect();
+    let coordinator = identified_coordinator(addrs.clone()).with_stream_search(true);
+    let filters = pipestream_search::coordinator::RequestFilters::default();
+    let mut cut = [0, 0];
+    for (q, k) in (0..8).flat_map(|q| [(q, 10), (q, 120)]) {
+        let vector = far_query(q);
+        let whole = coordinator
+            .fanout_stream_search(&format!("bar-{q}-{k}"), &vector, k, None, &filters)
+            .await
+            .unwrap();
+        let walked: Vec<(u32, u32, u64)> = whole
+            .summaries
+            .iter()
+            .map(|s| (s.beam_doublings, s.widest_beam, s.blocks_scanned))
+            .collect();
+        let by_hand = walked_under(&addrs, q, k, Bar::ByHand).await;
+        assert_eq!(walked, by_hand, "q{q} k{k}");
+        let without = walked_under(&addrs, q, k, Bar::Missing).await;
+        cut[usize::from(k >= 100)] += usize::from(without != by_hand);
+    }
+    assert!(
+        cut[0] > 0 && cut[1] > 0,
+        "the bar never cut a walk short: {cut:?}"
+    );
     drop(shards);
 }
 
