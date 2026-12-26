@@ -49,13 +49,13 @@ service NodeService {
   // floor as the scan passes each calibration block. The client (the
   // coordinator) owns the answer: it merges all shards' emissions into one
   // heap, raises the floor as its global k-th best tightens, and may tell
-  // the shards how many rows it keeps (`keep_rows`), so that each leaves out
-  // rows under its own best that many. It may abandon the scan with
-  // `StopStreamSearch`. The terminal `StreamSearchSummary` with
+  // the shards how many rows it keeps (`keep_rows`, or `keep_parents` of a
+  // collapse), so that each leaves out rows under its own best that many. It
+  // may abandon the scan with `StopStreamSearch`. The terminal `StreamSearchSummary` with
   // `status = QUERY_STATUS_SUCCESS` is the exactness certificate: every live slot
   // scoring at or above the floor in effect when its block was scored
-  // was emitted, or had `keep_rows` better rows of its shard before it.
-  // Without a floor or `keep_rows` this emits the whole shard.
+  // was emitted, or has as many better rows or parents of its shard as the
+  // client keeps. Without a floor or such a number this emits the whole shard.
   rpc StreamSearch(stream StreamSearchRequest) returns (stream StreamSearchResponse);
 
   // Reports the active vector provider, scoring identity, quality contract,
@@ -1819,8 +1819,8 @@ message StreamSearchRequest {
 }
 
 // Opens a streaming scan. The shard emits everything at or above the
-// floor, save what `keep_rows` lets it leave out, and the client keeps what it
-// wants.
+// floor, save what `keep_rows` and `keep_parents` let it leave out, and the
+// client keeps what it wants.
 message StartStreamSearch {
   // Coordinator-assigned id tying this scan to one logical query.
   // Opaque to the node; echoed in logs only.
@@ -1923,6 +1923,14 @@ message StartStreamSearch {
   // are in the same answer. Absent, a shard goes by the floor alone. At least
   // 1, and refused with `collapse_parents`, whose caller keeps parents.
   optional uint32 keep_rows = 29;
+  // With `collapse_parents`: the most parents the caller keeps. A shard may
+  // then go by a floor of its own, one float step under the best chunk of the
+  // `keep_parents`-th best parent it has found itself. As many parents of the
+  // same answer have a better chunk than those under it, so none of them
+  // brings in a parent, and the answer lists no chunk that low. Absent, a
+  // shard goes by the caller's floor alone. At least 1, and refused without
+  // `collapse_parents`.
+  optional uint32 keep_parents = 32;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -1934,7 +1942,8 @@ message StreamIdentityLimits {
   // framing within that protobuf message. At most 64 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
-  // Time from finishing the scan through delivering identities and Summary.
+  // Time for the exchange, through delivering identities and Summary. It
+  // begins once the scan is done and the client has read all its rows.
   // At most 3,600,000 ms. Expiry releases the metadata view and refuses.
   uint32 timeout_ms = 3;
 }
@@ -2053,8 +2062,8 @@ message StreamSearchSummary {
   // Node-issued exactness certificate. SUCCESS only when the node's engine
   // completed the scan: every sealed segment and the live tail ran to their
   // own end, so for this query every live slot scoring at or above the
-  // floor in effect when its block was scored was emitted, or scored below
-  // the `keep_rows`-th best of the rows the scan had found. A coordinator
+  // floor in effect when its block was scored was emitted, or is one that
+  // `keep_rows` or `keep_parents` lets the shard leave out. A coordinator
   // cannot manufacture this value; StopStreamSearch or UDP CANCEL read
   // before the scan ends, or a broken client connection, produces WARN, and
   // so does a relay that left a failed child out (its `issues` then say

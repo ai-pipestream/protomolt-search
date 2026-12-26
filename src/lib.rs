@@ -56,6 +56,7 @@ pub mod fail_stop;
 pub mod harness;
 mod heap_size;
 pub mod hnsw;
+pub mod http2;
 pub mod index_contract;
 pub mod link;
 pub mod live_docs;

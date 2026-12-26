@@ -153,6 +153,7 @@ fn agent_with(
         template: shard_config(None),
         phrase_index: None,
         tls: None,
+        keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
     NodeAgent::new(config, configured)

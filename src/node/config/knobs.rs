@@ -96,6 +96,13 @@ fn storage_fixed_knobs(config: &NodeConfig) -> Vec<crate::diagnostics::FixedKnob
                           process (--scan-memory-bytes).",
         },
         FixedKnob {
+            name: "stream_backlog_bytes",
+            kind: KnobKind::Int,
+            value: config.stream_backlog.limit().to_string(),
+            description: "Memory of this process for stream results that clients have not \
+                          read (--stream-backlog-mib).",
+        },
+        FixedKnob {
             name: "write_memory_bytes",
             kind: KnobKind::String,
             value: limit(config.write_memory.limit_bytes()),
