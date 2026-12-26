@@ -124,7 +124,8 @@ missing or the shard's rows are not the recorded ones, the shard is left
 out like one that is away: the answer is partial, and names the shard with
 `QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE` and a message that says to rebuild
 the backend. A request that refuses a partial answer, and a cascade, fail
-with `FAILED_PRECONDITION`. A shard that is renumbered while a search reads
+with `FAILED_PRECONDITION`. So does a word search with a vector boost when the
+shard may hold rows it found. A shard that is renumbered while a search reads
 it fails that search with `UNAVAILABLE`; the next one leaves the shard out.
 A shard that is gone when it is asked for the last time cannot say whether
 the rows it gave are the ones the backend meant. The search then runs again

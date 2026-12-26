@@ -1,8 +1,10 @@
 //! The reads a clustered search makes of the shards besides their live rows
 //! (parents, FP32 rows, the embedding), with a shard that fails them.
 
+use super::clustered_generation::{clustered, compact, delete, stored_fleet};
 use super::clustered_loss::clustered_backend;
 use super::*;
+use pipestream_search::harness::sealed_backend_rows_at;
 use pipestream_search::pb::QueryStatus;
 
 /// Shard 1 fails the read of its rows' parents, after the provider answered
@@ -211,4 +213,40 @@ async fn an_exhaustive_clustered_fp32_query_goes_on_without_a_lost_shard() {
         };
         assert_eq!(claimed(&partial), claimed(&embedded));
     }
+}
+
+/// The backend scores the rows that a search by words found under the ids
+/// their shards name. A renumbered shard fails such a search when it gave a
+/// row, and changes nothing when it gave none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_boost_scores_no_row_of_a_compacted_shard() {
+    let fleet = stored_fleet("compacted-boost").await;
+    let addrs = &fleet.addrs;
+    let coordinator = clustered(addrs, &sealed_backend_rows_at(addrs).await).await;
+    let boosted = |words: &str| QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(lexical_leaf("words", words)),
+        boosts: vec![common::dense_boost(
+            "boost",
+            "vector",
+            fleet_corpus()[..DIM].to_vec(),
+            0,
+        )],
+        ..Default::default()
+    };
+    let whole = query(&coordinator, boosted("6")).await.unwrap();
+    assert_eq!(whole.hits.len(), 1);
+    delete(&addrs[0], 0).await;
+    compact(&addrs[0]).await;
+    let refused = query(&coordinator, boosted("zebra")).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("out of date"), "{refused}");
+    let of_shard_1 = query(&coordinator, boosted("6")).await.unwrap();
+    let boosts = |answer: &QueryResponse| -> Vec<_> {
+        let hits = answer.hits.iter();
+        hits.map(|hit| (hit.doc_id, hit.signals[1].clone()))
+            .collect()
+    };
+    assert_eq!(boosts(&of_shard_1), boosts(&whole));
+    assert_eq!(of_shard_1.status, QueryStatus::Success as i32);
 }

@@ -311,7 +311,7 @@ async fn appends_restarts_and_copies_keep_the_rows_and_a_snapshot_of_others_does
 
 /// Delete shard 0's first row now, and pack the others once the shard has
 /// answered `passed` more calls of the RPC `rpc`, before the next one.
-async fn compact_shard_0_after(fleet: &FaultyFleet, rpc: &'static str, passed: usize) {
+pub(super) async fn compact_shard_0_after(fleet: &FaultyFleet, rpc: &'static str, passed: usize) {
     let pipestream_search::link::NodeWay::Remote(mut shard) = fleet.node(0).way().clone() else {
         panic!("the fleet's shards are served");
     };
@@ -432,35 +432,4 @@ async fn a_streamed_query_shows_no_row_of_a_shard_compacted_under_it() {
     let (_, completion) = stream_parts(&overtaken);
     assert_eq!(completion.status, QueryStatus::Failed as i32);
     assert!(completion.response.is_none());
-}
-
-/// Shard 0 packs its rows before it says which parents they have, and is gone
-/// before it is asked for the last time whether it still numbers them as the
-/// backend does. Its rows would stand under the parents of others.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rows_a_shard_cannot_confirm_leave_the_answer() {
-    let fleet = FaultyFleet::start().await;
-    let backend = ClusteredTurboVecBackend::in_process(clustered_service().await);
-    let coordinator = fleet.over(backend).await;
-    compact_shard_0_after(&fleet, "ResolveParents", 0).await;
-    let down = tonic::Code::Unavailable;
-    fleet
-        .shard_0_calls
-        .refuse_after("CheckBackendRows", 2, down);
-    let request = |partial| SearchRequest {
-        collapse_parents: true,
-        ..everything(Some(partial))
-    };
-    let answer = coordinator.search(Request::new(request(true))).await;
-    assert!(fleet.shard_0_calls.changed());
-    let answer = answer.unwrap().into_inner();
-    assert_eq!(answer.status, QueryStatus::Warn as i32);
-    assert_eq!(answer.coverage, coverage(2, 1, 1));
-    let lost: Vec<_> = answer.issues.iter().map(|issue| issue.shard).collect();
-    assert_eq!(lost, [Some(0)]);
-    assert!(!answer.hits.is_empty());
-    let mut ids = answer.hits.iter().map(|hit| hit.vector_id);
-    assert!(ids.all(|id| id >= SHARD_DOCS as u64), "{:?}", answer.hits);
-    let strict = coordinator.search(Request::new(request(false))).await;
-    assert_eq!(strict.unwrap_err().code(), down);
 }

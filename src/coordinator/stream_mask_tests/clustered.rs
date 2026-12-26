@@ -132,6 +132,30 @@ fn shapes() -> [(&'static str, crate::pb::SelectionQuery); 4] {
     ]
 }
 
+/// The backend is out of date for shard 0, and the filter keeps no row of it. The
+/// answer has every row, whether placement rules the shard out or its filter does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_the_filter_rules_out_does_not_fail_the_search() {
+    for (pruning, allow_partial) in [(false, true), (true, true), (true, false)] {
+        let id = format!("outdated-{pruning}-{allow_partial}");
+        let coordinator = clustered(&id, pruning, true).await;
+        let request = crate::pb::SearchRequest {
+            field: "vector".into(),
+            embedding_model: crate::harness::TEST_MODEL.into(),
+            vector: vec![0.25; DIM],
+            k: 4,
+            filter: RECENT.cel.into(),
+            allow_partial_results: Some(allow_partial),
+            ..Default::default()
+        };
+        let found = coordinator.search(tonic::Request::new(request)).await;
+        let found = found.unwrap_or_else(|error| panic!("{id}: {error}"));
+        let hits = found.into_inner().hits;
+        let ids: Vec<u64> = hits.iter().map(|hit| hit.vector_id).collect();
+        assert_eq!(ids, [100, 101], "{id}");
+    }
+}
+
 /// A shard whose rows are not those the backend was built from is no matter
 /// to a search whose filter the shard has no row for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

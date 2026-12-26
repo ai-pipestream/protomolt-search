@@ -6,13 +6,19 @@ use pipestream_search::pb::{BackendRows, DenseExecutionMode, DensePrecisionReque
 
 use super::*;
 
-/// A coordinator over `shards` whose backend holds the vector of the kept row
-/// too: the query vector's own, so it is among the best of every search. The
-/// backend's record has the rows the shards have sealed by now, so that row
-/// only once it is back and sealed.
+/// The vector of the row that the stop kept without one.
+fn last_vector(fleet: &Restarted) -> Vec<f32> {
+    fleet.qvec.iter().map(|value| -value).collect()
+}
+
+/// A coordinator over `shards` whose backend holds the vectors of both kept
+/// rows too. The first is the query vector's own, so it is among the best of
+/// every search. The backend's record has the rows the shards have sealed by
+/// now, so those two only once they are back and sealed.
 async fn clustered(fleet: &Restarted, shards: Vec<String>) -> CoordinatorServiceImpl {
     let mut corpus = fleet_corpus();
     corpus.extend_from_slice(&fleet.qvec);
+    corpus.extend(last_vector(fleet));
     let service = clustered_loss::clustered_service_of(&corpus).await;
     let built_from = recorded(fleet).await;
     fleet.over(shards).with_clustered_turbovec(
@@ -42,9 +48,8 @@ async fn seal_the_late_rows(fleet: &Restarted) {
     let mut shard = NodeServiceClient::connect(fleet.addrs[1].clone())
         .await
         .unwrap();
-    let far = fleet.qvec.iter().map(|value| -value).collect();
-    let far = AddVectorsRequest::vectors_only(far, DIM as u32);
-    shard.add_vectors(tokio_stream::iter([far])).await.unwrap();
+    let last = AddVectorsRequest::vectors_only(last_vector(fleet), DIM as u32);
+    shard.add_vectors(tokio_stream::iter([last])).await.unwrap();
     shard.flush(FlushRequest {}).await.unwrap();
 }
 
@@ -154,7 +159,7 @@ async fn a_collapse_does_not_take_a_late_row_for_a_deleted_one() {
         field: "vector".into(),
         embedding_model: TEST_MODEL.into(),
         vector: fleet.qvec.clone(),
-        k: N_DOCS as u32 + 1,
+        k: N_DOCS as u32 + 2,
         collapse_parents: true,
         allow_partial_results: Some(partial),
         ..Default::default()
@@ -178,7 +183,7 @@ async fn a_collapse_does_not_take_a_late_row_for_a_deleted_one() {
         assert_eq!(whole.status, QueryStatus::Success as i32);
         assert!(whole.rows.contains(&late));
         let mut there = whole.rows;
-        there.retain(|row| *row != late);
+        there.retain(|row| *row < late);
         let partial = Said::from(partial.unwrap().into_inner());
         assert_says_so("Search", &partial, shard);
         assert_eq!(partial.rows, there);

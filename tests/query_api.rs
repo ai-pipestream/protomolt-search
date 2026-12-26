@@ -53,6 +53,8 @@ mod clustered_loss;
 mod clustered_second_run;
 #[path = "query_api/clustered_shard_reads.rs"]
 mod clustered_shard_reads;
+#[path = "query_api/clustered_unconfirmed.rs"]
+mod clustered_unconfirmed;
 #[path = "query_api/clustered_unserved.rs"]
 mod clustered_unserved;
 #[path = "query_api/collapse.rs"]
