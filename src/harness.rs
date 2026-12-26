@@ -465,3 +465,6 @@ pub mod fake_ann;
 /// A provider wrapper that holds a streaming scan until the stream delivers
 /// the event a test is about.
 pub mod staged_scan;
+
+mod replica_ports;
+pub use replica_ports::replica_listen;
