@@ -110,9 +110,19 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// Whether the node has reported or made the copy since it registered last,
+    /// and since a removal of it was last called off. Before that, the node can
+    /// have another disk, or have removed the copy.
+    #[serde(default)]
+    pub(super) confirmed: bool,
 }
 
 impl StoredReplica {
+    /// Whether another copy can be removed because this one is there.
+    pub(super) fn is_sure(&self) -> bool {
+        self.ready && self.confirmed
+    }
+
     /// Whether this shard and `other` can hold the same rows, or a part of
     /// them, as far as their analyzers tell. A node reports one fingerprint
     /// per text field, all zeros while no row uses it. Which rows a split
