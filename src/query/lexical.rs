@@ -15,7 +15,7 @@ pub(super) async fn execute_lexical(
 ) -> Result<Routed, Status> {
     let base = run.base;
     let t_sel = std::time::Instant::now();
-    let request = bm25_request(&mut run, query);
+    let request = bm25_request(&mut run, query)?;
     let (response, shards_skipped) = base
         .coordinator
         .bm25_search_with_shards(request, None)
@@ -60,9 +60,9 @@ pub(super) async fn execute_lexical(
 
 /// The route request. The lexical route carries projections and
 /// highlighting natively, so both ride along.
-fn bm25_request(run: &mut Run<'_>, query: &LexicalQuery) -> Bm25SearchRequest {
+fn bm25_request(run: &mut Run<'_>, query: &LexicalQuery) -> Result<Bm25SearchRequest, Status> {
     let req = run.base.req;
-    Bm25SearchRequest {
+    Ok(Bm25SearchRequest {
         text: run.effective_text(query),
         k: run.depths.fetch_k,
         analysis: query.analysis.clone(),
@@ -76,9 +76,9 @@ fn bm25_request(run: &mut Run<'_>, query: &LexicalQuery) -> Bm25SearchRequest {
         synonyms: query.synonyms.clone(),
         synonyms_off: query.synonyms_off,
         explain: req.explain,
-        pre_analyzed_terms: run.residual_terms(query),
+        pre_analyzed_terms: run.residual_terms(query)?,
         ..Default::default()
-    }
+    })
 }
 
 fn lexical_hits(
