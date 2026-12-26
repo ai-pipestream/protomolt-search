@@ -2,6 +2,7 @@
 
 mod analysis;
 mod balance;
+mod closed;
 mod leftover_copies;
 mod lost_primaries;
 mod lost_shards;

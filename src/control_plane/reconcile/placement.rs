@@ -6,8 +6,8 @@ use tonic::Status;
 
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
-    ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
-    StoredState,
+    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
+    StoredRole, StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -131,8 +131,13 @@ impl DurableControlPlane {
 
     /// When the shard's ready primary is missing or its node is not
     /// active, the ready replica on an active node with the highest
-    /// generation becomes the primary and every other copy a replica.
+    /// generation becomes the primary and every other copy a replica. A
+    /// closed primary keeps its place until its node's lease ends.
     fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
+        if let Some(refusal) = Self::waits_for_its_primary(state, shard_id) {
+            state.refused.push(refusal);
+            return;
+        }
         let replicas: Vec<StoredReplica> = state
             .replicas
             .values()
@@ -168,6 +173,69 @@ impl DurableControlPlane {
         Self::keep_as_primary(state, &promote);
     }
 
+    /// What the plan says of a shard whose primary is closed on a node that
+    /// holds a lease.
+    fn waits_for_its_primary(state: &StoredState, shard_id: &str) -> Option<StoredRefusal> {
+        let mut copies = state.replicas.values();
+        let primary = copies.find(|it| it.shard_id == shard_id && it.is_closed_primary())?;
+        let node = state.nodes.get(&primary.node_id)?;
+        (node.state != StoredNodeState::Expired).then(|| StoredRefusal {
+            shard_id: shard_id.to_string(),
+            kind: PlacementActionKind::PromoteReplica as i32,
+            reason: format!(
+                "shard {shard_id:?} takes no writes, and no other copy takes over: its primary on \
+                 node {:?} is closed and can have writes that the others lack ({})",
+                primary.node_id, primary.closed
+            ),
+        })
+    }
+
+    /// The nodes whose copy of the shard is closed. A copy that is still to be
+    /// made on one of them is called off: the node leaves the files it has
+    /// alone, and the shard is to have its copies on other nodes.
+    fn closed_on(state: &mut StoredState, shard_id: &str) -> BTreeSet<String> {
+        let copies = state.replicas.values();
+        let closed = copies.filter(|it| it.shard_id == shard_id && it.is_closed());
+        let nodes: BTreeSet<String> = closed.map(|it| it.node_id.clone()).collect();
+        state.actions.retain(|action| {
+            action.kind != PlacementActionKind::CopyReplica as i32
+                || action.shard_id != shard_id
+                || !nodes.contains(&action.target_node_id)
+        });
+        nodes
+    }
+
+    /// What the plan says when no node can take the copy that `primary` needs.
+    fn no_target(
+        state: &StoredState,
+        primary: &StoredReplica,
+        closed: &BTreeSet<String>,
+    ) -> Option<StoredRefusal> {
+        let shard_id = &primary.shard_id;
+        let node = state.nodes.get(&primary.node_id)?;
+        let mut reason = match node.state {
+            StoredNodeState::Draining => format!(
+                "node {:?} cannot be emptied: it serves shard {shard_id:?}, and no other active \
+                 node is there to take a copy",
+                primary.node_id
+            ),
+            _ if closed.is_empty() => return None,
+            _ => format!(
+                "shard {shard_id:?} has too few copies, and no other active node is there to \
+                 take one"
+            ),
+        };
+        for node_id in closed {
+            let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
+            reason += &format!("; its copy on node {node_id:?} is closed ({})", copy.closed);
+        }
+        Some(StoredRefusal {
+            shard_id: shard_id.clone(),
+            kind: PlacementActionKind::CopyReplica as i32,
+            reason,
+        })
+    }
+
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired.
     fn queue_copy(
@@ -188,29 +256,21 @@ impl DurableControlPlane {
             })
             .map(|replica| replica.node_id.clone())
             .collect();
+        let closed = Self::closed_on(state, &primary.shard_id);
         let need_copy = copy_nodes.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
         if !need_copy {
             return Ok(());
         }
-        let excluded: BTreeSet<String> = copy_nodes.into_iter().collect();
+        let excluded: BTreeSet<String> = copy_nodes.into_iter().chain(closed.clone()).collect();
         let source_domain = state
             .nodes
             .get(&primary.node_id)
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
         let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
-            if primary_state == StoredNodeState::Draining {
-                state.refused.push(StoredRefusal {
-                    shard_id: primary.shard_id.clone(),
-                    kind: PlacementActionKind::CopyReplica as i32,
-                    reason: format!(
-                        "node {:?} cannot be emptied: it serves shard {:?}, and no other active \
-                         node is there to take a copy",
-                        primary.node_id, primary.shard_id
-                    ),
-                });
-            }
+            let refusal = Self::no_target(state, primary, &closed);
+            state.refused.extend(refusal);
             return Ok(());
         };
         Self::push_action(

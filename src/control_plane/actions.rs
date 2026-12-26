@@ -31,14 +31,14 @@ pub(super) fn is_current(action: &StoredAction, primary: &StoredReplica) -> bool
 }
 
 impl DurableControlPlane {
-    fn checked_output(
+    pub(super) fn checked_output(
         state: &StoredState,
         target_node_id: &str,
         output: ShardReplicaState,
     ) -> Result<StoredReplica, Status> {
-        if output.shard_id.trim().is_empty() || !output.ready {
+        if output.shard_id.trim().is_empty() || !output.ready || !output.closed.is_empty() {
             return Err(Status::invalid_argument(
-                "action outputs need a non-empty shard_id and ready=true",
+                "action outputs need a non-empty shard_id, ready=true and no closed reason",
             ));
         }
         if output.hash_lo > output.hash_hi || output.tombstones > output.rows {
@@ -85,6 +85,7 @@ impl DurableControlPlane {
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
             confirmed: true,
+            closed: String::new(),
         })
     }
 

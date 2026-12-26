@@ -35,6 +35,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if argv.first().map(String::as_str) == Some("set-slot-limit") {
         return cli::set_slot_limit(&argv[1..]);
     }
+    if argv.first().map(String::as_str) == Some("give-up-copy") {
+        return cli::give_up_copy(&argv[1..]);
+    }
     if argv.first().map(String::as_str) == Some("raft-prepare") {
         return cli::raft_prepare(&argv[1..]);
     }

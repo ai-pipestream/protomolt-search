@@ -245,8 +245,8 @@ impl NodeAgent {
     }
 
     /// Stop serving this node's placed copy of `shard_id` and remove its
-    /// files; `None` when no copy is served. A shard from the
-    /// configuration is refused.
+    /// files; `None` when there is no copy. A shard from the configuration
+    /// is refused, and so is a closed one.
     pub(super) async fn drop_placed(&self, shard_id: &str) -> Result<Option<PathBuf>, String> {
         let removed = {
             let mut shards = self.shards();
@@ -262,11 +262,11 @@ impl NodeAgent {
             }
         };
         match removed {
+            None => self.check_not_closed(shard_id).map(|()| None),
             Some(shard) => {
                 let dir = self.remove_placed(shard, shard_id).await?;
                 Ok(Some(dir))
             }
-            None => Ok(None),
         }
     }
 }
