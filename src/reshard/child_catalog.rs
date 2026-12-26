@@ -15,9 +15,9 @@ use super::{ChildImage, ReshardOutput};
 /// segmented child does: `vector_path` is the child's index path,
 /// `exact_vector_path` its catalog root, and no loose sidecar remains.
 /// `binding` is the inputs' mapped-plan binding, for the children without
-/// rows: the others carry it in their document store. A run that left the
-/// documents behind has no such store, so it passes `None` and its children
-/// all take the same documents afterwards.
+/// documents: the others carry it in their document store. A run that left
+/// the documents behind passes `None`, and its children all take the same
+/// documents afterwards.
 pub(super) fn sealed(
     manifest: &crate::wal::WalManifest,
     binding: Option<&StoredBinding>,
@@ -78,7 +78,7 @@ fn seal_child_catalog(
     if rows > 0 && image.num_vectors > 0 && image.num_vectors < rows {
         seal_mixed_child(&catalog, image, generation, manifest, &root)?;
     } else if rows > 0 {
-        let staged = StagedFiles::write(image, rows, manifest, layers)?;
+        let staged = StagedFiles::write(image, rows, manifest, binding, layers)?;
         let has_vectors = image.num_vectors > 0;
         catalog
             .append(SegmentSource {
@@ -221,8 +221,8 @@ fn retained_prefix(image: &ChildImage, rows: u64, vectors: u64) -> Result<Option
 }
 
 /// The files a child's segment is staged from besides its image: its
-/// documents (an empty store under the log's tables when the child
-/// received none) and its all-live row overlay.
+/// documents (an empty store under the log's tables and `binding` when the
+/// child received none) and its all-live row overlay.
 struct StagedFiles {
     bm25: PathBuf,
     live: PathBuf,
@@ -233,13 +233,16 @@ impl StagedFiles {
         image: &ChildImage,
         rows: u64,
         manifest: &crate::wal::WalManifest,
+        binding: Option<&StoredBinding>,
         layers: &FieldLayers,
     ) -> Result<Self, String> {
         let bm25 = match &image.bm25_path {
             Some(path) => path.clone(),
             None => {
                 let path = sibling(&image.vector_path, ".documents.bm25");
-                empty_store(manifest, layers)?
+                let mut store = empty_store(manifest, layers)?;
+                store.set_binding(binding.cloned());
+                store
                     .save(&path)
                     .map_err(|error| format!("write {}: {error}", path.display()))?;
                 path

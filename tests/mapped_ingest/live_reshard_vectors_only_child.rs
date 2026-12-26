@@ -35,11 +35,7 @@ async fn write_mapped<const N: usize>(shard: &mut Client, requests: [IngestMappe
 
 /// Add a row that is only a vector, under `key`.
 async fn write_vector(shard: &mut Client, key: &[u8]) {
-    let vector = AddVectorsRequest::vectors_only(
-        unit_vectors(1, DIM, 3),
-        DIM as u32,
-        pipestream_search::harness::TEST_MODEL,
-    );
+    let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 3), DIM as u32, "case-model");
     let mut request = Request::new(tokio_stream::iter([vector]));
     let keys = encode_stable_keys(&[key.to_vec()]).unwrap();
     let keys = tonic::metadata::MetadataValue::from_bytes(&keys);
