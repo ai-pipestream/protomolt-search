@@ -230,18 +230,6 @@ async fn a_delete_after_the_live_rows_are_read_fails_the_query() {
     assert!(after.hits.iter().all(|hit| hit.doc_id != 0));
 }
 
-/// Without a shard's count of deleted rows an unfiltered read cannot know
-/// which of its rows are live, so it fails.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unfiltered_read_fails_without_a_shards_deleted_row_count() {
-    let fleet = FaultyFleet::start().await;
-    let coordinator = clustered(&fleet).await;
-    fleet.faults.refuse("Health", tonic::Code::Unavailable);
-    let request = Request::new(search_request(&fleet, "", false));
-    let refused = coordinator.search(request).await.unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
-}
-
 /// A shard may hold vectors and no documents. Its live rows are members of
 /// the bitmap a request without a filter resolves.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -89,7 +89,9 @@ impl CoordinatorServiceImpl {
                     input.filters(),
                 )
                 .await?;
-            let ranges = self.product_label_ranges().await?;
+            let ranges = self
+                .product_label_ranges(crate::pb::QueryStage::Hybrid)
+                .await?;
             let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = (0..self.node_addrs.len())
                 .map(|shard| (shard as u32, Vec::new()))
                 .collect();

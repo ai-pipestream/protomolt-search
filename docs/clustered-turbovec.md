@@ -59,12 +59,14 @@ Every product request sets stable-label ordering. The public total order is:
 
 Filters remain product-owned. Product shard nodes resolve CEL and geo filters
 against their columns into packed stable-id bitmap ranges. Deletes remain
-product-owned too: the provider holds no tombstones, so its collection keeps
-a deleted row until the vectors are rebuilt. Before a read without a filter
-the coordinator asks every product shard for its deleted-row count (one
-`Health` call each). While all are zero the read carries no filter. Otherwise
-it carries each shard's live rows as bitmaps, one bit per row. A product shard
-that does not answer fails the read, because its deleted rows are unknown.
+product-owned too: the provider holds no tombstones, so its collection keeps a
+deleted row until the vectors are rebuilt. Before a read without a filter the
+coordinator asks every product shard for its deleted-row count (one `Health`
+call each). While all are zero the read carries no filter. Otherwise it
+carries each shard's live rows as bitmaps, one bit per row. The rows of a
+product shard that does not answer are left out, because which of them are
+live is unknown; the answer is then partial, or fails when the request refuses
+a partial one ([query status](query-status.md)).
 
 `None` means no provider filter; an explicitly present empty bitmap set means match nothing.
 Small candidate-scoped rescoring sets use explicit labels instead. The

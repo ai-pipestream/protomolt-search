@@ -168,10 +168,16 @@ impl CoordinatorServiceImpl {
             };
             return Ok((empty, 0));
         }
-        let ranges = self.product_label_ranges().await?;
+        let ranges = self.product_label_ranges(QueryStage::Dense).await?;
         let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), None)
+            .open_clustered_stream(
+                request_id,
+                vector,
+                filters,
+                mask.as_ref(),
+                (QueryStage::Dense, None),
+            )
             .await?;
         let mut collapse = ParentCollapse {
             k: k as usize,
