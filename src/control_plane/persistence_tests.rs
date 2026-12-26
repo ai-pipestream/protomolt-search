@@ -351,3 +351,54 @@ fn open_existing_refuses_missing_corrupt_and_wrong_format_without_side_effects()
     assert!(format_error.contains("expected 1"), "{format_error}");
     assert_eq!(std::fs::read(&wrong_format).unwrap(), wrong_format_bytes);
 }
+
+/// Report `node`'s copy of shard s0, registered now.
+fn report_copy(plane: &DurableControlPlane, node: &str, role: ShardReplicaRole, now: u64) {
+    let lease = plane.register(registration(node), now).unwrap();
+    let replica = ShardReplicaState {
+        shard_id: "s0".into(),
+        hash_hi: u64::MAX,
+        rows: 10,
+        role: role as i32,
+        ready: true,
+        ..Default::default()
+    };
+    let request = ReportShardRequest {
+        collection: String::new(),
+        node_id: node.into(),
+        lease_token: lease.lease_token,
+        replica: Some(replica),
+    };
+    plane.report(request, now).unwrap();
+}
+
+/// A forced promotion that is not on disk is refused, and the plane goes on
+/// with the primary it had: after its next write or a restart, another one
+/// would be the primary than the one the writes went to meanwhile.
+#[test]
+fn a_forced_promotion_that_cannot_be_written_changes_no_role() {
+    let dir = Directory::new("forced-promotion");
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    let opened = now_ms();
+    report_copy(&plane, "a", ShardReplicaRole::Primary, opened);
+    let lost = opened + 20_000;
+    report_copy(&plane, "b", ShardReplicaRole::Replica, lost);
+    plane.reconcile(false, lost).unwrap();
+    let before = plane.plan().unwrap();
+    let force = || crate::pb::ForcePromoteReplicaRequest {
+        collection: String::new(),
+        shard_id: "s0".into(),
+        node_id: "b".into(),
+        accept_record_loss: true,
+    };
+
+    arm(&plane, StateWriteFault::BeforeRename);
+    let error = plane.force_promote(force(), lost).unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Internal);
+    assert_eq!(plane.plan().unwrap(), before);
+
+    plane.force_promote(force(), lost).unwrap();
+    let forced = plane.plan().unwrap();
+    assert_eq!(forced.forced_promotions.len(), 1);
+    assert_eq!(forced.control_revision, before.control_revision + 1);
+}

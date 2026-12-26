@@ -471,3 +471,19 @@ fn a_shard_with_a_serving_primary_takes_no_forced_promotion() {
     assert!(refused.message().contains("serving primary on node \"a\""));
     assert!(plane.plan().unwrap().forced_promotions.is_empty());
 }
+
+/// A copy that is not ready can hold any part of the shard, or none of it.
+/// The accepted loss is that of the records a ready copy is behind by.
+#[test]
+fn a_copy_that_is_not_ready_takes_no_forced_promotion() {
+    let (plane, _) = primary_lost(&[("b", 10, (1, 10))]);
+    let b = register(&plane, "b", "http://b", "az-b", 10_200);
+    let mut copy = replica_state("s0", ShardReplicaRole::Replica, 0, 0, 0..=u64::MAX);
+    copy.ready = false;
+    report_replica(&plane, &b, copy, 10_200);
+    let refused = force(&plane, "b", true).expect_err("the copy is not ready");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let plan = plane.plan().unwrap();
+    assert_eq!(role_of(&plan, "a"), ShardReplicaRole::Primary as i32);
+    assert!(plan.forced_promotions.is_empty());
+}
