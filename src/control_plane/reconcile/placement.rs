@@ -144,7 +144,9 @@ impl DurableControlPlane {
 
     /// When the shard's ready primary is missing or its node is lost, the
     /// ready replica on an active node with the highest generation becomes the
-    /// primary and every other copy a replica. A closed primary keeps its place
+    /// primary and every other copy a replica. It has to be reported since its node
+    /// registered last, because that can have come back with another disk. That
+    /// takes one more report. A closed primary keeps its place
     /// until its node's lease ends. One that is to go, because its node is to be
     /// emptied or it moves, hands the shard over ([`super::super::moves`]): it can
     /// have writes that no replica has, and take more.
@@ -168,7 +170,7 @@ impl DurableControlPlane {
         }
         let Some(promote) = replicas
             .into_iter()
-            .filter(|replica| replica.role == StoredRole::Replica)
+            .filter(|replica| replica.role == StoredRole::Replica && replica.is_sure())
             .filter(|replica| Self::active_node(state, &replica.node_id))
             .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
             .max_by_key(|replica| replica.generation)

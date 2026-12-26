@@ -140,7 +140,8 @@ pub(super) struct StoredReplica {
 }
 
 impl StoredReplica {
-    /// Whether another copy can be removed because this one is there.
+    /// Whether this one is there, so that another copy can be removed or this one
+    /// can become the primary.
     pub(super) fn is_sure(&self) -> bool {
         self.ready && self.confirmed
     }

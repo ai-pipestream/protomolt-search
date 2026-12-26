@@ -303,7 +303,8 @@ For the plane, a closed copy is one that is lost:
   search gives when a primary does not answer, and without a replica the shard
   is reported as lost. Writes to the shard fail. `refused_actions` names it as a
   promotion that waits, with the reason. When the lease of the node ends, a
-  ready replica takes over as for every lost node.
+  ready replica takes over as for every lost node. Its own node must have reported
+  it since that registered last: it can have come back with another disk.
 - No split, merge or copy is made from it.
 
 If the files of a missing or closed copy are lost for good, say so on its node,

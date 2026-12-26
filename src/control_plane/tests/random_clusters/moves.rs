@@ -9,7 +9,7 @@ use crate::node_agent::moves::closes_for;
 pub(super) struct Writes {
     /// Each under the id that it has as a row.
     all: Vec<usize>,
-    /// Its log, which a compaction starts anew.
+    /// The number of its log. An image and a compaction begin the next one.
     log: usize,
     /// How far it has read which log of which node.
     from: Option<(String, usize, usize)>,
@@ -109,8 +109,7 @@ impl Cluster {
             return;
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
-        self.named += 1;
-        node.writes.entry(shard_id.clone()).or_default().log = self.named;
+        node.writes.entry(shard_id.clone()).or_default().log += 1;
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
         self.tell(told);
     }
@@ -278,7 +277,10 @@ impl Cluster {
         self.tally.led += u64::from(writes.leads);
         match writes.goes_on_from(from, source.log) {
             true => writes.play(&source),
-            false => writes.all.clone_from(&source.all),
+            false => {
+                writes.all.clone_from(&source.all);
+                writes.log += 1;
+            }
         }
         writes.from = Some((from.clone(), source.log, source.all.len()));
         (writes.leads, writes.follows) = (false, true);
