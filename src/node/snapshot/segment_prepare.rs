@@ -82,6 +82,11 @@ impl PreparedSegments {
         .map_err(Status::failed_precondition)?;
         let plain = load_plain(config, &paths.vector)?;
         let index = open_index(set, plain)?;
+        if let Some(index) = index.as_ref() {
+            config
+                .check_vector_backend(&index.descriptor().backend_kind, "the snapshot")
+                .map_err(Status::failed_precondition)?;
+        }
         let exact = open_exact(set, index.as_ref(), &paths.exact)?;
         let mut live = if paths.live.try_exists().map_err(io_status)? {
             LiveDocs::open(&paths.live).map_err(io_status)?

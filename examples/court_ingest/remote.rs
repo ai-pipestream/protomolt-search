@@ -50,7 +50,7 @@ pub(crate) async fn run(
     nodes_arg: String,
     security: ToolClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some((plan, shift, scale)) = plan(nodes_arg, &security)? else {
+    let Some((plan, backend)) = plan(nodes_arg, &security)? else {
         return Ok(());
     };
     check_models(&plan, &security).await?;
@@ -63,7 +63,8 @@ pub(crate) async fn run(
                 Some(arg("analysis-addr", "http://127.0.0.1:59111")),
                 Default::default(),
             );
-    configure_backends(&coordinator, plan.dim, &shift, &scale).await;
+    let range = &plan.node_addrs[plan.first_shard..plan.end_shard];
+    configure_backends(&coordinator, &security, range, &backend, plan.dim).await?;
     let mut indexed = 0u64;
     for (shard, addr) in plan
         .node_addrs
@@ -75,7 +76,10 @@ pub(crate) async fn run(
         indexed += ingest_shard(&plan, &security, shard, addr).await?;
     }
     report_indexed(&plan, indexed)?;
-    eprintln!("remote ingest complete");
+    eprintln!(
+        "remote ingest complete; vector backend: {}",
+        backend.describe()
+    );
     Ok(())
 }
 
@@ -140,13 +144,12 @@ async fn check_models(
     Ok(())
 }
 
-/// Read the flags and the files into a [`Plan`] and the calibration, or
+/// Read the flags and the files into a [`Plan`] and the vector backend, or
 /// `None` after `--fit-only` has published the calibration.
-#[allow(clippy::type_complexity)]
 fn plan(
     nodes_arg: String,
     security: &ToolClient,
-) -> Result<Option<(Plan, Vec<f32>, Vec<f32>)>, Box<dyn std::error::Error>> {
+) -> Result<Option<(Plan, Backend)>, Box<dyn std::error::Error>> {
     let chunks_path = arg("chunks", "/work/court-corpus/chunks.ndjson");
     let embeddings_path = arg("embeddings", "/work/court-corpus/embeddings-static.bin");
     let node_addrs: Vec<String> = nodes_arg
@@ -189,11 +192,16 @@ fn plan(
     if block_rows == 0 {
         return Err("--ingest-block must be at least 1".into());
     }
-    let (shift, scale) = load_or_fit_calibration(&calibration_path, &embeddings_path, dim)?;
+    let fit_only = std::env::args().any(|a| a == "--fit-only");
+    let backend =
+        Backend::from_args(|| load_or_fit_calibration(&calibration_path, &embeddings_path, dim))?;
+    if fit_only && matches!(backend, Backend::Hnsw(_)) {
+        return Err("--fit-only fits the TurboVec calibration; the hnsw backend has none".into());
+    }
     // `--fit-only` stops here: one driver fits and publishes the file,
     // then the per-shard drivers all load it instead of re-streaming the
     // embeddings file once each.
-    if std::env::args().any(|a| a == "--fit-only") {
+    if fit_only {
         eprintln!("--fit-only: calibration ready, no shards touched");
         return Ok(None);
     }
@@ -213,7 +221,7 @@ fn plan(
         skip,
         corpus,
     };
-    Ok(Some((plan, shift, scale)))
+    Ok(Some((plan, backend)))
 }
 
 /// The record of what made the embeddings file, when it has one. A record of
