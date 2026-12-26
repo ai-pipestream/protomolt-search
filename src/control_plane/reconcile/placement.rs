@@ -144,7 +144,8 @@ impl DurableControlPlane {
 
     /// When the shard's ready primary is missing or its node is lost, a ready
     /// replica on an active node becomes the primary and every other copy a
-    /// replica, but only one that has applied through the primary's last
+    /// replica, but only one reported since its node last registered
+    /// ([`StoredReplica::is_sure`]) that has applied through the primary's last
     /// reported log position ([`caught_up_replica`]); one with no removal
     /// queued wins, then the furthest along. With none, the shard stays without
     /// a primary and the refusal names each replica's position
@@ -174,6 +175,9 @@ impl DurableControlPlane {
         let candidates: Vec<&StoredReplica> = copies
             .iter()
             .filter(|replica| replica.role == StoredRole::Replica && replica.ready)
+            // A report from before the node last registered can describe a
+            // disk that came back empty.
+            .filter(|replica| replica.is_sure())
             .filter(|replica| Self::active_node(state, &replica.node_id))
             .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
             .collect();
