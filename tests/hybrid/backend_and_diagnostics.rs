@@ -56,7 +56,7 @@ async fn broadcast_vector_backend_reaches_all_shards() {
     for addr in [&addr_a, &addr_b] {
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let cal = client
-            .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest {})
+            .get_vector_backend(pipestream_search::pb::GetVectorBackendRequest::default())
             .await
             .unwrap()
             .into_inner();

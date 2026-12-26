@@ -56,6 +56,7 @@ BM25 rounds fail.
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
+| `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
 | `UNAUTHORIZED` | no | A shard or stage refused the caller. |
@@ -90,7 +91,8 @@ refused for `INADEQUATE_SECURITY` gives `PERMISSION_DENIED`, which reads as
 a refusal.
 
 A replica answers for its primary unless the primary refused the request:
-an `INVALID_REQUEST` or `UNAUTHORIZED` reason, or `FAILED_PRECONDITION`.
+an `INVALID_REQUEST` or `UNAUTHORIZED` reason, or `FAILED_PRECONDITION`. Nor
+does it for one that is [bringing back rows](#rows-that-are-coming-back).
 Such a refusal fails the query without the replica being asked, so a refusal
 of the caller or of the request never becomes a WARN. Every other failure is
 that copy's own: it is away, slow, out of capacity, broke off in the middle
@@ -329,18 +331,16 @@ answer is WARN with fewer shards.
 
 Not every late step may lose a shard. Every route that pinned its read
 versions ends by reading the version of each shard it still has once more,
-and that closing read fails the query on any shard's error, a timeout in
-its halved window included. The fetch of identities and stored values, a
-boost, a signal stage and the exact FP32 pass fail the query on any shard
-error as well, and so
-does the exchange that closes a streamed row search which carries rerank
-candidates: a shard that does not answer it in time fails the query. So
-does a route that needs every shard, the quality-profile preflight of a
-dense query, the label-range, second statistics and bitmap reads of a
-clustered hybrid, a query with no shard left, and an
-answer whose assembly runs past the request's own deadline. An operator who
-wants a query to outlive a hung shard with time to spare sets the shard
-timeout well below the query timeout.
+and that closing read fails the query on any shard's error, a timeout in its
+halved window included. The fetch of identities and stored values, a boost,
+a signal stage and the exact FP32 pass fail the query on any shard error as
+well, and so does the exchange that closes a streamed row search which
+carries rerank candidates: a shard that does not answer it in time fails the
+query. So does a route that needs every shard, the quality-profile preflight
+of a dense query, a query with no shard left, and an answer whose assembly
+runs past the request's own deadline. An operator who wants a query to
+outlive a hung shard with time to spare sets the shard timeout well below
+the query timeout.
 
 These are safety nets against a shard that never answers. They are not a way
 to buy latency: a timed-out shard is always reported, never presented as a
@@ -365,9 +365,10 @@ the response keeps.
 A query that runs its selection again at a greater depth drops the first
 run's rows, those kept from such a shard among them. The shard is not asked
 again: it counts as `shards_missing`, its issue's `rows_retained` is zero,
-and each of its `shard_stats` entries is `FAILED`. The shards the next run
-asks again report anew, so each is listed once: their statistics, and what
-a relay says of the shards below it, are those of the run that stands.
+and each of its `shard_stats` entries is `FAILED`. A node a relay went on
+without is not asked again either, and its issue stands the same way. The
+shards the next run asks again report anew, so each is listed once: their
+statistics, and a relay's coverage, are those of the run that stands.
 
 A shard whose stream goes away after it certified its scan, on a stream
 that asks it nothing more, has answered in full: a failure that says only
@@ -466,9 +467,9 @@ of that relay, and a second pass over the rest.
   shard before any shard is asked, and the coordinator places its labels
   on shards from what each shard says of itself in a health read that
   waits the shard timeout. The vector rows of a shard that then fails the
-  hybrid call are dropped with its BM25 rows. A shard that is down, that
-  is silent in that read, or that is already lost when the statistics are
-  read a second time fails the query: its labels cannot be placed.
+  hybrid call are dropped with its BM25 rows. A shard that is down
+  or silent in that read, or was lost before it, is missing from both legs
+  as well.
 - **Boosts and signals.** A boost or a signal stage scores rows that are
   already merged into the answer. A shard the request went on without
   before that holds none of those rows and is not asked: the stage scores
@@ -502,16 +503,55 @@ measured query with `allow_partial_results` off, and a measured query that a
 replica answered for its primary ends the sweep with `ABORTED`, so no point
 is fitted to a fleet that changed under it.
 
+## Rows that are coming back
+
+A shard whose last stop kept rows in the log starts without them and adds
+them again in the background ([mutations](mutations.md#rows-that-wait-over-a-stop)).
+Until it holds all of them it says so beside every answer that selects or
+counts rows: a `RowsComingBack` message in the response metadata
+`psearch-rows-coming-back-bin`, with how many rows its last stop kept. The
+shard reads that before it answers, and rows only come back, so an answer
+without the message lacks none.
+
+- A request that accepts a partial answer gets the rows that are there, with
+  WARN and one `ROWS_COMING_BACK` issue for each such shard. The issue names
+  the shard and says how many rows it is bringing back. It has no stage, since
+  every part of the query goes without them. The shard counts as partial, a
+  dense receipt certifies no exhaustive coverage, a document group is not
+  `complete`, and no cursor is minted. A browse is served like that too, by id
+  or sorted: it lists the rows that are there.
+- A request that refuses a partial answer, one that carries a cursor
+  included, fails with `UNAVAILABLE` and the same words.
+- So does a route that needs every shard ([next section](#routes-that-need-every-shard)),
+  whatever the request accepts.
+- `Aggregate`, `Suggest` and `TermSuggest` run outside a request and carry no
+  status, so they fail with `UNAVAILABLE` too.
+
+A shard the filter rules out says it as well, when a version read or a
+statistics round asks it. The query then reports it, as it does a shard that
+is down there.
+
+The shard's replica is not asked in its place, whatever the request accepts. A
+replica gets rows from the log up to the last sealed one, so it lacks the same
+rows and does not know it. When it answers for a reason of its own, because the
+primary is slower than the hedge delay, the answer says nothing of them, as it
+says nothing of other rows that a replica is behind with. The health summary
+has no mark for a shard that is bringing back rows. `Health` and
+`ResolveParents` say it too. Other reads of rows by their ids, as the stages
+after a selection make, say nothing, since the ids come from an answer that
+did. `PreviewDocuments`, which takes ids from its caller, leaves out a row that
+is not back.
+
 ## Routes that need every shard
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
 decomposed hybrid, cascade, the boolean fan-out, aggregations and
-percentiles, suggest, rescore, candidate fetch for reranking,
-membership reads, the clustered vector backend, the quality-profile
-preflight of a dense query, and each arm of a `VariantSearch`. An arm is
-held to every shard whatever it asks: the comparison carries no status, and
-a ranking over part of the fleet would read as a difference between arms.
+percentiles, suggest, rescore, candidate fetch for reranking, membership
+reads, the quality-profile preflight of a dense query, and each arm of a
+`VariantSearch`. An arm is held to every shard whatever it asks: the
+comparison carries no status, and a ranking over part of the fleet would
+read as a difference between arms.
 
 A browse is no such route: it lists rows, and the rows of the shards that
 answered stand in their order without the rest. It goes on without a shard
@@ -538,10 +578,18 @@ when the query pinned its read versions, fails with that shard's error under
 
 An answer of the boolean fan-out or decomposed hybrid counts every
 shard it asked as complete, since it stands only when each of them answered.
-The clustered vector backend is one index over the whole fleet, so its
-answer counts every shard the request's filter did not rule out, and a
-vector search on it fails for a request that already went on without a
-shard: the index would answer with that shard's rows.
+The clustered vector backend is one index over the whole fleet, and it knows
+nothing of deletes or of shards that are away. Before it is asked, each
+shard says whether it holds deleted rows, or which of its rows pass the
+filter. A shard that fails that read, or was lost before it, has its rows
+left out of what the backend may return, and is counted as missing. Once a
+shard says that it is still bringing back rows, every shard lists the rows it
+has, and the backend may return only those. A shard
+lost after that read still stands behind a plain vector `Search`, which asks
+it nothing more. A `Search` that collapses rows into parents reads each
+batch's lineage from its shards: when one fails that read, the pass runs
+again without its rows. A later read of a `Query`, such as its closing
+version read, fails the request, as it does over the shards' own vectors.
 
 ## What a restricted caller sees
 
@@ -627,7 +675,8 @@ What a mark does not say:
   leaves no mark.
 
 The suggest routes and the `Aggregate` RPC run outside a request: they
-report no status and leave no mark.
+report no status and leave no mark. They fail while a shard is bringing back
+rows.
 
 ## Relays
 
@@ -636,6 +685,13 @@ parent merges them: the coverage counts the leaf shards below the relay, and
 each forwarded issue names the relay's shard index and the address of the
 child that failed. The parent's `allow_partial_results` travels down with the
 call.
+
+What its children say of rows they are bringing back a relay passes on with
+every route: its scan (`SearchShard` and `StreamSearch`) has an issue for each
+such child, its `Bm25QueryStream` completion and the metadata of every other
+answer have the sum of the rows and of the shards they are of. The relay
+itself refuses only a scan whose parent refuses a partial answer. For every
+other route the parent decides.
 
 A relay sends its coverage only with a vector search (`SearchShard` and
 `StreamSearch`), which a cascade hybrid query's vector leg also is. A relay
@@ -665,11 +721,10 @@ counts a child relay it loses the same way, in the coverage it sends up.
 A relay answers without a child only on `SearchShard`, and on a
 `StreamSearch` that asks for no identities: a relay asked for identities
 holds its children to the exchange, so in a streamed row search with rerank
-candidates one failed leaf costs its parent the whole relay. Its metadata
-routes (vector backend, statistics, health) have no partial
-form. A child that is already down when a query starts therefore takes its
-whole relay out at admission, and coverage counts that relay's leaves as
-missing, as above. A child that fails or times out during the search
+candidates one failed leaf costs its parent the whole relay. Its other
+routes go on without a child only when the request names it, as below. A child
+that is already down when a query starts therefore takes its whole relay out at
+admission, and coverage counts that relay's leaves as missing, as above. A child that fails or times out during the search
 itself is left out alone on such a `StreamSearch`, and on `SearchShard`
 unless its floor had counted (see the unary vector route above).
 
@@ -687,12 +742,23 @@ shorter than its parent's. Otherwise the parent times the whole relay out
 first. A relay reads its children's deliveries before it checks that
 timeout, so a child that keeps sending can hold it past it.
 
-A boost or signal stage that follows an answer a relay gave without one of
-its children still asks that relay. The relay's statistics and rescore
-routes have no partial form: while the child is down the boost fails the
-query, and once it is back its statistics count although its rows are not
-in the answer. Document mode's reads after the selection behave the same way
-([document mode](query-api.md#document-mode)).
+A child a relay left out of a search stays out for the rest of the query, as
+a shard the coordinator asks itself does. Every later request of the query to
+that relay names the child in `left_out`, by the address its issue gave: a
+second scan, the vector backend, the statistics, a value or lineage read, a
+rescore, a document's chunks, and the version check that closes the query. The
+relay asks the other children, hands the list on to the relays below it, and
+answers over the rest, so the child's statistics and rows are in no part of
+the answer, also when it is back before the query ends. The rest of the answer
+is still held to one version: the relay reads the version of every child it
+asks, keeps the one the query pinned for the child left out, and its own
+version stays the same only when none of the others moved.
+
+A read of rows, statistics or versions fails the query when a child fails in
+it for the first time, as it does for a shard the coordinator asks itself once
+the rows are merged. A child whose rows the answer keeps (`rows_retained`) is
+not named in `left_out`, since those rows still need it: a read after the
+search asks it, and fails while it is down.
 
 ## Console
 
@@ -732,9 +798,10 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   query; a vector search with no shard left failing as its shards did.
 - `tests/query_api/clustered_loss.rs`: a shard that fails the hybrid call
   under the clustered backend is missing from both legs; a shard that is
-  down or silent about its label range fails a clustered hybrid on the
-  cascade and on `GLOBAL_RANK`, the silent one after one shard timeout; a
-  lost shard fails a vector query.
+  down, or fails its deleted-row count, its filter bitmap or its label range,
+  is left out of a `Search`, a `Query` and a `GLOBAL_RANK` hybrid, and fails
+  a cascade and every strict request, a silent one after one shard timeout;
+  a shard lost once its live rows were read.
 - `tests/query_api/replica_failover.rs`: complete rows under
   `REPLICA_FAILOVER`, health WARN and CRITICAL and the return to OK, and the
   cursor rule; on a plain search and on a `Query`, a replica answering for
@@ -794,6 +861,15 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   relay, and with the shard lost at the backend read before any search
   asks it.
 - `src/relay/floors_seen.rs`: which child floors count against a relay.
+- `tests/document_mode/relay_loss.rs`: a node that dies in the vector scan
+  below one and two relay levels, on both search routes, for rows with a
+  projection, a lexical boost, a collapse and document mode: the answer of a
+  coordinator that asks the nodes itself, the strict request that fails, and
+  the whole answer of the next query; a change on a node still asked that
+  fails the partial query; a relay's version, lineage, values, rescoring and
+  chunks without a child it is told to leave out.
+  `src/coordinator/request_scope/left_out.rs`: which lost nodes a relay is
+  told to leave out.
 - `src/coordinator/stream_run/kept_row_tests.rs`: a row that raised the
   floor is kept after its shard times out, a shard that keeps sending rows
   past the shard timeout has timed out, and a certificate delivered before

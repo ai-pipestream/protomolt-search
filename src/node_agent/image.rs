@@ -1,0 +1,119 @@
+//! The image that a copy starts from, and how another one goes over it.
+
+use std::sync::atomic::Ordering;
+
+use crate::node::{NodeServiceImpl, StagedImage};
+use crate::pb::install_snapshot_from_request::Source;
+use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
+
+use super::{NodeAgent, PlacedShard};
+
+/// Keeps clients out of a copy while another image goes over it. A row that
+/// they wrote before that would go with the old one.
+struct ClientsOut<'a> {
+    node: &'a NodeServiceImpl,
+    reason: String,
+}
+
+impl<'a> ClientsOut<'a> {
+    /// `None` when they are kept out already, for as long as it takes.
+    fn of(node: &'a NodeServiceImpl, action: &PlacementAction) -> Option<Self> {
+        if node.fence_of_clients().is_some() {
+            return None;
+        }
+        let reason = format!("another image goes over it for action {}", action.action_id);
+        node.fence_clients(reason.clone());
+        Some(Self { node, reason })
+    }
+}
+
+impl Drop for ClientsOut<'_> {
+    fn drop(&mut self) {
+        self.node.lift_ingest_fence(&self.reason);
+    }
+}
+
+impl NodeAgent {
+    /// Give the copy the image of `source`. One that is ready stays ready
+    /// throughout: the plane can make it the primary at any time, and it has
+    /// one of the two images as a whole then. One that has become the primary
+    /// before the image is in its place keeps what it has.
+    pub(super) async fn take_image(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+        node: &NodeServiceImpl,
+    ) -> Result<(), String> {
+        let shard_id = &action.shard_id;
+        let image = fetch_image(node, source).await?;
+        let is_counted_on = |placed: PlacedShard| {
+            let record = self.record_here(shard_id, plan);
+            placed.ready || placed.installed && record.is_some_and(|record| record.ready)
+        };
+        let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
+        let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
+        if is_ready {
+            // Asked with the fence up. If the plane makes the copy the primary
+            // after this, no client has written to it before the image is there.
+            let refused = match self.plan().await {
+                Ok(now) if self.is_primary_of(shard_id, &now) => Some(format!(
+                    "the copy of shard {shard_id:?} here has become the primary; it keeps what it \
+                     has"
+                )),
+                Ok(_) => None,
+                Err(error) => Some(error),
+            };
+            if let Some(refused) = refused {
+                image.discard().await;
+                return Err(refused);
+            }
+        }
+        // A stop before the end of this can leave either image.
+        self.update_placed(shard_id, |placed| placed.installed = false)?;
+        let cutoff = (
+            image.manifest.wal_generation,
+            image.manifest.wal_high_watermark,
+        );
+        node.install_image(image)
+            .await
+            .map_err(|e| format!("install from {}: {e}", source.addr))?;
+        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        self.update_placed(shard_id, |placed| {
+            if is_ready {
+                placed
+                    .generation_before
+                    .get_or_insert(placed.source_generation);
+            }
+            placed.ready = is_ready;
+            placed.installed = true;
+            placed.image_of = source.node_id.clone();
+            placed.source_generation = action.target_generation;
+            (placed.cursor_generation, placed.cursor_clock) = cutoff;
+        })?;
+        Ok(())
+    }
+}
+
+/// The image of `source`, beside the shard of `node`, whole and checked.
+async fn fetch_image(
+    node: &NodeServiceImpl,
+    source: &ShardReplicaState,
+) -> Result<StagedImage, String> {
+    let request = InstallSnapshotFromRequest {
+        source: Some(Source::PeerAddr(source.addr.clone())),
+        ..Default::default()
+    };
+    let image = node
+        .stage_image(request)
+        .await
+        .map_err(|e| format!("install from {}: {e}", source.addr))?;
+    if !image.manifest.wal_clocked {
+        image.discard().await;
+        return Err(format!(
+            "source {} has no fully clocked WAL; a replica cannot catch up from it",
+            source.addr
+        ));
+    }
+    Ok(image)
+}

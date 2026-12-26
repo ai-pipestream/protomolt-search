@@ -52,7 +52,7 @@ fn two_copies() -> ClusterPlan {
 }
 
 /// [`two_copies`] of each of `shard_ids`.
-fn two_copies_of(shard_ids: &[&str]) -> ClusterPlan {
+pub(super) fn two_copies_of(shard_ids: &[&str]) -> ClusterPlan {
     let mut plan = two_copies();
     let copies = std::mem::take(&mut plan.replicas);
     for shard_id in shard_ids {
@@ -140,9 +140,10 @@ async fn a_refused_report_of_a_copy_that_is_gone_is_named() {
     assert_eq!(reported, [("s1", false), ("s2", false)]);
 }
 
-/// The shard's rows are missing then, and the plane goes on to say so.
+/// The shard's rows are missing then. The copy keeps its role, and the plan says
+/// why it is not served.
 #[tokio::test]
-async fn a_copy_that_is_gone_is_not_reported_when_no_other_can_take_over() {
+async fn a_removed_copy_is_closed_while_no_other_can_take_over() {
     type Change = fn(&mut ClusterPlan);
     let changes: [(&str, Change); 5] = [
         ("alone", |plan| plan.replicas.truncate(1)),
@@ -160,7 +161,17 @@ async fn a_copy_that_is_gone_is_not_reported_when_no_other_can_take_over() {
     for (name, change) in changes {
         let mut plan = two_copies();
         change(&mut plan);
-        assert_eq!(reported(plan, name).await, [], "{name}");
+        let copy = plan.replicas[0].clone();
+        let [report] = &reported(plan, name).await[..] else {
+            panic!("one report, {name}");
+        };
+        assert!(report.closed.contains("has removed"), "{name}: {report:?}");
+        let closed = ShardReplicaState {
+            ready: false,
+            closed: report.closed.clone(),
+            ..copy
+        };
+        assert_eq!(*report, closed, "{name}");
     }
 }
 
@@ -334,8 +345,8 @@ async fn a_removal_that_the_plane_knows_of_is_forgotten() {
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }
 
-/// The node starts while something else has the port of its first shard, here
-/// the node before it. No shard is opened then, and each is on the disk.
+/// The node starts while something else has the ports of its shards, here the
+/// node before it. Each is on the disk, and is named with its reason and role.
 #[tokio::test]
 async fn shards_that_do_not_open_are_not_gone() {
     let plane = ScriptedPlane::new(0, &[15_000]);
@@ -352,12 +363,18 @@ async fn shards_that_do_not_open_are_not_gone() {
     let agent = NodeAgent::new(before.inner.config.clone(), Vec::new());
     *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(channel));
     agent.register().await.unwrap();
-    agent.open_placed().await.unwrap_err();
-    assert!(agent.shard_ids().is_empty());
+    assert_eq!(agent.open_placed().await, Ok(Vec::new()));
     let plan = two_copies_of(&["s0", "s1"]);
     plane.plans.lock().unwrap().push_back(plan);
     assert_eq!(agent.report_all().await, Ok(0));
-    assert_eq!(*plane.reported.lock().unwrap(), []);
+    let reported = std::mem::take(&mut *plane.reported.lock().unwrap());
+    let reasons = agent.closed_shards();
+    for (report, shard_id) in reported.iter().zip(["s0", "s1"]) {
+        assert_eq!((&*report.shard_id, report.ready), (shard_id, false));
+        assert_eq!(report.role(), ShardReplicaRole::Primary);
+        assert_eq!(report.closed, reasons[shard_id].reason);
+    }
+    assert_eq!(reported.len(), 2);
     before.stop();
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
 }

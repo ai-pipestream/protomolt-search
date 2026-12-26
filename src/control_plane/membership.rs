@@ -3,8 +3,8 @@
 use tonic::Status;
 
 use crate::pb::{
-    DrainNodeRequest, NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest,
-    ShardReplicaRole, ShardReplicaState,
+    DrainNodeRequest, NodeLease, PlacementActionKind, RegisterNodeRequest, RenewNodeLeaseRequest,
+    ReportShardRequest, ShardReplicaRole, ShardReplicaState,
 };
 
 use super::state::{
@@ -177,6 +177,9 @@ impl DurableControlPlane {
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
         let key = replica_key(&replica.shard_id, &request.node_id);
+        if !replica.closed.is_empty() {
+            Self::check_is_expected(&state, &key, &replica.shard_id, &request.node_id)?;
+        }
         // The plane gives the roles. A node reads its own from a plan, and
         // another copy can have become the primary since.
         let recorded = state.replicas.get(&key).map(|held| held.role);
@@ -201,6 +204,7 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 confirmed: true,
+                closed: replica.closed,
             },
         );
         state.revision = revision;
@@ -211,9 +215,32 @@ impl DurableControlPlane {
         Ok(())
     }
 
+    /// Refuse the report of a closed copy that the plane neither has nor is about
+    /// to have. Its node read an older plan, and nothing would ever open such a
+    /// copy or take it off the record.
+    fn check_is_expected(
+        state: &StoredState,
+        key: &str,
+        shard_id: &str,
+        node_id: &str,
+    ) -> Result<(), Status> {
+        let is_queued = state.actions.iter().any(|action| {
+            action.kind == PlacementActionKind::CopyReplica as i32
+                && action.shard_id == shard_id
+                && action.target_node_id == node_id
+        });
+        if is_queued || state.replicas.contains_key(key) {
+            return Ok(());
+        }
+        Err(Status::failed_precondition(format!(
+            "node {node_id:?} reports its copy of shard {shard_id:?} as closed, and the plane \
+             has no such copy"
+        )))
+    }
+
     /// The role a report states, after the checks that need no plane state: a
-    /// known role, an ordered hash range, tombstones within the rows, and a
-    /// slot range that holds the rows.
+    /// known role, an ordered hash range, tombstones within the rows, a slot
+    /// range that holds the rows, and no copy that is both ready and closed.
     fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
         let role = match ShardReplicaRole::try_from(replica.role) {
             Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
@@ -227,6 +254,11 @@ impl DurableControlPlane {
         if replica.hash_lo > replica.hash_hi {
             return Err(Status::invalid_argument(
                 "shard report hash range is inverted",
+            ));
+        }
+        if replica.ready && !replica.closed.is_empty() {
+            return Err(Status::invalid_argument(
+                "shard report has a copy that is ready and closed",
             ));
         }
         if replica.tombstones > replica.rows {

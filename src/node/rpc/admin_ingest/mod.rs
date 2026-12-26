@@ -4,6 +4,9 @@ mod documents;
 mod snapshot;
 mod wal_feed;
 
+#[cfg(feature = "net")]
+pub(crate) use snapshot::StagedImage;
+
 use crate::node::write_memory::InFlight;
 use crate::node::*;
 
@@ -62,12 +65,12 @@ impl NodeServiceImpl {
         _request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
         let guard = read_shard(&self.state);
-        let (num_vectors, dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
+        let (num_vectors, document_slots) = guard.vector_and_document_slots();
+        let (dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
             match guard.index.as_ref() {
                 Some(index) => {
                     let descriptor = index.descriptor();
                     (
-                        index.len() as u64,
                         index.dim_opt().unwrap_or(0) as u32,
                         index.bits_per_dimension().unwrap_or(self.config.bit_width) as u32,
                         descriptor.backend_kind,
@@ -77,7 +80,6 @@ impl NodeServiceImpl {
                 }
                 None => (
                     0,
-                    0,
                     self.config.bit_width as u32,
                     self.config.vector_backend.clone(),
                     String::new(),
@@ -85,23 +87,25 @@ impl NodeServiceImpl {
                 ),
             };
         let bm25_docs = guard.bm25.as_ref().map_or(0, Bm25Shard::doc_count);
-        let document_slots = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |shard| u64::from(shard.next_doc_id()));
         let exact_vector_rows = guard.exact_vectors.as_ref().map_or(0, |s| s.len() as u64);
         let exact_vectors_available = exact_vectors_available(&guard);
         let exact_vectors_mmap = guard
             .exact_vectors
             .as_ref()
             .is_some_and(ExactVectorStore::is_mapped);
-        let physical_docs = physical_rows(&guard);
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
+        let physical_docs = guard.rows_with_the_log();
+        let deleted_docs = guard.deleted_with_the_log();
         let (wal_generation, wal_high_watermark, wal_clocked) =
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
                 (wal.generation(), wal.high_watermark(), true)
             });
         let vector_embedding = guard.stated_embedding()?;
+        // While rows are on their way back from the log, a part that seems to
+        // be missing can be the next one to come back.
+        let open_rows = match guard.rows_in_the_log() {
+            Some(_) => None,
+            None => guard.open_rows(self.config.slot_offset),
+        };
         Ok(Response::new(HealthResponse {
             vector_embedding,
             multi_res_vector_version: 1,
@@ -128,6 +132,7 @@ impl NodeServiceImpl {
             wal_high_watermark,
             wal_clocked,
             document_slots,
+            open_rows,
         }))
     }
 
@@ -136,8 +141,7 @@ impl NodeServiceImpl {
         _request: Request<GetVectorBackendRequest>,
     ) -> Result<Response<GetVectorBackendResponse>, Status> {
         let guard = read_shard(&self.state);
-        let physical_docs = physical_rows(&guard);
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
+        let deleted_docs = guard.deleted_with_the_log();
         let (wal_generation, wal_high_watermark) = guard
             .wal
             .as_ref()
@@ -155,6 +159,8 @@ impl NodeServiceImpl {
                 wal_generation,
                 wal_high_watermark,
                 stats_epoch,
+                read_epoch: stats_epoch,
+                read_incarnation: stats_incarnation.clone(),
                 stats_incarnation,
                 leaf_shards: 1,
                 vector_embedding,
@@ -166,12 +172,14 @@ impl NodeServiceImpl {
         Ok(Response::new(GetVectorBackendResponse {
             descriptor: Some(wire_backend_descriptor(index)),
             config: Some(wire_backend_config(&config)),
-            num_vectors: index.len() as u64,
+            num_vectors: guard.vector_and_document_slots().0,
             host: Some(crate::dense_policy::local_host_profile()),
             deleted_docs,
             wal_generation,
             wal_high_watermark,
             stats_epoch,
+            read_epoch: stats_epoch,
+            read_incarnation: stats_incarnation.clone(),
             stats_incarnation,
             leaf_shards: 1,
             vector_embedding,

@@ -65,6 +65,8 @@ pub(in crate::node) enum IngestSource<'a> {
     Mapped(Box<MappedSource<'a>>),
     // Only the accepted-source staging path constructs this private iterator.
     Prepared(Box<projection::PreparedSource>),
+    /// Documents that the shard takes back from its own log.
+    Kept(std::collections::VecDeque<IngestDoc>),
 }
 
 pub(in crate::node) struct MappedSource<'a> {
@@ -119,6 +121,7 @@ impl IngestSource<'_> {
             }
             IngestSource::Mapped(source) => source.next().await,
             IngestSource::Prepared(source) => source.next(),
+            IngestSource::Kept(documents) => Ok(documents.pop_front()),
         }?;
         if projected {
             if let Some(doc) = &mut document {

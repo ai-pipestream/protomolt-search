@@ -122,10 +122,8 @@ async fn ingest_through_mock_builds_postings() {
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let stats = client
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["rust".into(), "vector".into(), "nope".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -667,10 +665,8 @@ async fn bm25_stream_stop_ends_in_a_consistent_certificate() {
     let mut client = NodeServiceClient::connect(addrs[0].clone()).await.unwrap();
     let stats = client
         .term_stats(TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["rust".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -739,10 +735,8 @@ async fn shard_local_stats_would_differ() {
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
         let stats = client
             .term_stats(TermStatsRequest {
-                version_only: false,
-                visibility: None,
                 terms: terms.clone(),
-                fields: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap()

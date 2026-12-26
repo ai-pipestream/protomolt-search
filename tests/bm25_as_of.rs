@@ -64,7 +64,7 @@ async fn add(node: &Arc<NodeServiceImpl>, texts: &[&str]) {
             ..Default::default()
         })
         .collect();
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .add_documents(tokio_stream::iter(rows))
         .await
         .unwrap();
@@ -75,7 +75,7 @@ async fn delete(node: &Arc<NodeServiceImpl>, rows: &[u64]) {
         doc_ids: rows.iter().map(|row| OFFSET + row).collect(),
         ..Default::default()
     };
-    let deleted = NodeLink::Local(node.clone())
+    let deleted = NodeLink::local(node.clone())
         .delete_documents(request)
         .await
         .unwrap()
@@ -85,7 +85,7 @@ async fn delete(node: &Arc<NodeServiceImpl>, rows: &[u64]) {
 
 async fn stats(node: &Arc<NodeServiceImpl>) -> TermStatsResponse {
     let terms = vec!["rust".to_string(), "search".into()];
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .term_stats(TermStatsRequest {
             terms: terms.clone(),
             fields: vec![FieldTerms {
@@ -138,7 +138,7 @@ async fn stream(
     let start = Bm25QueryStreamRequest {
         payload: Some(bm25_query_stream_request::Payload::Start(query)),
     };
-    let mut frames = NodeLink::Local(node.clone())
+    let mut frames = NodeLink::local(node.clone())
         .bm25_query_stream(tokio_stream::iter([start]))
         .await?
         .into_inner();
@@ -169,7 +169,7 @@ async fn stream(
 async fn answers(node: &Arc<NodeServiceImpl>, stats: &TermStatsResponse) -> Vec<Bm25QueryResponse> {
     let mut out = Vec::new();
     for query in queries(stats) {
-        let mut link = NodeLink::Local(node.clone());
+        let mut link = NodeLink::local(node.clone());
         let unary = link.bm25_query(query.clone()).await;
         out.push(unary.unwrap().into_inner());
         let (candidates, response) = stream(node, query).await.unwrap();
@@ -218,7 +218,7 @@ async fn a_shard_scores_the_rows_its_statistics_counted() {
         }],
         ..Default::default()
     };
-    let mut link = NodeLink::Local(node.clone());
+    let mut link = NodeLink::local(node.clone());
     link.commit_replacements(replaced).await.unwrap();
     let second = stats(&node).await;
     let now = answers(&node, &second).await;
@@ -246,7 +246,7 @@ async fn added_rows_stay_out_of_a_shard_without_deletes() {
 async fn refusals(node: &Arc<NodeServiceImpl>, stats: &TermStatsResponse) -> Vec<tonic::Status> {
     let mut out = Vec::new();
     for query in queries(stats) {
-        let mut link = NodeLink::Local(node.clone());
+        let mut link = NodeLink::local(node.clone());
         out.push(link.bm25_query(query.clone()).await.unwrap_err());
         out.push(stream(node, query).await.unwrap_err());
     }
@@ -260,7 +260,7 @@ async fn a_version_that_ended_is_refused_by_name() {
         vector_embedding: Some(embedding(TEST_MODEL, DIM)),
         ..config(Some(dir.join("shard.tv")))
     });
-    let mut link = NodeLink::Local(node.clone());
+    let mut link = NodeLink::local(node.clone());
     // A compaction takes only a shard with vectors.
     let backend = embedded_backend_request(DIM, 4, &[0.1; DIM], &[2.0; DIM]);
     link.configure_vector_backend(backend).await.unwrap();
@@ -396,7 +396,7 @@ async fn a_shard_that_takes_a_smaller_snapshot_still_answers() {
     let dir = dir::tempdir("smaller");
     let source = node(config(Some(dir.join("source.tv"))));
     add(&source, &["rust"]).await;
-    NodeLink::Local(source.clone())
+    NodeLink::local(source.clone())
         .flush(FlushRequest {})
         .await
         .unwrap();
@@ -409,7 +409,7 @@ async fn a_shard_that_takes_a_smaller_snapshot_still_answers() {
 
     let node = node(config(Some(dir.join("shard.tv"))));
     add(&node, &TEXTS).await;
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .flush(FlushRequest {})
         .await
         .unwrap();

@@ -24,6 +24,19 @@ pub use load::{drop_file_page_cache, load_heap, load_mapped, Mapped};
 pub use write::{write, write_with_links};
 
 const MAGIC: &[u8; 8] = b"PMHNSW01";
+
+/// Whether the file at `path` begins as a graph image does. Only names
+/// what a file is, for a message; loading still checks the whole image.
+pub fn starts_as_image(path: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let mut head = [0u8; MAGIC.len()];
+    let mut file = std::fs::File::open(path)?;
+    match file.read_exact(&mut head) {
+        Ok(()) => Ok(&head == MAGIC),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error),
+    }
+}
 const FORMAT: u32 = 1;
 const HEADER_LEN: usize = 192;
 const HEADER_CRC_AT: usize = 136;

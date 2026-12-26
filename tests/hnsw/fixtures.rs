@@ -78,7 +78,7 @@ pub(crate) async fn start_fixture() -> Fixture {
         // the provider and its config.
         client.flush(FlushRequest {}).await.unwrap();
         let backend = client
-            .get_vector_backend(GetVectorBackendRequest {})
+            .get_vector_backend(GetVectorBackendRequest::default())
             .await
             .unwrap()
             .into_inner();

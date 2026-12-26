@@ -2,6 +2,8 @@
 
 use super::failed_commit::compact_failing_the_removal;
 use super::*;
+use crate::compaction::recovery::{CommitFault, FAIL_COMMIT};
+use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{install_snapshot_from_request::Source, InstallSnapshotFromRequest};
 use std::path::{Path, PathBuf};
@@ -145,6 +147,43 @@ fn run_stranded_marker_snapshot() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stranded_marker_refuses_a_snapshot_install_a_flush_and_wal_reads() {
     tokio::task::spawn_blocking(run_stranded_marker_snapshot)
+        .await
+        .unwrap();
+}
+
+/// The next open takes the generation that the compaction read, or the one
+/// that a marker names. It would not look at what this log keeps.
+fn run_unfinished_swaps_at_a_stop() {
+    let stop = |fixture: &Fixture| {
+        let last = tokio::runtime::Handle::current().block_on(fixture.node.flush_before_exit());
+        last.flushed.map(drop).map_err(|status| (status, last.kept))
+    };
+    let index_path = |fixture: &Fixture| fixture.config.index_path.clone().unwrap();
+    let pending = Fixture::new();
+    pending_cutover(&pending);
+    pending.append(0);
+    install_at(Point::FlushSynced, index_path(&pending), |_| {
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::Removal)));
+        Ok(())
+    });
+    let stranded = Fixture::new();
+    stranded.append(0);
+    std::fs::write(marker_path(&index_path(&stranded)), b"a failed install").unwrap();
+
+    for (fixture, reason) in [(&pending, "a compaction"), (&stranded, "no cutover")] {
+        let (_, kept) = stop(fixture).unwrap_err();
+        let why = kept.unwrap_err();
+        assert!(why.contains(reason), "{why}");
+        let guard = fixture.node.state.read().unwrap();
+        let log = guard.wal.as_ref().unwrap().dir();
+        assert!(!crate::wal::note_path(log).exists());
+    }
+    stop(&pending).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_with_an_unfinished_swap_keeps_no_rows_and_says_so() {
+    tokio::task::spawn_blocking(run_unfinished_swaps_at_a_stop)
         .await
         .unwrap();
 }

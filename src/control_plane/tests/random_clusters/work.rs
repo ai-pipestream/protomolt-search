@@ -11,8 +11,8 @@ impl Cluster {
         let node = &self.nodes[at];
         let Node { lease, disk, .. } = node;
         let plan = self.plan();
-        let mut replicas = Vec::new();
-        for held in disk.values() {
+        let mut replicas = node.closed(&plan);
+        for held in disk.values().filter(|held| held.closed.is_empty()) {
             let is_it = |one: &&ShardReplicaState| {
                 one.shard_id == held.shard_id && one.node_id == lease.node_id
             };
@@ -28,6 +28,7 @@ impl Cluster {
                 self.tally.missed += 1;
                 replicas.push(ShardReplicaState {
                     ready: false,
+                    closed: String::new(),
                     role: ShardReplicaRole::Replica as i32,
                     ..copy.clone()
                 });
@@ -77,26 +78,24 @@ impl Cluster {
         }
         let lease = self.nodes[at].lease.clone();
         let done = complete(&self.plane, &lease, action.action_id, outputs, self.now);
-        if done.is_ok() {
-            self.nodes[at].removed.remove(&shard_id);
+        match done {
+            Ok(_) => drop(self.nodes[at].removed.remove(&shard_id)),
+            Err(error) => self.tell(format!("[{}],", error.message())),
         }
         self.plane.reconcile(false, self.now).unwrap();
     }
 
     fn copy(&mut self, at: usize, action: &PlacementAction) -> Option<Vec<ShardReplicaState>> {
-        let primary = ShardReplicaRole::Primary as i32;
-        let plan = self.plan();
-        let mut records = plan.replicas.iter();
-        let from = records.find(|one| one.shard_id == action.shard_id && one.role == primary)?;
+        let from = &action.source_node_id;
         let mut others = self.nodes.iter().filter(|one| one.reach != Reach::Nobody);
-        let source = others.find(|one| one.lease.node_id == from.node_id)?;
+        let source = others.find(|one| one.lease.node_id == *from)?;
         let held = source.disk.get(&action.shard_id).filter(|one| one.ready)?;
         let copied = ShardReplicaState {
             role: ShardReplicaRole::Replica as i32,
             ..held.clone()
         };
         let node = &mut self.nodes[at];
-        if from.node_id == node.lease.node_id {
+        if *from == node.lease.node_id || node.is_closed(&action.shard_id) {
             return None;
         }
         node.removed.remove(&action.shard_id);
@@ -104,6 +103,7 @@ impl Cluster {
         let told = format!("{} copies {},", node.lease.node_id, action.shard_id);
         self.tell(told);
         self.tally.copies += 1;
+        *self.copied.entry(action.action_id).or_default() += 1;
         Some(vec![copied])
     }
 
@@ -165,7 +165,7 @@ impl Cluster {
             let is_it = one.shard_id == action.shard_id && one.node_id == node_id;
             is_it && one.role == ShardReplicaRole::Primary as i32
         });
-        if is_primary {
+        if is_primary || self.nodes[at].is_closed(&action.shard_id) {
             return None;
         }
         if let Some(removed) = self.nodes[at].disk.remove(&action.shard_id) {

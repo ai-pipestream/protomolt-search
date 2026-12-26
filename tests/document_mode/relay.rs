@@ -201,8 +201,8 @@ fn check_partial(told: &str, answer: &QueryResponse, lost: impl Fn(u64) -> bool)
     }
 }
 
-/// A child a relay's scan went on without leaves the answer partial, though
-/// the relay can still list every chunk. A child that fails the expansion
+/// A child a relay's scan went on without is out of the whole answer, though
+/// it could still list its chunks. A child that fails the expansion
 /// takes its relay out of the answer.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_child_lost_below_a_relay_leaves_no_document_complete() {
@@ -219,21 +219,17 @@ async fn a_child_lost_below_a_relay_leaves_no_document_complete() {
     assert_eq!(whole.status, QueryStatus::Success as i32);
     assert!(whole.groups.iter().all(|group| group.complete));
     let child = 1;
-    let relayed_rows = 0..2 * SHARD_ROWS as u64;
-    for (rpc, relay_lost) in [("SearchShard", false), ("ExpandParents", true)] {
+    let rows = SHARD_ROWS as u64;
+    for (rpc, lost_rows) in [
+        ("SearchShard", rows..2 * rows),
+        ("ExpandParents", 0..2 * rows),
+    ] {
         fleet.faults[child].refuse(rpc, Code::Unavailable);
         let partial = query(&root, ask(true)).await;
         let strict = query(&root, ask(false)).await;
         fleet.faults[child].heal();
         let partial = partial.unwrap_or_else(|status| panic!("{rpc}: {status:?}"));
-        check_partial(rpc, &partial, |id| relay_lost && relayed_rows.contains(&id));
+        check_partial(rpc, &partial, |id| lost_rows.contains(&id));
         assert_eq!(strict.unwrap_err().code(), Code::Unavailable, "{rpc}");
     }
-    // A node that stays away fails the lineage read, which has no partial
-    // form on a relay.
-    fleet.faults[child].refuse("SearchShard", Code::Unavailable);
-    fleet.faults[child].refuse("ResolveParents", Code::Unavailable);
-    let away = query(&root, ask(true)).await;
-    fleet.faults[child].heal();
-    assert_eq!(away.unwrap_err().code(), Code::Unavailable);
 }

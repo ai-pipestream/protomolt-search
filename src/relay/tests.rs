@@ -250,6 +250,7 @@ fn request() -> TermStatsRequest {
             field: "title".into(),
             terms: vec!["court".into(), "opinion".into()],
         }],
+        ..Default::default()
     }
 }
 

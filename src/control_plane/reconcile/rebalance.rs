@@ -85,7 +85,7 @@ impl DurableControlPlane {
                 !state
                     .actions
                     .iter()
-                    .any(|action| action.shard_id == replica.shard_id)
+                    .any(|it| it.shard_id == replica.shard_id && Self::is_under_way(state, it))
             })
             .max_by_key(|replica| replica.bytes)
             .cloned();
