@@ -6,6 +6,7 @@ use crate::node::*;
 use crate::read_to_end::ReadToEnd;
 use std::future::Future;
 use std::task::Poll;
+use std::time::{Duration, Instant};
 use tokio_stream::StreamExt;
 
 #[cfg(test)]
@@ -72,25 +73,34 @@ async fn pump_floors(
     }
 }
 
+/// How long a scan runs before it reports a raise of its own. The client has
+/// to pass the raise on before any shard can prune by it, and each hop wakes a
+/// process that may be scanning. A scan that ends within this time sends its
+/// rows about as soon, and the client takes the same floor from them.
+const FIRST_RAISE_AFTER: Duration = Duration::from_micros(500);
+
 /// The scorer-side hook: publish strict raises of the running k-th best over
 /// every floor known here (gated by the node's floor knobs), and hand back
 /// the highest coordinator floor seen. The scan calls this every few dozen
 /// rows, and it takes no lock unless the floor moved. A raise goes out when
-/// nothing else waits on the response leg. One that finds something waiting
-/// is not lost: it, or a higher one by then, goes out at a later call.
+/// nothing else waits on the response leg and the scan has run for
+/// `first_raise_after`. One held back is not lost: it, or a higher one by
+/// then, goes out at a later call.
 fn floor_hook(
     service: &NodeServiceImpl,
     scan_tx: StreamTx,
     hook_cancelled: Arc<AtomicBool>,
     mut floor_rx: watch::Receiver<f32>,
+    first_raise_after: Duration,
 ) -> impl FnMut(Option<f32>) -> Option<f32> {
+    let begun = Instant::now();
     let share = service.knobs.share_floors();
     let floor_delta = service.knobs.floor_delta();
     let floor_min_interval_ms = service.knobs.floor_min_interval_ms();
-    let min_interval = (floor_min_interval_ms > 0)
-        .then(|| std::time::Duration::from_millis(floor_min_interval_ms));
+    let min_interval =
+        (floor_min_interval_ms > 0).then(|| Duration::from_millis(floor_min_interval_ms));
     let mut last_published = f32::NEG_INFINITY;
-    let mut last_at: Option<std::time::Instant> = None;
+    let mut last_at: Option<Instant> = None;
     let mut shared = *floor_rx.borrow_and_update();
     let mut open = true;
     move |seed: Option<f32>| -> Option<f32> {
@@ -123,6 +133,7 @@ fn floor_hook(
             // Behind waiting rows a raise would only grow old. A later poll
             // sends it, because it does not count as published.
             if raised
+                && (last_at.is_some() || begun.elapsed() >= first_raise_after)
                 && scan_tx.offer(Bm25QueryStreamResponse {
                     payload: Some(bm25_query_stream_response::Payload::FloorUpdate(
                         FloorUpdate { floor: seed },
@@ -130,7 +141,7 @@ fn floor_hook(
                 })
             {
                 last_published = seed;
-                last_at = Some(std::time::Instant::now());
+                last_at = Some(Instant::now());
             }
         }
         (shared != f32::NEG_INFINITY).then_some(shared)
@@ -273,7 +284,8 @@ fn scan_candidates(
     cancelled: &Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
 ) -> (Result<Bm25QueryResponse, Status>, bool, u64) {
-    let mut hook = floor_hook(service, tx.clone(), Arc::clone(cancelled), floor_rx);
+    let flag = Arc::clone(cancelled);
+    let mut hook = floor_hook(service, tx.clone(), flag, floor_rx, FIRST_RAISE_AFTER);
     let offset = service.config.slot_offset;
     let mut batches = CandidateBatches::new(tx, cancelled, offset, start.query().k as usize);
     let response = service.run_bm25_start(start, Some(&mut hook), Some(&mut batches));
@@ -287,18 +299,21 @@ fn scan_candidates(
 /// certifies completion, and its response rides along, only when it finds
 /// `cancelled` clear after its last candidate is sent. The pump sets that
 /// flag concurrently, so a `Stop` the pump reads later changes nothing.
+/// `scanning` is set once the scan waits for nothing its client has to do.
 async fn scan_and_certify(
     service: NodeServiceImpl,
     start: Bm25Start,
     tx: StreamTx,
     cancelled: Arc<AtomicBool>,
     floor_rx: watch::Receiver<f32>,
+    scanning: &AtomicBool,
 ) {
     let scoring_fingerprint = bm25_scoring_fingerprint(&start);
     let unread = u64::from(start.query().k) * RECORD as u64;
     let Ok(room) = tx.make_room(unread).await else {
         return;
     };
+    scanning.store(true, AtomicOrdering::Release);
     let candidate_tx = tx.clone();
     let outcome = tokio::task::spawn_blocking(move || {
         let _room = room;
@@ -332,6 +347,7 @@ async fn run_query_stream(
     service: NodeServiceImpl,
     mut inbound: impl RequestLeg<Bm25QueryStreamRequest> + Send + 'static,
     tx: StreamTx,
+    scanning: Arc<AtomicBool>,
 ) {
     let Some(start) = await_start(&mut inbound, &tx).await else {
         return;
@@ -341,7 +357,7 @@ async fn run_query_stream(
     let pump = pump_floors(inbound, floor_tx, Arc::clone(&cancelled));
     // The scan is polled first, so it is under way before anything else is.
     tokio::join!(
-        scan_and_certify(service, start, tx.clone(), cancelled, floor_rx),
+        scan_and_certify(service, start, tx.clone(), cancelled, floor_rx, &scanning),
         pump
     );
     // The client may still have most of the answer to read.
@@ -355,13 +371,27 @@ impl NodeServiceImpl {
     ) -> Result<Response<<Self as NodeService>::Bm25QueryStreamStream>, Status> {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let inbound = ReadToEnd::new(request);
-            let (tx, rx) = backlog(&self.config.stream_backlog);
+            let (tx, mut rx) = backlog(&self.config.stream_backlog);
+            let scanning = Arc::new(AtomicBool::new(false));
             // The start message mostly comes right behind the call, so the scan
             // can begin here, without another task to wake.
-            let mut run = Box::pin(run_query_stream(self.clone(), inbound, tx));
+            let mut run = Box::pin(run_query_stream(
+                self.clone(),
+                inbound,
+                tx,
+                Arc::clone(&scanning),
+            ));
             let begun = std::future::poll_fn(|cx| Poll::Ready(run.as_mut().poll(cx))).await;
             if begun.is_pending() {
                 tokio::spawn(run);
+            }
+            // A scan under way answers by itself, so the response opens with
+            // its first message and the client wakes once for both. A client
+            // whose start is still to come may wait for the response before
+            // it sends that, and one that keeps the scan waiting for room may
+            // have to read another stream first: theirs opens at once.
+            if scanning.load(AtomicOrdering::Acquire) {
+                rx.ready().await;
             }
             Ok(Response::new(rx))
         })
