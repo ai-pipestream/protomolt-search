@@ -31,13 +31,8 @@ fn run(
         let due = to_poll == 0 || kth != told;
         to_poll = if due { STEPS_PER_POLL } else { to_poll } - 1;
         told = kth;
-        if let Some(hook) = hooks.live.as_mut().filter(|_| due) {
-            if let Some(external) = hook(kth.map(f32::next_down)) {
-                let external = super::inclusive_floor(external);
-                if external > controls.floor {
-                    controls.floor = external;
-                }
-            }
+        if due {
+            controls.floor = hooks.exchange(kth, controls.floor);
         }
         let cutoff = Cutoff {
             floor: controls.floor,

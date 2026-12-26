@@ -7,6 +7,7 @@ use prost::Message;
 
 mod dense_policy_tests;
 mod hybrid_leg_tests;
+mod lane_tests;
 mod query_grant_tests;
 mod scan_tests;
 mod vector_read_tests;
@@ -67,7 +68,13 @@ fn node_of(
     }));
     for row in 0..docs {
         let count = if row == 0 { 1 } else { private_terms };
-        store.add_document(
+        let lineage = crate::postings::DocLineage {
+            parent_id: 1 + node_config.slot_offset + u64::from(row / 4),
+            group_id: 1,
+            span_start: row % 4,
+            span_end: row % 4 + 1,
+        };
+        store.add_document_with_lineage(
             row,
             vec!["word"; count as usize].join(" "),
             crate::postings::AnalyzedDoc::body(
@@ -78,6 +85,7 @@ fn node_of(
                 )],
                 count,
             ),
+            Some(lineage),
         );
         store.set_facet(0, row, if row == 0 { "public" } else { "private" });
     }

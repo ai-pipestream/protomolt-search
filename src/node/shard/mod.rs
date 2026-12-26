@@ -137,7 +137,7 @@ pub(in crate::node) fn score_exact_slots_checked(
     vector: &[f32],
     slots: &[usize],
     max_logical_bytes: u64,
-    parallel: usize,
+    lane: &super::HeldLane,
 ) -> Result<crate::exact_vectors::ScoredSlots, tonic::Status> {
     let predicted = (slots.len() as u64)
         .checked_mul(dim as u64)
@@ -149,7 +149,6 @@ pub(in crate::node) fn score_exact_slots_checked(
              max_logical_bytes={max_logical_bytes}"
         )));
     }
-    exact
-        .score_slots_profiled(vector, slots, parallel)
+    lane.score(exact, vector, slots)
         .map_err(|e| tonic::Status::invalid_argument(e.to_string()))
 }
