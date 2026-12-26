@@ -317,3 +317,33 @@ async fn a_state_without_the_sources_first_id_goes_on_and_gets_it() {
     assert_eq!(caught_up.source_slot_offset, Some(FIRST_ID));
     assert_eq!(rows(&child.addr).await, 3);
 }
+
+/// The log check and the shard check refuse apart: a replica of the right
+/// shard is still refused a log it does not follow, and a cursor written
+/// before log identities.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replica_of_the_shard_is_refused_a_log_it_does_not_follow() {
+    let root = test_root("log-check");
+    let primary = serve(shard(&root, "primary", "law", FIRST_ID)).await;
+    write(&primary.addr, 3).await;
+    let replica = serve(shard(&root, "replica", "law", FIRST_ID)).await;
+    let synced = sync_once(&cursor(&primary.addr, &replica.addr))
+        .await
+        .unwrap();
+    assert!(synced.clock > 0 && !synced.log_id.is_empty(), "{synced:?}");
+    write(&primary.addr, 2).await;
+    let other_log = ReplicaCursor {
+        log_id: "another-log".into(),
+        ..synced.clone()
+    };
+    sync_once(&other_log).await.expect_err("another log");
+    let unnamed = ReplicaCursor {
+        log_id: String::new(),
+        ..synced.clone()
+    };
+    let why = sync_once(&unnamed).await.expect_err("no log named");
+    assert!(why.contains("names no log"), "{why}");
+    assert_eq!(rows(&replica.addr).await, 3);
+    sync_once(&synced).await.unwrap();
+    assert_eq!(rows(&replica.addr).await, 5);
+}
