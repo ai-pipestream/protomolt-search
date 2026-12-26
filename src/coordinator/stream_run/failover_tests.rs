@@ -271,6 +271,29 @@ async fn a_full_answer_with_a_row_below_the_shared_floor_is_told() {
     );
 }
 
+/// The same answer, given to a request that takes no partial one, is an
+/// error that names the shard and what its primary broke with.
+#[tokio::test]
+async fn an_answer_left_short_by_dropped_rows_is_refused_when_none_partial_is_taken() {
+    let coordinator = scoped(false);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        (PRIMARY_OF_0, one_row(2, 0.50, b"doc-on-its-way")),
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(2)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    assert_eq!(run.short_by_dropped_rows(), Some(1));
+    let refused = run.finish(&coordinator).await.err().unwrap();
+    assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert!(refused.message().contains("shard 1 failed"), "{refused}");
+}
+
 /// The floor came from shard 0's own rows: shard 1's primary had sent
 /// nothing, so nothing was dropped and the loss alone is told.
 #[tokio::test]

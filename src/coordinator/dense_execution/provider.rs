@@ -292,9 +292,19 @@ fn shard_quality_contract(
 impl CoordinatorServiceImpl {
     /// Read the vector backend of every shard the request still asks and
     /// fold them into one provider identity, refusing any disagreement
-    /// between shards.
-    pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let backends = self.dense_backends().await?;
+    /// between shards. With `replicas`, for a search whose replicas may
+    /// answer it, a replica answers for a primary that fails on its own.
+    pub(super) async fn shard_dense_facts(
+        &self,
+        replicas: bool,
+    ) -> Result<DenseProviderFacts, Status> {
+        let mut backends = Vec::with_capacity(self.node_addrs.len());
+        for read in self.dense_backends(replicas).await? {
+            let shard = read.shard;
+            if let Some(backend) = self.backend_answer(read)? {
+                backends.push((shard, backend));
+            }
+        }
         if backends.is_empty() {
             self.require_an_answer()?;
         }

@@ -187,3 +187,29 @@ async fn a_known_shard_that_lost_its_vectors_is_still_refused() {
         );
     }
 }
+
+/// A shard's replica answers for its primary, first in the scan and then in
+/// the read beside it. The scan runs again, and the answer tells each
+/// failover once.
+#[tokio::test(start_paused = true)]
+async fn a_replica_that_answered_for_a_dropped_scan_is_told_once() {
+    let fleet = FaultyFleet::start().await;
+    for (streamed, scan) in ROUTES {
+        let mut answers = Vec::new();
+        for known in [false, true] {
+            let coordinator = fleet.replicated().with_stream_search(streamed);
+            if known {
+                search(&coordinator, &fleet).await.unwrap();
+            }
+            let scans = fleet.steady_calls.calls(scan);
+            let late = std::time::Duration::from_millis(u64::from(SHARD_TIMEOUT_MS) / 4);
+            fleet.faults.refuse(scan, Code::Unavailable);
+            fleet.faults.refuse_late(READ, late, Code::Unavailable);
+            answers.push(told(search(&coordinator, &fleet).await));
+            fleet.faults.heal();
+            let scans = fleet.steady_calls.calls(scan) - scans;
+            assert_eq!(scans, 1 + usize::from(known), "{scan}, known {known}");
+        }
+        assert_eq!(answers[0], answers[1], "{scan}");
+    }
+}

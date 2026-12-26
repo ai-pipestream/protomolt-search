@@ -3,8 +3,10 @@
 mod collect;
 mod finish;
 mod seeded;
+mod takeover;
 
 use seeded::{KnownCopies, SeededStream};
+use takeover::Pass;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
@@ -389,32 +391,45 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seeded) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, None, &KnownCopies::default())?;
-            run.collect(self).await?;
-            if run.short_by_a_broken_replica() {
-                let known = run.drop_answer(self);
-                run = self.start_stream_run(query, None, &known)?;
-                run.collect(self).await?;
-            }
-            return run.finish(self).await;
+            return self.run_unseeded(query, &KnownCopies::default()).await;
         };
         let known = KnownCopies {
             on_replica: seeded.on_replica(),
             ..Default::default()
         };
-        let mut run = self.start_stream_run(seeded.query(query), Some(&seeded), &known)?;
-        run.collect(self).await?;
-        if run.stood_by(&seeded) {
-            let mut result = run.finish(self).await?;
-            seeded.complete(&mut result);
-            return Ok(result);
-        }
-        let known = run.drop_answer(self);
-        let mut again = self.start_stream_run(query, None, &known)?;
-        again.collect(self).await?;
-        let mut result = again.finish(self).await?;
+        let run = self.start_stream_run(seeded.query(query), Some(&seeded), &known)?;
+        let known = match self.pass(run, |run| run.stood_by(&seeded)).await? {
+            Pass::Answered(mut result) => {
+                seeded.complete(&mut result);
+                return Ok(*result);
+            }
+            Pass::Dropped(known) => known,
+        };
+        let mut result = self.run_unseeded(query, &known).await?;
         result.seeded_cap_dropped = true;
         Ok(result)
+    }
+
+    /// Run `query` without a seed pass. It runs once more, of the copies
+    /// that answered, when a copy broke after its rows had raised the floor
+    /// and left the answer short, and when one broke after its scan: no
+    /// floor of a dropped row prunes that pass.
+    async fn run_unseeded(
+        &self,
+        query: StreamQuery<'_>,
+        known: &KnownCopies,
+    ) -> Result<StreamRunResult, Status> {
+        let run = self.start_stream_run(query, None, known)?;
+        let whole = |run: &StreamRun<'_>| run.short_by_dropped_rows().is_none();
+        let known = match self.pass(run, whole).await? {
+            Pass::Answered(result) => return Ok(*result),
+            Pass::Dropped(known) => known,
+        };
+        let mut run = self.start_stream_run(query, None, &known)?;
+        match run.collect(self).await {
+            Ok(()) => run.finish(self).await,
+            Err(status) => Err(run.end(self, status)),
+        }
     }
 
     /// Open the streams of one run of `query`, whose collector starts with
