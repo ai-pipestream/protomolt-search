@@ -148,6 +148,27 @@ fn a_dropped_run_leaves_what_a_shard_said_of_its_rows() {
     assert_eq!(scope.outcome().issues.len(), 1);
 }
 
+/// A shard that only gave its statistics scored nothing, but the statistics
+/// were short, and with them every score.
+#[test]
+fn a_shard_that_only_gave_statistics_is_partial() {
+    let scope = scope(true);
+    answered(&scope, 0);
+    assert_eq!(counts(&scope), [1, 1, 0, 0]);
+    scope.rows_coming_back(1, B, told(3, 1)).unwrap();
+    assert_eq!(counts(&scope), [2, 1, 1, 0]);
+}
+
+/// A route that counts its shards all at once does not count one that lacks
+/// rows as whole.
+#[test]
+fn a_route_that_heard_from_every_shard_counts_a_short_one_as_partial() {
+    let scope = scope(true);
+    scope.rows_coming_back(1, B, told(3, 1)).unwrap();
+    scope.every_shard_answered(None);
+    assert_eq!(counts(&scope), [2, 1, 1, 0]);
+}
+
 /// A relay's scan names the child; its other calls only add up what the
 /// children said. The answer has the child's issue, and counts it once.
 #[test]

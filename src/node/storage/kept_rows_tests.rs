@@ -138,6 +138,8 @@ async fn no_part_of_the_rows_is_sealed_before_the_others_are_back() {
     let first_step = move |_: &NodeServiceImpl| {
         segment_staging_hook::install_at(Point::ShardAwaited, next_step, move |node| {
             let back = physical_rows(&read_shard(&node.state));
+            // Nobody who looks for something to seal finds this tail.
+            assert_eq!(node.sealer.sealable_bytes(), None);
             node.flush_whole_rows().unwrap();
             tell.send((back, node.immutable_segments())).unwrap();
             Ok(())
@@ -149,6 +151,7 @@ async fn no_part_of_the_rows_is_sealed_before_the_others_are_back() {
     let (back, segments) = told.recv().unwrap();
     assert!(1 < back && back < 1 + rows, "{back} rows were back");
     assert_eq!(segments, 1);
+    assert!(node.sealer.sealable_bytes().is_some(), "all are back");
     node.flush_index().unwrap();
     drop(node);
     let node = NodeServiceImpl::open(config.clone(), None).unwrap();

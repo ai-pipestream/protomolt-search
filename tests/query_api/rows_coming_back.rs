@@ -3,6 +3,8 @@
 //! partial answer, a failed query when it does not, on every route, also
 //! when the shard stands behind relays.
 
+use std::sync::Arc;
+
 use super::*;
 use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
 use pipestream_search::harness::{serve_node, start_relay, TEST_MODEL};
@@ -15,11 +17,16 @@ use pipestream_search::pb::{
     QueryStatus, RowsComingBack, SearchResponse, SuggestRequest, TermStatsRequest,
     TermSuggestRequest,
 };
+use pipestream_search::phrases::PhraseIndex;
 use tonic::{Code, Status};
 
+#[path = "rows_coming_back/copies.rs"]
+mod copies;
 #[path = "rows_coming_back/listings.rs"]
 mod listings;
 use listings::listings;
+#[path = "rows_coming_back/single_calls.rs"]
+mod single_calls;
 
 /// Rows of shard 1 that its last stop kept in the log: a whole one that every
 /// search here finds, and a document without its vector behind it.
@@ -38,15 +45,25 @@ struct Restarted {
 
 impl Restarted {
     async fn start(name: &str) -> Self {
+        Self::start_with(name, None).await
+    }
+
+    /// The same, with `phrases` as the glossary of the second shard.
+    async fn start_with(name: &str, phrases: Option<Arc<PhraseIndex>>) -> Self {
         let dir = dir::tempdir(name);
         let spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
         let (addr_0, shard_0) = start_shard(spec).await;
         let mut spec = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
         spec.config.index_path = Some(dir.join("shard.tv"));
         spec.config.wal = true;
+        if let Some(phrases) = &phrases {
+            spec.config.bm25_fields = vec!["body".into(), phrases.phrase_field().into()];
+        }
         let config = spec.config.clone();
-        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-        let mut link = NodeLink::local(std::sync::Arc::new(node.clone()));
+        let node = NodeServiceImpl::open(config.clone(), None)
+            .unwrap()
+            .with_phrase_index(phrases.clone());
+        let mut link = NodeLink::local(Arc::new(node.clone()));
         load_linked_shard(link.clone(), spec).await;
         link.flush(FlushRequest {}).await.unwrap();
         let kept = [N_DOCS, N_DOCS + 1].map(|id| fleet_document(id, false));
@@ -59,7 +76,9 @@ impl Restarted {
         assert_eq!(last.unsealed, KEPT);
         drop((link, node));
 
-        let node = NodeServiceImpl::open(config, None).unwrap();
+        let node = NodeServiceImpl::open(config, None)
+            .unwrap()
+            .with_phrase_index(phrases);
         let (addr_1, shard_1) = serve_node(node.clone()).await;
         Self {
             addrs: vec![addr_0, addr_1],
@@ -85,7 +104,7 @@ impl Restarted {
 
     /// Any write has the shard bring its rows back first.
     async fn bring_back(&self) {
-        let mut link = NodeLink::local(std::sync::Arc::new(self.node.clone()));
+        let mut link = NodeLink::local(Arc::new(self.node.clone()));
         let nothing = DeleteDocumentsRequest::default();
         link.delete_documents(nothing).await.unwrap();
     }
@@ -340,26 +359,6 @@ async fn a_request_that_refuses_a_partial_answer_fails_while_rows_are_coming_bac
     for (route, answer) in ask_all(&coordinator, &fleet.qvec, Some(false)).await {
         let error = answer.expect_err(&route);
         assert_refused(&route, &error);
-    }
-}
-
-/// A copy of the shard has the sealed rows alone and no word of the others, so
-/// it does not answer for the shard while they are coming back.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replica_does_not_hide_that_rows_are_coming_back() {
-    let fleet = Restarted::start("coming_back_replica").await;
-    let copy = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
-    let (copy, _copy) = start_shard(copy).await;
-    let coordinator = fleet.coordinator().with_replicas(vec![None, Some(copy)]);
-    for streaming in [false, true] {
-        let coordinator = coordinator.clone().with_stream_search(streaming);
-        for (route, answer) in ask_all(&coordinator, &fleet.qvec, Some(false)).await {
-            assert_refused(&route, &answer.expect_err(&route));
-        }
-    }
-    for (route, answer) in ask_all(&coordinator, &fleet.qvec, None).await {
-        let said = answer.unwrap_or_else(|error| panic!("{route}: {error}"));
-        assert_says_so(&route, &said, &fleet.addrs[1]);
     }
 }
 
