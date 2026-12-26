@@ -58,6 +58,12 @@ fn an_excluded_filter_is_searched_as_words() {
         "Hotels weder in Berlin noch in Paris",
         "hotels in Berlin in 2024 are excluded",
         "hotels, Berlin aside",
+        "exclude the following: Berlin",
+        "hotels excluding the following cities: Berlin, Paris",
+        "hotels not: Berlin",
+        "hotels except, Berlin",
+        "hotels except, of course, Berlin",
+        "hotels not, repeat not, in Berlin",
         "no v2.0 laptops from Berlin",
         "anywhere bar Berlin",
         "filter out Berlin",
@@ -159,6 +165,13 @@ fn a_filter_that_nothing_turns_stays() {
         ),
         ("hotels in Berlin, not Paris", berlin, "hotels , not Paris"),
         ("Not today. Hotels in Berlin", berlin, "Not today. Hotels"),
+        ("No, hotels in Berlin", berlin, "No, hotels"),
+        (
+            "not cheap, of course, Berlin",
+            berlin,
+            "not cheap, of course,",
+        ),
+        ("cheap hotels: Berlin", berlin, "cheap hotels:"),
         (
             "laptops starting under $5000",
             "< 5000.0",
@@ -210,6 +223,9 @@ fn only_the_turned_filter_is_dropped() {
     let (cel, text) = read("not in 2024, hotels in Berlin");
     assert!(cel.contains("Berlin") && !cel.contains("doc_date"), "{cel}");
     assert_eq!(text, "not in 2024, hotels");
+    let (cel, text) = read("I do not like 2024: hotels in Berlin");
+    assert!(cel.contains("Berlin") && !cel.contains("doc_date"), "{cel}");
+    assert_eq!(text, "I do not like 2024: hotels");
     let (cel, text) = read("hotels in Berlin, reports 2024 excluded");
     assert!(cel.contains("Berlin") && !cel.contains("doc_date"), "{cel}");
     assert_eq!(text, "hotels , reports 2024 excluded");
