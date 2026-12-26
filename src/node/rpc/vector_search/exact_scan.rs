@@ -102,7 +102,7 @@ impl ExactChunkAccum {
         exec: &mut SearchShardExec,
         allow: Option<&crate::boolean_bits::Bits>,
         ranges: &[(usize, usize)],
-        parallel: usize,
+        lane: &HeldLane,
     ) -> Result<(), Status> {
         let k = exec.start.k as usize;
         if k == 0 {
@@ -130,8 +130,8 @@ impl ExactChunkAccum {
                 )?;
                 if !self.slots.is_empty() {
                     let t0 = std::time::Instant::now();
-                    let scored = exact
-                        .score_slots_profiled(&exec.start.vector, &self.slots, parallel)
+                    let scored = lane
+                        .score(exact, &exec.start.vector, &self.slots)
                         .map_err(|e| Status::internal(format!("exact FP32 scan failed: {e}")))?;
                     self.stats.chunk_calls += 1;
                     self.stats.scan_nanos +=
@@ -179,7 +179,7 @@ impl ExactChunkAccum {
 
 pub(super) fn run_exact_fp32_shard_scan(
     mut exec: SearchShardExec,
-    parallel: usize,
+    lane: &HeldLane,
 ) -> Result<DonePayload, Status> {
     let state = Arc::clone(&exec.state);
     let guard = read_shard(&state);
@@ -199,7 +199,7 @@ pub(super) fn run_exact_fp32_shard_scan(
     };
     if exec.start.k > 0 {
         acc.stats.parts = exact_part_counts(&guard, rows, filters.allow.as_ref());
-        acc.score_ranges(exact, &mut exec, filters.allow.as_ref(), &ranges, parallel)?;
+        acc.score_ranges(exact, &mut exec, filters.allow.as_ref(), &ranges, lane)?;
         if acc.stats.fp32_rows_scored != admitted {
             return Err(Status::internal(format!(
                 "exact FP32 scan scored {} rows, expected {admitted} admitted live vector rows",

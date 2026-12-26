@@ -91,7 +91,6 @@ fn run_unsealed_failure_after_publication(fault: AfterPublication) {
     compact_failing(&node, fault);
     assert_nothing_published(&node, &index_path, Some(SegmentSetManifest::default()));
     assert_eq!(served_texts(&node), texts(&[("row", 4)]));
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
     append_rows(&node, "later", 2);
     node.flush_index().unwrap();
@@ -137,7 +136,6 @@ async fn a_publication_before_a_failure_without_a_live_row_leaves_no_manifest() 
 
         compact_failing(&node, AfterPublication::Adoption);
         assert_nothing_published(&node, &index_path, None);
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
         append_rows(&node, "later", 2);
         node.flush_index().unwrap();
@@ -172,7 +170,6 @@ fn run_sealed_failure_after_publication(fault: AfterPublication) {
     assert_eq!(std::fs::read(&manifest).unwrap(), before);
     assert_eq!(segment_dirs(&index_path), sealed);
     assert!(!wal::gen_dir(&wal::wal_dir(&index_path), 1).exists());
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
     append_rows(&node, "later", 2);
     node.flush_index().unwrap();
@@ -231,7 +228,6 @@ async fn a_restart_while_an_unsealed_shards_commit_is_pending_rolls_back_to_noth
         let node = NodeServiceImpl::open(config.clone(), None).unwrap();
         assert_nothing_published(&node, &index_path, Some(SegmentSetManifest::default()));
         assert_eq!(served_texts(&node), Vec::<String>::new());
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
         append_rows(&node, "later", 3);
         node.flush_index().unwrap();
         drop(node);

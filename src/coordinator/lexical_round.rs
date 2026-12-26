@@ -265,6 +265,9 @@ impl CoordinatorServiceImpl {
         heap: Option<&Arc<Mutex<Bm25StreamHeap>>>,
         fingerprint: Option<&String>,
     ) {
+        if self.query_progress.is_none() {
+            return;
+        }
         if let (Some(heap), Some(fingerprint)) = (heap, fingerprint) {
             let snapshot = super::lexical_stream::lexical_snapshot(
                 &heap.lock().expect("BM25 stream heap poisoned"),

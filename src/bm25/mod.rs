@@ -236,6 +236,14 @@ pub type CandidateHook<'a> = &'a mut dyn CandidateSink;
 pub trait CandidateSink {
     /// `doc` is among the best of its shard so far, with this score.
     fn offer(&mut self, doc: u32, score: f32);
+    /// No row that scores under `floor` is in the answer any more, one that
+    /// was offered before included.
+    fn rule_out(&mut self, _floor: f32) {}
+    /// The search as a whole has reached `floor`, which rules rows out like
+    /// the scan's own. Told again at every look, raised or not.
+    fn reached(&mut self, floor: f32) {
+        self.rule_out(floor);
+    }
     /// Nothing more is offered. What was may go out now, while the scan
     /// looks up what its answer says of each row.
     fn finish(&mut self) {}

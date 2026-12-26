@@ -402,7 +402,8 @@ service NodeService {
   // minutes, not seconds. Refuses by name when the shard has no WAL and
   // its catalog does not qualify for compaction from its sealed segments,
   // the log carries unclocked records, a compaction or bulk BM25 build
-  // is already running, or the work directory is not empty. A row caught
+  // is already running, or the work directory is in use or holds files that
+  // no compaction of this shard left. A row caught
   // between AddDocuments and AddVectors also refuses by name
   // (FAILED_PRECONDITION naming the tail's counts): the cut sits at a row
   // boundary, and a shard without a WAL needs one at every later seal of
@@ -1270,10 +1271,12 @@ message ApplyWalBindingResponse {
 
 message CompactShardRequest {
   // Scratch directory for the build. Empty = `<index path>.compact`,
-  // beside the index. Must be empty (or absent) and on the same
+  // beside the index. Must be empty, absent or left by an
+  // earlier compaction of this shard (which this one clears), and on the same
   // filesystem as the index: the finished generation is renamed into
-  // place, never copied. Removed on success; left for inspection on
-  // failure, and a retry then refuses it by name.
+  // place, never copied. Removed on success and when the run
+  // stops before its commit marker; left for inspection after a later
+  // failure, until the next compaction clears it.
   string work_dir = 1;
   // The tail loop keeps applying the live log to the shadow with no
   // lock held until a pass consumes fewer than this many records, then
@@ -1434,13 +1437,17 @@ message ShardHealth {
   bool is_replica = 3;
   // Whether the probe got an answer; `error` says why not.
   bool reachable = 4;
+  // Set on a target that answered too, when it cannot be the shard it is
+  // listed as: it serves another collection, a replica's ids do not start
+  // where its primary's do, or two shards hold the same ids.
   string error = 5;
   // The target's own report, when reachable.
   HealthResponse health = 6;
-  // CRITICAL when the probe got no answer. WARN when it did, but a query
-  // on this coordinator timed out on the shard, found it unavailable or
-  // was served by its replica, and the shard's primary has not answered
-  // both a health probe and a query cleanly since. OK otherwise.
+  // CRITICAL when `error` is set: the probe got no answer, or one that
+  // cannot be this shard's. WARN when a query on this coordinator timed out
+  // on the shard, found it unavailable or was served by its replica, and
+  // the shard's primary has not answered both a health probe and a query
+  // cleanly since. OK otherwise.
   HealthStatus status = 7;
   // The reason of the query issue that stands against the shard; unset
   // when none does.
@@ -1470,8 +1477,8 @@ message ClusterHealthResponse {
   // collections (each CollectionHealth carries its own).
   uint64 topology_generation = 5;
   // The worst status among `targets`, except that a shard with one
-  // reachable target and one unreachable target is WARN: its queries are
-  // still answered. On the listing of named collections, the worst status
+  // CRITICAL target and one that is not is WARN: its queries are still
+  // answered. On the listing of named collections, the worst status
   // among the collections.
   HealthStatus status = 6;
 }

@@ -3,8 +3,9 @@
 
 use http_body_util::BodyExt;
 use pipestream_search::pb::{
-    search_shard_response, stream_search_request, stream_search_response, SearchShardResponse,
-    StreamSearchRequest, StreamSearchResponse,
+    bm25_query_stream_response, search_shard_response, stream_search_request,
+    stream_search_response, Bm25QueryStreamResponse, SearchShardResponse, StreamSearchRequest,
+    StreamSearchResponse,
 };
 use prost::Message;
 use tonic::body::Body;
@@ -33,23 +34,65 @@ pub(super) fn failed_at_end(answer: http::Response<Body>, code: Code) -> http::R
     })
 }
 
-/// A `StreamSearch` answer cut before its first summary and failed there
+/// Where [`rows_then_failed`] cuts an answer.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Cut {
+    /// Before a `StreamSearch` summary or a BM25 completion.
+    BeforeSummary,
+    /// Right after a `StreamSearch` scan's certificate, before any candidate
+    /// is asked for.
+    AfterReady,
+}
+
+/// Whether `message`, of an answer to the RPC named `rpc`, certifies the scan
+/// its rows came from: a `StreamSearch` summary or a BM25 completion.
+fn certifies(rpc: &str, message: &[u8]) -> bool {
+    if rpc == "Bm25QueryStream" {
+        return Bm25QueryStreamResponse::decode(message).is_ok_and(|answer| {
+            matches!(
+                answer.payload,
+                Some(bm25_query_stream_response::Payload::Completion(_))
+            )
+        });
+    }
+    StreamSearchResponse::decode(message).is_ok_and(|answer| {
+        matches!(
+            answer.payload,
+            Some(stream_search_response::Payload::Summary(_))
+        )
+    })
+}
+
+/// Whether `message`, of a `StreamSearch` answer, says that the scan's
+/// candidates are ready to be asked for.
+fn says_ready(message: &[u8]) -> bool {
+    StreamSearchResponse::decode(message).is_ok_and(|answer| {
+        matches!(
+            answer.payload,
+            Some(stream_search_response::Payload::IdentityReady(_))
+        )
+    })
+}
+
+/// A streamed answer to the RPC named `rpc`, cut at `cut` and failed there
 /// with `code`.
-pub(super) fn rows_then_failed(answer: http::Response<Body>, code: Code) -> http::Response<Body> {
+pub(super) fn rows_then_failed(
+    (rpc, cut): (String, Cut),
+    answer: http::Response<Body>,
+    code: Code,
+) -> http::Response<Body> {
     answer.map(|mut body| {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
+            let mut ready = false;
             while let Some(Ok(frame)) = body.frame().await {
                 let Ok(data) = frame.into_data() else { break };
                 let rows = leading_messages(&data, |message| {
-                    StreamSearchResponse::decode(message).is_ok_and(|answer| {
-                        !matches!(
-                            answer.payload,
-                            Some(stream_search_response::Payload::Summary(_))
-                        )
-                    })
+                    let passes = !ready && !certifies(&rpc, message);
+                    ready |= cut == Cut::AfterReady && says_ready(message);
+                    passes
                 });
-                let cut = rows < data.len();
+                let cut = rows < data.len() || ready;
                 let sent = Ok::<_, Status>(http_body::Frame::data(data.slice(..rows)));
                 if tx.send(sent).await.is_err() {
                     return;
@@ -115,11 +158,11 @@ fn leading_floors(frame: &[u8]) -> usize {
 }
 
 /// How many bytes of whole messages that `wanted` accepts `frame` opens with.
-fn leading_messages(frame: &[u8], wanted: impl Fn(&[u8]) -> bool) -> usize {
+fn leading_messages(frame: &[u8], mut wanted: impl FnMut(&[u8]) -> bool) -> usize {
     let mut at = 0;
     while let Some(prefix) = frame.get(at + 1..at + 5) {
         let end = at + 5 + u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
-        if !frame.get(at + 5..end).is_some_and(&wanted) {
+        if !frame.get(at + 5..end).is_some_and(&mut wanted) {
             break;
         }
         at = end;
