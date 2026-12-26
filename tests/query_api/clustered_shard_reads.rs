@@ -181,3 +181,50 @@ async fn a_clustered_query_under_a_policy_goes_on_without_a_lost_shard() {
     }
     assert_eq!(answers[0], answers[1]);
 }
+
+/// An exhaustive FP32 query reads every row of the shards that are left, and
+/// says no more of its coverage than the shards' own scan does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exhaustive_clustered_fp32_query_goes_on_without_a_lost_shard() {
+    use pipestream_search::pb::{DenseExecutionMode, DensePrecisionRequest};
+    let fleet = FaultyFleet::start().await;
+    let clustered = fleet.coordinator().with_clustered_turbovec(
+        clustered_backend().await,
+        "vector",
+        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+    );
+    let request = |partial| QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(common::dense_selection(
+            "vec",
+            fleet.qvec.clone(),
+            DenseExecutionMode::Exhaustive as i32,
+            DensePrecisionRequest::Fp32 as i32,
+        )),
+        allow_partial_results: Some(partial),
+        ..Default::default()
+    };
+    let whole = query(&clustered, request(true)).await.unwrap();
+    assert_eq!(whole.hits.len(), N_DOCS);
+    for only_health in [false, true] {
+        let down = tonic::Code::Unavailable;
+        match only_health {
+            false => fleet.faults.take_down(down),
+            true => fleet.faults.refuse("Health", down),
+        }
+        let partial = query(&clustered, request(true)).await;
+        let strict = query(&clustered, request(false)).await;
+        fleet.faults.take_down(down);
+        let embedded = query(&fleet.coordinator(), request(true)).await.unwrap();
+        fleet.faults.heal();
+        assert_eq!(strict.unwrap_err().code(), down);
+        let partial = partial.unwrap();
+        assert_eq!(partial.status, QueryStatus::Warn as i32);
+        assert_eq!(partial.coverage, coverage(2, 1, 1));
+        assert_eq!(rows(&partial), rows(&embedded));
+        let claimed = |answer: &pipestream_search::pb::QueryResponse| {
+            answer.dense_execution.as_ref().map(|dense| dense.coverage)
+        };
+        assert_eq!(claimed(&partial), claimed(&embedded));
+    }
+}

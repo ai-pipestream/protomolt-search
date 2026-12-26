@@ -45,6 +45,8 @@ mod clustered_deletes;
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_second_run.rs"]
+mod clustered_second_run;
 #[path = "query_api/clustered_shard_reads.rs"]
 mod clustered_shard_reads;
 #[path = "query_api/collapse.rs"]
