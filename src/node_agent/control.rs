@@ -218,7 +218,11 @@ impl NodeAgent {
                 && record.is_some_and(|record| record.slot_offset == placed.slot_offset)
         };
         let (generation, ready) = match &shard.placed {
-            Some(placed) => (placed.source_generation, placed.ready || is_taken(placed)),
+            Some(placed) => {
+                let is_primary = role == ShardReplicaRole::Primary as i32;
+                let generation = placed.reported_generation(is_primary);
+                (generation, placed.ready || is_taken(placed))
+            }
             None => (health.wal_generation, true),
         };
         let index_path = shard.node.config().index_path.clone();

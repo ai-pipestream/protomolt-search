@@ -344,8 +344,14 @@ which the plane acknowledges):
    lock, the copy stages, verifies, and installs the image, and learns
    the WAL cutoff it contains. No image goes over a copy that the plan
    has as the primary: it has writes of its own. A ready copy that needs
-   another image is reported as not ready first, so that the plane does
-   not make it the primary meanwhile.
+   another image stays ready while that comes, because the source can be
+   lost meanwhile. Once the image is there and checked, the copy refuses
+   the writes of clients, asks for the plan again, and takes the image
+   only if it is still a replica; a plane that doesn't answer leaves it
+   as it is. It has the old image or the new one at any time, also after
+   a stop, so it can take over at any time. Until it has caught up it is
+   reported with the generation it had, so no search is routed to it that
+   was not before.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under

@@ -67,6 +67,8 @@ pub(crate) use self::publication::{
     INTERRUPT_MAINTENANCE,
 };
 pub(crate) use self::rpc::collapse_conflict;
+#[cfg(feature = "net")]
+pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
     physical_rows, read_shard, timestamp_to_epoch_micros, validate_geo_filter,

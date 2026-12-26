@@ -137,14 +137,15 @@ impl NodeAgent {
     /// Placed replicas that finished their bootstrap keep following their
     /// primary between plan changes. Every replica is tried; the first
     /// failure is returned.
-    async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
+    pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
         let mut first_error = None;
         for shard_id in self.shard_ids() {
             let Some(placed) = self.placed(&shard_id) else {
                 continue;
             };
-            if !placed.ready || placed.completed_action == 0 {
+            // Without `installed` the cursor can be that of another image.
+            if !placed.ready || !placed.installed || placed.completed_action == 0 {
                 continue;
             }
             let Some(primary) = plan.replicas.iter().find(|record| {

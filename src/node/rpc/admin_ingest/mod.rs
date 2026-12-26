@@ -4,6 +4,9 @@ mod documents;
 mod snapshot;
 mod wal_feed;
 
+#[cfg(feature = "net")]
+pub(crate) use snapshot::StagedImage;
+
 use crate::node::*;
 
 /// Whether the exact-vector sidecar covers every row the shard serves.
