@@ -23,6 +23,9 @@ use tonic::{Code, Request, Status};
 #[path = "common/ingest.rs"]
 mod ingest;
 
+#[path = "lexical_outputs/by_hand.rs"]
+mod by_hand;
+
 const SHARDS: usize = 3;
 const ROWS: usize = 200;
 const ALL: u32 = (SHARDS * ROWS) as u32;
@@ -54,6 +57,11 @@ fn body(row: u64) -> String {
     words.join(" plain ")
 }
 
+fn title(row: u64) -> String {
+    let york = mixed(row) >> 9 & 1 == 0;
+    if york { "york" } else { "food" }.into()
+}
+
 /// Every fifth row has no year.
 fn year(row: u64) -> Option<f64> {
     (!row.is_multiple_of(5)).then(|| (mixed(row) % 37) as f64)
@@ -83,12 +91,7 @@ async fn shard(at: usize) -> (String, Server) {
         analysis: Some(body_spec()),
         fields: vec![DocumentField {
             field: "title".into(),
-            text: if mixed(row) >> 9 & 1 == 0 {
-                "york"
-            } else {
-                "food"
-            }
-            .into(),
+            text: title(row),
             analysis: Some(body_spec()),
         }],
         numerics: Vec::from_iter(year(row).map(|value| NumericValue {
