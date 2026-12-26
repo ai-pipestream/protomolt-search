@@ -334,8 +334,9 @@ open by name.
 
 `COPY_REPLICA` on a target node runs this sequence, idempotent across a
 crash at any point (the durable `placed.toml` says where to resume:
-a half-installed shard installs again, a finished copy reports again
-and re-sends its completion, which the plane acknowledges):
+a half-installed shard installs again, and so does one with the image of
+another node; a finished copy reports again and re-sends its completion,
+which the plane acknowledges):
 
 1. Place: open a new shard under `<root>/shards/<shard_id>/` with the
    source's slot offset, hash range, and collection, on a fresh
@@ -343,7 +344,16 @@ and re-sends its completion, which the plane acknowledges):
 2. Install: `InstallSnapshotFrom{peer_addr}` against the source's
    listener (`docs/snapshots.md`): the source exports under its read
    lock, the copy stages, verifies, and installs the image, and learns
-   the WAL cutoff it contains.
+   the WAL cutoff it contains. No image goes over a copy that the plan
+   has as the primary: it has writes of its own. A ready copy that needs
+   another image stays ready while that comes, because the source can be
+   lost meanwhile. Once the image is there and checked, the copy refuses
+   the writes of clients, asks for the plan again, and takes the image
+   only if it is still a replica; a plane that doesn't answer leaves it
+   as it is. It has the old image or the new one at any time, also after
+   a stop, so it can take over at any time. Until it has caught up it is
+   reported with the generation it had, so no search is routed to it that
+   was not before.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
@@ -676,6 +686,15 @@ ready output, SPLIT returns every child, and DROP returns no output. Completion
 validates the assigned node, target generation, scoring and analysis identity,
 row conservation, dense tombstone-free rewrite, and exact hash-range tiling.
 Invalid or partial output leaves the action and live topology unchanged.
+
+A copy, a split, a compaction and a merge start from the primary of the shard.
+When another copy has become the primary since, or the primary has another
+generation, the plane takes the action back, refuses its result and plans it
+again: the new primary can have writes that the old one lacks. A copy that
+has become the primary itself is still completed: when a node is being emptied,
+that happens as soon as the copy is reported. A copy that a lost node was to
+make stays listed for that node, and holds off no split, compaction or
+rebalance of the shard.
 
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.

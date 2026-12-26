@@ -15,6 +15,21 @@ use super::DurableControlPlane;
 
 use self::apply::Completion;
 
+/// Whether the result of `action` can be taken while `primary` is the primary of
+/// its shard. A copy or another shard is made of the primary, and one that was
+/// planned for an earlier primary can lack writes that the present one has. A
+/// copy can have become the primary itself, once its node had reported it.
+pub(super) fn is_current(action: &StoredAction, primary: &StoredReplica) -> bool {
+    use PlacementActionKind::{CompactShard, CopyReplica, MergeShards, SplitShard};
+    let is_source = primary.node_id == action.source_node_id;
+    let is_on = match PlacementActionKind::try_from(action.kind) {
+        Ok(CopyReplica) => is_source || primary.node_id == action.target_node_id,
+        Ok(SplitShard | CompactShard | MergeShards) => is_source,
+        _ => return true,
+    };
+    is_on && primary.generation == action.source_generation
+}
+
 impl DurableControlPlane {
     fn checked_output(
         state: &StoredState,
@@ -187,22 +202,29 @@ impl DurableControlPlane {
     }
 
     /// The replica the action reads from: the planned source, else the
-    /// shard's primary, at the generation the plan saw.
+    /// shard's primary, at the generation the plan saw. Fails if the primary
+    /// is another one than the action was planned for ([`is_current`]).
     fn action_source(state: &StoredState, action: &StoredAction) -> Result<StoredReplica, Status> {
+        let primary = state.replicas.values().find(|replica| {
+            replica.shard_id == action.shard_id && replica.role == StoredRole::Primary
+        });
         let source = state
             .replicas
             .get(&replica_key(&action.shard_id, &action.source_node_id))
-            .or_else(|| {
-                state.replicas.values().find(|replica| {
-                    replica.shard_id == action.shard_id && replica.role == StoredRole::Primary
-                })
-            })
+            .or(primary)
             .cloned()
             .ok_or_else(|| Status::failed_precondition("placement action source is missing"))?;
         if source.generation != action.source_generation {
             return Err(Status::failed_precondition(
                 "placement action source generation changed after planning",
             ));
+        }
+        if primary.is_some_and(|primary| !is_current(action, primary)) {
+            return Err(Status::failed_precondition(format!(
+                "action {} was planned when node {:?} had the primary of shard {:?}, which has \
+                 changed since",
+                action.action_id, action.source_node_id, action.shard_id
+            )));
         }
         Ok(source)
     }

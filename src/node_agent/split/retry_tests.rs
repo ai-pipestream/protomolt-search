@@ -48,14 +48,14 @@ mod settle;
 
 const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
-pub(super) const ROWS: u64 = 8;
+pub(in crate::node_agent) const ROWS: u64 = 8;
 pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
 /// The preface of an HTTP/2 client and its empty SETTINGS frame.
 const HTTP2_CLIENT_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
 /// Far above the time a closed connection takes to end.
 const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
-type Server = JoinHandle<Result<(), tonic::transport::Error>>;
+pub(in crate::node_agent) type Server = JoinHandle<Result<(), tonic::transport::Error>>;
 
 pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
@@ -69,7 +69,10 @@ pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
 }
 
 /// `messages` as an append stream, one row each, under the rows' `keys`.
-fn keyed<T>(messages: Vec<T>, keys: &[Vec<u8>]) -> Request<Iter<std::vec::IntoIter<T>>> {
+pub(in crate::node_agent) fn keyed<T>(
+    messages: Vec<T>,
+    keys: &[Vec<u8>],
+) -> Request<Iter<std::vec::IntoIter<T>>> {
     let mut request = Request::new(tokio_stream::iter(messages));
     let keys = MetadataValue::from_bytes(&encode_stable_keys(keys).unwrap());
     request
@@ -86,7 +89,7 @@ pub(super) async fn source(dir: &Path) -> ServedShard {
 
 /// A served shard over `index` with the rows of `s0`, its address, and its
 /// server.
-async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
     let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
     let (addr, server) = serve_node(node.clone()).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -130,7 +133,7 @@ pub(super) fn agent_under(
 }
 
 /// Such an agent over the shards of its configuration.
-fn agent_with(
+pub(in crate::node_agent) fn agent_with(
     dir: &Path,
     node_id: &str,
     control_addr: &str,
@@ -286,7 +289,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     assert_eq!(rows, ROWS, "stopped {stopped}");
 }
 
-pub(super) fn directory(test: &str) -> PathBuf {
+pub(in crate::node_agent) fn directory(test: &str) -> PathBuf {
     let name = format!("node-agent-split-{test}-{}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     std::fs::create_dir(&dir).unwrap();

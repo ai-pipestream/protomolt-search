@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use tonic::Status;
 
+use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
     StoredState,
@@ -102,6 +103,7 @@ impl DurableControlPlane {
         let Some(primary) = primary else {
             return Ok(());
         };
+        Self::end_outdated(state, &primary);
         let primary_state = state
             .nodes
             .get(&primary.node_id)
@@ -109,6 +111,22 @@ impl DurableControlPlane {
             .unwrap_or(StoredNodeState::Expired);
         self.queue_copy(state, &primary, primary_state)?;
         self.queue_rewrite(state, &primary, primary_state)
+    }
+
+    /// Take back what was planned for an earlier primary of the shard, or for
+    /// an earlier generation. The result would be refused, and as long as it is
+    /// queued, nothing else is planned in its place.
+    fn end_outdated(state: &mut StoredState, primary: &StoredReplica) {
+        state
+            .actions
+            .retain(|action| action.shard_id != primary.shard_id || is_current(action, primary));
+    }
+
+    /// Whether the node that is to do `action` is there. One that is lost can
+    /// be away for good, so what it has left to do holds nothing else off.
+    pub(super) fn is_under_way(state: &StoredState, action: &StoredAction) -> bool {
+        let node = state.nodes.get(&action.target_node_id);
+        node.is_some_and(|node| node.state != StoredNodeState::Expired)
     }
 
     /// When the shard's ready primary is missing or its node is not
@@ -217,7 +235,7 @@ impl DurableControlPlane {
     }
 
     /// Queue a split or a compaction for a shard whose primary is active
-    /// and has no copy pending: a rewrite never competes with a copy.
+    /// and has no copy under way: a rewrite never competes with a copy.
     fn queue_rewrite(
         &self,
         state: &mut StoredState,
@@ -227,6 +245,7 @@ impl DurableControlPlane {
         let copy_pending = state.actions.iter().any(|action| {
             action.shard_id == primary.shard_id
                 && action.kind == PlacementActionKind::CopyReplica as i32
+                && Self::is_under_way(state, action)
         });
         if primary_state != StoredNodeState::Active || copy_pending {
             return Ok(());
