@@ -54,6 +54,7 @@ pub mod exact_vectors;
 pub mod fail_stop;
 #[cfg(feature = "net")]
 pub mod harness;
+mod heap_size;
 pub mod hnsw;
 pub mod index_contract;
 pub mod link;

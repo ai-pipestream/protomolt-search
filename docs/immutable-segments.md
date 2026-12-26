@@ -210,6 +210,61 @@ serves. A source can have lost its calibration to a restart under an earlier
 build while its log still names it; its children then start without one, and
 take the same calibration again as the source does.
 
+### Memory for rows in no segment yet
+
+A count of rows does not bound memory: a row takes what its text and its
+vector take, and a process serves many shards. `--write-memory-bytes`
+(config `write_memory_bytes`) is one limit over every shard of the process.
+It counts, as rows arrive:
+
+- the documents and vectors of every tail,
+- those a seal is writing out, until its segment is published,
+- the requests and analyses each open ingest stream has in flight.
+
+Unset, it is a quarter of the memory the process may use, which
+`docs/mmap-vectors.md` defines under "Memory for scanning". That default is for
+one process on a machine; several that share one are each given their part.
+
+- **Past half of the limit** the largest tail that can be sealed is sealed
+  while writes go on, one at a time, whichever shard it belongs to. Writes
+  reach the limit only when they outrun the disk.
+- **When vectors complete a tail** past that half, the tail is sealed then:
+  with documents and vectors sent in turn there may be no complete tail to
+  find a moment later. A tail under its share of a quarter of the limit is
+  left to grow.
+- **At the limit** a write waits for the seal. A stream first applies the
+  documents it has in flight and takes no more meanwhile. Vectors for
+  documents the tail holds are always taken, because those documents cannot
+  be sealed without them.
+- **When nothing can be sealed** a write waits for as long as vectors that
+  documents wait for keep landing on any shard. It is refused with
+  `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no
+  shard waits for any, as when the rows belong to shards that seal nothing: those with no
+  index path, and those with vectors and no documents. The message says what
+  holds the memory. Rows applied before the refusal stay; `Health` reports how many the
+  shard holds (`document_slots`). A driver that sends blocks of documents and
+  then their vectors to many shards at once needs a limit of about twice one
+  block of each. A tail whose seal failed is passed over for the next largest.
+- **A document larger than the whole limit** gets in once the tails before it
+  are sealed. The limit can be passed by one document for each open stream.
+- **A compaction's own copy** of the rows written while it runs is outside the
+  limit, until the flush that closes the compaction has sealed it: no write can
+  have it sealed sooner. Its size is what the shard took in during the build.
+  The rows that follow it count, and the other shards write on.
+
+`--seal-tail-docs` stays as the second limit, for how many rows one segment
+may have. With many shards loading at once the memory limit seals each tail
+smaller than that, and compaction merges the segments. A documents-only shard
+that is to get vectors later has to be told so before its first document
+(`ConfigureVectorBackend`), or a seal makes a segment they cannot join.
+
+The rows are counted at what the allocator hands out for them, which
+`tests/write_memory_count.rs` holds to the allocator's own count;
+`tests/write_memory.rs` loads many shards at once. The
+`turbovec_write_memory_*` metrics report the use, the tails sealed early and
+the writes refused (`docs/metrics.md`). Compaction, resharding and retained
+multi-resolution vectors are outside this limit.
+
 A sealed segment's vector image is served from its file through a memory
 map by default (`docs/mmap-vectors.md`; `--vector-mmap=false` loads it into
 memory instead); the tail image is owned, because it takes writes. A vector

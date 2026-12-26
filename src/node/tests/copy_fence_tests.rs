@@ -93,7 +93,7 @@ const OTHER_WAYS: [(&str, usize, &str); 13] = [
     ("node/storage/seal.rs", 2, "puts to disk what the shard has"),
     (
         "node/storage/seal_flush.rs",
-        3,
+        4,
         "puts to disk what the shard has",
     ),
     ("node/vectors/mod.rs", 1, "asks on the next line"),
