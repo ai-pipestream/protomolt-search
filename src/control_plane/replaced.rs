@@ -9,7 +9,8 @@ use tonic::Status;
 use crate::pb::{PlacementActionKind, ShardReplicaState};
 
 use super::state::{
-    replica_key, ActionSpec, StoredAction, StoredReplaced, StoredReplica, StoredState,
+    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplaced,
+    StoredReplica, StoredState,
 };
 use super::DurableControlPlane;
 
@@ -25,6 +26,11 @@ fn drops(action: &StoredAction, copy: &StoredReplica) -> bool {
     action.kind == DROP && action.shard_id == copy.shard_id && action.target_node_id == copy.node_id
 }
 
+/// Whether no removal of `copy` is queued.
+fn stays(state: &StoredState, copy: &StoredReplica) -> bool {
+    !state.actions.iter().any(|action| drops(action, copy))
+}
+
 /// The nodes with a ready copy of each shard that holds a part of a replaced
 /// one's range now. A copy that has fallen behind since counts too: it began
 /// with all that its source had, so it has the rows of the replaced shard. One
@@ -33,11 +39,10 @@ struct OutputCopies<'a>(BTreeMap<&'a str, BTreeSet<&'a str>>);
 
 impl<'a> OutputCopies<'a> {
     fn of(state: &'a StoredState, replaced: &StoredReplaced) -> Self {
-        let stays = |held: &StoredReplica| !state.actions.iter().any(|action| drops(action, held));
         let mut nodes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for held in state.replicas.values() {
             if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
-                let ready = (held.ready && stays(held)).then_some(held.node_id.as_str());
+                let ready = (held.ready && stays(state, held)).then_some(held.node_id.as_str());
                 nodes.entry(&held.shard_id).or_default().extend(ready);
             }
         }
@@ -189,6 +194,49 @@ impl DurableControlPlane {
             unused.extend(replaced.copies.iter().filter(is_unused).cloned());
         }
         unused
+    }
+
+    /// `copy` is needed, so it is not removed any more.
+    pub(super) fn keep_copy(state: &mut StoredState, copy: &StoredReplica) {
+        state.actions.retain(|action| !drops(action, copy));
+    }
+
+    /// Whether `action` removes a copy that was replaced while no other is
+    /// ready on a node that is there. The plan does not list such a removal:
+    /// the node can be away for long, and the replacement can be lost by then.
+    /// The removal is listed again if that one is back. As with the copies of
+    /// a replaced shard, which [`Self::settle_leftovers`] decides on, another
+    /// copy does not count if it is to go itself.
+    pub(super) fn drops_the_last_copy(state: &StoredState, action: &StoredAction) -> bool {
+        let is_there = |node_id: &str| {
+            let node = state.nodes.get(node_id);
+            node.is_some_and(|node| node.state != StoredNodeState::Expired)
+        };
+        let is_beside = |held: &StoredReplica| {
+            let is_of_shard = held.shard_id == action.shard_id;
+            is_of_shard && held.ready && is_there(&held.node_id) && stays(state, held)
+        };
+        let mut left = state.replaced.iter().flat_map(|replaced| &replaced.copies);
+        action.kind == DROP
+            && !left.any(|copy| drops(action, copy))
+            && !state.replicas.values().any(is_beside)
+    }
+
+    /// Say in the plan which removals it does not list, and what they wait for.
+    pub(super) fn explain_waiting_removals(state: &mut StoredState) {
+        let waiting = state.actions.iter();
+        let waiting = waiting.filter(|action| Self::drops_the_last_copy(state, action));
+        let explain = |action: &StoredAction| StoredRefusal {
+            shard_id: action.shard_id.clone(),
+            kind: action.kind,
+            reason: format!(
+                "node {:?} keeps its copy of shard {:?} for now: no other ready copy that stays \
+                 is on a node that is there",
+                action.target_node_id, action.shard_id
+            ),
+        };
+        let refusals: Vec<StoredRefusal> = waiting.map(explain).collect();
+        state.refused.extend(refusals);
     }
 
     /// The copy that `action` was to remove is gone.

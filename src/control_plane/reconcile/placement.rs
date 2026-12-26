@@ -129,7 +129,7 @@ impl DurableControlPlane {
             return;
         }
         let Some(promote) = replicas
-            .iter()
+            .into_iter()
             .filter(|replica| replica.role == StoredRole::Replica)
             .filter(|replica| Self::active_node(state, &replica.node_id))
             .max_by_key(|replica| replica.generation)
@@ -147,6 +147,7 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
+        Self::keep_copy(state, &promote);
     }
 
     /// Queue a replica copy when the shard is under its replication
@@ -181,6 +182,17 @@ impl DurableControlPlane {
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
         let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
+            if primary_state == StoredNodeState::Draining {
+                state.refused.push(StoredRefusal {
+                    shard_id: primary.shard_id.clone(),
+                    kind: PlacementActionKind::CopyReplica as i32,
+                    reason: format!(
+                        "node {:?} cannot be emptied: it serves shard {:?}, and no other active \
+                         node is there to take a copy",
+                        primary.node_id, primary.shard_id
+                    ),
+                });
+            }
             return Ok(());
         };
         Self::push_action(
@@ -255,7 +267,6 @@ impl DurableControlPlane {
             match reserve_split_ranges(state, primary) {
                 Ok(ranges) => child_slot_ranges = ranges,
                 Err(reason) => {
-                    eprintln!("warning: control plane: {reason}");
                     state.refused.push(StoredRefusal {
                         shard_id: primary.shard_id.clone(),
                         kind: kind as i32,

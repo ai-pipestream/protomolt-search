@@ -276,6 +276,14 @@ impl NodeAgent {
         let Some(replica) = self.replica_state(&shard, plan).await? else {
             return Ok(false);
         };
+        self.send_report(replica).await?;
+        Ok(true)
+    }
+
+    /// `ReportShard` under this node's lease, or under a new one if the plane
+    /// no longer holds that.
+    pub(super) async fn send_report(&self, replica: ShardReplicaState) -> Result<(), String> {
+        let shard_id = replica.shard_id.clone();
         let token = self.lease_token().await?;
         let mut control = self.control().await?;
         let request = ReportShardRequest {
@@ -302,21 +310,28 @@ impl NodeAgent {
             Err(status) => return Err(format!("report shard {shard_id:?}: {status}")),
         }
         self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
-        Ok(true)
+        Ok(())
     }
 
-    /// Report every served shard but the children of a split that the plane
-    /// has not taken, and the source of one that it has: it holds the ids of
-    /// the first for that split, and the second is out of use. A report that
-    /// fails does not keep the others from the plane, and the error names
-    /// every one that did.
+    /// Report every copy that is gone ([`Self::report_gone`]), and every
+    /// served shard but the children of a split that the plane has not taken,
+    /// and the source of one that it has: it holds the ids of the first for
+    /// that split, and the second is out of use. A report that fails does not
+    /// keep the others from the plane, and the error names every one that did.
     pub async fn report_all(&self) -> Result<usize, String> {
-        self.report_all_with(&self.plan().await?).await
+        let served = self.shard_ids();
+        let plan = self.plan().await?;
+        self.report_all_with(&served, &plan).await
     }
 
-    pub(super) async fn report_all_with(&self, plan: &ClusterPlan) -> Result<usize, String> {
+    /// `served` is what the node served before it read `plan`.
+    pub(super) async fn report_all_with(
+        &self,
+        served: &[String],
+        plan: &ClusterPlan,
+    ) -> Result<usize, String> {
         let mut reported = 0;
-        let mut failed = Vec::new();
+        let mut failed = self.report_gone(served, plan).await;
         for shard_id in self.shard_ids() {
             if self.awaits_its_split(&shard_id, plan) {
                 continue;
