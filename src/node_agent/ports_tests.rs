@@ -2,7 +2,7 @@
 
 use super::closed_tests::{another, over, place, stopped_with_three, until};
 use super::lifecycle_tests::{channel_to, ScriptedPlane};
-use super::placed_tests::{agent, data_dir, free_ports, tcp_free};
+use super::placed_tests::{agent, data_dir, free_port_run, tcp_free};
 use super::{NodeAgent, NodeAgentConfig, PlacedShard};
 use crate::pb::cluster_control_server::ClusterControlServer;
 use crate::pb::{ClusterPlan, ShardReplicaState};
@@ -12,7 +12,7 @@ use crate::pb::{ClusterPlan, ShardReplicaState};
 #[tokio::test]
 async fn a_new_shard_does_not_get_the_port_of_a_closed_one() {
     let dir = data_dir("closed-ports");
-    let base = free_ports(5);
+    let base = free_port_run();
     let config = stopped_with_three(&dir, base).await;
     let shards = dir.join("unnamed/shards");
     std::fs::write(shards.join("r0/shard.wal/gen-000000/manifest.toml"), "").unwrap();
@@ -50,7 +50,7 @@ async fn a_new_shard_does_not_get_the_port_of_a_closed_one() {
 #[tokio::test]
 async fn a_new_shard_does_not_get_the_port_of_another_collections_shard() {
     let dir = data_dir("closed-other-collection");
-    let base = free_ports(5);
+    let base = free_port_run();
     let config = stopped_with_three(&dir, base).await;
     let books = NodeAgentConfig {
         collection: "books".into(),
