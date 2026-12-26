@@ -110,9 +110,19 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// Whether the node has reported or made the copy since it registered last,
+    /// and since a removal of it was last called off. Before that, the node can
+    /// have another disk, or have removed the copy.
+    #[serde(default)]
+    pub(super) confirmed: bool,
 }
 
 impl StoredReplica {
+    /// Whether another copy can be removed because this one is there.
+    pub(super) fn is_sure(&self) -> bool {
+        self.ready && self.confirmed
+    }
+
     /// Whether this shard and `other` can hold the same rows, or a part of
     /// them, as far as their analyzers tell. A node reports one fingerprint
     /// per text field, all zeros while no row uses it. Which rows a split
@@ -137,6 +147,16 @@ pub(super) struct StoredRoute {
     pub(super) hash_hi: u64,
 }
 
+impl StoredRoute {
+    /// Whether this has `copy` as its primary or its replica. A node can serve
+    /// several shards at one address, so the range counts too.
+    pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
+        let is_at = |addr: &str| addr == copy.addr;
+        (self.hash_lo, self.hash_hi) == (copy.hash_lo, copy.hash_hi)
+            && (is_at(&self.addr) || self.replica.as_deref().is_some_and(is_at))
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredTopology {
@@ -145,16 +165,9 @@ pub(super) struct StoredTopology {
 }
 
 impl StoredTopology {
-    /// Whether a route has `copy` as its primary or its replica. A node can
-    /// serve several shards at one address, so the range counts too.
+    /// Whether a route has `copy` as its primary or its replica.
     pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
-        let range = (copy.hash_lo, copy.hash_hi);
-        let mut routes = self.routes.iter();
-        routes.any(|route| {
-            let has_it = |addr: &str| addr == copy.addr;
-            let leads = has_it(&route.addr) || route.replica.as_deref().is_some_and(has_it);
-            leads && (route.hash_lo, route.hash_hi) == range
-        })
+        self.routes.iter().any(|route| route.leads_to(copy))
     }
 }
 
