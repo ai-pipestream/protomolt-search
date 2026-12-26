@@ -73,7 +73,8 @@ impl Rig {
         rig.set("CALLS", &rig.path("calls"));
         rig.set("OUT", &rig.path("out"));
         // A 12-byte header plus one dim-1 record: a one-chunk corpus.
-        // The embedding every node states; the script has no default.
+        // The embedding every node states, and the vector backend every
+        // node is started with; the script has no default for either.
         for (key, value) in [
             ("EMB_BYTES", "28"),
             ("DIM", "1"),
@@ -81,6 +82,7 @@ impl Rig {
             ("EMBED_MODEL", "rig-model"),
             ("EMBED_SIMILARITY", "dot_product"),
             ("EMBED_NORMALIZE", "false"),
+            ("VECTOR_BACKEND", "hnsw"),
         ] {
             rig.set(key, value);
         }
@@ -102,6 +104,10 @@ impl Rig {
     pub fn set(&mut self, key: &str, value: &str) {
         self.env.retain(|(k, _)| k != key);
         self.env.push((key.to_string(), value.to_string()));
+    }
+
+    pub fn unset(&mut self, key: &str) {
+        self.env.retain(|(k, _)| k != key);
     }
 
     /// Install the executable the script reaches through `name`'s variable
