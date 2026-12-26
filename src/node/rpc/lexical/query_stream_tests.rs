@@ -345,7 +345,7 @@ fn batches_grow_until_the_shared_floor_rises() {
 #[tokio::test]
 async fn unread_candidates_go_once_better_ones_came() {
     use crate::bm25::CandidateSink;
-    const K: u32 = 1000;
+    const K: u32 = 10_000;
     const ROWS: u32 = 200_000;
     let budget = StreamBacklog::default();
     let (tx, mut rx) = backlog(&budget);
