@@ -69,6 +69,7 @@ impl DurableControlPlane {
             analysis_fingerprint: output.analysis_fingerprint,
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
+            confirmed: true,
         })
     }
 

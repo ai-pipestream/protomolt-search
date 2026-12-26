@@ -16,6 +16,7 @@ mod shadow;
 mod staged_commit;
 #[cfg(all(test, feature = "net"))]
 mod tests;
+mod work_dir;
 
 pub(crate) use self::recovery::retire_staged_markers;
 pub(crate) use self::recovery::PendingCommit;
@@ -38,6 +39,7 @@ use crate::vector::VectorIndex;
 use crate::wal;
 
 use self::preflight::{probe_hard_links, probe_same_filesystem};
+use self::work_dir::WorkDir;
 
 /// Tail-pass size below which cutover preparation starts by default.
 const DEFAULT_TAIL_BOUND: u32 = 256;
@@ -216,6 +218,8 @@ struct Shadow {
     /// `(source clock, shadow clock)` of each delete and replacement the
     /// tail applied, in the order logged.
     tailed_retirements: Vec<(u64, u64)>,
+    /// Whether the cutover's commit marker reached disk, or may have.
+    marker_landed: bool,
 }
 
 /// The layout every compaction response reports.
@@ -270,28 +274,30 @@ impl NodeServiceImpl {
         // The prefix through the cutoff goes to disk before the replay
         // reads it; writes keep landing on the live shard meanwhile.
         self.sync_live_wal(&preflight)?;
-        std::fs::create_dir_all(&preflight.work_dir).map_err(|e| {
-            Status::internal(format!("mkdir {}: {e}", preflight.work_dir.display()))
-        })?;
+        let work_dir = self.clear_and_claim(&preflight.index_path, &preflight.work_dir)?;
         probe_same_filesystem(&preflight.work_dir, &wal::wal_dir(&preflight.index_path))?;
 
         let mut analyze = self.analyzer(&handle);
-        let outcome = self.build_and_cut_over(&preflight, tail_bound, &mut analyze);
-        match outcome {
-            Ok(response) => {
-                // Everything the work directory held was moved or copied
-                // into place; the closing flush wrote the images it
-                // still mapped from there.
-                if let Err(error) = std::fs::remove_dir_all(&preflight.work_dir) {
-                    eprintln!(
-                        "compaction: removing the work directory {} failed: {error}",
-                        preflight.work_dir.display()
-                    );
-                }
-                Ok(response)
-            }
-            Err(status) => Err(status),
+        let mut marker_landed = false;
+        let outcome =
+            self.build_and_cut_over(&preflight, tail_bound, &mut analyze, &mut marker_landed);
+        // After a success, everything the directory held was moved or copied
+        // into place, and the closing flush wrote the images it still mapped
+        // from there. A run that stopped before its commit marker published
+        // nothing and left nothing there to inspect.
+        if outcome.is_ok() || !marker_landed {
+            work_dir.remove();
         }
+        outcome
+    }
+
+    /// Clear what an earlier run left in the shard's catalog and in the work
+    /// directory, and claim that directory. The preflight has passed: no
+    /// cutover is pending or waits for a rollback that needs any of it.
+    fn clear_and_claim(&self, index_path: &Path, work_dir: &Path) -> Result<WorkDir, Status> {
+        crate::segments::clear_compaction_leftovers(&crate::node::segments_root(index_path))
+            .map_err(Status::failed_precondition)?;
+        WorkDir::claim(index_path, work_dir)
     }
 
     /// Claim the per-shard compaction gate, refusing a second concurrent run.

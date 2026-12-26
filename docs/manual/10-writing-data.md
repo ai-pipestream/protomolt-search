@@ -135,8 +135,8 @@ It is rejected by name on an in-memory shard, a shard with no log whose catalog
 does not qualify for compaction from its sealed segments, a generation
 that began from a snapshot install (its
 log does not hold that history), a compaction or bulk build already running, no
-analysis backend, a non-empty work directory, or a work directory on another
-filesystem.
+analysis backend, a work directory that is in use or holds files that no compaction
+of this shard left, or a work directory on another filesystem.
 
 Global ids change across a compaction. A cursor issued before the cutover is
 rejected by name on resumption.
