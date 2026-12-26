@@ -223,7 +223,9 @@ fn a_walk_that_goes_on_sends_nothing_under_the_bar() {
         let mut sent = first.sent;
         sent.extend(late);
         let above = |rows: &Sent| -> Sent {
-            let rows = rows.iter().filter(|&(_, &bits)| f32::from_bits(bits) >= bar);
+            let rows = rows
+                .iter()
+                .filter(|&(_, &bits)| f32::from_bits(bits) >= bar);
             rows.map(|(&row, &bits)| (row, bits)).collect()
         };
         if went.doublings == summary.parts.beam_doublings {
@@ -232,6 +234,81 @@ fn a_walk_that_goes_on_sends_nothing_under_the_bar() {
         }
     }
     assert!(went_on > 0 && compared > 0, "{went_on} and {compared}");
+}
+
+/// The rows of `sent` that score at least `bar`.
+fn from(sent: &Sent, bar: f32) -> Sent {
+    let rows = sent
+        .iter()
+        .filter(|&(_, &bits)| f32::from_bits(bits) >= bar);
+    rows.map(|(&row, &bits)| (row, bits)).collect()
+}
+
+/// The `at`-th best score of `sent`, if it has that many rows.
+fn nth_best(sent: &Sent, at: usize) -> Option<f32> {
+    let mut scores: Vec<f32> = sent.values().map(|&bits| f32::from_bits(bits)).collect();
+    scores.sort_unstable_by(|a, b| b.total_cmp(a));
+    scores.get(at).copied()
+}
+
+/// A late row that scores just the bar is sent: it may be the answer's last
+/// row, or share its score.
+#[test]
+fn a_walk_that_goes_on_sends_a_row_at_the_bar() {
+    let OneSided { index, far, .. } = one_sided();
+    let options = VectorSearchOptions::new().with_candidate_depth(K);
+    let mut compared = 0;
+    for query in far.as_chunks::<DIM>().0 {
+        let late = |bar: f32| {
+            let paused = first(&index, query, options, f32::NEG_INFINITY).paused?;
+            let mut late = Sent::new();
+            let went = go_on(&index, query, options, (paused, bar), &mut late);
+            Some((late, went.doublings))
+        };
+        let Some((all, doublings)) = late(f32::NEG_INFINITY) else {
+            continue;
+        };
+        for bar in [0, K / 4, K]
+            .into_iter()
+            .filter_map(|at| nth_best(&all, at))
+        {
+            let (sent, went) = late(bar).expect("the walk pauses every time");
+            if went == doublings {
+                assert_eq!(sent, from(&all, bar));
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 0);
+}
+
+/// A walk that goes on for a reader that keeps only so many rows sends that
+/// many of the best it finds from there, and few under those.
+#[test]
+fn a_walk_that_goes_on_sends_few_rows_its_reader_cannot_keep() {
+    let OneSided { index, far, .. } = one_sided();
+    let open = VectorSearchOptions::new().with_candidate_depth(K);
+    let late = |query: &[f32], options| {
+        let paused = first(&index, query, options, f32::NEG_INFINITY).paused?;
+        let mut late = Sent::new();
+        let all = f32::NEG_INFINITY;
+        go_on(&index, query, options, (paused, all), &mut late);
+        Some(late)
+    };
+    for top in [2, K] {
+        let (mut all_sent, mut kept_sent) = (0, 0);
+        for query in far.as_chunks::<DIM>().0 {
+            let Some(all) = late(query, open) else {
+                continue;
+            };
+            let kept = late(query, open.with_top_rows(top)).expect("the same walk");
+            let last = nth_best(&all, top - 1).expect("many late rows");
+            assert_eq!(from(&kept, last), from(&all, last));
+            all_sent += all.len();
+            kept_sent += kept.len();
+        }
+        assert!(4 * kept_sent < all_sent, "{kept_sent} of {all_sent}");
+    }
 }
 
 #[test]
