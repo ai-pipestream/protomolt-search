@@ -27,7 +27,7 @@ fn drops(action: &StoredAction, copy: &StoredReplica) -> bool {
 }
 
 /// Whether no removal of `copy` is queued.
-fn stays(state: &StoredState, copy: &StoredReplica) -> bool {
+pub(super) fn stays(state: &StoredState, copy: &StoredReplica) -> bool {
     !state.actions.iter().any(|action| drops(action, copy))
 }
 

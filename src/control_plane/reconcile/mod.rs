@@ -52,9 +52,6 @@ impl DurableControlPlane {
         Ok(topology_changed)
     }
 
-    /// Log a refused promotion once, when it first appears or its reason
-    /// changes, not on every reconcile it stands.
-
     pub(super) fn reconcile(&self, dry_run: bool, now: u64) -> Result<(ClusterPlan, bool), Status> {
         let mut state = self.lock_state()?;
         let mut candidate = state.clone();

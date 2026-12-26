@@ -199,7 +199,8 @@ impl Cluster {
         }
     }
 
-    /// A primary has more rows now than one shard may have.
+    /// A primary has more rows now than one shard may have, written through
+    /// its log, so a copy taken before is behind it.
     fn grow(&mut self, dice: &mut Dice) {
         let primary = ShardReplicaRole::Primary as i32;
         let mut primaries = self.plan().replicas;
@@ -212,6 +213,9 @@ impl Cluster {
         let node = nodes.find(|one| one.lease.node_id == grown.node_id);
         if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
             held.rows = SPLIT_ROWS + 1;
+            if let Some(position) = held.log_position.as_mut() {
+                position.clock += SPLIT_ROWS + 1;
+            }
         }
     }
 
@@ -318,7 +322,8 @@ impl Cluster {
     }
 
     /// Searches go to a primary that has its rows, wherever an active node has
-    /// them.
+    /// them. A copy that is behind the primary does not have them: it takes
+    /// over only when forced.
     fn assert_served(&self) {
         let plan = self.plan();
         for primary in &plan.replicas {
@@ -329,7 +334,8 @@ impl Cluster {
                 let mut nodes = self.nodes.iter();
                 let it = nodes.find(|one| one.lease.node_id == node.node_id);
                 let held = it.and_then(|it| it.disk.get(&primary.shard_id));
-                node.state() == ClusterNodeState::Active && held.is_some_and(|held| held.ready)
+                let has_rows = |held: &ShardReplicaState| held.ready && held.rows >= primary.rows;
+                node.state() == ClusterNodeState::Active && held.is_some_and(has_rows)
             };
             let holding = plan.nodes.iter().filter(has_it).map(|node| &node.node_id);
             let holding: Vec<_> = holding.collect();

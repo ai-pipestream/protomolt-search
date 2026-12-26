@@ -114,7 +114,8 @@ impl DurableControlPlane {
     /// When the shard's ready primary is missing or its node is not
     /// active, a ready replica on an active node becomes the primary, but
     /// only one that has applied through the primary's last reported log
-    /// position ([`caught_up_replica`]); the furthest along wins. With
+    /// position ([`caught_up_replica`]); one with no removal queued wins,
+    /// then the furthest along. With
     /// none, the shard stays without a primary and the refusal names each
     /// replica's position (`ClusterPlan.refused_actions`).
     fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
@@ -140,7 +141,8 @@ impl DurableControlPlane {
         if candidates.is_empty() {
             return;
         }
-        let promote = match caught_up_replica(primary, &candidates) {
+        let stays = |replica: &StoredReplica| crate::control_plane::replaced::stays(state, replica);
+        let promote = match caught_up_replica(primary, &candidates, stays) {
             Ok(promote) => promote.node_id.clone(),
             Err(reason) => {
                 state.refused.push(StoredRefusal {
@@ -369,15 +371,17 @@ fn reserve_split_ranges(
     })
 }
 
-/// The replica to promote in place of `primary`: among `candidates`, the
-/// one furthest along of those whose log position is in the log and the
-/// generation the primary last reported and at least as far, with as many
-/// rows. A
+/// The replica to promote in place of `primary`: of the `candidates` whose
+/// log position is in the log and the generation the primary last reported
+/// and at least as far, with as many rows, one that `stays` (no removal of
+/// it is queued) before one that is to go, then the furthest along, then the
+/// higher generation and node id, as before log positions. A
 /// shard whose primary record is gone, or stated no position, has no
 /// replica the plane can show holds its acknowledged writes.
 fn caught_up_replica<'a>(
     primary: Option<&StoredReplica>,
     candidates: &[&'a StoredReplica],
+    stays: impl Fn(&StoredReplica) -> bool,
 ) -> Result<&'a StoredReplica, String> {
     let shard = &candidates[0].shard_id;
     let Some(primary) = primary else {
@@ -403,9 +407,10 @@ fn caught_up_replica<'a>(
     };
     if let Some(best) = candidates.iter().filter(caught_up).max_by_key(|replica| {
         (
+            stays(replica),
             replica.log_position.as_ref().map(|position| position.clock),
             replica.generation,
-            std::cmp::Reverse(replica.node_id.clone()),
+            replica.node_id.clone(),
         )
     }) {
         return Ok(best);

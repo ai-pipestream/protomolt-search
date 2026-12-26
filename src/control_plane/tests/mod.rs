@@ -199,6 +199,11 @@ fn action_output(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: 1,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+            log_id: format!("log-{shard_id}"),
+        }),
         ..Default::default()
     }
 }
