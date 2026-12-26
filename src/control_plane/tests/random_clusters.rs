@@ -19,6 +19,7 @@ use std::mem::take;
 use super::*;
 use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
+mod disk;
 mod work;
 
 /// At least so many, and more until each way that a copy goes came up.
@@ -67,6 +68,8 @@ struct Node {
     disk: BTreeMap<String, ShardReplicaState>,
     /// The copies that it has removed, until the plane knows.
     removed: BTreeSet<String>,
+    /// It has another disk, and nobody has said yet that the copies are lost.
+    has_lost_its_disk: bool,
     /// What it has left to do of the plan it asked for last.
     round: Vec<PlacementAction>,
 }
@@ -149,6 +152,7 @@ impl Cluster {
             reach: Reach::Everyone,
             disk: BTreeMap::new(),
             removed: BTreeSet::new(),
+            has_lost_its_disk: false,
             round: Vec::new(),
         });
     }
@@ -287,6 +291,7 @@ impl Cluster {
                 if self.nodes[at].reach != Reach::Everyone {
                     self.reach(at, Reach::Everyone);
                 }
+                self.give_up_what_is_lost(at);
             }
             self.pass(1);
             for at in 0..self.nodes.len() {
@@ -342,7 +347,14 @@ impl Cluster {
         let at = dice.below(self.nodes.len());
         match dice.below(100) {
             0..=67 => {
-                let before = self.nodes[at].reach;
+                let Node { reach, round, .. } = &self.nodes[at];
+                let before = *reach;
+                let kind = round.first().map(|next| next.kind());
+                // A copy can break at any time, and right before a removal it
+                // matters most.
+                if kind == Some(PlacementActionKind::DropReplica) && dice.one_in(10) {
+                    self.break_a_copy(at, dice);
+                }
                 self.work(at, dice);
                 if self.nodes[at].reach != before && dice.one_in(2) {
                     self.the_others_leave(at);
@@ -363,8 +375,9 @@ impl Cluster {
             88..=89 if self.nodes.len() < NODES => self.join(),
             90 => self.break_a_copy(at, dice),
             91 => self.drain(at),
-            94 => self.start_without_the_disk(at),
             92..=93 => self.pass(LONG),
+            94 => self.start_without_the_disk(at),
+            95 => self.come_back_with_another_disk(at),
             _ => self.pass(1 + dice.below(3_000) as u64),
         }
     }
