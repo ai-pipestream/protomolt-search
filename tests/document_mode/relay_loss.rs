@@ -5,8 +5,9 @@
 use super::*;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
-    BoostQuery, DeleteDocumentsRequest, ExpandParentsRequest, FetchValuesRequest, LineageField,
-    NamedProjection, QueryStatus, ResolveParentsRequest, TermStatsRequest, VectorRescoreRequest,
+    BoostQuery, DeleteDocumentsRequest, ExpandParentsRequest, FetchValuesRequest,
+    GetVectorBackendRequest, LineageField, NamedProjection, QueryStatus, ResolveParentsRequest,
+    TermStatsRequest, VectorRescoreRequest,
 };
 use shard_loss::Fleet;
 
@@ -319,4 +320,32 @@ async fn a_relays_reads_leave_out_the_rows_of_a_child_left_out() {
         (expanded.slot_offset, expanded.document_slots),
         (0, ROWS as u64)
     );
+}
+
+/// What only some of a relay's children say of their vector backends is
+/// true of no version of the relay, so the answer names none: a query would
+/// take it for the pinned one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relays_vector_backend_names_no_version_while_a_child_is_left_out() {
+    let fleet = shard_loss::fleet().await;
+    let nodes: Vec<&str> = fleet.addrs.iter().map(String::as_str).collect();
+    let (addr, _task) = relay::relay_over(&nodes).await;
+    let mut relay = NodeServiceClient::connect(addr).await.unwrap();
+    let whole = GetVectorBackendRequest::default();
+    let whole = relay.get_vector_backend(whole).await.unwrap().into_inner();
+    assert_ne!(whole.read_epoch, 0);
+    assert!(!whole.read_incarnation.is_empty());
+    assert_eq!(whole.num_vectors, ROWS as u64);
+
+    fleet.faults[1].take_down(Code::Unavailable);
+    let without = GetVectorBackendRequest {
+        left_out: vec![fleet.addrs[1].clone()],
+    };
+    let part = relay
+        .get_vector_backend(without)
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!((part.read_epoch, part.read_incarnation), (0, Vec::new()));
+    assert!(part.num_vectors < whole.num_vectors);
 }
