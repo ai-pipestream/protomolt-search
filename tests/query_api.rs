@@ -79,8 +79,12 @@ mod multi_key_sorting;
 mod query_streaming;
 #[path = "query_api/replica_failover.rs"]
 mod replica_failover;
+#[path = "query_api/round_trips.rs"]
+mod round_trips;
 #[path = "query_api/rows_coming_back.rs"]
 mod rows_coming_back;
+#[path = "query_api/scan_beside_read.rs"]
+mod scan_beside_read;
 #[path = "query_api/shard_faults.rs"]
 mod shard_faults;
 #[path = "query_api/shard_loss.rs"]
