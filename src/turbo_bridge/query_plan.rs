@@ -12,8 +12,12 @@ use crate::pb::{
 use turbo_analysis::Span;
 use turbo_client::{QueryComparisonOp as Op, StructuredFilterPayload as P, StructuredFilterPlan};
 
+mod contradictions;
 mod dates;
+mod turned;
 mod words;
+
+use contradictions::contradicted;
 
 /// HNSW filtered search execution strategy.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -195,35 +199,40 @@ fn key_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> (Option<FilterExpr
     (Some(FilterExpr { expr: Some(expr) }), selectivity)
 }
 
-/// The analyzer's filters as predicates.
-struct StructuredFilters {
-    exprs: Vec<FilterExpr>,
-    /// The words the predicates stand for.
-    spans: Vec<Span>,
+/// One of the analyzer's filters as a predicate.
+struct StructuredFilter {
+    expr: FilterExpr,
+    /// The words the predicate stands for.
+    span: Span,
     selectivity: f64,
 }
 
+/// The predicates that say what the query says. A filter that has no column,
+/// that the words beside it turn into something else, or that no document can
+/// pass together with another one is not among them: its words are searched.
 fn compile_structured_filters(
     plan: &turbo_client::OnePassQueryPlan,
     columns: &NlpColumnSpec,
-) -> StructuredFilters {
-    let mut bound = StructuredFilters {
-        exprs: Vec::new(),
-        spans: Vec::new(),
-        selectivity: 1.0,
-    };
-    for filter in &plan.filters {
-        let (expr, factor) = match &filter.payload {
+) -> Vec<StructuredFilter> {
+    let predicate = |filter: &StructuredFilterPlan| {
+        let (expr, selectivity) = match &filter.payload {
             P::Place { .. } | P::Entity { .. } => key_filter(filter, columns),
             P::Temporal(_) => (dates::date_filter(filter, columns), 0.20),
             _ => (numeric_filter(filter, columns), 0.25),
         };
-        if let Some(expr) = expr {
-            bound.exprs.push(expr);
-            bound.spans.push(filter.span);
-            bound.selectivity *= factor;
-        }
-    }
+        Some(StructuredFilter {
+            expr: expr?,
+            span: filter.span,
+            selectivity,
+        })
+    };
+    let turned = turned::turned(plan).into_iter();
+    let filters = plan.filters.iter().zip(turned);
+    let mut bound: Vec<_> = filters
+        .filter_map(|(filter, turned)| if turned { None } else { predicate(filter) })
+        .collect();
+    let mut contradicted = contradicted(bound.iter().map(|filter| &filter.expr)).into_iter();
+    bound.retain(|_| !contradicted.next().expect("one answer a predicate"));
     bound
 }
 
@@ -267,11 +276,17 @@ pub fn bind_one_pass_query(
 ) -> Result<BoundOnePassQuery, Status> {
     columns.validate()?;
     let bound = compile_structured_filters(plan, columns);
-    let left = words::left_to_match(plan, &bound.spans)?;
-    let clauses: Vec<_> = bound.exprs.iter().map(diagnostic_cel).collect();
+    let spans: Vec<_> = bound.iter().map(|filter| filter.span).collect();
+    let left = words::left_to_match(plan, &spans)?;
+    let clauses: Vec<_> = bound
+        .iter()
+        .map(|filter| diagnostic_cel(&filter.expr))
+        .collect();
     let synthesized_cel = clauses.join(" && ");
     let caller = crate::cel::compile_filter(caller_cel.unwrap_or_default())?;
-    let filter_expr = conjunction(caller.into_iter().chain(conjunction(bound.exprs)).collect());
+    let estimated_selectivity = bound.iter().map(|filter| filter.selectivity).product();
+    let structured = conjunction(bound.into_iter().map(|filter| filter.expr).collect());
+    let filter_expr = conjunction(caller.into_iter().chain(structured).collect());
     if let Some(expr) = &filter_expr {
         crate::filter::validate_filter(expr)?;
     }
@@ -291,7 +306,7 @@ pub fn bind_one_pass_query(
         synonym_expansions,
         synthesized_cel,
         filter_expr,
-        estimated_selectivity: bound.selectivity,
+        estimated_selectivity,
     })
 }
 
