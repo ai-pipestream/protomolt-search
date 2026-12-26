@@ -67,6 +67,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         closed_for: 1,
         caught_up_for: 2,
         removed: false,
+        configured: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -90,6 +91,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         closed_for: 0,
         caught_up_for: 0,
         removed: true,
+        configured: true,
     };
     (replica_a, replica_b)
 }

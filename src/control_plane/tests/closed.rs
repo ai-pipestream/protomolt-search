@@ -264,6 +264,65 @@ fn a_copy_that_is_closed_before_it_is_done_is_made_elsewhere() {
     assert_eq!(targets(), ["c"]);
 }
 
+/// The node says that its configuration has the shard when the plane wants to make
+/// a copy there. It would refuse that each time.
+#[test]
+fn a_node_that_is_configured_for_a_shard_gets_no_copy() {
+    let pair = Pair::new(ControlPolicy::default());
+    let on_b = |ready: bool| {
+        let copy = ShardReplicaState {
+            configured: true,
+            ready,
+            ..copy_of("s0", ShardReplicaRole::Replica)
+        };
+        report_replica(&pair.plane, &pair.b, copy, NOW);
+        let copies = pair.plan().replicas;
+        let is_named = |it: &ShardReplicaState| it.node_id == "b" && it.configured;
+        assert!(copies.iter().any(is_named), "{copies:?}");
+    };
+    let to = |node_id: &str| [(PlacementActionKind::CopyReplica, node_id.to_string())];
+    let emptied = DrainNodeRequest {
+        collection: String::new(),
+        node_id: "a".into(),
+        lease_token: pair.a.lease_token,
+    };
+    pair.plane.drain(emptied, NOW).unwrap();
+    assert_eq!(pair.queued(), to("b"));
+    for ready in [true, false] {
+        on_b(ready);
+        assert_eq!(pair.queued(), []);
+        let [(kind, reason)] = &pair.refusals()[..] else {
+            panic!("{:?}", pair.refusals());
+        };
+        assert_eq!(*kind, PlacementActionKind::CopyReplica);
+        for named in ["\"s0\"", "\"a\"", "\"b\" is in its configuration"] {
+            assert!(reason.contains(named), "{reason}");
+        }
+    }
+    join(&pair.plane, "c");
+    assert_eq!(pair.queued(), to("c"));
+    on_b(true);
+    assert_eq!(pair.queued(), to("c"));
+    assert_eq!(pair.refusals(), []);
+}
+
+/// The plan names no copy that stands in the way when a node is alone.
+#[test]
+fn a_primary_from_a_configuration_does_not_stand_in_its_own_way() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy::default());
+    let a = join(&plane, "a");
+    let copy = ShardReplicaState {
+        configured: true,
+        ..copy_of("s0", ShardReplicaRole::Primary)
+    };
+    report_replica(&plane, &a, copy, NOW);
+    let plan = plane.reconcile(false, NOW).unwrap().0;
+    assert_eq!(plan.refused_actions, []);
+    join(&plane, "b");
+    let plan = plane.reconcile(false, NOW).unwrap().0;
+    assert_eq!(plan.actions[0].target_node_id, "b");
+}
+
 /// A shard has three copies, and that on `c` is to go. The others are no
 /// reason to remove it while they are closed.
 #[test]

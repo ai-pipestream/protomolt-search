@@ -140,7 +140,8 @@ impl Cluster {
         if moves::is_primary(&self.plan(), &node_id, shard_id) {
             return self.complete_as_primary(at, action);
         }
-        if *from == node_id || self.nodes[at].is_closed(shard_id) {
+        let is_its_own = self.nodes[at].is_configured(shard_id);
+        if *from == node_id || is_its_own || self.nodes[at].is_closed(shard_id) {
             return None;
         }
         if self.begins_anew(at, action)? {
@@ -209,7 +210,7 @@ impl Cluster {
             is_it && one.role == ShardReplicaRole::Primary as i32
         });
         let node = &self.nodes[at];
-        if is_primary || node.is_closed(&action.shard_id) {
+        if is_primary || node.is_closed(&action.shard_id) || node.is_configured(&action.shard_id) {
             return None;
         }
         self.assert_moved_with_all(&node_id, &action.shard_id);

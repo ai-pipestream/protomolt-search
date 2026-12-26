@@ -90,6 +90,7 @@ impl DurableControlPlane {
             closed_for: 0,
             caught_up_for: output.caught_up_for,
             removed: false,
+            configured: false,
         })
     }
 

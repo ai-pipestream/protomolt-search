@@ -230,6 +230,7 @@ impl NodeAgent {
                 .as_ref()
                 .map_or(0, |placed| placed.caught_up_for),
             removed: false,
+            configured: shard.placed.is_none(),
         }))
     }
 

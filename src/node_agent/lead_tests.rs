@@ -2,10 +2,13 @@
 //! has taken some and is no longer the primary.
 
 use super::closed_tests::over;
-use super::moves_tests::{Move, Writes};
-use super::split::retry_tests::add_rows;
-use super::{NodeAgent, PlacedShard};
-use crate::pb::{ClusterPlan, DrainNodeRequest};
+use super::lifecycle_tests::channel_to;
+use super::moves_tests::{lose, Move, Writes};
+use super::split::retry_tests::{add_rows, agent_with, directory, filled, ROWS};
+use super::{NodeAgent, PlacedShard, ServedShard};
+use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use crate::pb::cluster_control_client::ClusterControlClient;
+use crate::pb::{ClusterPlan, DrainNodeRequest, PlacementActionKind, ShardReplicaRole};
 
 /// `a` has the shard, and `c` a copy of it.
 async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
@@ -128,4 +131,70 @@ async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
         assert_eq!(it.moved().await, *it.taken.lock().unwrap());
         it.ended();
     }
+}
+
+/// The primary of `a` is from its configuration. It was lost, `c` took over and got
+/// a row, and `a` is back. Now `c` is to be emptied. `a` takes no copy of a shard
+/// that it is configured for, but `d` is free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_does_not_wait_for_a_node_that_is_configured_for_it() {
+    let dir = directory("configured");
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        replication_factor: 2,
+        split_rows: u64::MAX,
+        compact_segments: u32::MAX,
+        merge_rows: 0,
+        ..Default::default()
+    });
+    let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
+    let mut control = ClusterControlClient::new(plane.clone());
+    let (node, addr, _server) = filled(dir.join("source")).await;
+    let source = ServedShard::configured("s0", node, addr, Some((0, u64::MAX)));
+    let a = agent_with(&dir.join("a"), "a", "http://plane", vec![source]);
+    *a.inner.control.lock().unwrap() = Some(control.clone());
+    let [c, d] = ["c", "d"].map(|node_id| {
+        let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
+        over(plane.clone(), agent.inner.config.clone())
+    });
+    for agent in [&a, &c] {
+        agent.register().await.unwrap();
+    }
+    a.report_all().await.unwrap();
+    c.run_once().await.unwrap();
+    lose(&mut control, &a).await;
+    c.run_once().await.unwrap();
+    let addr = c.shard_addr("s0").unwrap();
+    add_rows(&addr, &["later".into()]).await.unwrap();
+    for agent in [&a, &d] {
+        agent.register().await.unwrap();
+        agent.report_all().await.unwrap();
+    }
+    c.report_all().await.unwrap();
+    let emptied = DrainNodeRequest {
+        node_id: "c".into(),
+        lease_token: c.lease().unwrap().lease_token,
+        collection: String::new(),
+    };
+    let plan = control.drain_node(emptied).await.unwrap().into_inner();
+    let copies = |plan: &ClusterPlan| {
+        let mut copies = plan.actions.clone();
+        copies.retain(|action| action.kind() == PlacementActionKind::CopyReplica);
+        let targets = copies.into_iter().map(|action| action.target_node_id);
+        targets.collect::<Vec<_>>()
+    };
+    assert_eq!(copies(&plan), ["d"]);
+    let mut failed = String::new();
+    for agent in [&a, &d, &c].repeat(6) {
+        failed = agent.run_once().await.err().unwrap_or(failed);
+    }
+    // The copy of a configuration is no exception.
+    let route = "another node has the primary copy of the shard";
+    assert!(refusal(&a).await.contains(route));
+    let mut copies = c.plan().await.unwrap().replicas;
+    copies.retain(|copy| copy.role() == ShardReplicaRole::Primary);
+    assert_eq!(copies[0].node_id, "d", "{failed}");
+    assert_eq!(copies[0].rows, ROWS + 1);
+    c.stop();
+    d.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

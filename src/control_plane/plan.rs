@@ -126,6 +126,7 @@ impl DurableControlPlane {
                 closed_for: replica.closed_for,
                 caught_up_for: replica.caught_up_for,
                 removed: replica.removed,
+                configured: replica.configured,
             })
             .collect()
     }

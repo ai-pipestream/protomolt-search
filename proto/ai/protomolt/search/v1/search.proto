@@ -7743,6 +7743,10 @@ message ShardReplicaState {
   // nothing waits for its last rows: when it was the primary, a ready replica
   // takes over at once.
   bool removed = 22;
+  // The node serves the shard because its configuration names it. It takes no
+  // image for such a copy and does not remove it, so the plane makes no copy of
+  // the shard there.
+  bool configured = 23;
 }
 
 message ReportShardRequest {

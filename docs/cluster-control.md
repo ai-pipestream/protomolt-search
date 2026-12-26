@@ -537,7 +537,9 @@ When the log of the old shard starts anew before the end, as with a compaction,
 the target cannot go on from where it was. It reports 0 as `caught_up_for` and
 takes another image, and the old node lets clients in until that has caught up.
 A copy to a node that is itself to be emptied is called off, and the shard goes to
-another one.
+another one. So is a copy to a node that has the shard closed or in its own
+configuration (`configured` in its report): that node neither replaces nor removes
+what it has.
 
 The old node writes down the action for which it has stopped the writes,
 `<root>/moves/<shard_id>`, before it reports it. It looks at that file before the

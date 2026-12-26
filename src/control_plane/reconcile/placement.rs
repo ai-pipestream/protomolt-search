@@ -189,67 +189,21 @@ impl DurableControlPlane {
         Self::keep_as_primary(state, &promote);
     }
 
-    /// What the plan says of a shard whose primary is closed on a node that
-    /// holds a lease.
-    fn waits_for_its_primary(state: &StoredState, shard_id: &str) -> Option<StoredRefusal> {
-        let mut copies = state.replicas.values();
-        let primary = copies.find(|it| it.shard_id == shard_id && it.is_closed_primary())?;
-        let node = state.nodes.get(&primary.node_id)?;
-        (node.state != StoredNodeState::Expired).then(|| StoredRefusal {
-            shard_id: shard_id.to_string(),
-            kind: PlacementActionKind::PromoteReplica as i32,
-            reason: format!(
-                "shard {shard_id:?} takes no writes, and no other copy takes over: its primary on \
-                 node {:?} is closed and can have writes that the others lack ({})",
-                primary.node_id, primary.closed
-            ),
-        })
-    }
-
-    /// The nodes whose copy of the shard is closed. A copy that is still to be
-    /// made on one of them is called off: the node leaves the files it has
-    /// alone, and the shard is to have its copies on other nodes.
-    fn closed_on(state: &mut StoredState, shard_id: &str) -> BTreeSet<String> {
-        let copies = state.replicas.values();
-        let closed = copies.filter(|it| it.shard_id == shard_id && it.is_closed());
-        let nodes: BTreeSet<String> = closed.map(|it| it.node_id.clone()).collect();
+    /// The other nodes that take no copy of the shard, because theirs is closed or
+    /// in their configuration. One that is still to be made there is called off: the
+    /// node leaves what it has alone, and the shard is to have copies elsewhere.
+    fn takes_no_copy(state: &mut StoredState, primary: &StoredReplica) -> BTreeSet<String> {
+        let shard_id = &primary.shard_id;
+        let others = state.replicas.values();
+        let others = others.filter(|it| it.shard_id == *shard_id && it.node_id != primary.node_id);
+        let kept = others.filter(|it| it.stays_as_it_is());
+        let nodes: BTreeSet<String> = kept.map(|it| it.node_id.clone()).collect();
         state.actions.retain(|action| {
             action.kind != PlacementActionKind::CopyReplica as i32
-                || action.shard_id != shard_id
+                || action.shard_id != *shard_id
                 || !nodes.contains(&action.target_node_id)
         });
         nodes
-    }
-
-    /// What the plan says when no node can take the copy that `primary` needs.
-    fn no_target(
-        state: &StoredState,
-        primary: &StoredReplica,
-        closed: &BTreeSet<String>,
-    ) -> Option<StoredRefusal> {
-        let shard_id = &primary.shard_id;
-        let node = state.nodes.get(&primary.node_id)?;
-        let mut reason = match node.state {
-            StoredNodeState::Draining => format!(
-                "node {:?} cannot be emptied: it serves shard {shard_id:?}, and no other active \
-                 node is there to take a copy",
-                primary.node_id
-            ),
-            _ if closed.is_empty() => return None,
-            _ => format!(
-                "shard {shard_id:?} has too few copies, and no other active node is there to \
-                 take one"
-            ),
-        };
-        for node_id in closed {
-            let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
-            reason += &format!("; its copy on node {node_id:?} is closed ({})", copy.closed);
-        }
-        Some(StoredRefusal {
-            shard_id: shard_id.clone(),
-            kind: PlacementActionKind::CopyReplica as i32,
-            reason,
-        })
     }
 
     /// Queue a replica copy when the shard is under its replication
@@ -273,7 +227,7 @@ impl DurableControlPlane {
             })
             .map(|replica| replica.node_id.clone())
             .collect();
-        let closed = Self::closed_on(state, &primary.shard_id);
+        let kept = Self::takes_no_copy(state, primary);
         let need_copy = copy_nodes.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
         // One node is enough to take the shard over, and further copies come
@@ -288,16 +242,16 @@ impl DurableControlPlane {
             .get(&primary.node_id)
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
-        let has_one = |id: &str| copy_nodes.iter().any(|it| it == id);
+        let has_one = |id: &str| copy_nodes.iter().any(|it| it == id) && !kept.contains(id);
         let mut target = None;
         if primary_state == StoredNodeState::Draining {
             // It only needs the last rows to take the shard over.
             target = Self::choose_target(state, has_one, source_domain);
         }
-        let is_free = |id: &str| !has_one(id) && !closed.contains(id);
+        let is_free = |id: &str| !has_one(id) && !kept.contains(id);
         let target = target.or_else(|| Self::choose_target(state, is_free, source_domain));
         let Some(target) = target else {
-            let refusal = Self::no_target(state, primary, &closed);
+            let refusal = Self::no_target(state, primary, &kept);
             state.refused.extend(refusal);
             return Ok(());
         };

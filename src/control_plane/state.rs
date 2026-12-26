@@ -134,6 +134,9 @@ pub(super) struct StoredReplica {
     /// Nothing of this copy is on its node any more, by what that has recorded.
     #[serde(default)]
     pub(super) removed: bool,
+    /// The node's configuration names the shard, so it takes no copy of it.
+    #[serde(default)]
+    pub(super) configured: bool,
 }
 
 impl StoredReplica {
@@ -144,6 +147,11 @@ impl StoredReplica {
 
     pub(super) fn is_closed(&self) -> bool {
         !self.closed.is_empty()
+    }
+
+    /// Whether the node neither replaces nor removes this copy for the plane.
+    pub(super) fn stays_as_it_is(&self) -> bool {
+        self.is_closed() || self.configured
     }
 
     /// Whether this is a primary that no other copy may replace while its node

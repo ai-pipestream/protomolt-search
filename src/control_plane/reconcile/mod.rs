@@ -2,6 +2,7 @@
 
 mod placement;
 mod rebalance;
+mod refusals;
 mod routes;
 
 use std::collections::BTreeSet;

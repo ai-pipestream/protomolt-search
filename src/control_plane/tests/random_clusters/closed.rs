@@ -35,6 +35,12 @@ impl Node {
         held.is_some_and(|held| !held.closed.is_empty())
     }
 
+    /// Its configuration names the shard, so it neither replaces nor removes that.
+    pub(super) fn is_configured(&self, shard_id: &str) -> bool {
+        let held = self.disk.get(shard_id);
+        held.is_some_and(|held| held.configured)
+    }
+
     /// The reports of the copies in `plan` that this node does not serve and has
     /// not removed.
     pub(super) fn closed(&self, plan: &ClusterPlan) -> Vec<ShardReplicaState> {

@@ -11,12 +11,13 @@
 //! plan before they ask for the next, see right before each whether the plane
 //! still has it, and refuse to remove a primary, or a copy while the plane
 //! counts on another one of theirs with some of its rows that is not ready. A
-//! closed copy they neither remove nor replace. A shard that is to move takes
-//! writes until the copy on the other node has caught up, and that copy has
-//! each of them, although nodes go by plans that others have overtaken, and
-//! clients by routes that were published long ago. What a node says to the plane
-//! can be lost, late or come twice. Every cluster has a seed of its own, so a
-//! failure names one that shows it again.
+//! copy that is closed or in their configuration they neither remove nor
+//! replace. A shard that is to move takes writes until the copy on the other
+//! node has caught up, and that copy has each of them, although nodes go by
+//! plans that others have overtaken, and clients by routes that were published
+//! long ago. What a node says to the plane can be lost, late or come twice.
+//! Every cluster has a seed of its own, so a failure names one that shows it
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -140,6 +141,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
     let root = ShardReplicaState {
         addr: work::addr("n1", "root"),
         slot_limit: Some(1 << 20),
+        configured: dice.one_in(3),
         ..replica_state("root", ShardReplicaRole::Primary, 60, 1, 0..=u64::MAX)
     };
     cluster.nodes[0].disk.insert("root".into(), root);
@@ -440,6 +442,7 @@ fn no_listed_removal_takes_the_last_copy_of_a_row() {
         cluster.assert_served();
         cluster.assert_all_open();
         cluster.assert_writes_go_on();
+        cluster.assert_emptied();
         all.add(&cluster.tally);
     }
     panic!("{all:?}");

@@ -268,6 +268,7 @@ impl Cluster {
             role: ShardReplicaRole::Replica as i32,
             closed_for: 0,
             caught_up_for: action.action_id,
+            configured: false,
             ..held.clone()
         };
         let node = &mut self.nodes[at];
@@ -363,6 +364,34 @@ impl Cluster {
             "{to} lacks a write of {shard_id} that {from} took\n{}",
             self.told
         );
+    }
+
+    /// A node that is to be emptied has the primary of a shard only while no other
+    /// one can take it.
+    pub(super) fn assert_emptied(&self) {
+        let plan = self.plan();
+        let with = |state: ClusterNodeState| {
+            let nodes = plan.nodes.iter().filter(move |node| node.state() == state);
+            nodes.map(|node| &node.node_id)
+        };
+        for primary in plan.replicas.iter().filter(|it| it.ready) {
+            let is_left = with(ClusterNodeState::Draining).any(|node| *node == primary.node_id)
+                && primary.role() == ShardReplicaRole::Primary;
+            let is_free = |node_id: &&String| {
+                let copy = on_record(&plan, node_id, &primary.shard_id);
+                copy.is_none_or(|copy| copy.closed.is_empty() && !copy.configured)
+            };
+            let free = with(ClusterNodeState::Active).find(is_free);
+            assert!(
+                !is_left || free.is_none(),
+                "{} is still on {}, and {free:?} is free\n{}\n{:?}\n{:?}",
+                primary.shard_id,
+                primary.node_id,
+                self.told,
+                plan.actions,
+                plan.refused_actions
+            );
+        }
     }
 
     /// Every shard that a node there can serve takes writes.
