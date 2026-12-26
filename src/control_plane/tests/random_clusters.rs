@@ -28,6 +28,7 @@ mod closed;
 mod disk;
 mod late;
 mod moves;
+mod routes;
 mod tally;
 mod work;
 
@@ -205,6 +206,7 @@ impl Cluster {
             }
         }
         self.plane.reconcile(false, self.now).unwrap();
+        self.assert_routed();
         self.a_late_one_arrives();
     }
 
