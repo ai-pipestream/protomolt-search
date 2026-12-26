@@ -441,19 +441,14 @@ where
 {
     /// The node's answer to `request`: that of the node that came back in
     /// its place, once one did.
-    fn pass(
-        &mut self,
-        request: http::Request<Body>,
-    ) -> Pin<Box<dyn Future<Output = Result<S::Response, S::Error>> + Send>> {
+    async fn pass(mut self, request: http::Request<Body>) -> Result<S::Response, S::Error> {
         let restarted = self.faults.plan().restarted.clone();
         match restarted {
-            Some(mut restarted) => Box::pin(async move {
-                match restarted.call(request).await {
-                    Ok(answer) => Ok(answer),
-                    Err(never) => match never {},
-                }
-            }),
-            None => Box::pin(self.node.call(request)),
+            Some(mut restarted) => match restarted.call(request).await {
+                Ok(answer) => Ok(answer),
+                Err(never) => match never {},
+            },
+            None => self.node.call(request).await,
         }
     }
 }
@@ -498,7 +493,7 @@ where
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {
-                let (faults, answer) = (self.faults.clone(), self.pass(request));
+                let (faults, answer) = (self.faults.clone(), self.clone().pass(request));
                 Box::pin(async move {
                     faults.let_go(&rpc).await;
                     answer.await
@@ -507,34 +502,34 @@ where
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
             Some(Fault::StallAfterRows) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
             Some(Fault::RowsThenFail(cut, code)) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move {
                     tokio::time::sleep(delay).await;
                     answer.await
                 })
             }
             Some(Fault::SlowAnswer(delay)) => {
-                let answer = self.pass(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
             None => {
-                let mut node = self.clone();
+                let node = self.clone();
                 let change = node.faults.due(&rpc);
                 Box::pin(async move {
                     if let Some(change) = change {
