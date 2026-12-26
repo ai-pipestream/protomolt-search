@@ -59,3 +59,5 @@ mod stream_certificates_and_identities;
 mod stream_walks;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/walks_remembered.rs"]
+mod walks_remembered;

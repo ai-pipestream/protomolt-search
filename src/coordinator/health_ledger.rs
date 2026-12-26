@@ -117,6 +117,22 @@ mod tests {
     const SHARD: &str = "http://shard-a";
 
     #[test]
+    fn whether_shards_walk_is_known_once_each_of_them_said_so() {
+        let ledger = HealthLedger::default();
+        let fleet = [SHARD.to_string(), "http://shard-b".to_string()];
+        assert_eq!(ledger.walks(&fleet), None);
+        ledger.walks_reported(&fleet[0], true);
+        assert_eq!(ledger.walks(&fleet), None, "one has said nothing");
+        assert_eq!(ledger.walks(&fleet[..1]), Some(true));
+        ledger.walks_reported(&fleet[1], false);
+        assert_eq!(ledger.walks(&fleet), Some(true), "one that walks counts");
+        ledger.walks_reported(&fleet[0], false);
+        assert_eq!(ledger.walks(&fleet), Some(false), "the last word counts");
+        ledger.issue(&fleet[0], QueryIssueReason::ShardTimeout);
+        assert_eq!(ledger.walks(&fleet), Some(false));
+    }
+
+    #[test]
     fn an_issue_stands_until_a_probe_and_a_query_both_succeed_after_it() {
         let ledger = HealthLedger::default();
         assert_eq!(ledger.standing(SHARD), None);
