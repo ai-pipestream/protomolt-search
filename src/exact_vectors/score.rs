@@ -5,6 +5,38 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use super::cursor::{PageCounter, RowSource, StoreCursor, StoreView};
 use super::*;
 
+/// Row bytes that give a thread enough to do: starting one takes as long as
+/// scoring 0.4 to 1 MiB of rows that are in memory.
+const TASK_BYTES: usize = 1 << 20;
+/// Reads from disk that give a thread enough to do. Each takes far longer
+/// than scoring what it brings.
+const TASK_READS: usize = 256;
+/// What the system reads at once around a row that is not in memory yet.
+const READ_BYTES: usize = 128 << 10;
+
+/// How many of `parallelism` threads score `rows` rows that lie among `span`
+/// rows of the store: as many as have enough to do, be it to score rows in
+/// memory or to wait for rows on disk. Which it is cannot be told cheaply.
+pub(super) fn useful_tasks(
+    rows: usize,
+    span: usize,
+    row_bytes: usize,
+    parallelism: usize,
+) -> usize {
+    let reads = rows.min((span * row_bytes).div_ceil(READ_BYTES));
+    let to_read = reads.div_ceil(TASK_READS);
+    let to_score = rows * row_bytes / TASK_BYTES;
+    parallelism.min(to_read.max(to_score)).max(1)
+}
+
+/// The threads a request may score on: at most `most`. `take` is told how many
+/// have enough to do, once that is known, and returns how many of them there
+/// are.
+struct Threads<F> {
+    most: usize,
+    take: F,
+}
+
 struct RawScored {
     rows: Vec<(usize, f32)>,
     pages_touched: u64,
@@ -27,7 +59,91 @@ struct ScoreCtx<'a> {
     row_bytes: usize,
 }
 
+/// Score the first of `parts` on this thread and each other on one of its own,
+/// and count the pages of all, which follow each other in the store.
+fn score_side_by_side<P: Send>(
+    mut parts: impl Iterator<Item = P>,
+    score: impl Fn(P) -> io::Result<PageCounter> + Sync,
+) -> io::Result<PageCounter> {
+    let score = &score;
+    std::thread::scope(|scope| {
+        let first = parts.next();
+        let others: Vec<_> = parts.map(|part| scope.spawn(move || score(part))).collect();
+        let mut pages = first.map_or_else(|| Ok(PageCounter::default()), score)?;
+        for other in others {
+            let part = other
+                .join()
+                .map_err(|_| io::Error::other("exact rerank worker panicked"))??;
+            pages.merge(part);
+        }
+        Ok(pages)
+    })
+}
+
+/// Scores one thread's rows and counts the pages they lie on.
+struct RowScorer<'a> {
+    ctx: ScoreCtx<'a>,
+    batches: RowBatches<'a>,
+    pages: PageCounter,
+    /// A row that has to be read from its file first.
+    scratch: Vec<u8>,
+}
+
+impl<'a> RowScorer<'a> {
+    fn new(ctx: ScoreCtx<'a>) -> Self {
+        Self {
+            ctx,
+            batches: RowBatches::new(ctx.query),
+            pages: PageCounter::default(),
+            scratch: Vec::new(),
+        }
+    }
+
+    /// Score a row now or with later ones, and report it under `key`.
+    #[inline]
+    fn score(
+        &mut self,
+        key: usize,
+        source: RowSource<'a>,
+        local_slot: usize,
+        mut scored: impl FnMut(usize, f32),
+    ) -> io::Result<()> {
+        if let Some(map_ptr) = source.mapped_ptr() {
+            self.pages
+                .touch_row(map_ptr, local_slot, self.ctx.row_bytes);
+        }
+        if let Some(row) = source.row(local_slot, self.ctx.dim) {
+            self.batches.push(key, row, scored);
+        } else {
+            let score = source.read_and_score(local_slot, self.ctx.query, &mut self.scratch)?;
+            scored(key, score);
+        }
+        Ok(())
+    }
+
+    fn finish(self, scored: impl FnMut(usize, f32)) -> PageCounter {
+        self.batches.finish(scored);
+        self.pages
+    }
+}
+
 impl<'a> ScoreCtx<'a> {
+    /// How many threads score `rows`: as many as have enough to do, or the
+    /// fewer that could be had.
+    fn task_count(
+        self,
+        rows: &[(usize, f32)],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> usize {
+        let slots = || rows.iter().map(|&(slot, _)| slot);
+        let span = match (slots().min(), slots().max()) {
+            (Some(first), Some(last)) => last - first + 1,
+            _ => 0,
+        };
+        let useful = useful_tasks(rows.len(), span, self.row_bytes, threads.most);
+        (threads.take)(useful).clamp(1, useful)
+    }
+
     fn collect_monotonic_rows(self, slots: &[usize]) -> Vec<(usize, f32)> {
         if self.view.dense {
             let valid = match slots.last() {
@@ -52,29 +168,23 @@ impl<'a> ScoreCtx<'a> {
 
     fn score_monotonic_chunk(self, chunk: &mut [(usize, f32)]) -> io::Result<PageCounter> {
         let mut cursor = StoreCursor::new(self.view);
-        let mut pages = PageCounter::default();
-        let mut scratch = Vec::new();
-        for (slot, score_out) in chunk {
+        let mut scorer = RowScorer::new(self);
+        for at in 0..chunk.len() {
             let (source, local_slot) = cursor
-                .resolve_monotonic(*slot)
+                .resolve_monotonic(chunk[at].0)
                 .ok_or_else(|| invalid("admitted exact row disappeared during scoring"))?;
-            if let Some(map_ptr) = source.mapped_ptr() {
-                pages.touch_row(map_ptr, local_slot, self.row_bytes);
-            }
-            *score_out = source.score(
-                local_slot,
-                self.dim,
-                self.row_bytes,
-                self.query,
-                &mut scratch,
-            )?;
+            scorer.score(at, source, local_slot, |at, score| chunk[at].1 = score)?;
         }
-        Ok(pages)
+        Ok(scorer.finish(|at, score| chunk[at].1 = score))
     }
 
-    fn score_monotonic(self, slots: &[usize], parallelism: usize) -> io::Result<RawScored> {
+    fn score_monotonic(
+        self,
+        slots: &[usize],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> io::Result<RawScored> {
         let mut rows = self.collect_monotonic_rows(slots);
-        let tasks = rerank_task_count(rows.len(), parallelism);
+        let tasks = self.task_count(&rows, threads);
         if rows.is_empty() {
             return Ok(RawScored {
                 rows,
@@ -91,20 +201,8 @@ impl<'a> ScoreCtx<'a> {
             });
         }
         let chunk_len = rows.len().div_ceil(tasks);
-        let pages = std::thread::scope(|scope| -> io::Result<PageCounter> {
-            let handles: Vec<_> = rows
-                .chunks_mut(chunk_len)
-                .map(|part| scope.spawn(move || self.score_monotonic_chunk(part)))
-                .collect();
-            let mut merged = PageCounter::default();
-            for handle in handles {
-                let worker_pages = handle
-                    .join()
-                    .map_err(|_| io::Error::other("exact rerank worker panicked"))??;
-                merged.merge(worker_pages);
-            }
-            Ok(merged)
-        })?;
+        let parts = rows.chunks_mut(chunk_len);
+        let pages = score_side_by_side(parts, |part| self.score_monotonic_chunk(part))?;
         Ok(RawScored {
             rows,
             pages_touched: pages.count,
@@ -112,52 +210,25 @@ impl<'a> ScoreCtx<'a> {
         })
     }
 
-    fn score_scheduled_serial(
+    /// Score rows in the order they are scheduled in, and report each under its
+    /// place in the result.
+    fn score_scheduled(
         self,
         scheduled: &[ScheduledRow<'a>],
-        rows: &mut [(usize, f32)],
+        mut scored: impl FnMut(usize, f32),
     ) -> io::Result<PageCounter> {
-        let mut pages = PageCounter::default();
-        let mut scratch = Vec::new();
+        let mut scorer = RowScorer::new(self);
         for item in scheduled {
-            if let Some(map_ptr) = item.source.mapped_ptr() {
-                pages.touch_row(map_ptr, item.local_slot, self.row_bytes);
-            }
-            rows[item.out_idx].1 = item.source.score(
-                item.local_slot,
-                self.dim,
-                self.row_bytes,
-                self.query,
-                &mut scratch,
-            )?;
+            scorer.score(item.out_idx, item.source, item.local_slot, &mut scored)?;
         }
-        Ok(pages)
+        Ok(scorer.finish(scored))
     }
 
-    fn score_scheduled_chunk(
+    fn score_unsorted(
         self,
-        chunk: &[ScheduledRow<'a>],
-        score_bits: &[AtomicU32],
-    ) -> io::Result<PageCounter> {
-        let mut pages = PageCounter::default();
-        let mut scratch = Vec::new();
-        for item in chunk {
-            if let Some(map_ptr) = item.source.mapped_ptr() {
-                pages.touch_row(map_ptr, item.local_slot, self.row_bytes);
-            }
-            let score = item.source.score(
-                item.local_slot,
-                self.dim,
-                self.row_bytes,
-                self.query,
-                &mut scratch,
-            )?;
-            score_bits[item.out_idx].store(score.to_bits(), Ordering::Relaxed);
-        }
-        Ok(pages)
-    }
-
-    fn score_unsorted(self, slots: &[usize], parallelism: usize) -> io::Result<RawScored> {
+        slots: &[usize],
+        threads: Threads<impl FnOnce(usize) -> usize>,
+    ) -> io::Result<RawScored> {
         let mut rows = Vec::with_capacity(slots.len());
         let mut scheduled = Vec::with_capacity(slots.len());
         let mut cursor = StoreCursor::new(self.view);
@@ -173,7 +244,8 @@ impl<'a> ScoreCtx<'a> {
                 });
             }
         }
-        let tasks = rerank_task_count(rows.len(), parallelism);
+        scheduled.sort_unstable_by_key(|item| (item.region_key, item.local_slot, item.out_idx));
+        let tasks = self.task_count(&rows, threads);
         if rows.is_empty() {
             return Ok(RawScored {
                 rows,
@@ -181,9 +253,8 @@ impl<'a> ScoreCtx<'a> {
                 tasks,
             });
         }
-        scheduled.sort_unstable_by_key(|item| (item.region_key, item.local_slot, item.out_idx));
         if tasks <= 1 {
-            let pages = self.score_scheduled_serial(&scheduled, &mut rows)?;
+            let pages = self.score_scheduled(&scheduled, |at, score| rows[at].1 = score)?;
             return Ok(RawScored {
                 rows,
                 pages_touched: pages.count,
@@ -191,21 +262,11 @@ impl<'a> ScoreCtx<'a> {
             });
         }
         let score_bits: Vec<AtomicU32> = (0..rows.len()).map(|_| AtomicU32::new(0)).collect();
-        let score_bits_ref = score_bits.as_slice();
         let chunk_len = scheduled.len().div_ceil(tasks);
-        let pages = std::thread::scope(|scope| -> io::Result<PageCounter> {
-            let handles: Vec<_> = scheduled
-                .chunks(chunk_len)
-                .map(|part| scope.spawn(move || self.score_scheduled_chunk(part, score_bits_ref)))
-                .collect();
-            let mut merged = PageCounter::default();
-            for handle in handles {
-                let worker_pages = handle
-                    .join()
-                    .map_err(|_| io::Error::other("exact rerank worker panicked"))??;
-                merged.merge(worker_pages);
-            }
-            Ok(merged)
+        let pages = score_side_by_side(scheduled.chunks(chunk_len), |part| {
+            self.score_scheduled(part, |at, score| {
+                score_bits[at].store(score.to_bits(), Ordering::Relaxed);
+            })
         })?;
         for (row, bits) in rows.iter_mut().zip(score_bits) {
             row.1 = f32::from_bits(bits.into_inner());
@@ -267,6 +328,19 @@ impl ExactVectorStore {
         slots: &[usize],
         parallelism: usize,
     ) -> io::Result<ScoredSlots> {
+        self.score_slots_on(query, slots, parallelism, |useful| useful)
+    }
+
+    /// [`Self::score_slots_profiled`] for a caller whose threads are shared:
+    /// `take` is told how many of at most `most` threads the rows keep busy,
+    /// just before they are scored, and returns how many of those it got.
+    pub(crate) fn score_slots_on(
+        &self,
+        query: &[f32],
+        slots: &[usize],
+        most: usize,
+        take: impl FnOnce(usize) -> usize,
+    ) -> io::Result<ScoredSlots> {
         let dim = self.check_query(query)?;
         let row_bytes = dim
             .checked_mul(std::mem::size_of::<f32>())
@@ -277,10 +351,11 @@ impl ExactVectorStore {
             dim,
             row_bytes,
         };
+        let threads = Threads { most, take };
         let raw = if ctx.view.distinct_maps && slots.is_sorted() {
-            ctx.score_monotonic(slots, parallelism)?
+            ctx.score_monotonic(slots, threads)?
         } else {
-            ctx.score_unsorted(slots, parallelism)?
+            ctx.score_unsorted(slots, threads)?
         };
         let logical_bytes = u64::try_from(raw.rows.len())
             .ok()

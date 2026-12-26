@@ -1,6 +1,7 @@
 //! Answering one query under a plan: the walk, the enumerate regime, the
 //! handoffs between them, and the scalar rescoring of everything reported.
 
+use crate::exact_vectors::RowBatches;
 use crate::vector::{
     first_invalid_coordinate, FilterRegime, Mask, VectorError, VectorProvider, VectorSearchOptions,
 };
@@ -68,13 +69,15 @@ impl HnswIndex {
         node_to_row: Option<&[u32]>,
     ) -> Vec<(u32, f32)> {
         let mut exact: Vec<(u32, f32)> = hits
-            .into_iter()
-            .map(|h| {
-                let ext_row = node_to_row.map_or(h.node, |m| m[h.node as usize]);
-                (ext_row, crate::exact_vectors::dot(rows.row(h.node), query))
-            })
-            .filter(|(_, score)| *score >= floor)
+            .iter()
+            .map(|h| (node_to_row.map_or(h.node, |m| m[h.node as usize]), 0.0))
             .collect();
+        let mut batches = RowBatches::new(query);
+        for (at, h) in hits.iter().enumerate() {
+            batches.push(at, rows.row(h.node), |at, score| exact[at].1 = score);
+        }
+        batches.finish(|at, score| exact[at].1 = score);
+        exact.retain(|(_, score)| *score >= floor);
         exact.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         exact.truncate(k);
         exact
