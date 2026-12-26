@@ -122,6 +122,7 @@ impl Shard {
         };
         let exported = self.client.export_snapshot(request).await.unwrap();
         (repository, exported.into_inner().manifest.unwrap())
+    }
 
     /// Stop the shard in order and serve it from its files again, at a new
     /// address.
@@ -134,7 +135,6 @@ impl Shard {
     pub(super) async fn log_id(&mut self) -> String {
         let health = self.client.health(crate::pb::HealthRequest {});
         health.await.unwrap().into_inner().wal_log_id
-    }
     }
 
     pub(super) async fn add_document(&mut self, row: u64, text: String) {

@@ -62,6 +62,10 @@ async fn a_refused_shard_does_not_hold_back_another_promotion() {
     let b_s0 = b.shard_addr("s0").unwrap();
     assert_eq!(c.route(0), b_s0, "the promotion of s0 is published");
     assert_eq!(c.route(1), c.addrs_a[1]);
+    // b's agent takes the lead of s0 before its copy takes writes. Its copy
+    // of s1 stands in a's old log and does not follow a in that round, so
+    // the round's own result is not the point here; the writes below are.
+    let _ = b.run_once().await;
     ingest_documents(&c.route(0), DOCS..DOCS + 20).await;
     flush(&c.route(0)).await;
     // a's calls get through again.
@@ -74,7 +78,8 @@ async fn a_refused_shard_does_not_hold_back_another_promotion() {
 }
 
 /// Three copies of a compacted shard: a, b and c, all caught up. a's lease
-/// ends and b takes over, then takes ten deletes in its own log. c never
+/// ends and b takes over (its node id is "d", so that it wins the tie with
+/// c, which goes to the higher id), then takes ten deletes in its own log. c never
 /// followed b: its position stands in a's log at a higher clock of the
 /// same generation number. When b is lost too, c is refused by name, and
 /// the deletes do not come back.
@@ -92,7 +97,7 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     let beat = Heartbeat::start(&c.a);
-    let b = c.placed_agent("b", 60_000).await;
+    let b = c.placed_agent("d", 60_000).await;
     c.copies(&b, 1).await;
     let cc = c.placed_agent("c", 60_000).await;
     c.copies(&cc, 1).await;
@@ -107,11 +112,12 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     c.kill_a();
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
-    assert_eq!(role(&plan, "s0", "b"), "primary");
+    assert_eq!(role(&plan, "s0", "d"), "primary");
     b.report_all().await.unwrap();
+    // c's copy came from a, so c does not follow d's log: it needs an image.
     let follow = cc.run_once().await;
     assert!(
-        format!("{follow:?}").contains("numbers other records"),
+        format!("{follow:?}").contains("needs its image"),
         "{follow:?}"
     );
     let addr_b = b.shard_addr("s0").unwrap();
@@ -122,7 +128,7 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     cc.report_all().await.unwrap();
     let lease = b.lease().unwrap();
     let drain = DrainNodeRequest {
-        node_id: "b".into(),
+        node_id: "d".into(),
         lease_token: lease.lease_token,
         collection: String::new(),
     };

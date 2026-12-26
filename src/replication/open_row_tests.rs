@@ -85,6 +85,7 @@ async fn a_replica_leaves_a_row_of_its_primary_open() {
         replica: replica.addr.clone(),
         wal_generation: 0,
         clock: 0,
+        log_id: String::new(),
     };
     let cursor = sync_once(&cursor).await.unwrap();
     assert_eq!(rows(&replica).await, (0, 0));
@@ -141,6 +142,7 @@ async fn an_export_leaves_an_open_row_out_and_says_so() {
         replica: copy.addr.clone(),
         wal_generation: exported.wal_generation,
         clock: exported.wal_high_watermark,
+        log_id: exported.wal_log_id.clone(),
     };
     let cursor = sync_once(&cursor).await.unwrap();
     assert_eq!(whole_rows(&copy).await, (3, 2, 1));
