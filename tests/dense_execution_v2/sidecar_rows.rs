@@ -53,7 +53,8 @@ fn fp32(qvec: &[f32], mode: Mode, selection_k: u32) -> QueryRequest {
 
 /// A product-shard sidecar holding fewer rows than the clustered backend
 /// cannot certify it: FP32 EXHAUSTIVE refuses and names both counts, and a
-/// BALANCED pool refuses the first candidate it has no row to rescore.
+/// BALANCED pool refuses the first candidate that no shard recorded, before
+/// it looks for a row to rescore.
 pub(super) async fn assert_sidecar_behind_refuses(
     backend: &ClusteredTurboVecBackend,
     partial: &[f32],
@@ -74,7 +75,10 @@ pub(super) async fn assert_sidecar_behind_refuses(
     for (err, named) in [
         (&exhaustive, format!("holds {rows} rows")),
         (&exhaustive, format!("serves {}", rows * 2)),
-        (&balanced, "has no exact-vector row".to_string()),
+        (
+            &balanced,
+            "which its built_from does not record".to_string(),
+        ),
     ] {
         assert_eq!(err.code(), Code::FailedPrecondition, "{}", err.message());
         assert!(err.message().contains(&named), "{}", err.message());
