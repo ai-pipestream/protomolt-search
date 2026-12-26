@@ -357,6 +357,9 @@ pub(super) const RETIRED_DIR: &str = "retired";
 /// The directory of an agent's root that a removed shard goes to, to be
 /// deleted. Nobody who moves a shard away by hand calls it that.
 pub(super) const REMOVED_DIR: &str = "removed-by-agent";
+/// The directory of an agent's root that names each placed shard it removed,
+/// until the plane knows.
+pub(super) const REMOVALS_DIR: &str = "removals";
 /// The unnamed collection's root under the data directory.
 pub(super) const UNNAMED_ROOT: &str = "unnamed";
 /// The directory of the data directory that holds named collections' roots.

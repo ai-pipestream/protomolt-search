@@ -734,8 +734,8 @@ counts the shard:
 - the shard failed or timed out after it paused.
 
 When the caller goes away or sends `Stop`, the walk is dropped. A walk that
-has gone on sends no longer than the shard timeout from the request: a caller
-that stops reading holds it, and the thread it runs on, until then at most.
+goes on never waits for its reader: what the reader has not taken waits in
+the process's stream backlog, as for every streamed scan.
 A node process keeps at most 64 MiB of paused walks, over all the shards it
 serves. One that does not fit widens at once, on what its shard knows alone,
 as does the walk of an unsealed tail, which writes may change.

@@ -3,9 +3,11 @@
 mod collect;
 mod finish;
 mod seeded;
+mod takeover;
 mod widen;
 
 use seeded::KnownCopies;
+use takeover::Pass;
 
 use super::stream_collapse::ParentCollector;
 use super::stream_search::RowCollector;
@@ -400,9 +402,9 @@ impl StreamQuery<'_> {
         )?
         .with_replica_failover();
         if self.collapse {
-            Ok(open)
+            Ok(open.keeping(None, Some(self.k)))
         } else {
-            open.with_keep_rows(Some(self.k)).with_inline_identities()
+            open.keeping(Some(self.k), None).with_inline_identities()
         }
     }
 }
@@ -425,16 +427,31 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seed) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, &KnownCopies::default())?;
-            run.collect(self).await?;
-            if run.short_by_a_broken_replica() {
-                let known = run.drop_answer(self);
-                run = self.start_stream_run(query, &known)?;
-                run.collect(self).await?;
-            }
-            return run.finish(self).await;
+            return self.run_unseeded(query, &KnownCopies::default()).await;
         };
         self.run_seeded(query, seed).await
+    }
+
+    /// Run `query` without a seed pass. It runs once more, of the copies
+    /// that answered, when a copy broke after its rows had raised the floor
+    /// and left the answer short, and when one broke after its scan: no
+    /// floor of a dropped row prunes that pass.
+    pub(super) async fn run_unseeded(
+        &self,
+        query: StreamQuery<'_>,
+        known: &KnownCopies,
+    ) -> Result<StreamRunResult, Status> {
+        let run = self.start_stream_run(query, known)?;
+        let whole = |run: &mut StreamRun<'_>| Ok(run.short_by_dropped_rows().is_none());
+        let known = match self.pass(run, whole).await? {
+            Pass::Answered(result) => return Ok(*result),
+            Pass::Dropped(known) => known,
+        };
+        let mut run = self.start_stream_run(query, &known)?;
+        match run.collect(self).await {
+            Ok(()) => run.finish(self).await,
+            Err(status) => Err(run.end(self, status)),
+        }
     }
 
     /// Open the streams of one run of `query`. `copies` says which shards

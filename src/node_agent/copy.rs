@@ -250,6 +250,7 @@ impl NodeAgent {
         self.complete_action(action.action_id, Vec::new())
             .await?
             .map_err(|e| format!("complete drop action {}: {e}", action.action_id))?;
+        self.forget_removal(&action.shard_id)?;
         self.inner
             .stats
             .drops_completed

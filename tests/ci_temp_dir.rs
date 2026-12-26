@@ -109,6 +109,11 @@ fn a_killed_jobs_directory_goes_and_a_running_jobs_stays() {
     std::fs::write(running.dir.join("kept"), b"kept").unwrap();
     std::fs::create_dir_all(killed.dir.join("deep/er")).unwrap();
     std::fs::write(killed.dir.join("deep/er/left"), b"left").unwrap();
+    // Somebody's own directory, linked to among the jobs'.
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("kept"), b"kept").unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("job.link")).unwrap();
 
     let while_both_run = Job::new(&root);
     assert!(killed.dir.join("deep/er/left").is_file());
@@ -119,6 +124,7 @@ fn a_killed_jobs_directory_goes_and_a_running_jobs_stays() {
     let next = Job::new(&root);
 
     assert!(!left.exists());
+    assert_eq!(std::fs::read(elsewhere.join("kept")).unwrap(), b"kept");
     assert_eq!(std::fs::read(running.dir.join("kept")).unwrap(), b"kept");
     assert!(while_both_run.dir.is_dir());
     assert_ne!(next.dir, running.dir);

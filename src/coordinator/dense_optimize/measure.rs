@@ -3,6 +3,7 @@
 //! against each response's `DenseExecutionOutcome` receipt.
 
 use std::collections::HashSet;
+use std::hash::Hash;
 use std::time::Duration;
 
 use tokio::time::Instant;
@@ -92,17 +93,20 @@ impl Run {
                 if want.is_empty() {
                     return 1_000_000;
                 }
-                let mut seen = HashSet::with_capacity(k.min(got.len()));
-                let hits = got
-                    .iter()
-                    .take(k)
-                    .filter(|id| seen.insert(**id) && want.contains(id))
-                    .count();
+                let hits = distinct_hits(&got[..k.min(got.len())], want);
                 (hits as u64 * 1_000_000 / want.len() as u64) as u32
             })
             .min()
             .unwrap_or(0)
     }
+}
+
+/// How many ids of `got` are wanted, each counted once: one lookup an id.
+fn distinct_hits<T: Copy + Eq + Hash>(got: &[T], want: &HashSet<T>) -> usize {
+    let mut seen = HashSet::with_capacity(got.len());
+    got.iter()
+        .filter(|id| seen.insert(**id) && want.contains(id))
+        .count()
 }
 
 /// Build the in-process `QueryRequest` for one sample vector. Served `AUTO`
@@ -308,6 +312,8 @@ pub(super) async fn run(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crate::pb::{DenseExecutionOutcome, DenseTechniqueCount};
 
@@ -328,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn recall_ppm_matches_slice_reference_and_scores_large_k_in_linear_time() {
+    fn recall_ppm_matches_slice_reference_at_small_and_large_k() {
         let truth_small = Run {
             ids: vec![vec![], vec![10, 20, 30, 40], vec![1, 2, 3, 4, 5]],
             latencies: vec![Duration::from_micros(50); 3],
@@ -375,15 +381,45 @@ mod tests {
             latencies: vec![Duration::from_micros(50); QUERIES],
             filter_strategy: DenseFilterStrategy::Speed,
         };
-        let started = std::time::Instant::now();
         let baseline = TruthBaseline::from_run(&truth_large, K);
-        let ppm = cand_large.min_recall_ppm(&baseline, K);
-        assert_eq!(ppm, 975_000);
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "64x10k linear recall took {:?}",
-            started.elapsed()
-        );
+        assert_eq!(cand_large.min_recall_ppm(&baseline, K), 975_000);
+    }
+
+    thread_local! {
+        /// How often two [`Id`]s were compared.
+        static COMPARED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// An id that counts its comparisons.
+    #[derive(Clone, Copy, Eq)]
+    struct Id(u64);
+
+    impl std::hash::Hash for Id {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    impl PartialEq for Id {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.set(COMPARED.get() + 1);
+            self.0 == other.0
+        }
+    }
+
+    /// Finding an id takes one comparison, and one more now and then for
+    /// another id with a like hash, however many ids there are. A scan of the
+    /// wanted ids would take thousands for each.
+    #[test]
+    fn recall_compares_each_id_about_once_at_any_k() {
+        for k in [100, 1_000, 10_000] {
+            let want: HashSet<Id> = (0..k).map(Id).collect();
+            let got: Vec<Id> = (k / 4..k + k / 4).map(Id).collect();
+            COMPARED.set(0);
+            assert_eq!(distinct_hits(&got, &want) as u64, k - k / 4);
+            let compared = COMPARED.get();
+            assert!(compared <= 2 * got.len(), "{compared} for {k} ids");
+        }
     }
 
     #[test]

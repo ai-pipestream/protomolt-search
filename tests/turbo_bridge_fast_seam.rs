@@ -2,7 +2,13 @@
 
 use pipestream_search::turbo_bridge::query_plan::bind_one_pass_query;
 use pipestream_search::turbo_bridge::{MultiResVectorOutput, NlpColumnSpec};
+use turbo_analysis::Span;
 use turbo_client::{OnePassQueryBuilder, QueryComparisonOp as Op, StructuredFilterPayload as P};
+
+#[path = "turbo_bridge_fast_seam/filters_and_words.rs"]
+mod filters_and_words;
+#[path = "turbo_bridge_fast_seam/turned_filters.rs"]
+mod turned_filters;
 
 fn columns() -> NlpColumnSpec {
     NlpColumnSpec {
@@ -55,7 +61,7 @@ fn typed_filters_match_cel_for_all_comparisons_and_escaped_keys() {
                 bound.filter_expr,
                 pipestream_search::cel::compile_filter(&text).unwrap()
             );
-            assert_eq!(bound.residual_terms.len(), plan.residual_terms.len());
+            assert_eq!(bound.residual_text, "batteries");
         }
     }
 }
@@ -87,43 +93,6 @@ fn numeric_comparisons_have_the_requested_operators() {
             bound.filter_expr,
             pipestream_search::cel::compile_filter(&expected).unwrap()
         );
-    }
-}
-
-#[test]
-fn temporal_endpoints_preserve_half_open_ranges_and_saturation() {
-    let analyzer = OnePassQueryBuilder::new().build().unwrap();
-    let mut plan = analyzer.analyze("batteries in 2024").unwrap();
-    let template = plan
-        .filters
-        .iter()
-        .find(|f| matches!(f.payload, P::Temporal(_)))
-        .unwrap()
-        .clone();
-    for (start, end) in [
-        (Some(1), Some(2)),
-        (Some(i64::MIN), Some(i64::MAX)),
-        (Some(4), None),
-        (None, Some(4)),
-        (None, None),
-        (Some(2), Some(1)),
-    ] {
-        for op in [Op::Eq, Op::Gt, Op::Gte, Op::Lt, Op::Lte, Op::Range] {
-            let mut filter = template.clone();
-            filter.comparison = op;
-            let P::Temporal(t) = &mut filter.payload else {
-                unreachable!()
-            };
-            t.start_epoch_seconds = start;
-            t.end_epoch_seconds = end;
-            plan.filters = vec![filter];
-            let bound = bind_one_pass_query(&plan, &columns(), None).unwrap();
-            assert_eq!(
-                bound.filter_expr,
-                pipestream_search::cel::compile_filter(&bound.synthesized_cel).unwrap()
-            );
-            assert_eq!(bound.estimated_selectivity, 0.20);
-        }
     }
 }
 
@@ -175,7 +144,11 @@ fn sha256_matches_the_fips_abc_vector_in_one_or_multiple_updates() {
 }
 
 #[cfg(feature = "net")]
+mod common;
+
+#[cfg(feature = "net")]
 mod remote {
+    use super::common::in_process_node::timed_out;
     use pipestream_search::analyzer::{
         embed_text_with_options, embed_texts_with_options, RemoteCallOptions,
     };
@@ -193,6 +166,9 @@ mod remote {
 
     static RPC_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+    /// A deadline that a busy machine keeps, for calls that connect first.
+    const FAR: Duration = Duration::from_secs(60);
+
     #[derive(Default)]
     struct Mock {
         metadata: AtomicUsize,
@@ -200,6 +176,8 @@ mod remote {
         revision: AtomicUsize,
         fail_infer: AtomicBool,
         stall_metadata: AtomicBool,
+        /// A request for the metadata is here and gets no answer.
+        stalled: tokio::sync::Notify,
         wider_metadata: AtomicBool,
         saw_timeout: AtomicBool,
     }
@@ -243,6 +221,7 @@ mod remote {
                 Ordering::SeqCst,
             );
             if self.0.stall_metadata.load(Ordering::SeqCst) {
+                self.0.stalled.notify_one();
                 std::future::pending::<()>().await;
             }
             let properties = [
@@ -316,7 +295,7 @@ mod remote {
         let mock = Arc::new(Mock::default());
         let (addr, task) = server(Arc::clone(&mock)).await;
         let options = RemoteCallOptions {
-            timeout: Some(Duration::from_secs(2)),
+            timeout: Some(FAR),
             ..Default::default()
         };
         let mut calls = tokio::task::JoinSet::new();
@@ -366,7 +345,7 @@ mod remote {
         embed_text_with_options(&addr, "query", &options)
             .await
             .unwrap();
-        options.timeout = Some(Duration::from_secs(2));
+        options.timeout = Some(FAR);
         options.interactive = !options.interactive;
         embed_text_with_options(&addr, "query", &options)
             .await
@@ -426,16 +405,15 @@ mod remote {
         mock.stall_metadata.store(true, Ordering::SeqCst);
         let (addr, task) = server(Arc::clone(&mock)).await;
         let options = RemoteCallOptions {
-            timeout: Some(Duration::from_millis(100)),
+            timeout: Some(FAR),
             ..Default::default()
         };
-        let result = tokio::time::timeout(
-            Duration::from_secs(2),
-            embed_text_with_options(&addr, "query", &options),
-        )
-        .await
-        .unwrap();
-        assert_eq!(result.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        let call = embed_text_with_options(&addr, "query", &options);
+        let call = tokio::time::timeout(2 * FAR, call);
+        let result = timed_out(FAR, mock.stalled.notified(), call).await;
+        let refused = result.expect("it ends at its deadline").unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(mock.metadata.load(Ordering::SeqCst), 1);
         assert_eq!(mock.inference.load(Ordering::SeqCst), 0);
         mock.stall_metadata.store(false, Ordering::SeqCst);
         embed_text_with_options(&addr, "query", &options)

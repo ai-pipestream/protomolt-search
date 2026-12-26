@@ -20,7 +20,6 @@ use crate::segmented_vectors::{FirstPass, PausedScan};
 use crate::segments::OpenedSegmentSet;
 use crate::vector::{QualityContract, VectorError, VectorStreamBatch};
 
-type Answer = Result<StreamSearchResponse, Status>;
 
 #[cfg(test)]
 #[path = "stream_widen_budget_tests.rs"]
@@ -292,7 +291,6 @@ impl Waiting {
     /// Go on with the walks that found a row late at or above `bar`, sending
     /// what they find, and count it into `summary`.
     fn go_on(self, bar: StreamWidenBar, summary: &mut StreamSearchSummary) -> Result<(), Status> {
-        let until = self.until();
         let Self { ctx, left } = self;
         let Left {
             scan,
@@ -300,7 +298,8 @@ impl Waiting {
             identities,
             mut floor_now,
             mut times,
-            held,
+            // Counted against the walks' memory until the walk has ended.
+            held: _held,
         } = left;
         options.minimum_score = Some(ctx.live_floor());
         let packing = BatchPacking {
@@ -311,7 +310,7 @@ impl Waiting {
         };
         let mut send = |batch: &VectorStreamBatch<'_>| {
             let batch = batch_response(batch, &packing, &mut Vec::new());
-            send_while_current(&ctx.scan_tx, batch, &held.segments, until)
+            send_queued(&ctx.scan_tx, batch)
         };
         let went = scan
             .go_on(
@@ -333,34 +332,17 @@ impl Waiting {
     }
 }
 
-/// Send `batch`. A reader that does not take it holds the walk, the images
-/// it goes on over and a blocking thread only until the images are outdated
-/// or the shard timeout has passed since the request came, `until`: by then
-/// the caller has taken the shard's answer up to the pause.
-fn send_while_current(
-    tx: &mpsc::Sender<Answer>,
-    batch: Answer,
-    segments: &Segments,
-    until: tokio::time::Instant,
+/// Queue `batch` without waiting for the reader, as every streamed scan
+/// does: a client that stops reading holds no thread and no images, only
+/// the messages it has not read, under the process's stream backlog.
+fn send_queued(
+    tx: &BacklogTx<StreamSearchResponse>,
+    batch: StreamSearchResponse,
 ) -> VectorStreamControl {
-    let room = match tx.try_reserve() {
-        Err(mpsc::error::TrySendError::Full(())) => {
-            tokio::runtime::Handle::current().block_on(async {
-                tokio::select! {
-                    biased;
-                    room = tx.reserve() => room.ok(),
-                    () = segments.clone().outdated() => None,
-                    () = tokio::time::sleep_until(until) => None,
-                }
-            })
-        }
-        room => room.ok(),
-    };
-    let Some(room) = room else {
-        return VectorStreamControl::Stop;
-    };
-    room.send(batch);
-    VectorStreamControl::Continue
+    match tx.send(batch) {
+        Ok(()) => VectorStreamControl::Continue,
+        Err(_) => VectorStreamControl::Stop,
+    }
 }
 
 /// The parent abandoned the scan: what is out is not certified.
@@ -394,7 +376,7 @@ pub(super) fn widening(paused: bool, at_once: bool) -> StreamWidening {
 /// on two newer sets of segments since) the summary stands as it
 /// is; when nobody reads the stream any more the walks end with it.
 pub(super) async fn widen_together(
-    tx: &mpsc::Sender<Answer>,
+    tx: &BacklogTx<StreamSearchResponse>,
     bar: oneshot::Receiver<StreamWidenBar>,
     waiting: Waiting,
     mut summary: StreamSearchSummary,
@@ -408,7 +390,7 @@ pub(super) async fn widen_together(
     };
     let asked = async {
         let payload = Some(stream_search_response::Payload::Unsettled(paused));
-        tx.send(Ok(StreamSearchResponse { payload })).await.ok()?;
+        tx.send(StreamSearchResponse { payload }).ok()?;
         bar.await.ok()
     };
     let bar = tokio::select! {

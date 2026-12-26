@@ -45,6 +45,8 @@ mod hedge_floor_cost;
 mod multi_shard_floor_pruning;
 #[path = "hnsw/opportunistic_cost.rs"]
 mod opportunistic_cost;
+#[path = "hnsw/primary_down.rs"]
+mod primary_down;
 #[path = "hnsw/profile_data.rs"]
 mod profile_data;
 #[path = "hnsw/seeded_cap.rs"]

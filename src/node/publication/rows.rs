@@ -60,6 +60,7 @@ pub(super) fn install_prepared_serving_state(
     guard.bm25 = Some(prepared.bm25);
     guard.live_docs = prepared.live;
     guard.parents = None;
+    guard.unsealed = Default::default();
     guard.stats_epoch = stats_epoch;
     match retired {
         // An append: the rows' version stays, as for any other.

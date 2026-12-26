@@ -115,12 +115,7 @@ fn run_fence_before_the_lock(index_path: &Path, node: &NodeServiceImpl) {
     assert!(!marker_path(index_path).exists());
     assert_eq!(staged_markers(index_path), Vec::<String>::new());
     assert_eq!(unpublished_outputs(index_path), Vec::<String>::new());
-    // A failed run with a log keeps it, for somebody to look at.
-    let work_dir = default_work_dir(index_path);
-    assert_eq!(work_dir.exists(), node.config.wal);
-    if node.config.wal {
-        std::fs::remove_dir_all(&work_dir).unwrap();
-    }
+    assert!(!default_work_dir(index_path).exists());
     node.lift_ingest_fence("it moves");
     compact(node).unwrap();
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();

@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod fanout;
 pub mod faulty_node;
 pub mod files;
+pub mod held_port;
 pub mod in_process_node;
 pub mod mock;
 pub mod policy;

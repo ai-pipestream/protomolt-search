@@ -5,7 +5,9 @@
 //! one that does not. When they and the streamed rows do not prove the cap,
 //! the fan-out runs again with a fresh collector.
 
+use super::takeover::Pass;
 use super::*;
+use crate::coordinator::stream_transport::shard_failure;
 use crate::coordinator::vector_fanout::{
     CopiesAsked, Seed, ShardDone, VectorAsk, PASSES_UNDER_A_CAP,
 };
@@ -103,18 +105,35 @@ impl StreamRun<'_> {
         kth.is_some_and(|kth| kth >= floor)
     }
 
-    /// Whether the answer is short because a replica won a shard's race,
-    /// raised the floor with its rows and broke: the primary answered in
-    /// its place, and a graph walk under that floor may miss rows it holds.
-    /// Without the race the primary would have answered alone, in full.
-    pub(super) fn short_by_a_broken_replica(&self) -> bool {
+    /// The first shard whose other copy answered it in full after rows of
+    /// the copy asked before had raised the floor, when the answer is short:
+    /// a graph walk under that floor may miss rows its own copy holds. Had
+    /// the failed copy never sent any, the answer would be whole.
+    pub(super) fn short_by_dropped_rows(&self) -> Option<usize> {
         let completion = &self.completion;
-        let given_back = (0..completion.summaries.len()).any(|shard| {
-            completion.summaries[shard].is_some()
-                && completion.pruned_with[shard]
-                && !completion.by_replica[shard]
-        });
-        given_back && self.collector.hits_from(self.shared_floor()) < self.query.k as usize
+        let shard = (0..completion.summaries.len())
+            .find(|&shard| completion.summaries[shard].is_some() && completion.pruned_with[shard]);
+        shard.filter(|_| self.collector.hits_from(self.shared_floor()) < self.query.k as usize)
+    }
+
+    /// Refuse an answer that a second pass left short as well, when the
+    /// request takes no partial one, with the error of the copy that broke.
+    pub(super) fn refuse_short(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        if coordinator.fanout_terms().allows_partial() {
+            return Ok(());
+        }
+        let Some(shard) = self.short_by_dropped_rows() else {
+            return Ok(());
+        };
+        let given_up = &self.completion.failed_over[shard];
+        let error = given_up
+            .as_ref()
+            .or(self.completion.replica_error[shard].as_ref());
+        let error = error.map_or_else(
+            || Status::unavailable("a copy failed after its rows had raised the floor"),
+            Status::clone,
+        );
+        Err(shard_failure(shard, &error))
     }
 
     /// Drop a collected run whose rows the answer cannot use, and close its
@@ -163,23 +182,32 @@ impl CoordinatorServiceImpl {
                 filters: &filters,
                 ..query
             };
-            let mut run = self.start_stream_run(under_cap, &known)?;
-            run.collect(self).await?;
-            let joined = run.join(&mut seed)?;
-            if let Joined::Proven(part) = joined {
-                let mut result = run.finish(self).await?;
-                part.complete(&mut result);
-                result.seeded_cap_lowered = pass > 0;
-                return Ok(result);
+            let run = self.start_stream_run(under_cap, &known)?;
+            let mut joined = None;
+            let proven = |run: &mut StreamRun<'_>| {
+                let join = run.join(&mut seed)?;
+                let proven = matches!(join, Joined::Proven(_));
+                joined = Some(join);
+                Ok(proven)
+            };
+            match self.pass(run, proven).await? {
+                Pass::Answered(mut result) => {
+                    if let Some(Joined::Proven(part)) = joined {
+                        part.complete(&mut result);
+                    }
+                    result.seeded_cap_lowered = pass > 0;
+                    return Ok(*result);
+                }
+                Pass::Dropped(dropped) => known = dropped,
             }
-            known = run.drop_answer(self);
-            if matches!(joined, Joined::Unaccounted) || !seed.lower_cap(query.k) {
+            // A run dropped for a copy that broke after its scan joined a
+            // seed that may stand; the next run goes without a cap all the
+            // same, as one that could not prove it.
+            if !matches!(joined, Some(Joined::Short)) || !seed.lower_cap(query.k) {
                 break;
             }
         }
-        let mut again = self.start_stream_run(query, &known)?;
-        again.collect(self).await?;
-        let mut result = again.finish(self).await?;
+        let mut result = self.run_unseeded(query, &known).await?;
         result.seeded_cap_dropped = true;
         Ok(result)
     }

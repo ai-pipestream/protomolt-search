@@ -56,8 +56,8 @@ use artifact::{
 pub(crate) use begin::sealed_segments;
 use begin::{begin_catalog, missing_manifest, same_generation};
 pub(crate) use catalog_fence::CatalogCutover;
-pub(crate) use claim::COMPACTED;
-use claim::{clear_leftovers, private_stage, StageClaim};
+pub(crate) use claim::{clear_compaction_leftovers, StageClaim, COMPACTED};
+use claim::{clear_leftovers, private_stage};
 pub use generation::SegmentGenerationDeclaration;
 pub use manifest::{
     IntColumnSummary, NumericColumnSummary, PartitionRange, SegmentArtifact, SegmentBinding,
@@ -215,4 +215,9 @@ pub struct SegmentCatalog {
     expected_manifest: Arc<Mutex<Option<SegmentSetManifest>>>,
     /// How every snapshot this catalog publishes serves vector images.
     load: VectorLoad,
+    /// How the names of the segments a compaction's shadow writes start, for
+    /// as long as this catalog is that shadow's. Its publications change the
+    /// set it holds and never the manifest on disk, which is the serving
+    /// shard's until the cutover commits.
+    shadow: Arc<Mutex<Option<String>>>,
 }

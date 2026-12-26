@@ -2,7 +2,7 @@
 
 use super::*;
 use std::collections::HashMap;
-use std::sync::{OnceLock, Weak};
+use std::sync::{OnceLock, PoisonError, Weak};
 
 #[path = "cutover_fence.rs"]
 mod cutover;
@@ -85,16 +85,18 @@ impl SegmentCatalog {
     }
 
     /// Open a compaction shadow while pinning the live disk manifest separately.
+    /// The live shard goes on sealing while the staged images are hashed, so
+    /// the manifest is read after that; the cutover reads it again.
     pub fn open_staged(
         root: impl Into<PathBuf>,
         manifest: SegmentSetManifest,
         load: VectorLoad,
     ) -> Result<Self, String> {
         let root = root.into();
-        let expected = Self::read_manifest(&root)?;
         let load = load.with_memory();
         let current = OpenedSegmentSet::open_manifest(root.clone(), manifest, load.clone())?;
-        Self::from_opened(root, current, expected, load)
+        let expected = Self::read_manifest(&root)?;
+        Self::pinned(root, current, expected, load)
     }
 
     fn from_opened(
@@ -106,6 +108,15 @@ impl SegmentCatalog {
         if !same_generation(Self::read_manifest(&root)?.as_ref(), expected.as_ref()) {
             return Err("catalog generation changed while opening; reopen for recovery".into());
         }
+        Self::pinned(root, current, expected, load)
+    }
+
+    fn pinned(
+        root: PathBuf,
+        current: OpenedSegmentSet,
+        expected: Option<SegmentSetManifest>,
+        load: VectorLoad,
+    ) -> Result<Self, String> {
         let update = root_lock(&root)?;
         Ok(Self {
             root,
@@ -114,7 +125,51 @@ impl SegmentCatalog {
             pending_publication: Arc::new(Mutex::new(None)),
             expected_manifest: Arc::new(Mutex::new(expected)),
             load,
+            shadow: Arc::default(),
         })
+    }
+
+    /// Make this the catalog of a compaction's shadow, whose segments get
+    /// names that start with `prefix`.
+    pub(crate) fn into_shadow(self, prefix: String) -> Self {
+        *self.shadow.lock().unwrap_or_else(PoisonError::into_inner) = Some(prefix);
+        self
+    }
+
+    pub(super) fn is_shadow(&self) -> bool {
+        self.shadow
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    }
+
+    /// The name of the next segment, sealed as `generation`. The outputs of
+    /// a compaction are numbered in the order it writes them.
+    pub(crate) fn next_segment_id(&self, generation: u64) -> String {
+        let shadow = self.shadow.lock().unwrap_or_else(PoisonError::into_inner);
+        match shadow.as_deref() {
+            Some(prefix) => format!("{prefix}{:04}", self.snapshot().len()),
+            None => format!("seg-{generation:08}"),
+        }
+    }
+
+    /// Add a segment to a shadow. It lands under its final name and in no
+    /// manifest, like the outputs the shadow was opened on, so it needs no
+    /// turn among the publications of the serving shard.
+    pub(super) fn append_to_shadow(
+        &self,
+        source: SegmentSource<'_>,
+    ) -> Result<Arc<OpenedSegmentSet>, String> {
+        let staged = stage_segments(&self.root, vec![source])?;
+        let mut manifest = self.snapshot().published_manifest();
+        manifest.epoch = manifest
+            .epoch
+            .checked_add(1)
+            .ok_or("segment catalog epoch overflow")?;
+        manifest.segments.extend(staged.iter().cloned());
+        manifest.segments.sort_by_key(|segment| segment.base_label);
+        self.publish(manifest)
+            .inspect_err(|_| cleanup_staged(&self.root, &staged))
     }
 
     /// Serialize a directory replacement with publications from every local handle.
@@ -137,6 +192,9 @@ impl SegmentCatalog {
     }
 
     pub(super) fn check_disk_identity(&self) -> Result<(), String> {
+        if self.is_shadow() {
+            return Ok(());
+        }
         let pending = self
             .pending_publication
             .lock()
@@ -171,7 +229,11 @@ impl SegmentCatalog {
         self.check_disk_identity()?;
         // A catalog before its first publication has the default empty manifest.
         // The identity check above still rejects a missing published manifest.
-        let durable = Self::read_manifest(&self.root)?.unwrap_or_default();
+        let durable = if self.is_shadow() {
+            self.snapshot().published_manifest()
+        } else {
+            Self::read_manifest(&self.root)?.unwrap_or_default()
+        };
         if self.publication_is_uncertain()
             || set.root() != self.root
             || set.manifest() != self.snapshot().manifest()
@@ -192,6 +254,7 @@ impl SegmentCatalog {
     }
 
     fn commit_current_locked(&self, epoch: u64) -> Result<Arc<OpenedSegmentSet>, String> {
+        *self.shadow.lock().unwrap_or_else(PoisonError::into_inner) = None;
         self.check_disk_identity()?;
         let current = self.snapshot();
         if epoch <= current.epoch() {
@@ -230,6 +293,13 @@ impl SegmentCatalog {
             self.load.clone(),
             Some(&current),
         )?);
+        if self.is_shadow() {
+            *self
+                .current
+                .write()
+                .map_err(|_| "segment catalog lock poisoned")? = Arc::clone(&opened);
+            return Ok(opened);
+        }
         self.publish_owned(opened, None)
     }
 

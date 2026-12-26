@@ -71,6 +71,26 @@ retired rows. The merge visits bitmap words and deleted bits rather than scannin
 every document. Live activation of accepted document replacements still requires
 one coherent publication decision and remains unfinished.
 
+## Scoring rows
+
+A score is the sum of the products of a row and the query in row order. Every
+machine, thread count and storage kind gives the same bits, so shards and
+repeated searches agree and ties keep their order. The order makes one row slow
+to score, because each addition waits for the one before it. Rows are therefore
+scored eight side by side, each still in its own order
+(`src/exact_vectors/dot.rs`), and on x86-64 the next eight are fetched meanwhile.
+Scans, rescored candidates and the final scores of a graph search
+([HNSW](hnsw.md)) all go through this code. Wider vector instructions gave no
+more speed where the rows come from memory, so there is one version for all
+processors.
+
+A request starts a thread only where it has enough to do. The calling thread
+scores a part itself. For rows in memory two threads break even with one at 2 to
+3 MiB, so each needs 1 MiB. Rows from all over a shard may have to come from
+disk, which takes far longer than scoring them, so there 256 reads of 128 KiB
+are enough for a thread as well. `examples/exact_score_speed.rs` measures both
+for vectors of 16 to 1,536 values.
+
 ## Read failures
 
 Scoring now returns an I/O error if any requested spill read fails, in both

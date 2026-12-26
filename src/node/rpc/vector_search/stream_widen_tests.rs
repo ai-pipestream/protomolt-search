@@ -5,6 +5,7 @@ use std::sync::Weak;
 
 use super::*;
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
+use crate::node::{backlog, BacklogRx, StreamBacklog};
 use crate::pb::{AddDocumentsRequest, CompactShardRequest, StreamWidenOffer};
 use crate::vector::VectorIndex;
 use stream_search_request::Payload as Inbound;
@@ -65,22 +66,16 @@ async fn compact(node: &NodeServiceImpl) {
 
 struct Stream {
     leg: mpsc::Sender<Result<StreamSearchRequest, Status>>,
-    answers: mpsc::Receiver<Result<StreamSearchResponse, Status>>,
+    answers: BacklogRx<StreamSearchResponse>,
 }
 
 impl Stream {
     /// A stream that has paused its walks and waits for a bar.
     async fn waiting(node: &NodeServiceImpl) -> Self {
-        Self::waiting_with(node, 600_000, 4).await
-    }
-
-    /// [`Self::waiting`], waiting `wait_ms` for a bar, with room for
-    /// `room` answers the test has not read.
-    async fn waiting_with(node: &NodeServiceImpl, wait_ms: u32, room: usize) -> Self {
         let mut last = None;
         for seed in 0..40 {
             let vector = on_side(1, -1.0, 0xFA2_0000 + seed);
-            let mut stream = Self::open(node, vector, wait_ms, room).await;
+            let mut stream = Self::open(node, vector).await;
             match stream.next().await {
                 Outbound::Unsettled(_) => return stream,
                 Outbound::Summary(summary) => last = Some(summary),
@@ -90,16 +85,16 @@ impl Stream {
         panic!("no walk pauses: {last:?}");
     }
 
-    async fn open(node: &NodeServiceImpl, vector: Vec<f32>, wait_ms: u32, room: usize) -> Self {
+    async fn open(node: &NodeServiceImpl, vector: Vec<f32>) -> Self {
         let (leg, inbound) = mpsc::channel(2);
-        let (tx, answers) = mpsc::channel(room);
+        let (tx, answers) = backlog(&StreamBacklog::default());
         let start = StartStreamSearch {
             vector_field: "vector".into(),
             embedding_model: crate::harness::TEST_MODEL.into(),
             vector,
             candidate_depth: Some(DEPTH),
             widen_together: Some(StreamWidenOffer {
-                max_wait_ms: wait_ms,
+                max_wait_ms: 600_000,
                 best_scores: DEPTH,
             }),
             ..Default::default()
@@ -178,35 +173,13 @@ fn sealed_shard(tag: &str) -> (std::path::PathBuf, NodeServiceImpl) {
     (dir, node)
 }
 
-/// A walk that goes on for a caller that stops reading stops sending when
-/// the shard timeout has passed since the request, and its answer says it
-/// was abandoned: it does not keep its thread for as long as the caller
-/// keeps the stream open.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_walk_that_goes_on_for_a_caller_that_does_not_read_ends_at_the_timeout() {
-    let (dir, node) = sealed_shard("unread");
-    let wait = std::time::Duration::from_secs(3);
-    let mut stream = Stream::waiting_with(&node, wait.as_millis() as u32, 1).await;
-    stream.bar(None).await;
-    tokio::time::sleep(2 * wait).await;
-    let Outbound::Summary(summary) = stream.next().await else {
-        panic!("the stream ends with its summary");
-    };
-    assert_eq!(
-        summary.end_reason,
-        crate::pb::StreamEndReason::Abandoned as i32,
-        "{summary:?}"
-    );
-    assert!(!summary.certified());
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 /// A caller that has said the bar and does not read what the wider walk
-/// finds holds the walk's images no longer than one that never says it.
+/// finds does not hold the walk up: it ends, gives its images back while
+/// newer sets come, and its answer waits complete for the reader.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_walk_whose_caller_does_not_read_ends_once_its_images_are_outdated() {
-    let (dir, node) = sealed_shard("unread-outdated");
-    let mut unread = Stream::waiting_with(&node, 600_000, 1).await;
+async fn a_walk_whose_caller_does_not_read_ends_without_waiting_for_it() {
+    let (dir, node) = sealed_shard("unread");
+    let mut unread = Stream::waiting(&node).await;
     unread.bar(None).await;
     let mut past = vec![images(&node)];
     let mut later = Vec::new();
@@ -220,9 +193,8 @@ async fn a_walk_whose_caller_does_not_read_ends_once_its_images_are_outdated() {
     let Outbound::Summary(summary) = unread.next().await else {
         panic!("a walk that ends says so");
     };
-    assert!(!summary.certified());
-    let abandoned = crate::pb::StreamEndReason::Abandoned as i32;
-    assert_eq!(summary.end_reason, abandoned);
+    assert!(summary.certified(), "{summary:?}");
+    assert_eq!(summary.widening.unwrap().went_on, 1);
     drop(later);
     std::fs::remove_dir_all(&dir).unwrap();
 }

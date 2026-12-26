@@ -7,6 +7,14 @@ use super::*;
 /// A shard with a log over a fresh, empty segment catalog, served
 /// in-process. Returns the configuration it reopens with.
 pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
+    wal_shard_under(label, crate::node::WriteMemory::default())
+}
+
+/// [`wal_shard`] with a write memory limit of its own.
+pub(super) fn wal_shard_under(
+    label: &str,
+    write_memory: crate::node::WriteMemory,
+) -> (NodeConfig, NodeServiceImpl) {
     let dir = temp_shard_dir(&format!("wal-install-{label}"));
     let sample = crate::harness::unit_vectors(32, 64, 19);
     let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, 64, 4, &sample).unwrap();
@@ -14,6 +22,7 @@ pub(super) fn wal_shard(label: &str) -> (NodeConfig, NodeServiceImpl) {
         index_path: Some(dir.join("shard.vector")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
+        write_memory,
         ..Default::default()
     };
     let index = VectorIndex::from_backend_config(64, &backend).unwrap();
@@ -76,12 +85,26 @@ pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<Stri
     assert_eq!(served_texts(&node), expected);
     let response = compact(&node, false).unwrap();
     let rows = expected.len() as u64;
-    assert_eq!((response.rows_before, response.rows_after), (rows, rows));
+    assert_eq!(response.rows_after, rows);
+    assert_eq!(response.rows_before, rows + response.tombstones_reclaimed);
     // The compacted generation orders rows by bucket, not by arrival.
     let (mut compacted, mut expected) = (served_texts(&node), expected);
     compacted.sort();
     expected.sort();
     assert_eq!(compacted, expected);
+    assert_no_leftovers(config.index_path.as_ref().unwrap());
+}
+
+/// Nothing an earlier compaction built is on disk: no work directory, and in
+/// the catalog no output that it does not name and none half written.
+pub(super) fn assert_no_leftovers(index_path: &Path) {
+    assert!(!default_work_dir(index_path).exists());
+    assert_eq!(unpublished_outputs(index_path), Vec::<String>::new());
+    let segments = crate::node::segments_root(index_path).join("segments");
+    for entry in std::fs::read_dir(segments).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(!name.to_string_lossy().starts_with(".tmp-"), "{name:?}");
+    }
 }
 
 /// The marker's rename landed and its directory sync failed. The run rolls
@@ -89,9 +112,9 @@ pub(super) fn reopen_serves_and_compacts(config: &NodeConfig, expected: Vec<Stri
 /// on disk, it would make every Flush and seal refuse until the next open
 /// rolled it back.
 /// The live generation and the published set stay as they were, the staged
-/// outputs are removed, and the work directory stays, as after any failed run
-/// with a WAL. Seals made after the failed run survive a reopen, and the next
-/// compaction runs.
+/// outputs are removed, and the work directory stays for inspection until the
+/// next run clears it. Seals made after the failed run survive a reopen, and
+/// the next compaction runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
     tokio::task::spawn_blocking(|| {
@@ -119,7 +142,6 @@ async fn a_wal_marker_whose_sync_fails_rolls_back_before_later_seals() {
         assert_eq!(generation, Some(0));
         assert!(default_work_dir(&index_path).exists());
         assert_eq!(served_texts(&node), texts(&[("row", 6)]));
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
         append_rows(&node, "later", 3);
         node.flush_index().unwrap();
@@ -153,7 +175,6 @@ async fn a_wal_marker_whose_sync_fails_before_any_seal_leaves_nothing_published(
         assert_eq!(manifest, crate::segments::SegmentSetManifest::default());
         assert!(!manifest_backup_path(&root).exists());
         assert!(default_work_dir(&index_path).exists());
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
 
         node.flush_index().unwrap();
         assert_eq!(unpublished_outputs(&index_path), Vec::<String>::new());
@@ -194,7 +215,7 @@ async fn an_unreadable_wal_marker_after_a_failed_write_is_left_for_the_open() {
 
         let handle = tokio::runtime::Handle::current();
         let status = node
-            .build_and_cut_over(&pre, 256, &mut node.analyzer(&handle))
+            .build_and_cut_over(&pre, 256, &mut node.analyzer(&handle), &mut false)
             .unwrap_err();
         assert_marker_write_failed(&status);
         assert!(marker_path(&index_path).is_dir());

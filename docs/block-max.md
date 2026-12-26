@@ -281,7 +281,11 @@ is a bidirectional candidate stream:
    every shard. `bm25::LiveFloorHook` adopts raises between block-bound tests.
    The scan never waits for a floor, and takes no lock unless one arrived. It
    offers its own k-th best when nothing else waits on the response leg, and
-   offers it again later when something did.
+   offers it again later when something did. Every one of these messages wakes
+   both processes in the middle of a scan, so none is sent that can raise
+   nothing: a shard keeps a k-th best at or under the shared floor to itself,
+   and the coordinator does not send a shard a floor that shard reported. A
+   relay passes one child's floor on to its other children itself.
 4. Each shard terminates with `status = QUERY_STATUS_SUCCESS`, a non-empty scoring
    fingerprint, the emitted-candidate count, and its ordinary local response.
    The coordinator rejects EOF, cancellation, an obsolete uncertified terminal
