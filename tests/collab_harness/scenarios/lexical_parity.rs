@@ -255,9 +255,9 @@ fn assert_phase_barrier(phased: &[(usize, &CallSpan)]) {
 /// `FetchValues` and a validating version probe while the execution is
 /// still running. How many snapshots are published depends on timing, so
 /// per node this checks the fixed frame: a version probe first and, beside
-/// the last identity read, at the end, statistics only when `cold`, exactly one `Bm25QueryStream`, nothing
-/// but `FetchValues` and probes otherwise, and at least one probe per
-/// identity read beyond the opening pin.
+/// the last identity read, at the end, statistics only when `cold`, exactly
+/// one `Bm25QueryStream`, nothing but `FetchValues` and probes otherwise,
+/// and at least one probe per identity read beyond the opening pin.
 fn assert_streaming_fanout(spans: &[CallSpan], cold: bool) {
     for (node, seen) in per_node(spans) {
         let roles: Vec<&str> = seen.iter().map(|(_, r)| r.as_str()).collect();
