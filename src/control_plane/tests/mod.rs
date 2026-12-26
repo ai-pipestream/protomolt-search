@@ -29,7 +29,7 @@ use crate::pb::{
 use super::*;
 
 /// Above every number that a test has used before.
-fn next_number() -> u64 {
+pub(super) fn next_number() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }

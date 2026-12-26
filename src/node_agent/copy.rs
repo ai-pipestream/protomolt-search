@@ -258,7 +258,7 @@ impl NodeAgent {
             .fetch_add(1, Ordering::Relaxed);
         eprintln!(
             "node {:?}: replica {:?} bootstrapped from {} (action {})",
-            self.inner.config.node_id, action.shard_id, source.addr, action.action_id
+            self.inner.config.node_id, action.shard_id, source_addr, action.action_id
         );
         // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);

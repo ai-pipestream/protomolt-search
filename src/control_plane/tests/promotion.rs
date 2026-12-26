@@ -52,6 +52,7 @@ fn report_in_log_of(
             node_id: lease.node_id.clone(),
             lease_token: lease.lease_token,
             replica: Some(replica),
+            number: next_number(),
         },
         now,
     )
