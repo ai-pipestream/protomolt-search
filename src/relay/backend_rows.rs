@@ -40,6 +40,10 @@ impl RelayService {
                 first_id: ranges[order[0]].0,
                 rows: shares.iter().map(|share| share.rows).sum(),
                 deleted_rows: shares.iter().map(|share| share.deleted_rows).sum(),
+                recorded_first_ids: shares
+                    .iter()
+                    .flat_map(|share| share.recorded_first_ids.iter().copied())
+                    .collect(),
             }))
         })
         .await

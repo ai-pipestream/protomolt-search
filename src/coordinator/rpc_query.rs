@@ -53,8 +53,12 @@ impl CoordinatorServiceImpl {
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
-                let (mut response, _) = scoped.search_with_evidence(req, false).await?;
-                response.set_outcome(scoped.settled_outcome().await?);
+                let search = |scoped: Self| {
+                    let req = req.clone();
+                    async move { scoped.search_with_evidence(req, false).await }
+                };
+                let (mut response, _) = scoped.run_confirmed(search).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
             .await
@@ -187,6 +191,7 @@ impl CoordinatorServiceImpl {
             let result = self
                 .clustered_vector_candidates(&request_id, &req.vector, k, None, false, filters)
                 .await?;
+            let shards_skipped = result.shards_skipped();
             let hits = result
                 .hits
                 .into_iter()
@@ -198,7 +203,7 @@ impl CoordinatorServiceImpl {
                     rerank_candidate: None,
                 })
                 .collect();
-            (hits, Vec::new(), 0.0, false, result.shards_skipped)
+            (hits, Vec::new(), 0.0, false, shards_skipped)
         };
         let rows = self
             .clustered_quality_identity()
@@ -417,7 +422,7 @@ impl CoordinatorServiceImpl {
             let asks = request_policy::RequestAsks::from(&base);
             self.serve_request(asks, grpc_budget, |scoped| async move {
                 let mut response = scoped.phrase_search_in_scope(base, options).await?;
-                response.set_outcome(scoped.settled_outcome().await?);
+                response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
             .await

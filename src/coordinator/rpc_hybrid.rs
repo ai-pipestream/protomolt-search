@@ -21,8 +21,12 @@ impl CoordinatorServiceImpl {
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
-                let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
-                response.set_outcome(scoped.settled_outcome().await?);
+                let search = |scoped: Self| {
+                    let req = req.clone();
+                    async move { scoped.execute_hybrid_with_evidence(req).await }
+                };
+                let (mut response, _) = scoped.run_confirmed(search).await?;
+                response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
             .await

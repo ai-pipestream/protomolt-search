@@ -546,8 +546,9 @@ shard whose rows are not those the backend was built from, with the reason
 ([why](clustered-turbovec.md#a-backend-that-is-out-of-date)). Each shard is
 asked that again when the search has all its reads. One that was renumbered
 meanwhile fails the search with `UNAVAILABLE`. One that is gone by then
-cannot confirm the rows it gave: they stay in the answer, the shard is
-counted as missing, and a strict request fails. A `Search` that collapses rows into parents reads each
+cannot confirm the rows it gave: a `Search` or `HybridSearch` runs again
+without them, the shard is counted as missing, and a strict request fails. A
+`Query` keeps them, since it read every row at the versions it began with. A `Search` that collapses rows into parents reads each
 batch's lineage from its shards: when one fails that read, the pass runs
 again without its rows. A later read of a `Query`, such as its closing
 version read, fails the request, as it does over the shards' own vectors.

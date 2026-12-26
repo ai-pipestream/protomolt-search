@@ -92,17 +92,18 @@ impl CoordinatorServiceImpl {
                 )
                 .await?;
             let ranges = self
-                .product_label_ranges(crate::pb::QueryStage::Hybrid)
+                .product_label_ranges(candidates.mask.as_ref(), crate::pb::QueryStage::Hybrid)
                 .await?;
             let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = (0..self.node_addrs.len())
                 .map(|shard| (shard as u32, Vec::new()))
                 .collect();
+            let shards_skipped = candidates.shards_skipped();
             for (doc_id, score) in candidates.hits {
                 let owner = Self::product_owner(&ranges, doc_id)?;
                 shard_hits[owner as usize].1.push((doc_id, score));
             }
             let exec = DenseScanExecution {
-                shards_skipped: candidates.shards_skipped,
+                shards_skipped,
                 ..clustered_scan_execution(rows)
             };
             return Ok((

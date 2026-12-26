@@ -25,12 +25,13 @@ pub(super) fn sealed_rows(guard: &ShardState, first_id: u64) -> Result<Option<Se
 }
 
 /// Refuse unless the shard still holds, under the same ids, the rows that
-/// `built_from` records of it. A shard without a row has none to mistake.
+/// `built_from` records of it, and return how many that are; `None` for a
+/// shard without a row and without a record, which has none to mistake.
 pub(super) fn check_built_from(
     guard: &ShardState,
     first_id: u64,
     built_from: &BackendRows,
-) -> Result<(), Status> {
+) -> Result<Option<u64>, Status> {
     let refused = crate::backend_rows::out_of_date_status;
     let recorded = built_from
         .shards
@@ -38,7 +39,7 @@ pub(super) fn check_built_from(
         .find(|shard| shard.first_id == first_id);
     let Some(recorded) = recorded else {
         if physical_rows(guard) == 0 {
-            return Ok(());
+            return Ok(None);
         }
         return Err(refused(format!(
             "it names no rows of the shard whose first id is {first_id}"
@@ -56,7 +57,7 @@ pub(super) fn check_built_from(
              compaction, a split or a snapshot does"
         )));
     }
-    Ok(())
+    Ok(Some(recorded.rows))
 }
 
 impl NodeServiceImpl {
@@ -68,12 +69,13 @@ impl NodeServiceImpl {
             let built_from = crate::backend_rows::required(request.into_inner())?;
             let guard = read_shard(&self.state);
             let first_id = self.config.slot_offset;
-            check_built_from(&guard, first_id, &built_from)?;
+            let recorded = check_built_from(&guard, first_id, &built_from)?;
             let rows = physical_rows(&guard);
             Ok(Response::new(CheckBackendRowsResponse {
                 first_id,
                 rows,
                 deleted_rows: guard.live_docs.deleted_count().min(rows),
+                recorded_first_ids: recorded.map(|_| first_id).into_iter().collect(),
             }))
         })
         .await

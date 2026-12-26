@@ -28,9 +28,10 @@ impl NodeServiceImpl {
             crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
         let geo_regions = validate_geo_filters(&req.geo_filters)?;
         let guard = read_shard(&self.state);
-        if let Some(built_from) = &req.built_from {
-            check_built_from(&guard, self.config.slot_offset, built_from)?;
-        }
+        let recorded = match &req.built_from {
+            Some(record) => check_built_from(&guard, self.config.slot_offset, record)?,
+            None => None,
+        };
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
         let (_, visibility_columns_known) = filter_known_flags(
@@ -65,7 +66,10 @@ impl NodeServiceImpl {
         )?;
         let allow = allow.unwrap_or_else(|| crate::boolean_bits::Bits::full(label_count));
         let mut bits = vec![0u8; label_count.div_ceil(8)];
-        for position in allow.iter() {
+        // The backend may know a row past the recorded ones as another
+        // shard's.
+        let known = recorded.unwrap_or(u64::MAX);
+        for position in allow.iter().take_while(|&at| (at as u64) < known) {
             bits[position / 8] |= 1 << (position % 8);
         }
         Ok(crate::pb::FilterBitmapResponse {

@@ -133,7 +133,9 @@ impl CoordinatorServiceImpl {
         .await;
         scoped.validate_read_versions(&reads).await?;
         let mut response = result?;
-        response.set_outcome(self.settled_outcome().await?);
+        #[cfg(feature = "net")]
+        self.recheck_pinned_backend_rows().await?;
+        response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
         }

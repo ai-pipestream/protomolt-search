@@ -12,13 +12,13 @@ use pipestream_search::pb::{
 };
 
 /// The fleet's two shards on disk, each with a log.
-struct StoredFleet {
-    addrs: Vec<String>,
+pub(super) struct StoredFleet {
+    pub(super) addrs: Vec<String>,
     _handles: Vec<ShardGuard>,
     _dir: dir::TestDir,
 }
 
-async fn stored_fleet(tag: &str) -> StoredFleet {
+pub(super) async fn stored_fleet(tag: &str) -> StoredFleet {
     let dir = dir::tempdir(tag);
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
@@ -38,13 +38,16 @@ async fn stored_fleet(tag: &str) -> StoredFleet {
     }
 }
 
-fn embedded(addrs: &[String]) -> CoordinatorServiceImpl {
+pub(super) fn embedded(addrs: &[String]) -> CoordinatorServiceImpl {
     CoordinatorServiceImpl::new(addrs.to_vec())
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default())
         .with_allow_partial_results(true)
 }
 
-async fn clustered(addrs: &[String], built_from: &BackendRows) -> CoordinatorServiceImpl {
+pub(super) async fn clustered(
+    addrs: &[String],
+    built_from: &BackendRows,
+) -> CoordinatorServiceImpl {
     embedded(addrs).with_clustered_turbovec(
         ClusteredTurboVecBackend::in_process(clustered_service().await),
         "vector",
@@ -53,7 +56,7 @@ async fn clustered(addrs: &[String], built_from: &BackendRows) -> CoordinatorSer
     )
 }
 
-fn everything(allow_partial: Option<bool>) -> SearchRequest {
+pub(super) fn everything(allow_partial: Option<bool>) -> SearchRequest {
     SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -64,7 +67,7 @@ fn everything(allow_partial: Option<bool>) -> SearchRequest {
     }
 }
 
-async fn found(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, u32)> {
+pub(super) async fn found(coordinator: &CoordinatorServiceImpl) -> Vec<(u64, u32)> {
     let hits = coordinator.search(Request::new(everything(Some(false))));
     let hits = hits.await.unwrap().into_inner().hits;
     hits.iter()
@@ -76,7 +79,7 @@ async fn node(addr: &str) -> NodeServiceClient<tonic::transport::Channel> {
     NodeServiceClient::connect(addr.to_string()).await.unwrap()
 }
 
-async fn delete(addr: &str, id: u64) {
+pub(super) async fn delete(addr: &str, id: u64) {
     let request = DeleteDocumentsRequest {
         doc_ids: vec![id],
         ..Default::default()
@@ -84,7 +87,7 @@ async fn delete(addr: &str, id: u64) {
     node(addr).await.delete_documents(request).await.unwrap();
 }
 
-async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors: &[f32]) {
+pub(super) async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors: &[f32]) {
     let mut client = node(addr).await;
     let documents = tokio_stream::iter(documents);
     client.add_documents(documents).await.unwrap();
@@ -93,7 +96,7 @@ async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors: &[f32]) {
     client.add_vectors(vectors).await.unwrap();
 }
 
-async fn compact(addr: &str) {
+pub(super) async fn compact(addr: &str) {
     let request = CompactShardRequest::default();
     node(addr).await.compact_shard(request).await.unwrap();
 }
@@ -429,4 +432,35 @@ async fn a_streamed_query_shows_no_row_of_a_shard_compacted_under_it() {
     let (_, completion) = stream_parts(&overtaken);
     assert_eq!(completion.status, QueryStatus::Failed as i32);
     assert!(completion.response.is_none());
+}
+
+/// Shard 0 packs its rows before it says which parents they have, and is gone
+/// before it is asked for the last time whether it still numbers them as the
+/// backend does. Its rows would stand under the parents of others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_a_shard_cannot_confirm_leave_the_answer() {
+    let fleet = FaultyFleet::start().await;
+    let backend = ClusteredTurboVecBackend::in_process(clustered_service().await);
+    let coordinator = fleet.over(backend).await;
+    compact_shard_0_after(&fleet, "ResolveParents", 0).await;
+    let down = tonic::Code::Unavailable;
+    fleet
+        .shard_0_calls
+        .refuse_after("CheckBackendRows", 2, down);
+    let request = |partial| SearchRequest {
+        collapse_parents: true,
+        ..everything(Some(partial))
+    };
+    let answer = coordinator.search(Request::new(request(true))).await;
+    assert!(fleet.shard_0_calls.changed());
+    let answer = answer.unwrap().into_inner();
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert_eq!(answer.coverage, coverage(2, 1, 1));
+    let lost: Vec<_> = answer.issues.iter().map(|issue| issue.shard).collect();
+    assert_eq!(lost, [Some(0)]);
+    assert!(!answer.hits.is_empty());
+    let mut ids = answer.hits.iter().map(|hit| hit.vector_id);
+    assert!(ids.all(|id| id >= SHARD_DOCS as u64), "{:?}", answer.hits);
+    let strict = coordinator.search(Request::new(request(false))).await;
+    assert_eq!(strict.unwrap_err().code(), down);
 }

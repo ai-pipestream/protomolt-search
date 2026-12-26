@@ -63,7 +63,8 @@ product-owned too: the provider holds no tombstones, so its collection keeps a
 deleted row until the vectors are rebuilt. Before a read without a filter the
 coordinator asks every product shard for its deleted-row count (one
 `CheckBackendRows` call each, which also makes the check
-[below](#a-backend-that-is-out-of-date)). While all are zero the read carries no filter. Otherwise it
+[below](#a-backend-that-is-out-of-date)). While all are zero, and
+the shards answer for every entry of the record, the read carries no filter. Otherwise it
 carries each shard's live rows as bitmaps, one bit per row. The rows of a
 product shard that does not answer are left out, because which of them are
 live is unknown; the answer is then partial, or fails when the request refuses
@@ -124,6 +125,15 @@ out like one that is away: the answer is partial, and names the shard with
 the backend. A request that refuses a partial answer, and a cascade, fail
 with `FAILED_PRECONDITION`. A shard that is renumbered while a search reads
 it fails that search with `UNAVAILABLE`; the next one leaves the shard out.
+A shard that is gone when it is asked for the last time cannot say whether
+the rows it gave are the ones the backend meant. The search then runs again
+without that shard and returns a partial answer. The check asks only the
+shards behind the answer: one that the filter rules out by its
+[placement](placement.md) may be renumbered without any effect.
+
+The backend may hold rows of shards that this coordinator does not serve.
+When no shard answers for an entry of the record, the backend is asked only
+for live rows of the shards that are served, as after a delete.
 A relay passes the record on to the shards below it, and one shard with
 other rows leaves out all the shards of that relay.
 

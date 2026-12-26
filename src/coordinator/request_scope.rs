@@ -91,6 +91,10 @@ struct ScopeState {
     /// scores more rows for it reads these: summed again after a loss, the
     /// statistics would lack the lost shard and no score would compare.
     lexical_basis: Option<LexicalBasis>,
+    /// Which shards' rows the answer may hold under the ids the clustered
+    /// vector backend knows them by.
+    #[cfg(feature = "net")]
+    behind_backend: Vec<bool>,
 }
 
 impl ScopeState {
@@ -108,9 +112,6 @@ pub(crate) struct RequestScope {
     /// Each shard's primary address, in fan-out order.
     primaries: Vec<String>,
     ledger: Arc<HealthLedger>,
-    /// Whether the request read the clustered vector backend.
-    #[cfg(feature = "net")]
-    read_backend: std::sync::atomic::AtomicBool,
     state: Mutex<ScopeState>,
 }
 
@@ -128,8 +129,6 @@ impl RequestScope {
             query_deadline: now + policy.budget,
             primaries,
             ledger,
-            #[cfg(feature = "net")]
-            read_backend: Default::default(),
             state: Mutex::new(ScopeState {
                 shards: vec![Coverage::Unplanned; shards],
                 below: vec![None; shards],
@@ -142,6 +141,8 @@ impl RequestScope {
                 timed_out: false,
                 shards_held: false,
                 lexical_basis: None,
+                #[cfg(feature = "net")]
+                behind_backend: vec![false; shards],
             }),
         }
     }
@@ -201,17 +202,18 @@ impl RequestScope {
         )
     }
 
-    /// Note that the request reads the clustered vector backend, whose row
-    /// ids have to be the product shards' until the answer is complete.
+    /// Note whether rows of `shard` may stand in the answer under the ids
+    /// the clustered vector backend knows them by: they have to be the
+    /// shard's until the answer is complete.
     #[cfg(feature = "net")]
-    pub(crate) fn reads_backend(&self) {
-        let flag = std::sync::atomic::Ordering::Relaxed;
-        self.read_backend.store(true, flag);
+    pub(crate) fn stands_behind_backend(&self, shard: usize, stands: bool) {
+        self.state().behind_backend[shard] = stands;
     }
 
+    /// Whether each shard was noted by [`Self::stands_behind_backend`].
     #[cfg(feature = "net")]
-    pub(crate) fn read_backend(&self) -> bool {
-        self.read_backend.load(std::sync::atomic::Ordering::Relaxed)
+    pub(crate) fn behind_backend(&self) -> Vec<bool> {
+        self.state().behind_backend.clone()
     }
 
     /// Whether the request goes on without any shard.

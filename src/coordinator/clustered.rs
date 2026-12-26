@@ -31,8 +31,16 @@ impl ProductLabelRange {
 #[cfg(feature = "net")]
 pub(super) struct ClusteredVectorResult {
     pub(super) hits: Vec<(u64, f32)>,
-    /// Product shards the filter pass's placement mask skipped.
-    pub(super) shards_skipped: u32,
+    /// The reading of the skip mask that the filter pass went by.
+    pub(super) mask: Option<crate::placement::ShardMask>,
+}
+
+#[cfg(feature = "net")]
+impl ClusteredVectorResult {
+    /// How many product shards the filter pass skipped.
+    pub(super) fn shards_skipped(&self) -> u32 {
+        self.mask.as_ref().map_or(0, |mask| mask.skipped_count())
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -80,7 +88,7 @@ impl CoordinatorServiceImpl {
         let backend = self.clustered_vectors.as_ref().ok_or_else(|| {
             Status::failed_precondition("clustered TurboVec backend is not configured")
         })?;
-        let mask = mask.filter(|_| self.document_visibility.is_none());
+        let mask = self.backend_mask(mask);
         let allowed = self
             .clustered_labels_under(request_id, filters, mask, stage)
             .await?;
@@ -94,9 +102,10 @@ impl CoordinatorServiceImpl {
     /// Resolve a product filter into one packed stable-id bitmap per product
     /// shard for a vector provider that owns neither document columns nor
     /// tombstones. No filter remains `None` while every row of the fleet is
-    /// live and every shard is asked. Otherwise the bitmaps carry the live
-    /// rows of the shards the request still asks, since the provider would
-    /// answer with the deleted rows and with those of a lost shard. An
+    /// live, every shard is asked and every shard the backend was built from is
+    /// one of them. Otherwise the bitmaps carry the live rows of the shards the
+    /// request still asks, since the provider would answer with the deleted
+    /// rows and with those of a shard that is lost or not served here. An
     /// explicitly present empty bitmap set is an intentional match-none set
     /// and stays distinguishable at the provider boundary. `mask` is the
     /// caller's reading of the skip mask, so a round that also fans out by
@@ -111,7 +120,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
         let unfiltered =
             filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none();
-        if unfiltered && !self.any_product_row_deleted(stage).await? && !self.any_shard_lost() {
+        if unfiltered && !self.backend_holds_other_rows(stage).await? && !self.any_shard_lost() {
             return Ok(None);
         }
 
@@ -134,7 +143,9 @@ impl CoordinatorServiceImpl {
         let mut known = Self::filter_known(filters, mask);
         let mut bitmaps = Vec::with_capacity(tasks.len());
         for (shard, task) in tasks {
-            let Some(response) = self.kept_answer(shard, stage, task).await? else {
+            let response = self.kept_answer(shard, stage, task).await?;
+            self.note_backend_read(shard, response.is_some());
+            let Some(response) = response else {
                 continue;
             };
             known.merge_shard(
@@ -215,7 +226,10 @@ impl CoordinatorServiceImpl {
             Err(LineageFailure {
                 shard: Some((shard, elapsed)),
                 error,
-            }) if self.lose_shard(shard, QueryStage::Dense, &error, elapsed) => return Ok(None),
+            }) if self.lose_shard(shard, QueryStage::Dense, &error, elapsed) => {
+                self.note_backend_read(shard, false);
+                return Ok(None);
+            }
             Err(failure) => return Err(failure.error),
         };
         let parents = read
@@ -231,7 +245,6 @@ impl CoordinatorServiceImpl {
         filters: &RequestFilters,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Vec<(usize, FilterBitmapTask)>, Status> {
-        self.note_backend_read();
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {

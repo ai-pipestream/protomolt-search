@@ -81,8 +81,9 @@ async fn kept_shard(dir: &Path, first: u64, years: [i64; 2], columns: &[&str]) -
 }
 
 /// The placed fleet with its vectors served by the clustered provider,
-/// whose two shards hold the fleet's labels.
-async fn clustered(id: &str, pruning: bool) -> CoordinatorServiceImpl {
+/// whose two shards hold the fleet's labels. When `stale`, the first shard has
+/// other rows than the provider was built from.
+async fn clustered(id: &str, pruning: bool, stale: bool) -> CoordinatorServiceImpl {
     let table = NodeTable::new(vec![
         provider_shard(vec![0, 1]).await,
         provider_shard(vec![100, 101]).await,
@@ -95,7 +96,10 @@ async fn clustered(id: &str, pruning: bool) -> CoordinatorServiceImpl {
         kept_shard(&dir, 0, [1990, 1995], &["year", "era"]).await,
         kept_shard(&dir, 100, [2010, 2015], &["year"]).await,
     ];
-    let built_from = crate::harness::sealed_backend_rows(links.to_vec()).await;
+    let mut built_from = crate::harness::sealed_backend_rows(links.to_vec()).await;
+    if stale {
+        built_from.shards[0].sha256 = "0".repeat(64);
+    }
     let nodes = links.map(|link| match link {
         NodeLink::Local(node) => node,
         NodeLink::Remote(_) => unreachable!("opened in this process"),
@@ -110,9 +114,9 @@ async fn clustered(id: &str, pruning: bool) -> CoordinatorServiceImpl {
     placed(coordinator, pruning)
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clustered_query_asks_and_counts_the_shards_of_its_one_reading() {
-    let shapes = [
+/// The selections whose clustered routes differ, by name.
+fn shapes() -> [(&'static str, crate::pb::SelectionQuery); 4] {
+    [
         ("dense", dense()),
         ("rrf", composite(Strategy::Rrf(RrfScore::default()))),
         (
@@ -125,11 +129,40 @@ async fn a_clustered_query_asks_and_counts_the_shards_of_its_one_reading() {
             "decomposed",
             composite(Strategy::Decomposed(DecomposedScore::default())),
         ),
-    ];
-    for (shape, selection) in shapes {
+    ]
+}
+
+/// A shard whose rows are not those the backend was built from is no matter
+/// to a search whose filter the shard has no row for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renumbered_shard_the_filter_rules_out_changes_nothing() {
+    for (shape, selection) in shapes() {
+        let mut answers = Vec::new();
+        for (stale, partial) in [(false, false), (true, false), (true, true)] {
+            let id = format!("clustered-ruled-out-{shape}-{stale}-{partial}");
+            let coordinator = clustered(&id, true, stale).await;
+            let mut request = profiled(&id, RECENT, Some(selection.clone()));
+            request.allow_partial_results = Some(partial);
+            let answer = coordinator.query(tonic::Request::new(request)).await;
+            let answer = answer.unwrap_or_else(|error| panic!("{id}: {error}"));
+            let answer = answer.into_inner();
+            assert_eq!(answer.status, crate::pb::QueryStatus::Success as i32);
+            let hits = answer.hits.iter();
+            let hits: Vec<_> = hits.map(|hit| (hit.doc_id, hit.score.to_bits())).collect();
+            answers.push(hits);
+        }
+        assert!(!answers[0].is_empty(), "{shape}");
+        assert_eq!(answers[1], answers[0], "{shape}, strict");
+        assert_eq!(answers[2], answers[0], "{shape}, partial");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clustered_query_asks_and_counts_the_shards_of_its_one_reading() {
+    for (shape, selection) in shapes() {
         for case in Case::over(&[RECENT]) {
             let id = case.id(&format!("clustered-{shape}"));
-            let coordinator = clustered(&id, case.pruning).await;
+            let coordinator = clustered(&id, case.pruning, false).await;
             case.flip(&coordinator, &id);
             let request = profiled(&id, case.filter, Some(selection.clone()));
             let counts = shard_counts(&coordinator, request).await;

@@ -1091,7 +1091,8 @@ message FilterBitmapRequest {
   DocumentVisibility visibility = 3;
   // What the clustered vector backend this filter is resolved for was built
   // from. The shard refuses as CheckBackendRows does, under the read lock
-  // the bitmap is resolved under. Unset for a filter of any other read.
+  // the bitmap is resolved under, and admits no row past the recorded ones.
+  // Unset for a filter of any other read.
   BackendRows built_from = 4;
 }
 
@@ -1127,6 +1128,10 @@ message CheckBackendRowsResponse {
   uint64 first_id = 1;
   uint64 rows = 2;
   uint64 deleted_rows = 3;
+  // The `first_id` of each entry of the request's record that this shard
+  // still holds, or for a relay that a shard below it does. An entry no
+  // shard names is of a shard that nobody asked serves.
+  repeated uint64 recorded_first_ids = 4;
 }
 
 message FilterBitmapResponse {

@@ -188,7 +188,7 @@ impl CoordinatorServiceImpl {
             if ids.is_empty() {
                 return Ok(HashMap::new());
             }
-            self.require_backend_rows().await?;
+            self.require_backend_rows(ids).await?;
             let k = u32::try_from(ids.len()).map_err(|_| {
                 Status::resource_exhausted("dense boost candidate set does not fit u32")
             })?;

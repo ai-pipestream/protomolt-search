@@ -5,25 +5,37 @@
 use super::*;
 use crate::backend_rows::is_out_of_date;
 use crate::pb::{CheckBackendRowsRequest, CheckBackendRowsResponse};
+use crate::placement::ShardMask;
+use std::collections::HashSet;
+
+type RowsAnswer = (usize, Duration, Result<CheckBackendRowsResponse, Status>);
 
 impl CoordinatorServiceImpl {
-    /// Have the request check the shards' rows again before it answers.
-    pub(super) fn note_backend_read(&self) {
+    /// Have the request check the rows of `shard` again before it answers
+    /// when they `may_stand` in the answer.
+    pub(super) fn note_backend_read(&self, shard: usize, may_stand: bool) {
         if let Some(scope) = &self.request_scope {
-            scope.reads_backend();
+            scope.stands_behind_backend(shard, may_stand);
         }
     }
 
-    /// What each product shard the request still asks answers to one check
-    /// against the backend's record, in shard order.
+    /// The reading of the skip mask the clustered routes go by: under a
+    /// document view every shard is asked.
+    pub(super) fn backend_mask<'m>(&self, mask: Option<&'m ShardMask>) -> Option<&'m ShardMask> {
+        mask.filter(|_| self.document_visibility.is_none())
+    }
+
+    /// What each product shard that `wanted` names and the request still
+    /// asks answers to one check against the backend's record, in shard
+    /// order.
     async fn asked_backend_rows(
         &self,
-    ) -> Result<Vec<(usize, Duration, Result<CheckBackendRowsResponse, Status>)>, Status> {
-        self.note_backend_read();
+        wanted: impl Fn(usize) -> bool,
+    ) -> Result<Vec<RowsAnswer>, Status> {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if self.shard_lost(shard) {
+            if !wanted(shard) || self.shard_lost(shard) {
                 continue;
             }
             let request = CheckBackendRowsRequest {
@@ -51,17 +63,23 @@ impl CoordinatorServiceImpl {
         Ok(answers)
     }
 
-    /// The rows of each product shard the request still asks, in shard
-    /// order. A shard that does not answer, or holds other rows than the
-    /// backend was built from, is lost at `stage`.
+    /// The rows of each product shard that `mask` keeps and the request
+    /// still asks, in shard order. A shard that does not answer, or holds
+    /// other rows than the backend was built from, is lost at `stage`.
     async fn product_rows(
         &self,
+        mask: Option<&ShardMask>,
         stage: QueryStage,
     ) -> Result<Vec<(usize, CheckBackendRowsResponse)>, Status> {
+        let mask = self.backend_mask(mask);
+        let kept = |shard: usize| mask.is_none_or(|mask| !mask.skipped[shard]);
         let mut held = Vec::with_capacity(self.node_addrs.len());
-        for (shard, elapsed, answer) in self.asked_backend_rows().await? {
+        for (shard, elapsed, answer) in self.asked_backend_rows(kept).await? {
             match answer {
-                Ok(rows) => held.push((shard, rows)),
+                Ok(rows) => {
+                    self.note_backend_read(shard, true);
+                    held.push((shard, rows));
+                }
                 Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
                 Err(error) => return Err(error),
             }
@@ -69,29 +87,59 @@ impl CoordinatorServiceImpl {
         Ok(held)
     }
 
-    /// Whether any product shard holds a tombstoned row. A delete that lands
-    /// after this reading is concurrent with the search that made it.
-    pub(super) async fn any_product_row_deleted(&self, stage: QueryStage) -> Result<bool, Status> {
-        let held = self.product_rows(stage).await?;
-        Ok(held.iter().any(|(_, rows)| rows.deleted_rows != 0))
+    /// Whether the backend may name a row that no product shard has live: a
+    /// deleted one, or one of a shard its record names and this coordinator
+    /// does not serve. A delete that lands after this reading is concurrent
+    /// with the search that made it.
+    pub(super) async fn backend_holds_other_rows(&self, stage: QueryStage) -> Result<bool, Status> {
+        let held = self.product_rows(None, stage).await?;
+        let confirmed: HashSet<u64> = held
+            .iter()
+            .flat_map(|(_, rows)| rows.recorded_first_ids.iter().copied())
+            .collect();
+        let recorded = &self.clustered_built_from.shards;
+        Ok(held.iter().any(|(_, rows)| rows.deleted_rows != 0)
+            || recorded.iter().any(|r| !confirmed.contains(&r.first_id)))
     }
 
-    /// Refuse to score rows the product shards name on a backend that knows
-    /// them, or some of them, under other ids. No shard is left out here:
-    /// its rows are in the pool already.
-    pub(in crate::coordinator) async fn require_backend_rows(&self) -> Result<(), Status> {
-        for (_, _, answer) in self.asked_backend_rows().await? {
-            answer?;
+    /// Refuse to score the rows `ids`, which the product shards named, on a
+    /// backend that knows them under other ids. A shard that fails the check
+    /// and holds none of them changes nothing. One that may hold some is not
+    /// left out: its rows are in the pool already.
+    pub(in crate::coordinator) async fn require_backend_rows(
+        &self,
+        ids: &[u64],
+    ) -> Result<(), Status> {
+        let mut unclaimed: HashSet<u64> = ids.iter().copied().collect();
+        let mut refused = None;
+        for (shard, _, answer) in self.asked_backend_rows(|_| true).await? {
+            match answer {
+                Ok(rows) => {
+                    let before = unclaimed.len();
+                    let end = rows.first_id.saturating_add(rows.rows);
+                    unclaimed.retain(|id| !(rows.first_id..end).contains(id));
+                    if unclaimed.len() < before {
+                        self.note_backend_read(shard, true);
+                    }
+                }
+                Err(error) => refused = refused.or(Some(error)),
+            }
         }
-        Ok(())
+        match refused {
+            Some(error) if !unclaimed.is_empty() => Err(error),
+            _ => Ok(()),
+        }
     }
 
-    /// Check, once every read of a search is done, that no product shard
-    /// numbered its rows anew under it: rows the backend named could then
-    /// have been read as other rows. A shard that is gone by now cannot say:
-    /// the rows it gave stay, and the answer reports the shard as lost.
-    pub(in crate::coordinator) async fn recheck_backend_rows(&self) -> Result<(), Status> {
-        for (shard, elapsed, answer) in self.asked_backend_rows().await? {
+    /// Check, once every read of a search is done, that each shard whose rows
+    /// the answer may hold still numbers them as the backend does: rows the
+    /// backend named could otherwise have been read as other rows. Returns
+    /// the shards that did not say. A shard that numbered its rows anew
+    /// fails the search.
+    async fn silent_backend_shards(&self) -> Result<Vec<(usize, Duration, Status)>, Status> {
+        let behind = self.entered()?.behind_backend();
+        let mut silent = Vec::new();
+        for (shard, elapsed, answer) in self.asked_backend_rows(|shard| behind[shard]).await? {
             match answer {
                 Ok(_) => {}
                 Err(error) if is_out_of_date(&error) => {
@@ -100,8 +148,39 @@ impl CoordinatorServiceImpl {
                         error.message()
                     )))
                 }
-                Err(error) if self.lose_shard(shard, QueryStage::Dense, &error, elapsed) => {}
-                Err(error) => return Err(error),
+                Err(error) => silent.push((shard, elapsed, error)),
+            }
+        }
+        Ok(silent)
+    }
+
+    /// Whether every shard whose rows the answer may hold confirmed them.
+    /// When one did not, what the run found is dropped, and the search has
+    /// to run again without that shard: nobody can tell whether the rows it
+    /// gave, or the parents it gave them, are the ones the backend meant.
+    pub(in crate::coordinator) async fn backend_rows_confirmed(&self) -> Result<bool, Status> {
+        let silent = self.silent_backend_shards().await?;
+        let behind = self.entered()?.behind_backend();
+        let lost = |shard: usize| behind[shard] && self.shard_lost(shard);
+        if silent.is_empty() && !(0..behind.len()).any(lost) {
+            return Ok(true);
+        }
+        self.forget_dropped_run();
+        for (shard, elapsed, error) in silent {
+            if !self.lose_shard(shard, QueryStage::Dense, &error, elapsed) {
+                return Err(error);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The check of a `Query`, whose every read was at the versions it
+    /// pinned before it first asked for the backend's rows. The rows of a
+    /// shard that is gone by now are right, and stay.
+    pub(in crate::coordinator) async fn recheck_pinned_backend_rows(&self) -> Result<(), Status> {
+        for (shard, elapsed, error) in self.silent_backend_shards().await? {
+            if !self.lose_shard(shard, QueryStage::Dense, &error, elapsed) {
+                return Err(error);
             }
         }
         Ok(())
@@ -110,12 +189,14 @@ impl CoordinatorServiceImpl {
     /// Product ownership ranges, independent of vector shard cuts. Hybrid
     /// provenance, BM25 rescoring, and lineage lookup all route by this map;
     /// the clustered provider remains unaware of product shard meaning. A
-    /// shard the request goes on without has no range.
+    /// shard that `mask` skips, or that the request goes on without, has no
+    /// range.
     pub(in crate::coordinator) async fn product_label_ranges(
         &self,
+        mask: Option<&ShardMask>,
         stage: QueryStage,
     ) -> Result<Vec<ProductLabelRange>, Status> {
-        let held = self.product_rows(stage).await?;
+        let held = self.product_rows(mask, stage).await?;
         let mut ranges = Vec::with_capacity(held.len());
         for (shard, held) in held {
             if held.rows == 0 {

@@ -217,9 +217,8 @@ async fn losing_shard_1_once_its_live_rows_are_read(
 }
 
 /// Shard 1 goes down when the provider is asked, so after its live rows were
-/// read. A plain search keeps those rows, and says that the shard could not
-/// confirm at the end that it still numbers them so. A route that needs more
-/// of the shard runs again without them, drops them or fails.
+/// read. It cannot confirm at the end that it still numbers them so: a search
+/// runs again without them, or fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let fleet = FaultyFleet::start().await;
@@ -238,7 +237,9 @@ async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let plain = plain.unwrap().into_inner();
     assert_eq!(plain.status, QueryStatus::Warn as i32);
     assert_eq!(plain.coverage, coverage(2, 1, 1));
-    assert_eq!(plain.hits.len(), N_DOCS);
+    let mut ids = plain.hits.iter().map(|hit| hit.vector_id);
+    assert_eq!(plain.hits.len(), SHARD_DOCS);
+    assert!(ids.all(|id| id < SHARD_DOCS as u64));
 
     // Only shard 1 knows its rows' parents, so the search runs again.
     let collapsed = coordinator.search(Request::new(search(true))).await;
