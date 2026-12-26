@@ -2,6 +2,7 @@
 
 mod placement;
 mod rebalance;
+mod refusals;
 mod routes;
 
 use std::collections::BTreeSet;
@@ -51,9 +52,6 @@ impl DurableControlPlane {
         state.revision = revision;
         Ok(topology_changed)
     }
-
-    /// Log a refused promotion once, when it first appears or its reason
-    /// changes, not on every reconcile it stands.
 
     pub(super) fn reconcile(&self, dry_run: bool, now: u64) -> Result<(ClusterPlan, bool), Status> {
         let mut state = self.lock_state()?;

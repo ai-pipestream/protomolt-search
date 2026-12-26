@@ -156,10 +156,10 @@ async fn shards_that_differ_by_case_already_on_disk_still_open() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// An entry under shards/ that is not a readable directory fails the
-/// open by name instead of leaving a shard closed without a word.
+/// An entry under shards/ that is not a readable directory is closed by
+/// name instead of being passed over without a word.
 #[tokio::test]
-async fn an_unreadable_entry_under_shards_fails_the_open() {
+async fn an_unreadable_entry_under_shards_is_closed_by_name() {
     let dir = data_dir("dangling-shard");
     let books = collection_agent(&dir, "books", &NodeConfig::default());
     let shards = books
@@ -170,14 +170,16 @@ async fn an_unreadable_entry_under_shards_fails_the_open() {
         .to_path_buf();
     std::fs::create_dir_all(&shards).unwrap();
     std::os::unix::fs::symlink("../../elsewhere/s0", shards.join("s0")).unwrap();
-    let error = books.open_placed().await.unwrap_err();
+    assert_eq!(books.open_placed().await, Ok(Vec::new()));
+    let error = &books.closed_shards()["s0"].reason;
     assert!(
         error.contains(&format!("{} cannot be read", shards.join("s0").display())),
         "{error}"
     );
     std::fs::remove_file(shards.join("s0")).unwrap();
     std::fs::write(shards.join("s1"), "").unwrap();
-    let error = books.open_placed().await.unwrap_err();
+    assert_eq!(books.open_placed().await, Ok(Vec::new()));
+    let error = &books.closed_shards()["s1"].reason;
     assert!(error.contains("is not a directory"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }

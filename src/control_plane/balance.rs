@@ -148,7 +148,8 @@ fn balance_nodes(
         .collect()
 }
 
-/// Place every primary on its node and return the ready replicas' failure
+/// Place every primary on its node, where a closed one weighs as much as when
+/// it is open again but cannot be moved, and return the ready replicas' failure
 /// domains per shard, for the failure-domain rule: a primary is not moved
 /// into the domain of a copy that would then share it.
 fn assign_primaries(
@@ -167,8 +168,10 @@ fn assign_primaries(
                     .copied()
                     .unwrap_or(u32::MAX);
                 node.bytes = node.bytes.saturating_add(bytes);
-                node.shards
-                    .push((index, replica.shard_id.clone(), replica.addr.clone(), bytes));
+                if !replica.is_closed() {
+                    let (shard_id, addr) = (replica.shard_id.clone(), replica.addr.clone());
+                    node.shards.push((index, shard_id, addr, bytes));
+                }
             }
         } else if replica.ready {
             if let Some(node) = state.nodes.get(&replica.node_id) {

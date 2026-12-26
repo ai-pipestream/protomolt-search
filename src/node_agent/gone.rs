@@ -5,15 +5,15 @@
 //! agent keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
 //! until the plane knows of it or the shard is placed here again.
 
-use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
 };
 
-use super::files::{create_dir_durably, is_absent, names_in};
-use super::state::{check_path_component, REMOVALS_DIR};
+use super::files::{is_absent, leave_mark, names_in, remove_mark};
+use super::reports::Turn;
+use super::state::{check_path_component, collection_root, REMOVALS_DIR, SHARDS_DIR};
 use super::NodeAgent;
 
 impl NodeAgent {
@@ -26,6 +26,7 @@ impl NodeAgent {
     /// copy before the plane has it as ready, and stops only after the plane
     /// listed its removal or took the split of it.
     pub(super) async fn report_gone(&self, served: &[String], plan: &ClusterPlan) -> Vec<String> {
+        let mut turn = self.turn().await;
         let node_id = &self.inner.config.node_id;
         let removals = match self.removals() {
             Ok(removals) => removals,
@@ -41,7 +42,9 @@ impl NodeAgent {
             let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
             let ended = match copy {
                 None => self.forget_removal(&shard_id),
-                Some(copy) if is_missed(node_id, copy, plan) => self.send_gone(copy).await,
+                Some(copy) if is_missed(node_id, copy, plan) => {
+                    self.send_gone(&mut turn, copy).await
+                }
                 Some(_) => Ok(()),
             };
             failed.extend(ended.err());
@@ -49,7 +52,7 @@ impl NodeAgent {
         failed
     }
 
-    async fn send_gone(&self, copy: &ShardReplicaState) -> Result<(), String> {
+    async fn send_gone(&self, turn: &mut Turn<'_>, copy: &ShardReplicaState) -> Result<(), String> {
         eprintln!(
             "node {:?}: shard {:?} was removed here, but the plane has a ready copy of this \
              node at {}; reporting it as not ready",
@@ -57,11 +60,17 @@ impl NodeAgent {
         );
         let gone = ShardReplicaState {
             ready: false,
+            closed: String::new(),
+            removed: true,
             // The plane can have made another copy the primary since.
             role: ShardReplicaRole::Replica as i32,
             ..copy.clone()
         };
-        self.send_report(gone).await
+        let look = || async {
+            let is_gone = self.served(&copy.shard_id).is_none();
+            Ok(is_gone.then(|| gone.clone()))
+        };
+        self.send_report(turn, look).await.map(drop)
     }
 
     /// The shards with the record of a removal.
@@ -72,7 +81,7 @@ impl NodeAgent {
     }
 
     /// Whether the agent has removed the shard, and nothing is in its place.
-    fn is_removed(&self, shard_id: &str) -> bool {
+    pub(super) fn is_removed(&self, shard_id: &str) -> bool {
         self.removal(shard_id).is_ok_and(|record| record.is_file())
             && self.shard_dir(shard_id).is_ok_and(|dir| is_absent(&dir))
     }
@@ -85,29 +94,54 @@ impl NodeAgent {
     /// Record that the shard's directory has left its place. Called after that
     /// is durable and before anything of the shard is deleted.
     pub(super) fn record_removal(&self, shard_id: &str) -> Result<(), String> {
-        let record = self.removal(shard_id)?;
-        create_dir_durably(&self.root()?.join(REMOVALS_DIR))?;
-        std::fs::File::create(&record)
-            .and_then(|_| crate::postings::fsync_parent(&record))
-            .map_err(|error| format!("record the removal at {}: {error}", record.display()))
+        record_removal_in(&self.root()?, shard_id)
     }
 
     /// The plane knows of the removal, or the shard is placed here again.
     pub(super) fn forget_removal(&self, shard_id: &str) -> Result<(), String> {
-        let record = self.removal(shard_id)?;
-        let removed = std::fs::remove_file(&record);
-        match removed.and_then(|()| crate::postings::fsync_parent(&record)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(format!("remove {}: {error}", record.display()))
-            }
-            _ => Ok(()),
-        }
+        remove_mark(&self.removal(shard_id)?)
     }
 }
+
+fn record_removal_in(root: &Path, shard_id: &str) -> Result<(), String> {
+    check_path_component("shard id", shard_id)?;
+    let recorded = leave_mark(&root.join(REMOVALS_DIR).join(shard_id));
+    recorded.map_err(|error| format!("record the removal: {error}"))
+}
+
+/// State that the files of a placed copy are lost, as with a disk that was
+/// replaced, which the agent cannot tell from one that is not mounted. It then
+/// reports the copy as gone, and another one takes its place, without the
+/// writes that only the lost one had. Refused while something is in the shard's
+/// place. The agent can be running.
+pub fn give_up_copy(data_dir: &Path, collection: &str, shard_id: &str) -> Result<(), String> {
+    super::check_data_dir_layout(data_dir)?;
+    check_path_component("shard id", shard_id)?;
+    let root = collection_root(data_dir, collection)?;
+    let place = root.join(SHARDS_DIR).join(shard_id);
+    if !is_absent(&place) {
+        return Err(format!(
+            "shard {shard_id:?} is not given up: {} is there and can have writes that no other \
+             copy has; move it away first",
+            place.display()
+        ));
+    }
+    record_removal_in(&root, shard_id)
+}
+
+/// Whether `plan` lists the removal of `copy`.
+pub(crate) fn is_being_removed(copy: &ShardReplicaState, plan: &ClusterPlan) -> bool {
+    plan.actions.iter().any(|action| {
+        action.kind() == PlacementActionKind::DropReplica
+            && action.shard_id == copy.shard_id
+            && action.target_node_id == copy.node_id
+    })
+}
+
 /// Whether `copy`, which node `node_id` does not serve, is one that the plane
-/// takes for a ready copy there, and another node can take over from. If none
-/// can, a report would only hide that the shard's rows are missing. The end of
-/// a removal that is still listed tells the plane of it.
+/// takes for a copy there, and another node can take over from. If none can, a
+/// report would only hide that the shard's rows are missing. The end of a
+/// removal that is still listed tells the plane of it.
 pub(crate) fn is_missed(node_id: &str, copy: &ShardReplicaState, plan: &ClusterPlan) -> bool {
     let is_active = |id: &str| {
         let mut nodes = plan.nodes.iter();
@@ -119,13 +153,8 @@ pub(crate) fn is_missed(node_id: &str, copy: &ShardReplicaState, plan: &ClusterP
             && other.ready
             && is_active(&other.node_id)
     };
-    let is_being_removed = plan.actions.iter().any(|action| {
-        action.kind() == PlacementActionKind::DropReplica
-            && action.shard_id == copy.shard_id
-            && action.target_node_id == node_id
-    });
     copy.node_id == node_id
-        && copy.ready
-        && !is_being_removed
+        && (copy.ready || !copy.closed.is_empty())
+        && !is_being_removed(copy, plan)
         && plan.replicas.iter().any(can_take_over)
 }

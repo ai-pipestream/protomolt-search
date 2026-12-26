@@ -72,6 +72,54 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
     assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
 }
 
+/// It takes what its primary has, and may write its own rows anew. Nothing else
+/// comes in before it is the primary itself.
+#[test]
+fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
+    let (node, path) = node("follows");
+    let let_in = [
+        ("a replay", Brings::Replay),
+        ("an image", Brings::Image),
+        ("a compaction", Brings::Rewrite),
+    ];
+    let kept_out = [
+        ("a document", Brings::Part(RowPart::Document)),
+        ("a vector", Brings::Part(RowPart::Vector)),
+        ("another write", Brings::Other),
+    ];
+    node.follow_a_primary();
+    for (sent, brings) in let_in {
+        node.check_fence_for(brings).expect(sent);
+    }
+    for (sent, brings) in kept_out {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{sent}");
+        assert!(refused.message().contains("another node has the primary"));
+    }
+    let calibration = crate::harness::embedded_backend_request(8, 4, &[0.0; 8], &[1.0; 8]);
+    let refused = node.apply_backend_config(calibration.clone()).unwrap_err();
+    assert!(refused.message().contains("another node has the primary"));
+    // The searches that come later would wait each time that the agent asks.
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    node.follow_a_primary();
+    node.lead();
+    for (sent, brings) in let_in.into_iter().chain(kept_out) {
+        node.check_fence_for(brings).expect(sent);
+    }
+    assert!(!node.apply_backend_config(calibration).unwrap());
+}
+
+/// A compaction starts the log anew, and what catches up with that begins anew.
+#[test]
+fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
+    let (node, _) = node("closed-as-a-copy");
+    node.follow_a_primary();
+    node.check_ingest_fence().unwrap();
+    node.fence_clients(REASON.to_string());
+    let refused = node.check_ingest_fence().unwrap_err();
+    assert!(refused.message().contains(REASON), "{refused}");
+}
+
 /// Who takes the write lock of a shard without asking for the fence on the
 /// way, how often, and what keeps the write of a client out there. Everything
 /// else goes through `write_unfenced` or `write_in_stream`.

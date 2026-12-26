@@ -145,8 +145,16 @@ not performance measurements. Raw evidence uses the local
    a node never compares it with its own; a node times its renewals from
    the length and does not take a lease that states none (see "Upgrade
    order" below).
-3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
-4. `DrainNode` stops new placements on the node and schedules copy-before-drop.
+3. `ReportShard` publishes ready replica facts and segment/tombstone counts. The
+   node numbers its reports and its completed actions together (`number`), in the
+   order in which they are true. The plane notes the last number it took and
+   refuses what is not above it, because the node has said otherwise since: a
+   report that was long on its way could otherwise say that a shard is closed
+   which takes writes again, or bring back a copy that the node has removed. The
+   plane counts anew with each registration that it grants, and what the node
+   said before that fails by its lease token.
+4. `DrainNode` stops new placements on the node and moves its shards to other
+   nodes (see "Moving a shard" below).
 5. An expired primary is replaced by the newest compatible ready replica.
 
 That last rule describes the current implementation, not safe writable failover
@@ -208,9 +216,11 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   replicas listen on (port 0, the default, lets the OS choose; the port a
   replica bound is remembered in `placed.toml` and reused after a
   restart). With a fixed port, a new placement takes the lowest port from
-  it up that no shard of its collection on the node holds and that binds,
-  so the port of a dropped copy is used again, and a port held by another
-  collection's shards on the node or by another process is passed over.
+  it up that binds and that belongs to no other shard of the node, so the
+  port of a dropped copy is used again. A port belongs to a shard that is
+  served, to one whose `placed.toml` names it (of any collection, open or
+  not), and to one that the plan lists there: a route can still lead to it.
+  The same holds for a port that the OS chooses.
   A dropped copy gives up both sockets of its port, the gRPC listener and
   the UDP signal lane. The choice looks at the TCP side only: on a port
   whose UDP side something else holds, the copy serves without the
@@ -258,13 +268,53 @@ node keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
 until the plane knows. When it starts, and on the same timer, it looks in the
 plan for a copy that it has removed and that the plane counts as ready. It
 reports such a copy as not ready, and the plane promotes another. It does so
-only while another active node has a ready copy. Otherwise the shard stays on
-the routes, and searches report it as lost.
+only while another active node has a ready copy. Otherwise it reports the copy
+as closed: the shard stays on the routes, and searches report it as lost.
 
 A copy whose files are missing without such a record is not reported as gone,
 nor is one that could not be opened. Its disk may not be mounted, and it can
 have writes that no other copy has yet. The plane goes on to count it as the
-node's copy.
+node's copy, as a closed one.
+
+### Shards that do not open
+
+A placed shard that does not open is closed by name, and the others of the
+node are served. Its record cannot be read or is of another shard or
+collection, its directory leads nowhere, something else has its port, or its
+files are damaged. A node refuses to start only for what concerns all of its
+placed shards: the old shared layout, or a `shards` directory that cannot be
+created or read. A configured shard that does not open still fails the start.
+
+The node logs the reason once and reports it (`ShardReplicaState.closed`), and
+the plan shows it for that copy. The node does the same for a copy that the
+plan has there and that is missing on its disk. Until the shard opens, the node
+neither replaces nor removes its files. It tries again in every worker round
+where the cause can pass: a record or directory that cannot be read, a wrong
+name, a port that is taken. A shard with damaged files is tried again at the
+next start of the node.
+
+For the plane, a closed copy is one that is lost:
+
+- A closed replica gets no searches, and another node is chosen for a new copy.
+  If no node can take one, `refused_actions` names the shard and the reason.
+- A closed primary stays the primary while its node holds a lease or drains.
+  Another copy can lack writes that the closed one has, and would be the one
+  that counts from then on. Searches go to the replica, with the warning that a
+  search gives when a primary does not answer, and without a replica the shard
+  is reported as lost. Writes to the shard fail. `refused_actions` names it as a
+  promotion that waits, with the reason. When the lease of the node ends, a
+  ready replica takes over as for every lost node.
+- No split, merge or copy is made from it.
+
+If the files of a missing or closed copy are lost for good, say so on its node,
+which can be running:
+
+    pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID
+
+The command fails while anything is in the shard's place
+(`<root>/shards/<shard_id>`); move that away first. It writes the same record as
+a removal, so a ready replica on another node takes over with the next report.
+What only this copy had is lost then.
 
 ### Upgrade order
 
@@ -273,11 +323,11 @@ node needs the lease length the plane states, and a plane built before
 leases stated it sends none. Against such a plane:
 
 - A registration is granted by the plane and not taken by the node. The
-  node logs that the lease states no length, starts nothing (it opens no
-  placed shard, sends no report and runs no worker) and registers again
-  each second. Each of those registrations is a durable write on the
-  plane with a new lease token, and the plane holds the node as active,
-  so placement can choose it, for as long as it keeps registering.
+  node logs that the lease states no length, serves the placed shards it
+  has, sends no report, runs no worker and registers again each second.
+  Each of those registrations is a durable write on the plane with a new
+  lease token, and the plane holds the node as active, so placement can
+  choose it, for as long as it keeps registering.
 - A renewal is extended by the plane and logged by the node as a
   failure. The node keeps the lease it holds, keeps serving, and goes on
   renewing on the last length a lease stated. This arises only when an
@@ -334,8 +384,9 @@ open by name.
 
 `COPY_REPLICA` on a target node runs this sequence, idempotent across a
 crash at any point (the durable `placed.toml` says where to resume:
-a half-installed shard installs again, a finished copy reports again
-and re-sends its completion, which the plane acknowledges):
+a half-installed shard installs again, and so does one with the image of
+another node; a finished copy reports again and re-sends its completion,
+which the plane acknowledges):
 
 1. Place: open a new shard under `<root>/shards/<shard_id>/` with the
    source's slot offset, hash range, and collection, on a fresh
@@ -343,7 +394,17 @@ and re-sends its completion, which the plane acknowledges):
 2. Install: `InstallSnapshotFrom{peer_addr}` against the source's
    listener (`docs/snapshots.md`): the source exports under its read
    lock, the copy stages, verifies, and installs the image, and learns
-   the WAL cutoff it contains.
+   the WAL cutoff it contains. No image goes over a copy that the plan
+   has as the primary: it has writes of its own. A ready copy that needs
+   another image stays ready while that comes, because the source can be
+   lost meanwhile. Once the image is there and checked, the copy refuses
+   the writes of clients, asks for the plan again, and takes the image
+   only if it is still a replica and the plan still has the action: the
+   source can be the primary no more, and lack rows by now. A plane that
+   doesn't answer leaves the copy as it is. It has the old image or the
+   new one at any time, also after a stop, so it can take over at any
+   time. Until it has caught up it is reported with the generation it
+   had, so no search is routed to it that was not before.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
@@ -361,7 +422,8 @@ and re-sends its completion, which the plane acknowledges):
    source's last report; a source whose report is behind or ahead of the
    live copy refuses ("copied replica differs from its source"), and the
    worker retries on a later tick, after the source has reported. A
-   stale copy is never completed.
+   stale copy is never completed. When the shard moves, this waits until the
+   source has closed for the action ([Moving a shard](#moving-a-shard)).
 
 Catch-up advances its cursor only after a persistent `Flush` acknowledgment
 for the replayed mutations. It flushes even when rows or the binding were
@@ -384,7 +446,8 @@ to them and the rows are safe without them: each output has as many
 ready copies as the replication factor asks for, or the node has a ready
 copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
-asks for the plan again before it removes anything. It waits while the
+asks for the plan again before it removes anything, as before every other
+action: one of the same round can have taken long. It waits while the
 plane counts on another copy of the node that has rows of the shard and
 is not ready there. Until then the node needs the space for the old copy
 and the new ones together. The drop of a retired copy is listed only
@@ -403,6 +466,104 @@ lists this node's copy as the shard's primary, or when the shard is
 configured statically on the node (remove it from the configuration
 instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
 name and stay pending; `SPLIT_SHARD` runs the sequence below.
+
+## Which copy takes writes
+
+Only the primary takes rows from clients. A copy that the plane has as a replica
+refuses them with `FAILED_PRECONDITION`, also from a client that comes with an old
+route, because a row that is only in a replica goes when that is removed. It takes
+what its catch-up brings from the primary, an image, and its own compaction. A
+stream that a client has open ends when the primary becomes a replica.
+
+After a promotion the new primary takes writes as soon as its node has seen that in
+the plan, up to one reconcile interval later. The node first writes down that the
+copy leads (`leads` in the record of the placed shard), and after a restart it lets
+clients in by that, before it has reached the plane. A shard from the node's
+configuration has no such record. It takes writes after a start until the node has
+read in the plan that another node has the primary.
+
+A copy that has led can have rows that no other copy has, and lack some that the
+next primary took under the same ids. So when it is a replica again, the log of the
+primary does not make it whole. A copy action for it installs another image first,
+whatever the counts say. Until then it gets no further rows, and the log of its
+node says why. The plane still lists it as ready and does not plan that action for
+its own sake (see the end of "Shard split" for how to install an image by hand).
+
+## Moving a shard
+
+A shard moves when its primary is on a node that is being emptied, or when
+rebalancing takes it to a node with more room. The plan has a `COPY_REPLICA` with
+`hands_over` for it. A node that is being emptied hands over to a ready replica
+if there is one, because that lacks no more than the last rows. The old node stays
+the primary and takes writes until the copy has caught up:
+
+1. The target installs the image, unless it has it, catches up and reports the
+   action's id as `caught_up_for`. It does not become the primary with that.
+2. The old node sees this in the plan and stops the writes of clients. Each row
+   is in the shard before that, or its write fails, naming the move. The node
+   then reports the action's id as `closed_for`.
+3. The target gets the last rows and completes the action. The plane refuses that
+   while the old node has not reported this very id, or when the counts differ.
+4. The target is the primary now, with every row that the old node has taken. The
+   old copy is listed for removal and takes no writes until it is gone.
+
+So a shard is closed for one action, by its number, and the plane completes only
+that one. To let clients in again, the node first reports 0 as `closed_for`. The
+plane gives the action another number with that, so it cannot be completed with
+what was said before. When the shard has moved in the meantime, the plane refuses
+the report, and the old copy stays closed. If the plane never heard that the shard
+was closed, the action keeps its number. A report that says so and arrives only
+now is refused, because it has a lower number than the one with 0. No row can come
+to the old copy after the target has read the last one, in whatever order the
+reports arrive and however old the plan is that a node goes by.
+
+The shard takes no writes from step 2 until the new routes are out, about two
+reconcile intervals. Searches go on. So that nothing makes this longer, neither
+node begins another copy or a split while one of its moves is at step 2 or 3, and
+a node that is to receive many shards takes them over one after the other. If
+the target cannot get the last rows, for example because its disk is full, the
+writes to the shard fail for as long as that lasts. The worker of the target logs
+the reason on every tick.
+
+A node that cannot reach the plane neither hands a shard over nor opens one
+again, because it cannot know what the other node has done since:
+
+- A shard that is not closed goes on taking writes, and its move waits.
+- A shard that is at step 2 or 3 at that moment refuses writes until the node
+  reaches the plane again, and up to one reconcile interval longer. Then the
+  target completes the move, or the node asks to let clients in again. That is
+  at most one shard for each node that takes shards over.
+- When the plane is there and only the old node cannot reach it, the plane takes
+  that for lost when its lease ends. The target is the primary then, and clients
+  with the new routes write to it.
+
+When the log of the old shard starts anew before the end, as with a compaction,
+the target cannot go on from where it was. It reports 0 as `caught_up_for` and
+takes another image, and the old node lets clients in until that has caught up.
+A copy to a node that is itself to be emptied is called off, and the shard goes to
+another one. So is a copy to a node that has the shard closed or in its own
+configuration (`configured` in its report): that node neither replaces nor removes
+what it has.
+
+The old node writes down the action for which it has stopped the writes,
+`<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
+shard's listener accepts after a restart, because a client with the old routes
+can be there first. When the plan no longer has the move, or its target is lost,
+the node asks to let clients in again as above.
+
+When the old node is lost before the end, the ready copy takes over at once, as
+for every lost primary, without the rows of the last moments. From then on it
+takes neither image nor log of the old copy, because clients write to it. The old
+node can be cut off from the plane alone and still take writes, so the old copy
+is not given up yet. If the node is back and is to be emptied, it closes its copy,
+and the new primary compares: when the old log has no change that it lacks, it
+completes the action, and the old copy is removed. Otherwise the old copy stays,
+and the worker's log names the reason.
+
+A node can have removed its copy without the plane's knowledge, or an operator has
+stated that the files are lost (`give-up-copy`). It reports the copy as `removed`
+then. Nothing waits for it any more, and a ready replica takes the shard over at
+once.
 
 ## Shard split
 
@@ -536,9 +697,9 @@ the same split:
 
    A source that its split has closed stays closed for clients when it is no
    longer the primary: what one of them writes there would be in that copy
-   alone. One that loses its role at a tick at which it is open goes on taking
-   what clients send it, like any other shard that loses its role. The copy takes
-   what its catch-up brings from the new primary, and a whole snapshot.
+   alone. One that loses its role while it is open closes for them as every
+   copy does. The copy takes what its catch-up brings from the new primary,
+   and a whole snapshot.
    Every write of the catch-up says that it is one
    (`x-protomolt-replica-write`), and its sender needs the rights of a WAL
    replay; a closed copy refuses a coordinator of an older version, which
@@ -557,14 +718,13 @@ the same split:
    closed for clients when the other reason is gone.
 
    Nothing brings such a copy up to date by itself yet. The agent does not
-   follow a primary with a shard of the configuration. It does so with a placed
-   one, but the log of a primary that was made from an image does not go back
-   to its first row, and the catch-up stops with "install its base image before
-   catch-up". The plane lists the copy as ready and plans no new image. Until
-   it does, install one by hand: `InstallSnapshotFrom` at the copy, with the
-   address of the new primary as `peer_addr`. Do that before the node of the
-   new primary leaves, because the rows that the copy lacks are on that node
-   alone.
+   follow a primary with a shard of the configuration, and with a placed one
+   only from the image on that it has from that primary, and not when it has led
+   since. The plane lists the copy as ready and plans no new image. Until it
+   does, install one by hand: `InstallSnapshotFrom` at the copy, with the address
+   of the new primary as `peer_addr`. That brings the rows up to then. Do it
+   before the node of the new primary leaves, because the rows that the copy
+   lacks are on that node alone.
 
    The fenced source is reported so the plane's record carries its final
    counts, and the children's rows are checked against them here as well.
@@ -625,8 +785,9 @@ listener; with A stopped, every query answers with the same hits and
 scores from B; a restart of B resumes the placed shard at the same
 address; A's lease expiry promotes B and the query still answers; B
 refuses to drop the copy it serves as primary and A refuses to drop a
-configured shard; draining B copies s0 to C, promotes C, and B's worker
-removes its copy when the drop is planned. The export under A's read
+configured shard; draining B copies s0 to C, B stops the writes, C completes
+the copy and is the primary, and B's worker removes its copy when the drop is
+planned. The export under A's read
 lock is measured with ingest running, and ingest resumes after it.
 
 Placement prefers a different failure domain, then lower disk utilization.
@@ -772,6 +933,15 @@ ready output, SPLIT returns every child, and DROP returns no output. Completion
 validates the assigned node, target generation, scoring and analysis identity,
 row conservation, dense tombstone-free rewrite, and exact hash-range tiling.
 Invalid or partial output leaves the action and live topology unchanged.
+
+A copy, a split, a compaction and a merge start from the primary of the shard.
+When another copy has become the primary since, or the primary has another
+generation, the plane takes the action back, refuses its result and plans it
+again: the new primary can have writes that the old one lacks. A copy that
+has become the primary itself, because the node of the earlier one was lost, is
+still completed. A copy that a lost node was to
+make stays listed for that node, and holds off no split, compaction or
+rebalance of the shard.
 
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.

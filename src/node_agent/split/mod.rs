@@ -14,7 +14,7 @@ mod build;
 mod build_tests;
 mod place;
 #[cfg(test)]
-mod retry_tests;
+pub(in crate::node_agent) mod retry_tests;
 mod settle;
 #[cfg(test)]
 mod unfinished_tests;
@@ -35,8 +35,8 @@ use crate::replication::{catch_up_children_once, LiveReshardState};
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
 
-pub use self::settle::restore_split_fence;
-pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fence};
+pub use self::settle::restore_fences;
+pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fences};
 
 /// The source shard of a split, as served on this node.
 struct SplitSource {
@@ -425,8 +425,12 @@ impl NodeAgent {
     ) -> Result<(), String> {
         self.before_complete().await;
         let action = split.action;
-        match self.complete_action(action.action_id, outputs).await? {
-            Ok(()) => Ok(()),
+        let mut turn = self.turn().await;
+        let told = self.complete_action(&mut turn, action.action_id, outputs);
+        let answer = told.await;
+        drop(turn);
+        match answer? {
+            Ok(_) => Ok(()),
             Err(status) if status.code() == Code::FailedPrecondition => {
                 self.inner
                     .stats

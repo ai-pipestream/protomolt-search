@@ -7,7 +7,8 @@ use super::open_row::{
 };
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
-use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
+use crate::node_agent::moves_tests::lose;
+use crate::pb::{CompactShardRequest, ReportShardRequest};
 use crate::replication::ReplicaCursor;
 
 /// No control plane answers there.
@@ -166,7 +167,8 @@ async fn a_source_opens_again_under_a_plane_that_does_not_know_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Node b has every row of the source, and the plane makes it the primary.
+/// Node b has every row of the source, and becomes the primary while the plane
+/// has lost node a.
 async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAgent, Client) {
     let held = source(&dir.join("b")).await;
     let mut client = NodeServiceClient::connect(held.addr.clone()).await.unwrap();
@@ -179,6 +181,7 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: other.turn().await.next_number(),
         replica: Some(ShardReplicaState {
             role: ShardReplicaRole::Replica as i32,
             ..copy.unwrap().unwrap()
@@ -186,15 +189,11 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
         ..Default::default()
     };
     plane.client.report_shard(report).await.unwrap();
-    let leaving = DrainNodeRequest {
-        node_id: "a".to_string(),
-        lease_token: running.agent.lease().unwrap().lease_token,
-        ..Default::default()
-    };
-    plane.client.drain_node(leaving).await.unwrap();
+    lose(&mut plane.client, &running.agent).await;
     // b's rows are its own log, not a copy of a's: the plane cannot show
     // that b holds what a acknowledged, so the hand-over is forced.
     plane.force_primary("s0", "b").await;
+    running.agent.register().await.unwrap();
     plane.reconcile().await;
     (other, client)
 }
@@ -209,8 +208,16 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
-        let stopped = running.agent.run_once().await.unwrap_err();
-        assert!(stopped.contains("no primary record"), "{stopped}");
+        // The plane has taken the split back. The agent would follow the new primary
+        // with a placed shard, but this one has been the primary.
+        let ran = running.agent.run_once().await;
+        match home {
+            Home::Configuration => ran.unwrap(),
+            Home::Placed => {
+                let failed = ran.unwrap_err();
+                assert!(failed.contains("needs its image"), "{failed}");
+            }
+        }
         running.assert_source_is_closed("after the tick").await;
 
         add_document(&mut primary, ROWS + 1).await.unwrap();
@@ -219,18 +226,13 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         assert!(answers.iter().all(Result::is_ok), "{answers:?}");
         let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
         let (from, to) = (from.unwrap(), to.unwrap());
-        match home {
-            // The agent follows with what a plan has placed.
-            Home::Placed => drop(running.agent.run_once().await),
-            Home::Configuration => {
-                let cursor = ReplicaCursor {
-                    primary: from.clone(),
-                    replica: to.clone(),
-                    ..Default::default()
-                };
-                crate::replication::sync_once(&cursor).await.unwrap();
-            }
-        }
+        // Here the log of the new one goes back to the first row.
+        let cursor = ReplicaCursor {
+            primary: from.clone(),
+            replica: to.clone(),
+            ..Default::default()
+        };
+        crate::replication::sync_once(&cursor).await.unwrap();
         let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
         assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
         assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");

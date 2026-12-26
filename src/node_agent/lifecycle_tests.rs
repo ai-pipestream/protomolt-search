@@ -10,6 +10,7 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio::time::Instant;
+use tonic::transport::server::Router;
 use tonic::transport::{Channel, Endpoint, Server, Uri};
 use tonic::{Code, Request, Response, Status};
 
@@ -25,6 +26,8 @@ use crate::pb::{
     RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest, RollbackClusterRequest,
     ShardReplicaState,
 };
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
 /// the scripted lease lengths in order, the last one from then on,
@@ -42,7 +45,7 @@ pub(super) struct ScriptedPlane {
     register_after: Duration,
     answer_after: Duration,
     plan_after: Duration,
-    unavailable: usize,
+    pub(super) unavailable: usize,
     failed: Option<(usize, Code)>,
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
@@ -51,6 +54,8 @@ pub(super) struct ScriptedPlane {
     pub(super) completed: Arc<Mutex<Vec<u64>>>,
     pub(super) reported: Arc<Mutex<Vec<ShardReplicaState>>>,
     pub(super) refused: &'static [&'static str],
+    /// The next report finds that the lease has ended, and this happens meanwhile.
+    pub(super) ends_the_lease: Arc<Mutex<Option<Meanwhile>>>,
 }
 
 impl ScriptedPlane {
@@ -70,6 +75,7 @@ impl ScriptedPlane {
             completed: Arc::default(),
             reported: Arc::default(),
             refused: &[],
+            ends_the_lease: Arc::default(),
         }
     }
 
@@ -138,6 +144,10 @@ impl ClusterControl for ScriptedPlane {
 
     async fn report_shard(&self, request: Request<ReportShardRequest>) -> Plan {
         let replica = request.into_inner().replica.unwrap();
+        if let Some(happens) = self.ends_the_lease.lock().unwrap().take() {
+            happens();
+            return Err(Status::failed_precondition("the lease has ended"));
+        }
         if self.refused.contains(&replica.shard_id.as_str()) {
             return Err(Status::invalid_argument("scripted"));
         }
@@ -179,12 +189,13 @@ impl ClusterControl for ScriptedPlane {
 
 /// A channel to `plane` over an in-memory pipe.
 pub(super) fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
+    channel_over(Server::builder().add_service(plane))
+}
+
+pub(super) fn channel_over(services: Router) -> Channel {
     let (near, far) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(
-        Server::builder()
-            .add_service(plane)
-            .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(far))),
-    );
+    let far = tokio_stream::once(Ok::<_, std::io::Error>(far));
+    tokio::spawn(services.serve_with_incoming(far));
     let mut near = Some(near);
     Endpoint::from_static("http://plane.invalid").connect_with_connector_lazy(tower::service_fn(
         move |_: Uri| {
