@@ -20,7 +20,7 @@ use crate::pb::{FlushRequest, PlacementAction, PlacementActionKind};
 
 /// A move whose target has asked `a` to close, and the document that comes to `a`
 /// before that.
-async fn with_an_open_row(tag: &str) -> Arc<Move> {
+pub(super) async fn with_an_open_row(tag: &str) -> Arc<Move> {
     let it = Move::begun(tag, Writes::ToTheOldNode).await;
     it.c.set_before_complete(None);
     it.c.run_once().await.unwrap();
@@ -29,7 +29,11 @@ async fn with_an_open_row(tag: &str) -> Arc<Move> {
     it
 }
 
-async fn add_a_document(it: &Move, key: &str) {
+pub(super) async fn client_at(addr: &str) -> NodeServiceClient<tonic::transport::Channel> {
+    NodeServiceClient::connect(addr.to_string()).await.unwrap()
+}
+
+pub(super) async fn add_a_document(it: &Move, key: &str) {
     let added = add_documents_of(&it.old_addr, &[key.into()]).await;
     added.unwrap();
     *it.tried.lock().unwrap() += 1;
@@ -139,8 +143,8 @@ async fn a_shard_whose_last_vector_does_not_come_opens_again() {
             assert_eq!(it.plan().await.actions[0].action_id, action);
         }
         if is_flushed {
-            let client = NodeServiceClient::connect(it.old_addr.clone()).await;
-            client.unwrap().flush(FlushRequest {}).await.unwrap();
+            let mut client = client_at(&it.old_addr).await;
+            client.flush(FlushRequest {}).await.unwrap();
         } else {
             let keys = ["first", "second"].map(String::from);
             add_vectors_of(&it.old_addr, &keys).await.unwrap();

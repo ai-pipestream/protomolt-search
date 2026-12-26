@@ -36,6 +36,8 @@ mod lifecycle;
 mod lifecycle_tests;
 pub(crate) mod moves;
 #[cfg(test)]
+mod moves_given_up_tests;
+#[cfg(test)]
 mod moves_open_row_tests;
 #[cfg(test)]
 mod moves_order_tests;
