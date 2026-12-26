@@ -211,12 +211,15 @@ async fn a_shard_that_has_just_started_waits_for_the_rows_of_its_log() {
     assert_eq!(node.flush_before_exit().await.kept, Ok(()));
     drop(node);
     let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let (are_back, mut documents) = tokio::sync::mpsc::unbounded_channel();
     install_at(Point::DocumentsBack, index_path, move |_| {
+        are_back.send(()).unwrap();
         let _ = waits.recv();
         Ok(())
     });
 
     let a = started_again(&it, &it.a).await;
+    documents.recv().await.unwrap();
     a.register().await.unwrap();
     a.report_all().await.unwrap();
     // A node that registers is not to be emptied any more.
