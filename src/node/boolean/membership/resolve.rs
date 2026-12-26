@@ -322,7 +322,11 @@ impl BooleanMembership<'_> {
             &must,
             &should,
             &must_not,
-            group.minimum_should_match as usize,
+            crate::boolean_bits::ShouldCount {
+                minimum: group.minimum_should_match as usize,
+                maximum: (group.maximum_should_match > 0)
+                    .then_some(group.maximum_should_match as usize),
+            },
             self.live,
         );
         if seeded_live {
