@@ -11,7 +11,9 @@ use std::path::Path;
 use common::faulty_node::{serve_faulty, Faults};
 use common::older_node::serve_older;
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::harness::{embedded_backend_request, test_embedding, unit_vectors};
+use pipestream_search::harness::{
+    embedded_backend_request, test_embedding, unit_vectors, TEST_MODEL,
+};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthRequest};
@@ -93,7 +95,8 @@ async fn write(addr: &str, rows: u64) {
             ..Default::default()
         };
         client.add_documents(keyed(row, document)).await.unwrap();
-        let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row + 1), DIM as u32);
+        let vector =
+            AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row + 1), DIM as u32, TEST_MODEL);
         client.add_vectors(keyed(row, vector)).await.unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
