@@ -93,7 +93,7 @@ A selection tree contains four node kinds:
 - `CompositeSearchStrategy`: `AND` or `OR` over child selection nodes plus an
   explicit strategy for the scoring leaves.
 - `BooleanQuery`: recursive `must`, `should`, and `must_not` clause lists plus
-  `minimum_should_match`.
+  `minimum_should_match` and `maximum_should_match`.
 
 `AND` and `OR` apply to membership:
 
@@ -130,8 +130,10 @@ truncated blend, or return a partial shard set.
 `BooleanQuery` is the exact recursive form. Every node in `must` must match,
 no node in `must_not` may match, and at least `minimum_should_match` nodes in
 `should` must match. A zero minimum resolves to one when there are only SHOULD
-clauses and to zero when a MUST clause already establishes membership. A value
-larger than the SHOULD list is invalid.
+clauses and to zero when a MUST clause already establishes membership. At most
+`maximum_should_match` of them may match, zero being no limit, so 1 and 1 over
+two clauses is XOR. Either value above the size of the SHOULD list, or a maximum
+below the resolved minimum, is invalid.
 
 The coordinator compiles the tree once and the shards evaluate it. Each
 lexical clause is analyzed once and its global statistics are read from the
