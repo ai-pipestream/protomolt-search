@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use pipestream_search::config::{Config, ShardConfig};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
-use pipestream_search::node_agent::{restore_split_fence, ServedShard};
+use pipestream_search::node_agent::{restore_fences, ServedShard};
 use tokio::net::TcpListener;
 
 use super::demo::load_demo_index;
@@ -150,7 +150,7 @@ pub(super) async fn serve_shard(
     };
     if let Some(membership) = &cfg.membership {
         let (data_dir, shard_id) = (&membership.data_dir, shard_id(shard));
-        restore_split_fence(data_dir, &shard.collection, &shard_id, &node);
+        restore_fences(data_dir, &shard.collection, &shard_id, &node);
         if let Some(reason) = node.ingest_fence() {
             eprintln!("shard {shard_id:?}: ingest refused: {reason}");
         }

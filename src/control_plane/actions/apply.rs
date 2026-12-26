@@ -5,7 +5,7 @@ use tonic::Status;
 use crate::pb::PlacementActionKind;
 
 use super::super::state::{
-    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    replica_key, ActionSpec, StoredAction, StoredReplica, StoredRole, StoredState,
 };
 use super::super::DurableControlPlane;
 
@@ -43,7 +43,8 @@ impl DurableControlPlane {
         }
     }
 
-    /// Record a ready copy; promote it and drop the source when the source is leaving.
+    /// Record a ready copy. When the shard moves, or its primary is lost, the
+    /// copy is the primary from now on, and the other one goes.
     fn complete_copy(
         state: &mut StoredState,
         completion: &Completion<'_>,
@@ -55,31 +56,36 @@ impl DurableControlPlane {
                 "COPY_REPLICA completion needs exactly one output",
             ));
         };
+        Self::check_can_go(state, completion.action)?;
+        let is_handed_over = Self::hands_over(state, completion.action);
         Self::require_same_contract(output, source, completion.action.target_generation)?;
+        // One that took over when the primary was lost has writes of its own
+        // since, and its node has compared the logs.
+        let key = replica_key(&output.shard_id, &output.node_id);
+        let held = state.replicas.get(&key);
+        let is_primary = held.is_some_and(|held| held.role == StoredRole::Primary);
+        let has_same_rows = output.rows == source.rows && output.tombstones == source.tombstones;
         if output.role != StoredRole::Replica
             || output.shard_id != source.shard_id
             || output.hash_lo != source.hash_lo
             || output.hash_hi != source.hash_hi
-            || output.rows != source.rows
-            || output.tombstones != source.tombstones
+            || !(is_primary || has_same_rows)
         {
             return Err(Status::failed_precondition(
                 "copied replica differs from its source",
             ));
         }
-        state.replicas.insert(
-            replica_key(&output.shard_id, &output.node_id),
-            output.clone(),
-        );
+        let role = match is_primary {
+            true => StoredRole::Primary,
+            false => StoredRole::Replica,
+        };
+        let copied = StoredReplica {
+            role,
+            ..output.clone()
+        };
+        state.replicas.insert(key, copied);
         Self::keep_copy(state, output);
-        let source_state = state
-            .nodes
-            .get(&source.node_id)
-            .map(|node| node.state)
-            .unwrap_or(StoredNodeState::Expired);
-        if source_state != StoredNodeState::Active
-            || completion.action.reason == "capacity rebalance"
-        {
+        if is_handed_over {
             for held in state
                 .replicas
                 .values_mut()

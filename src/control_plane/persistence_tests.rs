@@ -275,6 +275,7 @@ fn reconcile_topology_overflow_leaves_serialized_memory_and_disk_unchanged() {
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: 1,
                 replica: Some(ShardReplicaState {
                     shard_id: "s0".into(),
                     generation: 7,

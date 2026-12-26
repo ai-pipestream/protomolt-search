@@ -10,6 +10,7 @@
 mod actions;
 mod balance;
 mod membership;
+mod moves;
 #[cfg(test)]
 mod ownership_tests;
 #[cfg(test)]

@@ -12,15 +12,22 @@ use super::host::node_health;
 use super::NodeAgent;
 
 impl NodeAgent {
-    /// One worker pass: read the plan, end or reopen what earlier splits left,
-    /// execute the actions assigned to this node in order, and keep placed
-    /// replicas caught up. Every action runs even after one fails; the first
-    /// failure is returned.
+    /// One worker pass: try the closed shards again, read the plan, end or
+    /// reopen what earlier splits left, stop the writes to the shards that move
+    /// to another node, execute the actions assigned to this node in order, and
+    /// keep placed replicas caught up. Every action runs even after one fails,
+    /// but none that can take long while a shard waits for the end of its move;
+    /// the first failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
+        self.reopen_closed().await;
         let plan = self.plan().await?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.settle_splits(&plan).await {
+        let settled = [
+            self.settle_splits(&plan).await,
+            self.settle_moves(&plan).await,
+        ];
+        for error in settled.into_iter().filter_map(Result::err) {
             eprintln!("node {node_id:?}: {error}");
             first_error.get_or_insert(error);
         }
@@ -29,7 +36,7 @@ impl NodeAgent {
             .iter()
             .filter(|action| &action.target_node_id == node_id)
         {
-            if let Err(error) = self.execute(action, &plan).await {
+            if let Err(error) = self.execute(action.action_id).await {
                 eprintln!(
                     "node {node_id:?}: action {} on shard {:?}: {error}",
                     action.action_id, action.shard_id
@@ -37,7 +44,11 @@ impl NodeAgent {
                 first_error.get_or_insert(error);
             }
         }
-        if let Err(error) = self.follow_primaries(&plan).await {
+        let followed = match self.plan().await {
+            Ok(plan) => self.follow_primaries(&plan).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = followed {
             first_error.get_or_insert(error);
         }
         match first_error {
@@ -46,10 +57,21 @@ impl NodeAgent {
         }
     }
 
-    async fn execute(&self, action: &PlacementAction, plan: &ClusterPlan) -> Result<(), String> {
+    /// The plan of this round can be as old as the copies made in it. The plane
+    /// can have taken the action back since, or made a copy here the primary, so
+    /// each action goes by a plan of its own.
+    async fn execute(&self, action_id: u64) -> Result<(), String> {
+        let plan = &self.plan().await?;
+        let mut listed = plan.actions.iter();
+        let Some(action) = listed.find(|listed| listed.action_id == action_id) else {
+            return Ok(());
+        };
+        if self.waits_for_a_move(action, plan) {
+            return Ok(());
+        }
         match PlacementActionKind::try_from(action.kind) {
             Ok(PlacementActionKind::CopyReplica) => self.execute_copy(action, plan).await,
-            Ok(PlacementActionKind::DropReplica) => self.drop_if_still_listed(action).await,
+            Ok(PlacementActionKind::DropReplica) => self.drop_if_not_needed(action, plan).await,
             Ok(PlacementActionKind::SplitShard) => self.execute_split(action, plan).await,
             other => {
                 self.log_unhandled(action, other.ok());
@@ -58,23 +80,20 @@ impl NodeAgent {
         }
     }
 
-    /// The plane takes a removal back when it needs the copy again, and the
-    /// plan of this round can be as old as the copies made in it. The plane may
-    /// also have the removal listed because of other copies on this node.
-    async fn drop_if_still_listed(&self, action: &PlacementAction) -> Result<(), String> {
-        let plan = self.plan().await?;
-        let mut listed = plan.actions.iter();
-        if !listed.any(|listed| listed.action_id == action.action_id) {
-            return Ok(());
-        }
-        if let Some(copy) = self.not_ready_after_all(action, &plan).await? {
+    /// The plane may have the removal listed because of other copies on this node.
+    async fn drop_if_not_needed(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        if let Some(copy) = self.not_ready_after_all(action, plan).await? {
             return Err(format!(
                 "shard {:?} is not removed yet: the plane counts on the copy of {copy:?} here, \
                  which is not ready",
                 action.shard_id
             ));
         }
-        self.execute_drop(action, &plan).await
+        self.execute_drop(action, plan).await
     }
 
     /// Another shard with rows of the one that `removal` is for, whose copy here
@@ -137,14 +156,15 @@ impl NodeAgent {
     /// Placed replicas that finished their bootstrap keep following their
     /// primary between plan changes. Every replica is tried; the first
     /// failure is returned.
-    async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
+    pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
         let mut first_error = None;
         for shard_id in self.shard_ids() {
             let Some(placed) = self.placed(&shard_id) else {
                 continue;
             };
-            if !placed.ready || placed.completed_action == 0 {
+            // Without `installed` the cursor can be that of another image.
+            if !placed.ready || !placed.installed || placed.completed_action == 0 {
                 continue;
             }
             let Some(primary) = plan.replicas.iter().find(|record| {
@@ -154,7 +174,11 @@ impl NodeAgent {
             }) else {
                 continue;
             };
-            if let Err(error) = self.catch_up(&shard_id, primary, 1).await {
+            let followed = match placed.goes_on_from(&primary.node_id) {
+                true => self.catch_up(&shard_id, primary, 1).await,
+                false => Err("it has rows that are not from there, so it needs its image".into()),
+            };
+            if let Err(error) = followed {
                 eprintln!(
                     "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
                     primary.addr

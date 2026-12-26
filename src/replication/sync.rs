@@ -58,10 +58,12 @@ pub(super) struct ReplicaWriter {
     pub(super) unsealed_documents: bool,
 }
 
-/// Bring one replica to the primary's current durable WAL high watermark.
-pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
-    let mut primary = client(&cursor.primary)?;
-    let mut replica = client(&cursor.replica)?;
+/// The health of the primary, whose log is still the one that `cursor` is
+/// in, and the identity of that log ([`followed_log`]).
+async fn followed(
+    primary: &mut NodeServiceClient<Channel>,
+    cursor: &ReplicaCursor,
+) -> Result<(HealthResponse, String), String> {
     let source = primary
         .health(HealthRequest {})
         .await
@@ -81,6 +83,66 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         ));
     }
     let log_id = followed_log(cursor, &source)?;
+    Ok((source, log_id))
+}
+
+/// The records of the primary's log `log_id` after `cursor`.
+async fn read_after(
+    primary: &mut NodeServiceClient<Channel>,
+    cursor: &ReplicaCursor,
+    generation: u64,
+    log_id: String,
+) -> Result<tonic::Streaming<ReadWalResponse>, String> {
+    let after_clock = if cursor.wal_generation == generation {
+        cursor.clock
+    } else {
+        0
+    };
+    let request = ReadWalRequest {
+        generation,
+        after_clock,
+        log_id,
+    };
+    let stream = primary.read_wal(request).await;
+    Ok(stream
+        .map_err(|error| format!("read primary WAL: {error}"))?
+        .into_inner())
+}
+
+/// Whether the primary's log has a change after `cursor`: any record but the
+/// mark of a flush. Nothing is written.
+pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
+    let mut primary = client(&cursor.primary)?;
+    let (source, log_id) = followed(&mut primary, cursor).await?;
+    let mut stream = read_after(&mut primary, cursor, source.wal_generation, log_id).await?;
+    let mut is_complete = false;
+    while let Some(frame) = stream
+        .message()
+        .await
+        .map_err(|error| format!("stream primary WAL: {error}"))?
+    {
+        if frame.completed {
+            is_complete = true;
+            continue;
+        }
+        let record = WalRecord::decode(frame.record.as_slice())
+            .map_err(|error| format!("decode WAL record: {error}"))?;
+        if !matches!(record.op, Some(wal_record::Op::Flush(_))) {
+            return Ok(true);
+        }
+    }
+    match is_complete {
+        true => Ok(false),
+        false => Err("primary WAL stream ended without completion".to_string()),
+    }
+}
+
+/// Bring one replica to the primary's current durable WAL high watermark.
+pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
+    let mut primary = client(&cursor.primary)?;
+    let mut replica = client(&cursor.replica)?;
+    let (source, log_id) = followed(&mut primary, cursor).await?;
+    let generation = source.wal_generation;
     let target = replica
         .health(HealthRequest {})
         .await
@@ -92,20 +154,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             target.slot_offset, source.slot_offset
         ));
     }
-    let after_clock = if cursor.wal_generation == generation {
-        cursor.clock
-    } else {
-        0
-    };
-    let stream = primary
-        .read_wal(ReadWalRequest {
-            generation,
-            after_clock,
-            log_id,
-        })
-        .await
-        .map_err(|error| format!("read primary WAL: {error}"))?
-        .into_inner();
+    let stream = read_after(&mut primary, cursor, generation, log_id).await?;
     let mut writer = ReplicaWriter {
         client: replica,
         target,

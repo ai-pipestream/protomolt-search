@@ -81,6 +81,10 @@ pub(super) struct StoredNode {
     pub(super) lease_token: u64,
     pub(super) expires_unix_ms: u64,
     pub(super) capacity: StoredCapacity,
+    /// The number of the last report or completed action that the plane took
+    /// under this lease.
+    #[serde(default)]
+    pub(super) heard: u64,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -119,6 +123,24 @@ pub(super) struct StoredReplica {
     /// have another disk, or have removed the copy.
     #[serde(default)]
     pub(super) confirmed: bool,
+    /// Why the node does not serve this copy, which it has not removed; empty
+    /// when it does. A closed copy is never ready.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) closed: String,
+    /// The action for which the node has closed this copy for clients; 0 while it
+    /// lets them in.
+    #[serde(default)]
+    pub(super) closed_for: u64,
+    /// The copy action for which this copy has caught up with its source; 0 for
+    /// none.
+    #[serde(default)]
+    pub(super) caught_up_for: u64,
+    /// Nothing of this copy is on its node any more, by what that has recorded.
+    #[serde(default)]
+    pub(super) removed: bool,
+    /// The node's configuration names the shard, so it takes no copy of it.
+    #[serde(default)]
+    pub(super) configured: bool,
 }
 
 /// A WAL position: comparable only within one log, named by its random
@@ -175,6 +197,21 @@ impl StoredReplica {
     /// Whether another copy can be removed because this one is there.
     pub(super) fn is_sure(&self) -> bool {
         self.ready && self.confirmed
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Whether the node neither replaces nor removes this copy for the plane.
+    pub(super) fn stays_as_it_is(&self) -> bool {
+        self.is_closed() || self.configured
+    }
+
+    /// Whether this is a primary that no other copy may replace while its node
+    /// holds a lease: it is closed, and can have writes that they lack.
+    pub(super) fn is_closed_primary(&self) -> bool {
+        self.role == StoredRole::Primary && self.is_closed()
     }
 
     /// Whether this shard and `other` can hold the same rows, or a part of
