@@ -137,7 +137,11 @@ async fn fill(addr: &str) {
 /// `rows` vectors in one batch.
 pub async fn add_vectors(addr: &str, rows: usize) {
     let vectors = unit_vectors(rows, DIM, 0x5EED_CA11);
-    let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, pipestream_search::harness::TEST_MODEL);
+    let batch = AddVectorsRequest::vectors_only(
+        vectors,
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let mut c = client(addr).await;
     let added = c.add_vectors(tokio_stream::iter([batch])).await.unwrap();
     assert_eq!(added.into_inner().added as usize, rows);
