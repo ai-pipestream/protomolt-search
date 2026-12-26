@@ -2484,7 +2484,7 @@ message SnapshotRepositoryManifest {
   repeated SnapshotArtifact artifacts = 15;
   // The identity of the log `wal_generation` names (HealthResponse
   // wal_log_id); empty when wal_clocked is false.
-  string wal_log_id = 16;
+  string wal_log_id = 17;
 }
 
 message ExportSnapshotRequest {
