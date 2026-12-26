@@ -22,6 +22,7 @@ fn batch(first: u64) -> StreamSearchResponse {
         payload: Some(Payload::Batch(StreamSearchBatch {
             hits,
             identities: Vec::new(),
+            opportunistic: false,
         })),
     }
 }

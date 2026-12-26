@@ -246,6 +246,7 @@ mod tests {
             let batch = crate::pb::StreamSearchBatch {
                 hits: hits.collect(),
                 identities: Vec::new(),
+                opportunistic: false,
             };
             tx.send(StreamSearchResponse {
                 payload: Some(stream_search_response::Payload::Batch(batch)),

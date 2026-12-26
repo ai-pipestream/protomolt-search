@@ -436,7 +436,7 @@ impl CoordinatorServiceImpl {
     /// that answered, when a copy broke after its rows had raised the floor
     /// and left the answer short, and when one broke after its scan: no
     /// floor of a dropped row prunes that pass.
-    pub(super) async fn run_unseeded(
+    async fn run_unseeded(
         &self,
         query: StreamQuery<'_>,
         known: &KnownCopies,
