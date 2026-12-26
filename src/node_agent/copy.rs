@@ -23,7 +23,9 @@ enum Completion {
 impl NodeAgent {
     /// `COPY_REPLICA`: place the shard, install the primary's image,
     /// catch up, report ready, and complete with counts that match the
-    /// source at the completion clock.
+    /// source at the completion clock. When the shard moves here, that waits
+    /// until the source takes no more writes. When this copy has become the
+    /// primary before, see [`Self::complete_as_primary`].
     pub async fn execute_copy(
         &self,
         action: &PlacementAction,
@@ -36,6 +38,9 @@ impl NodeAgent {
                  the plane to replan",
                 action.action_id, action.source_generation, source.generation
             ));
+        }
+        if self.is_primary_of(&action.shard_id, plan) {
+            return self.complete_as_primary(action, source, plan).await;
         }
         let node = self.install_copy(action, source, plan).await?;
         let lag = self
@@ -50,6 +55,21 @@ impl NodeAgent {
         }
         self.update_placed(&action.shard_id, PlacedShard::has_caught_up)?;
         self.report_shard_with(&action.shard_id, plan).await?;
+        if action.hands_over && !source.takes_no_writes {
+            // Its node stops that when it sees this copy ready, and a later
+            // plan says so.
+            eprintln!(
+                "node {:?}: replica {:?} is ready, and waits until {} takes no more writes \
+                 (action {})",
+                self.inner.config.node_id, action.shard_id, source.addr, action.action_id
+            );
+            return Ok(());
+        }
+        // The report makes it the primary if the source's node is lost.
+        let plan = &self.plan().await?;
+        if self.is_primary_of(&action.shard_id, plan) {
+            return self.complete_as_primary(action, source, plan).await;
+        }
         self.before_complete().await;
         // Complete only with counts that match the source now: a source
         // that moved since the last catch-up is synced again first, and
@@ -133,12 +153,8 @@ impl NodeAgent {
     /// Whether the plan has the copy of `shard_id` here as the primary. It takes
     /// writes then that no other copy has, so no image goes over it.
     pub(super) fn is_primary_of(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
-        let node_id = &self.inner.config.node_id;
-        plan.replicas.iter().any(|record| {
-            record.shard_id == shard_id
-                && &record.node_id == node_id
-                && record.role == ShardReplicaRole::Primary as i32
-        })
+        let record = self.record_here(shard_id, plan);
+        record.is_some_and(|record| record.role() == ShardReplicaRole::Primary)
     }
 
     /// One completion round: sync once more, and complete when the copy's
@@ -156,6 +172,14 @@ impl NodeAgent {
             .map_err(|e| format!("local health: {e}"))?
             .into_inner();
         let live = node_health(source_addr).await?;
+        if action.hands_over && !live.takes_no_writes {
+            // Two reports of the source can reach the plane in the wrong order.
+            return Err(format!(
+                "source {source_addr} takes writes, so shard {:?} is not taken over yet; \
+                 continuing next tick",
+                action.shard_id
+            ));
+        }
         if rows_of(&local) != rows_of(&live) || local.deleted_docs != live.deleted_docs {
             self.inner
                 .stats
@@ -171,6 +195,18 @@ impl NodeAgent {
         };
         output.role = ShardReplicaRole::Replica as i32;
         output.ready = true;
+        self.finish_copy(action, output, source_addr).await?;
+        Ok(Completion::Done)
+    }
+
+    /// Tell the plane that `output` is the copy which `action` asks for, and
+    /// write that down.
+    pub(super) async fn finish_copy(
+        &self,
+        action: &PlacementAction,
+        output: ShardReplicaState,
+        source_addr: &str,
+    ) -> Result<(), String> {
         match self.complete_action(action.action_id, vec![output]).await? {
             Ok(()) => {}
             Err(status)
@@ -201,7 +237,7 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
             self.inner.config.node_id, action.shard_id, action.action_id
         );
-        Ok(Completion::Done)
+        Ok(())
     }
 
     /// `DROP_REPLICA`: remove this node's retired copy. A copy the plane

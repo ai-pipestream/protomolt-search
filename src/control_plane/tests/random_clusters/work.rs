@@ -54,6 +54,7 @@ impl Cluster {
         }
         if self.nodes[at].round.is_empty() {
             self.report(at);
+            self.settle_moves(at);
             let mut actions = self.plan().actions;
             actions.retain(|one| one.target_node_id == self.nodes[at].lease.node_id);
             self.nodes[at].round = actions;
@@ -79,21 +80,30 @@ impl Cluster {
         let lease = self.nodes[at].lease.clone();
         let done = complete(&self.plane, &lease, action.action_id, outputs, self.now);
         match done {
-            Ok(_) => drop(self.nodes[at].removed.remove(&shard_id)),
+            Ok(_) => {
+                self.nodes[at].removed.remove(&shard_id);
+                self.check_the_move(at, &action);
+            }
             Err(error) => self.tell(format!("[{}],", error.message())),
         }
         self.plane.reconcile(false, self.now).unwrap();
     }
 
     fn copy(&mut self, at: usize, action: &PlacementAction) -> Option<Vec<ShardReplicaState>> {
+        let plan = self.plan();
+        if self.is_primary(&plan, &self.nodes[at].lease.node_id, &action.shard_id) {
+            return self.complete_as_primary(at, action);
+        }
         let from = &action.source_node_id;
         let mut others = self.nodes.iter().filter(|one| one.reach != Reach::Nobody);
         let source = others.find(|one| one.lease.node_id == *from)?;
         let held = source.disk.get(&action.shard_id).filter(|one| one.ready)?;
         let copied = ShardReplicaState {
             role: ShardReplicaRole::Replica as i32,
+            takes_no_writes: false,
             ..held.clone()
         };
+        let is_awaited = action.hands_over && !held.takes_no_writes;
         let node = &mut self.nodes[at];
         if *from == node.lease.node_id || node.is_closed(&action.shard_id) {
             return None;
@@ -104,7 +114,8 @@ impl Cluster {
         self.tell(told);
         self.tally.copies += 1;
         *self.copied.entry(action.action_id).or_default() += 1;
-        Some(vec![copied])
+        self.copy_the_writes(at, from, &action.shard_id);
+        (!is_awaited).then(|| vec![copied])
     }
 
     fn split(&mut self, at: usize, action: &PlacementAction) {
@@ -168,6 +179,7 @@ impl Cluster {
         if is_primary || self.nodes[at].is_closed(&action.shard_id) {
             return None;
         }
+        self.assert_moved_with_all(&node_id, &action.shard_id);
         if let Some(removed) = self.nodes[at].disk.remove(&action.shard_id) {
             self.nodes[at].removed.insert(action.shard_id.clone());
             self.tell(format!("{node_id} removes {},", action.shard_id));

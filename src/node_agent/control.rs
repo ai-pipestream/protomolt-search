@@ -247,6 +247,7 @@ impl NodeAgent {
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
             closed: String::new(),
+            takes_no_writes: health.takes_no_writes,
         }))
     }
 

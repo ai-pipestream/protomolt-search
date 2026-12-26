@@ -205,6 +205,7 @@ impl DurableControlPlane {
                 tombstones: replica.tombstones,
                 confirmed: true,
                 closed: replica.closed,
+                takes_no_writes: replica.takes_no_writes,
             },
         );
         state.revision = revision;

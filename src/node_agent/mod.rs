@@ -31,6 +31,11 @@ mod layout_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+pub(crate) mod moves;
+#[cfg(test)]
+mod moves_plan_tests;
+#[cfg(test)]
+mod moves_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
@@ -65,7 +70,7 @@ pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 pub use self::layout::check_data_dir_layout;
-pub use self::split::restore_split_fence;
+pub use self::split::restore_fences;
 use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
@@ -227,11 +232,11 @@ const COMPLETION_ROUNDS: u32 = 4;
 impl NodeAgent {
     /// An agent over the configured shards. Placed shards under
     /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
-    /// whose shards serve already has called [`restore_split_fence`] first.
+    /// whose shards serve already has called [`restore_fences`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
         for shard in &shards {
             let (data_dir, collection) = (&config.data_dir, &config.collection);
-            restore_split_fence(data_dir, collection, &shard.shard_id, &shard.node);
+            restore_fences(data_dir, collection, &shard.shard_id, &shard.node);
         }
         let shards = shards
             .into_iter()

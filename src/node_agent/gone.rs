@@ -5,14 +5,13 @@
 //! agent keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
 //! until the plane knows of it or the shard is placed here again.
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
 };
 
-use super::files::{create_dir_durably, is_absent, names_in};
+use super::files::{is_absent, leave_mark, names_in, remove_mark};
 use super::state::{check_path_component, collection_root, REMOVALS_DIR, SHARDS_DIR};
 use super::NodeAgent;
 
@@ -91,25 +90,14 @@ impl NodeAgent {
 
     /// The plane knows of the removal, or the shard is placed here again.
     pub(super) fn forget_removal(&self, shard_id: &str) -> Result<(), String> {
-        let record = self.removal(shard_id)?;
-        let removed = std::fs::remove_file(&record);
-        match removed.and_then(|()| crate::postings::fsync_parent(&record)) {
-            Err(error) if error.kind() != ErrorKind::NotFound => {
-                Err(format!("remove {}: {error}", record.display()))
-            }
-            _ => Ok(()),
-        }
+        remove_mark(&self.removal(shard_id)?)
     }
 }
 
 fn record_removal_in(root: &Path, shard_id: &str) -> Result<(), String> {
     check_path_component("shard id", shard_id)?;
-    let removals = root.join(REMOVALS_DIR);
-    create_dir_durably(&removals)?;
-    let record = removals.join(shard_id);
-    std::fs::File::create(&record)
-        .and_then(|_| crate::postings::fsync_parent(&record))
-        .map_err(|error| format!("record the removal at {}: {error}", record.display()))
+    let recorded = leave_mark(&root.join(REMOVALS_DIR).join(shard_id));
+    recorded.map_err(|error| format!("record the removal: {error}"))
 }
 
 /// State that the files of a placed copy are lost, as with a disk that was

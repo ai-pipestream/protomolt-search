@@ -11,8 +11,9 @@
 //! plan before they ask for the next, ask again right before they remove a
 //! copy, and refuse to remove a primary, or a copy while the plane counts on
 //! another one of theirs with some of its rows that is not ready. A closed copy
-//! they neither remove nor replace. Every cluster has a seed of its own, so a
-//! failure names one that shows it again.
+//! they neither remove nor replace. A shard that is to move takes writes until
+//! the copy on the other node is ready, and that copy has each of them. Every
+//! cluster has a seed of its own, so a failure names one that shows it again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +22,7 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod closed;
 mod disk;
+mod moves;
 mod work;
 
 /// At least so many, and more until each way that a copy goes came up.
@@ -75,6 +77,7 @@ struct Node {
     has_lost_its_disk: bool,
     /// What it has left to do of the plan it asked for last.
     round: Vec<PlacementAction>,
+    writes: BTreeMap<String, moves::Writes>,
 }
 
 /// What the clusters went through, to see that they went through enough.
@@ -93,6 +96,10 @@ struct Tally {
     /// Copies that the plane counted on and the node had removed.
     missed: u64,
     closed: u64,
+    /// Shards that another node took over with the last writes.
+    moved: u64,
+    /// Moves that were called off after the writes had stopped.
+    opened_again: u64,
 }
 
 struct Cluster {
@@ -105,6 +112,8 @@ struct Cluster {
     /// How often each copy was made since the nodes were left in peace.
     copied: BTreeMap<u64, usize>,
     closed_primaries: BTreeSet<closed::ClosedPrimary>,
+    /// Which node took over which shard from which one.
+    moved: BTreeMap<(String, String), String>,
     tally: Tally,
     told: String,
 }
@@ -114,6 +123,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         replication_factor: 1 + dice.below(3),
         split_rows: SPLIT_ROWS,
         compact_segments: u32::MAX,
+        compact_tombstone_ppm: u32::MAX,
         ..Default::default()
     };
     let mut cluster = Cluster {
@@ -125,6 +135,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         split_sources: BTreeSet::new(),
         copied: BTreeMap::new(),
         closed_primaries: BTreeSet::new(),
+        moved: BTreeMap::new(),
         tally: Tally::default(),
     };
     for _ in 0..2 + dice.below(3) {
@@ -163,6 +174,7 @@ impl Cluster {
             removed: BTreeSet::new(),
             has_lost_its_disk: false,
             round: Vec::new(),
+            writes: BTreeMap::new(),
         });
     }
 
@@ -205,22 +217,6 @@ impl Cluster {
                 Some(end) if end >= hi => return true,
                 Some(end) => next = end + 1,
             }
-        }
-    }
-
-    /// A primary has more rows now than one shard may have.
-    fn grow(&mut self, dice: &mut Dice) {
-        let primary = ShardReplicaRole::Primary as i32;
-        let mut primaries = self.plan().replicas;
-        primaries.retain(|one| one.role == primary);
-        if self.tally.splits >= SPLITS || primaries.is_empty() {
-            return;
-        }
-        let grown = &primaries[dice.below(primaries.len())];
-        let mut nodes = self.nodes.iter_mut();
-        let node = nodes.find(|one| one.lease.node_id == grown.node_id);
-        if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
-            held.rows = SPLIT_ROWS + 1;
         }
     }
 
@@ -361,7 +357,8 @@ impl Cluster {
                     self.the_others_leave(at);
                 }
             }
-            68..=75 => self.grow(dice),
+            68..=71 => self.grow(dice),
+            72..=75 => self.write(dice),
             76..=79 if self.nodes.len() > 1 => {
                 let left = [Reach::Nodes, Reach::Nobody][dice.below(2)];
                 self.reach(at, left);
@@ -373,7 +370,8 @@ impl Cluster {
                 self.tell(format!("{} IS LOST,", lost.lease.node_id));
                 self.pass(LONG);
             }
-            88..=89 if self.nodes.len() < NODES => self.join(),
+            88 if self.nodes.len() < NODES => self.join(),
+            89 => self.fill_the_disk(at),
             90 => self.break_a_copy(at, dice),
             91 => self.drain(at),
             92..=93 => self.pass(LONG),
@@ -396,6 +394,8 @@ impl Tally {
         self.not_ready_after_all += one.not_ready_after_all;
         self.missed += one.missed;
         self.closed += one.closed;
+        self.moved += one.moved;
+        self.opened_again += one.opened_again;
     }
 
     /// Whether each way that a copy goes, or stays after all, came up.
@@ -409,6 +409,8 @@ impl Tally {
             self.not_ready_after_all,
             self.missed,
             self.closed,
+            self.moved,
+            self.opened_again,
         ];
         ways.iter().all(|&times| times > 10)
     }

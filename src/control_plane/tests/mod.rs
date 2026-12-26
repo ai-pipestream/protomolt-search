@@ -5,6 +5,7 @@ mod balance;
 mod closed;
 mod leftover_copies;
 mod lost_primaries;
+mod moves;
 mod needed_copies;
 mod random_clusters;
 mod reconcile;
@@ -194,6 +195,15 @@ fn action_output(
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: 1,
         ..Default::default()
+    }
+}
+
+/// Node `node_id` has reported that its copies take no more writes.
+fn stops_writes(plane: &DurableControlPlane, node_id: &str) {
+    let mut state = plane.lock_state().unwrap();
+    let copies = state.replicas.values_mut();
+    for held in copies.filter(|held| held.node_id == node_id) {
+        held.takes_no_writes = true;
     }
 }
 

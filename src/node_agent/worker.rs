@@ -13,15 +13,21 @@ use super::NodeAgent;
 
 impl NodeAgent {
     /// One worker pass: try the closed shards again, read the plan, end or
-    /// reopen what earlier splits left, execute the actions assigned to this
-    /// node in order, and keep placed replicas caught up. Every action runs
-    /// even after one fails; the first failure is returned.
+    /// reopen what earlier splits left, stop the writes to the shards that move
+    /// to another node, execute the actions assigned to this node in order, and
+    /// keep placed replicas caught up. Every action runs even after one fails,
+    /// but none that can take long while a shard waits for the end of its move;
+    /// the first failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
         self.reopen_closed().await;
         let plan = self.plan().await?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.settle_splits(&plan).await {
+        let settled = [
+            self.settle_splits(&plan).await,
+            self.settle_moves(&plan).await,
+        ];
+        for error in settled.into_iter().filter_map(Result::err) {
             eprintln!("node {node_id:?}: {error}");
             first_error.get_or_insert(error);
         }
@@ -30,7 +36,12 @@ impl NodeAgent {
             .iter()
             .filter(|action| &action.target_node_id == node_id)
         {
-            if let Err(error) = self.execute(action, &plan).await {
+            let done = match self.waits_for_a_move(action, &plan).await {
+                Ok(true) => continue,
+                Ok(false) => self.execute(action, &plan).await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = done {
                 eprintln!(
                     "node {node_id:?}: action {} on shard {:?}: {error}",
                     action.action_id, action.shard_id

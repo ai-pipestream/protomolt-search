@@ -18,7 +18,8 @@ use self::apply::Completion;
 /// Whether the result of `action` can be taken while `primary` is the primary of
 /// its shard. A copy or another shard is made of the primary, and one that was
 /// planned for an earlier primary can lack writes that the present one has. A
-/// copy can have become the primary itself, once its node had reported it.
+/// copy can have become the primary itself, when the node of the earlier one was
+/// lost.
 pub(super) fn is_current(action: &StoredAction, primary: &StoredReplica) -> bool {
     use PlacementActionKind::{CompactShard, CopyReplica, MergeShards, SplitShard};
     let is_source = primary.node_id == action.source_node_id;
@@ -86,6 +87,7 @@ impl DurableControlPlane {
             tombstones: output.tombstones,
             confirmed: true,
             closed: String::new(),
+            takes_no_writes: false,
         })
     }
 

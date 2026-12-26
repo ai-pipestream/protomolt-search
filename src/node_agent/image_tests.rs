@@ -248,6 +248,9 @@ async fn refused_by_the_copy(scene: &Scene) {
     let request = keyed(vec![document], &[b"for the old image".to_vec()]);
     let refused = client.add_documents(request).await.unwrap_err();
     assert!(refused.message().contains("another image"), "{refused}");
+    // Nobody takes over from it for that.
+    let health = client.health(HealthRequest {}).await.unwrap();
+    assert!(!health.into_inner().takes_no_writes);
 }
 
 /// Rows that the primary takes after the image was made come with its log.

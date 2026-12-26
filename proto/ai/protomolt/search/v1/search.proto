@@ -1415,6 +1415,10 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // Whether the shard takes nothing from clients, because another node takes
+  // it over or has done so. Every stream that was open has ended, so its rows
+  // are final but for what its primary's log brings.
+  bool takes_no_writes = 30;
 }
 
 message ClusterHealthRequest {
@@ -7723,6 +7727,11 @@ message ShardReplicaState {
   // stays, so searches go on to a replica and writes fail, and no copy,
   // split, merge or removal is planned from it.
   string closed = 19;
+  // Whether the copy takes nothing from clients any more, as its health
+  // reports it (HealthResponse.takes_no_writes). A shard that moves to another
+  // node (PlacementAction.hands_over) is taken over only once its primary
+  // reports this, so the new primary has every row that the old one took.
+  bool takes_no_writes = 20;
 }
 
 message ReportShardRequest {
@@ -7865,6 +7874,14 @@ message PlacementAction {
   // and completion fails children on any other range. Empty for every
   // other kind.
   repeated SlotRange child_slot_ranges = 14;
+  // COPY_REPLICA only: the shard moves. The target becomes its primary when it
+  // completes the action, and the source's copy goes. The source stops taking
+  // writes from clients as soon as the target's copy is ready, and reports it
+  // (ShardReplicaState.takes_no_writes). The action cannot be completed before
+  // that, and the target does not become the primary earlier. False when the
+  // source's node is lost: the target takes over at once then, and takes
+  // nothing more from the source.
+  bool hands_over = 15;
 }
 
 // One shard's global ids: slot_offset up to the exclusive slot_limit.

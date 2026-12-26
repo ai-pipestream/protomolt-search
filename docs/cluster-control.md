@@ -146,7 +146,8 @@ not performance measurements. Raw evidence uses the local
    the length and does not take a lease that states none (see "Upgrade
    order" below).
 3. `ReportShard` publishes ready replica facts and segment/tombstone counts.
-4. `DrainNode` stops new placements on the node and schedules copy-before-drop.
+4. `DrainNode` stops new placements on the node and moves its shards to other
+   nodes (see "Moving a shard" below).
 5. An expired primary is replaced by the newest compatible ready replica.
 
 That last rule describes the current implementation, not safe writable failover
@@ -409,7 +410,8 @@ which the plane acknowledges):
    source's last report; a source whose report is behind or ahead of the
    live copy refuses ("copied replica differs from its source"), and the
    worker retries on a later tick, after the source has reported. A
-   stale copy is never completed.
+   stale copy is never completed. When the shard moves, this waits until the
+   source takes no more writes.
 
 Catch-up advances its cursor only after a persistent `Flush` acknowledgment
 for the replayed mutations. It flushes even when rows or the binding were
@@ -451,6 +453,52 @@ lists this node's copy as the shard's primary, or when the shard is
 configured statically on the node (remove it from the configuration
 instead). `COMPACT_SHARD` and `MERGE_SHARDS` are logged as unhandled by
 name and stay pending; `SPLIT_SHARD` runs the sequence below.
+
+## Moving a shard
+
+A shard moves when its primary is on a node that is being emptied, or when
+rebalancing takes it to a node with more room. The plan has a `COPY_REPLICA` with
+`hands_over` for it, and the old node stays the primary and takes writes until
+the copy is there:
+
+1. The target installs the image, catches up and reports its copy as ready. It
+   does not become the primary with that.
+2. The old node sees this in the plan and stops the writes of clients. Each row
+   is in the shard before that, or its write fails, naming the move. The node
+   then reports `takes_no_writes`.
+3. The target gets the last rows and completes the action. The plane refuses that
+   while the old node has not reported `takes_no_writes`, or when the counts
+   differ.
+4. The target is the primary now, with every row that the old node has taken. The
+   old copy is listed for removal and takes no writes until it is gone.
+
+The shard takes no writes from step 2 until the new routes are out, about two
+reconcile intervals. Searches go on. So that nothing makes this longer, neither
+node begins another copy or a split while one of its moves is at step 2 or 3, and
+a node that is to receive many shards takes them over one after the other. If
+the target cannot get the last rows, for example because its disk is full, the
+writes to the shard fail for as long as that lasts. The worker of the target logs
+the reason on every tick.
+
+The old node writes down that it has stopped the writes,
+`<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
+shard's listener accepts after a restart, because a client with the old routes
+can be there first. When the plan no longer has the move, because the target is
+lost, the node reports that the shard takes writes again, and opens it once the
+plane has that report.
+
+When the old node is lost before the end, the ready copy takes over at once, as
+for every lost primary, without the rows of the last moments. From then on it
+takes neither image nor log of the old copy, because clients write to it. If the
+old node comes back, the new primary compares: when the old log has no change
+that it lacks, it completes the copy, and the old one is removed. Otherwise the
+old copy stays, and the worker's log names the reason.
+
+This is about a shard with one ready copy. When another ready replica exists, a
+node that is being emptied gives the primary to that one at once.
+
+Both nodes need a build with this. An older one never reports
+`takes_no_writes`, so its shards do not move until it is upgraded.
 
 ## Shard split
 
@@ -672,8 +720,9 @@ listener; with A stopped, every query answers with the same hits and
 scores from B; a restart of B resumes the placed shard at the same
 address; A's lease expiry promotes B and the query still answers; B
 refuses to drop the copy it serves as primary and A refuses to drop a
-configured shard; draining B copies s0 to C, promotes C, and B's worker
-removes its copy when the drop is planned. The export under A's read
+configured shard; draining B copies s0 to C, B stops the writes, C completes
+the copy and is the primary, and B's worker removes its copy when the drop is
+planned. The export under A's read
 lock is measured with ingest running, and ingest resumes after it.
 
 Placement prefers a different failure domain, then lower disk utilization.
@@ -733,8 +782,8 @@ A copy, a split, a compaction and a merge start from the primary of the shard.
 When another copy has become the primary since, or the primary has another
 generation, the plane takes the action back, refuses its result and plans it
 again: the new primary can have writes that the old one lacks. A copy that
-has become the primary itself is still completed: when a node is being emptied,
-that happens as soon as the copy is reported. A copy that a lost node was to
+has become the primary itself, because the node of the earlier one was lost, is
+still completed. A copy that a lost node was to
 make stays listed for that node, and holds off no split, compaction or
 rebalance of the shard.
 

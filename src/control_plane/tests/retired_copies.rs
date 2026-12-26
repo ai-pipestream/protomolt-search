@@ -24,9 +24,10 @@ fn copy_to(plane: &DurableControlPlane, node: &NodeLease, now: u64) {
     let kind = PlacementActionKind::CopyReplica as i32;
     let mut copies = plan.actions.iter().filter(|one| one.kind == kind);
     let copy = copies.find(|one| one.target_node_id == node.node_id);
-    let action = copy.expect("a copy for the node").action_id;
+    let copy = copy.expect("a copy for the node");
+    stops_writes(plane, &copy.source_node_id);
     let copied = replica_state("s0", ShardReplicaRole::Replica, 10, 1, 0..=u64::MAX);
-    complete(plane, node, action, vec![copied], now).unwrap();
+    complete(plane, node, copy.action_id, vec![copied], now).unwrap();
 }
 
 /// A node that is being emptied would keep its copy for good if a short

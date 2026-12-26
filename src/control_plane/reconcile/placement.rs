@@ -132,7 +132,8 @@ impl DurableControlPlane {
     /// When the shard's ready primary is missing or its node is not
     /// active, the ready replica on an active node with the highest
     /// generation becomes the primary and every other copy a replica. A
-    /// closed primary keeps its place until its node's lease ends.
+    /// closed primary keeps its place until its node's lease ends, and one that
+    /// moves does until the copy is completed.
     fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
         if let Some(refusal) = Self::waits_for_its_primary(state, shard_id) {
             state.refused.push(refusal);
@@ -155,6 +156,7 @@ impl DurableControlPlane {
             .into_iter()
             .filter(|replica| replica.role == StoredRole::Replica)
             .filter(|replica| Self::active_node(state, &replica.node_id))
+            .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
             .max_by_key(|replica| replica.generation)
         else {
             return;
@@ -244,6 +246,7 @@ impl DurableControlPlane {
         primary: &StoredReplica,
         primary_state: StoredNodeState,
     ) -> Result<(), Status> {
+        let shard_id = &primary.shard_id;
         let copy_nodes: Vec<String> = state
             .replicas
             .values()
@@ -259,7 +262,10 @@ impl DurableControlPlane {
         let closed = Self::closed_on(state, &primary.shard_id);
         let need_copy = copy_nodes.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
-        if !need_copy {
+        // One node is enough to take the shard over, and further copies come
+        // after that.
+        let mut copies = copy_nodes.iter();
+        if !need_copy || copies.any(|it| Self::moves_to(state, shard_id, it)) {
             return Ok(());
         }
         let excluded: BTreeSet<String> = copy_nodes.into_iter().chain(closed.clone()).collect();

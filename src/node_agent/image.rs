@@ -22,7 +22,7 @@ impl<'a> ClientsOut<'a> {
             return None;
         }
         let reason = format!("another image goes over it for action {}", action.action_id);
-        node.fence_clients(reason.clone());
+        node.fence_clients_briefly(reason.clone());
         Some(Self { node, reason })
     }
 }
