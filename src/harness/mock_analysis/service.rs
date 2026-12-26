@@ -46,10 +46,12 @@ type StreamTx = tokio::sync::mpsc::Sender<Result<AnalyzeStreamResponse, Status>>
 
 /// One `AnalyzeStream` session: a header first, then documents answered
 /// in pairs out of order (each later one before the one it held), the
-/// last released at the end, then the optional end gate.
+/// last released at the end, then the optional end gate. A batching session
+/// answers them all at the end, the last one first.
 struct StreamSession {
     layers: MockLayers,
     calls: Arc<AtomicU64>,
+    answers_at_end: bool,
     gate: Option<Arc<tokio::sync::Semaphore>>,
     /// The accelerator slot each document takes a unit of, in the lane the
     /// stream opened under.
@@ -60,6 +62,16 @@ struct StreamSession {
 impl StreamSession {
     async fn refuse(&self, message: &'static str) {
         let _ = self.tx.send(Err(Status::invalid_argument(message))).await;
+    }
+
+    /// Send what is held, the last one first. Whether the client took it.
+    async fn release(&self, held: &mut Vec<AnalyzeStreamResponse>) -> bool {
+        while let Some(response) = held.pop() {
+            if self.tx.send(Ok(response)).await.is_err() {
+                return false;
+            }
+        }
+        true
     }
 
     fn answer(&self, doc: AnalyzeDocument) -> AnalyzeStreamResponse {
@@ -88,7 +100,7 @@ impl StreamSession {
 
     async fn run(self, mut inbound: Streaming<AnalyzeStreamRequest>) {
         let mut saw_header = false;
-        let mut held: Option<AnalyzeStreamResponse> = None;
+        let mut held = Vec::new();
         loop {
             let message = match inbound.message().await {
                 Ok(Some(message)) => message,
@@ -111,16 +123,10 @@ impl StreamSession {
                     if let Some((lanes, lane)) = &self.lanes {
                         lanes.run(*lane).await;
                     }
-                    let response = self.answer(doc);
-                    match held.take() {
-                        None => held = Some(response),
-                        Some(previous) => {
-                            if self.tx.send(Ok(response)).await.is_err()
-                                || self.tx.send(Ok(previous)).await.is_err()
-                            {
-                                return;
-                            }
-                        }
+                    held.push(self.answer(doc));
+                    let due = held.len() == 2 && !self.answers_at_end;
+                    if due && !self.release(&mut held).await {
+                        return;
                     }
                 }
                 None => {
@@ -130,9 +136,7 @@ impl StreamSession {
                 }
             }
         }
-        if let Some(last) = held {
-            let _ = self.tx.send(Ok(last)).await;
-        }
+        self.release(&mut held).await;
         if let Some(gate) = self.gate {
             let permit = gate.acquire().await;
             drop(permit);
@@ -236,6 +240,7 @@ impl AnalysisService for MockAnalysis {
         let session = StreamSession {
             layers: self.layers(),
             calls: self.calls.clone(),
+            answers_at_end: self.answers_at_end,
             gate: self.stream_end_gate.clone(),
             lanes: self.lanes.clone().map(|lanes| (lanes, lane)),
             tx,

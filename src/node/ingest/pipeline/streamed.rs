@@ -294,7 +294,7 @@ impl<'a> StreamedIngest<'a> {
         doc: IngestDoc,
         applied: &mut Applied<'_>,
     ) -> Result<(), Status> {
-        let at_limit = self.node.write_room().await? == Room::Apply;
+        let at_limit = self.node.document_room().await? == Room::Apply;
         if at_limit && !self.pending.is_empty() {
             self.settle(&doc.req, applied).await?;
         }
