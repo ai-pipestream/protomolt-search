@@ -87,7 +87,7 @@ impl Writer {
                 break;
             }
             match read_frame(&mut file, &mut end)? {
-                FrameRead::Frame(bytes) => {
+                FrameRead::Frame(bytes, _) => {
                     let blob = SourceWalBlob::decode(bytes.as_slice()).map_err(io::Error::other)?;
                     validate(&blob)?;
                     let hash = turbo_sha256::sha256(&bytes).0;
@@ -216,7 +216,7 @@ impl Reader {
         // The address bounds allocation and disallows a frame consuming its
         // neighbor even if its length prefix has been corrupted.
         let mut bounded = (&mut self.file).take(address.length);
-        let FrameRead::Frame(bytes) =
+        let FrameRead::Frame(bytes, _) =
             read_frame_limited(&mut bounded, &mut offset, address.length - 8)?
         else {
             return Err(invalid("truncated referenced WAL source"));

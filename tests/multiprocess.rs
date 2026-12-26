@@ -9,22 +9,31 @@
 //! the wire, not just prebuilt indexes. Then one node is SIGTERMed (proving
 //! save-on-shutdown persistence) and restarted, and the search is
 //! re-verified against the reloaded shard.
+//!
+//! A second scenario ends the process between the two calls of one row, its
+//! document and its vector.
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use pipestream_search::node_agent::PlacedShard;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
-use pipestream_search::pb::{AddVectorsRequest, FlushRequest, SearchRequest};
+use pipestream_search::pb::{
+    AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest, GetDocumentsRequest,
+    HealthRequest, SearchRequest,
+};
 use pipestream_search::vector::VectorIndex;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
-use common::{monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
+use common::{held_port, monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 
+#[path = "multiprocess/rows_coming_back.rs"]
+mod rows_coming_back;
 #[path = "multiprocess/split_fence.rs"]
 mod split_fence;
 
@@ -36,11 +45,15 @@ struct Proc(Child);
 
 impl Proc {
     fn spawn(args: &[String]) -> Self {
+        Self::spawn_reporting(args, Stdio::null())
+    }
+
+    fn spawn_reporting(args: &[String], stderr: impl Into<Stdio>) -> Self {
         Proc(
             Command::new(BIN)
                 .args(args)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(stderr)
                 .spawn()
                 .expect("spawn pipestream-search"),
         )
@@ -285,4 +298,186 @@ async fn ingest_across_processes_is_lossless_and_persistent() {
     drop(proc0);
     drop(proc1);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A directory for the files of one test.
+fn test_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("turbovec_mp_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Write a document to the shard at `addr`, which is served by the process
+/// that `args` start, and its vector after a stop and a start of it. The next
+/// process has the document back on its own, and the one after that has no
+/// more to say about it.
+async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
+    let node = format!("http://{addr}");
+    let reports = dir.join("reports.txt");
+    let first = Proc::spawn_reporting(args, std::fs::File::create(&reports).unwrap());
+    wait_ready(addr).await;
+    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    // Without it the shard would be one for documents alone.
+    let calibration = pipestream_search::harness::embedded_backend_request(
+        DIM,
+        BIT_WIDTH,
+        &[0.0; DIM],
+        &[1.0; DIM],
+    );
+    client.configure_vector_backend(calibration).await.unwrap();
+    let document = AddDocumentsRequest {
+        text: "one row in two calls".into(),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
+        ..Default::default()
+    };
+    let documents = tokio_stream::iter([document]);
+    let added = client.add_documents(documents).await.unwrap().into_inner();
+    assert_eq!((added.first_id, added.added), (0, 1));
+    drop(client);
+    first.terminate();
+    let report = std::fs::read_to_string(&reports).unwrap();
+    let kept = "shutdown: the log keeps 1 rows of ";
+    assert!(report.contains(kept), "{report}");
+
+    let second = Proc::spawn(args);
+    wait_ready(addr).await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+        assert_eq!(health.document_slots, 1, "counted from the start on");
+        if health.bm25_docs == 1 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no write asked for it");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = add_vectors_in_one_call(&mut client, unit_vectors(1, DIM, 0x9C33_2000)).await;
+    assert_eq!(row, 0);
+    let request = GetDocumentsRequest {
+        doc_ids: vec![row],
+        ..Default::default()
+    };
+    let read = client.get_documents(request).await.unwrap().into_inner();
+    assert_eq!(read.documents[0].text, "one row in two calls");
+    drop(client);
+    second.terminate();
+
+    let third = Proc::spawn_reporting(args, std::fs::File::create(&reports).unwrap());
+    wait_ready(addr).await;
+    drop(third);
+    let report = std::fs::read_to_string(&reports).unwrap();
+    assert!(report.contains("wal: logging to "), "{report}");
+    assert!(!report.contains("kept-rows"), "{report}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_finds_its_vector_in_the_next_process() {
+    let dir = test_dir("row");
+    let held = held_port::hold();
+    let port = held.addr.port();
+    let mut args = node_args(port, &dir.join("shard.tv"), 0);
+    args.push("--analysis-addr=native".into());
+    write_a_row_over_a_restart(&dir, &args, &format!("127.0.0.1:{port}")).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The caller of a compaction can go away while it runs. A stop does not wait
+/// for it then, and the next process has every row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_beside_a_compaction_ends() {
+    const ROWS: usize = 6_000;
+    let dir = test_dir("compaction");
+    let held = held_port::hold();
+    let port = held.addr.port();
+    let mut args = node_args(port, &dir.join("shard.tv"), 0);
+    args.push("--analysis-addr=native".into());
+    let addr = format!("127.0.0.1:{port}");
+    let node = format!("http://{addr}");
+    let reports = dir.join("reports.txt");
+    let first = Proc::spawn_reporting(&args, std::fs::File::create(&reports).unwrap());
+    wait_ready(&addr).await;
+    let mut client = NodeServiceClient::connect(node.clone()).await.unwrap();
+    let vectors = unit_vectors(ROWS, DIM, 0x9C33_3000);
+    let (shift, scale) = common::fit_calibration(DIM, BIT_WIDTH, &vectors[..2_000 * DIM]);
+    let calibration =
+        pipestream_search::harness::embedded_backend_request(DIM, BIT_WIDTH, &shift, &scale);
+    client.configure_vector_backend(calibration).await.unwrap();
+    add_vectors(&node, vectors).await;
+    client.flush(FlushRequest {}).await.unwrap();
+
+    let compaction = tokio::spawn(async move {
+        let request = CompactShardRequest::default();
+        client.compact_shard(request).await
+    });
+    let deadline = Instant::now() + Duration::from_secs(60);
+    // What it reads from the log is written then, and the cutover is next.
+    while !std::fs::read_to_string(&reports)
+        .unwrap()
+        .contains("child 63:")
+    {
+        assert!(!compaction.is_finished(), "{:?}", compaction.await);
+        assert!(Instant::now() < deadline, "the compaction is not that far");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    compaction.abort();
+    first.terminate();
+
+    let _second = Proc::spawn(&args);
+    wait_ready(&addr).await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
+    let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+    assert_eq!(health.num_vectors, ROWS as u64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A row of a shard that the node agent placed, over a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
+    let dir = test_dir("placed_row");
+    let held = [held_port::hold(), held_port::hold(), held_port::hold()];
+    let [control, configured, port] = held.each_ref().map(|held| held.addr.port());
+    let shard_map = dir.join("shards.toml");
+    let map = format!(
+        "generation = 1\n[[shards]]\naddr = \"127.0.0.1:{configured}\"\nhash_lo = 0\nhash_hi = {}\n",
+        u64::MAX
+    );
+    std::fs::write(&shard_map, map).unwrap();
+    let _control = Proc::spawn(&[
+        "--role=coordinator".into(),
+        format!("--coord-listen=127.0.0.1:{control}"),
+        format!("--shard-map={}", shard_map.display()),
+        format!("--control-state={}", dir.join("control.json").display()),
+    ]);
+    let placed = PlacedShard {
+        shard_id: "placed".into(),
+        port,
+        ..Default::default()
+    };
+    let data = dir.join("data");
+    let place = data.join("unnamed/shards/placed");
+    std::fs::create_dir_all(&place).unwrap();
+    placed.write(&place).unwrap();
+    let mut args = node_args(configured, &dir.join("shard.tv"), 0);
+    args.extend([
+        "--analysis-addr=native".into(),
+        "--node-id=a".into(),
+        format!("--control-addr=http://127.0.0.1:{control}"),
+        "--failure-domain=rack".into(),
+        format!("--data-dir={}", data.display()),
+    ]);
+    write_a_row_over_a_restart(&dir, &args, &format!("127.0.0.1:{port}")).await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The row the vectors went to.
+async fn add_vectors_in_one_call(
+    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    vectors: Vec<f32>,
+) -> u64 {
+    // The model the nodes of this file state (`node_args`).
+    let request = AddVectorsRequest::vectors_only(vectors, 0, "multiprocess-unit-vectors");
+    let added = client.add_vectors(tokio_stream::iter([request])).await;
+    added.unwrap().into_inner().first_id
 }

@@ -23,7 +23,7 @@ use crate::pb::{
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
 use super::super::host::{node_health, rows_of};
-use super::super::placed::listener_port;
+use super::super::ports::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
 
@@ -46,16 +46,16 @@ mod restart;
 #[path = "settle_tests.rs"]
 mod settle;
 
-const DIM: usize = 8;
+pub(in crate::node_agent) const DIM: usize = 8;
 pub(super) const MEBI: u64 = 1 << 20;
-pub(super) const ROWS: u64 = 8;
+pub(in crate::node_agent) const ROWS: u64 = 8;
 pub(super) const CHILDREN: [&str; 2] = ["s0-0", "s0-1"];
 /// The preface of an HTTP/2 client and its empty SETTINGS frame.
 const HTTP2_CLIENT_START: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0";
 /// Far above the time a closed connection takes to end.
 const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
-type Server = JoinHandle<Result<(), tonic::transport::Error>>;
+pub(in crate::node_agent) type Server = JoinHandle<Result<(), tonic::transport::Error>>;
 
 pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
@@ -69,7 +69,10 @@ pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
 }
 
 /// `messages` as an append stream, one row each, under the rows' `keys`.
-fn keyed<T>(messages: Vec<T>, keys: &[Vec<u8>]) -> Request<Iter<std::vec::IntoIter<T>>> {
+pub(in crate::node_agent) fn keyed<T>(
+    messages: Vec<T>,
+    keys: &[Vec<u8>],
+) -> Request<Iter<std::vec::IntoIter<T>>> {
     let mut request = Request::new(tokio_stream::iter(messages));
     let keys = MetadataValue::from_bytes(&encode_stable_keys(keys).unwrap());
     request
@@ -86,7 +89,7 @@ pub(super) async fn source(dir: &Path) -> ServedShard {
 
 /// A served shard over `index` with the rows of `s0`, its address, and its
 /// server.
-async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
     let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
     let (addr, server) = serve_node(node.clone()).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -131,7 +134,7 @@ pub(super) fn agent_under(
 }
 
 /// Such an agent over the shards of its configuration.
-fn agent_with(
+pub(in crate::node_agent) fn agent_with(
     dir: &Path,
     node_id: &str,
     control_addr: &str,
@@ -287,7 +290,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     assert_eq!(rows, ROWS, "stopped {stopped}");
 }
 
-pub(super) fn directory(test: &str) -> PathBuf {
+pub(in crate::node_agent) fn directory(test: &str) -> PathBuf {
     let name = format!("node-agent-split-{test}-{}", std::process::id());
     let dir = std::env::temp_dir().join(name);
     std::fs::create_dir(&dir).unwrap();
@@ -357,6 +360,25 @@ async fn a_split_goes_on_after_a_restart_between_its_steps() {
         agent.stop();
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// The split built the child itself, so it need not open to be replaced.
+#[tokio::test]
+async fn a_split_replaces_a_child_of_its_own_that_did_not_open() {
+    let dir = directory("closed-child");
+    let agent = agent_with_a_lagging_record(&dir).await;
+    let source = agent.served("s0").unwrap();
+    let segments = agent.shard_dir(CHILDREN[0]).unwrap().join("shard.segments");
+    end(agent).await;
+    std::fs::write(segments.join("segments.json"), "garbage").unwrap();
+
+    let agent = agent_over(&dir, source);
+    assert_eq!(agent.open_placed().await.unwrap(), CHILDREN[1..]);
+    assert!(agent.closed_shards().contains_key(CHILDREN[0]));
+    assert_goes_on(&agent, "with a child closed").await;
+    assert!(agent.closed_shards().is_empty());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Somebody can have put a shard of another collection there, and a directory

@@ -385,8 +385,8 @@ service NodeService {
   rpc EvaluateBoolean(BooleanShardRequest) returns (BooleanShardResponse);
 
   // Export one durable WAL generation in generation-clock order for replica
-  // or child catch-up. The node flushes before taking the high watermark;
-  // every emitted record is therefore part of a complete durability point.
+  // or child catch-up, up to the flush that the call begins with. A document
+  // whose vector may still come waits for a later call, as do rows beside it.
   rpc ReadWal(ReadWalRequest) returns (stream ReadWalResponse);
 
   // Replica-only replay of the durable mapped-plan identity carried by a WAL
@@ -1418,6 +1418,25 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The last rows of the shard, when they lack a part that can still come.
+  // A copy or a split of the shard waits for it. Each parallel append leaves
+  // some for a moment; rows that stay here were given up by their client, and
+  // a Flush call seals them without their vectors. Unset on a relay.
+  OpenRows open_rows = 31;
+}
+
+// Rows that have only their document or only their vector.
+message OpenRows {
+  // The global id of the first one. The others follow it, to the last row.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  RowPart awaited = 3;
+}
+
+enum RowPart {
+  ROW_PART_UNSPECIFIED = 0;
+  ROW_PART_DOCUMENT = 1;
+  ROW_PART_VECTOR = 2;
 }
 
 message ClusterHealthRequest {
@@ -2262,6 +2281,13 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The version of the rows this answer describes, as TermStatsResponse names
+  // it: equal to the version a query pinned only when the answer stands for
+  // that query. A node's is its stats_epoch and stats_incarnation. A relay's
+  // is the token it gives for its children's versions, which a restart
+  // changes, so no fingerprint a policy keeps may cover it.
+  uint64 read_epoch = 13;
+  bytes read_incarnation = 14;
 }
 
 message ConfigureVectorBackendRequest {
@@ -2424,14 +2450,14 @@ message SnapshotRepositoryManifest {
   uint64 live_rows = 10;
   // Per-BM25-field analysis fingerprints, in field-table order.
   repeated uint64 analysis_fingerprints = 11;
-  // The WAL cutoff the image contains: every record at or before
-  // `wal_high_watermark` of `wal_generation` is in the artifacts, so
-  // replication catch-up resumes from exactly this clock. Zero with
-  // `wal_clocked=false` when the shard has no catch-up-capable WAL.
+  // The WAL cutoff: the artifacts hold every record of `wal_generation` up to
+  // `wal_high_watermark`, where catch-up resumes. `wal_clocked` is false without.
   uint64 wal_generation = 12;
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // Rows the shard held at the export that the artifacts lack.
+  uint64 unsealed_rows = 16;
 }
 
 message ExportSnapshotRequest {
@@ -4234,6 +4260,9 @@ message Bm25StreamCompletion {
   string scoring_fingerprint = 3;
   // Number of packed candidate records emitted on this stream.
   uint64 candidates_emitted = 4;
+  // From a relay, what its children said during this call of rows they are
+  // still bringing back. A node says it in the response metadata.
+  RowsComingBack rows_coming_back = 6;
 }
 
 // One message on the shard-to-client leg of `Bm25QueryStream`.
@@ -7775,6 +7804,18 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // Why the node does not serve this copy although it has not removed it:
+  // the record, the files or the listener did not open, or the files are
+  // not there, as when a disk is not mounted. Empty for a copy that is
+  // served or that the node has removed. `ready` is false beside it, and the
+  // other fields are what the plane had on record.
+  //
+  // A closed replica counts as lost: no route leads to it, and it is copied
+  // to another node. A closed primary keeps its place while its node holds a
+  // lease, because it can have writes that no other copy has: its route
+  // stays, so searches go on to a replica and writes fail, and no copy,
+  // split, merge or removal is planned from it.
+  string closed = 19;
 }
 
 message ReportShardRequest {

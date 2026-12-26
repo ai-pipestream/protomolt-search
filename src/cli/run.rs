@@ -1,11 +1,13 @@
 //! The serving process: start every configured role, then wait for
 //! shutdown.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use pipestream_search::config::{Config, Role};
 use pipestream_search::harness;
-use pipestream_search::node::{NodeServiceImpl, WriteMemory};
+use pipestream_search::node::{LastFlush, NodeServiceImpl, WriteMemory};
+use pipestream_search::node_agent::NodeAgent;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::SearchRequest;
 use pipestream_search::phrases::PhraseIndex;
@@ -70,13 +72,12 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("{}", startup.scan_memory.startup_report());
         }
     }
-    membership::start_agents(&startup, shards.served, &mut handles)?;
-    let node_services = shards.services;
-    listeners::serve_metrics(&startup, &raft, &node_services, &mut handles).await?;
+    let agents = membership::start_agents(&startup, shards.served, &mut handles)?;
+    listeners::serve_metrics(&startup, &raft, &shards.services, &mut handles).await?;
     if cfg.relay {
         listeners::serve_relay(&startup, &raft, &mut handles).await?;
     } else if matches!(cfg.role, Role::Coordinator | Role::Both) {
-        listeners::serve_coordinator(&startup, &raft, &node_services, &mut handles).await?;
+        listeners::serve_coordinator(&startup, &raft, &shards.services, &mut handles).await?;
     }
     // The listeners own their copies now; releasing these lets the
     // member shut down on its last handle once they drain.
@@ -90,8 +91,18 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
     for handle in handles {
         handle.await??;
     }
-    flush_on_shutdown(&cfg, &node_services);
-    Ok(())
+    end_process(&cfg, shards.services, &agents).await
+}
+
+/// The last flush of every shard, once no agent places or removes one any
+/// more, and the end of the process.
+async fn end_process(cfg: &Config, mut nodes: Vec<NodeServiceImpl>, agents: &[NodeAgent]) -> ! {
+    nodes.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
+    flush_on_shutdown(cfg, &nodes).await;
+    // The last flush holds every write off for good. A compaction that is
+    // still running would wait at its cutover, and the runtime for it. The
+    // next start finds it as after a crash.
+    std::process::exit(0)
 }
 
 /// The phrase vocabulary of `--phrase-glossary`, announced on stderr.
@@ -195,22 +206,50 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 
 /// Flush every shard when `--save-on-shutdown` is set, then seal the
 /// vocabulary windows.
-fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
+async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
     if cfg.save_on_shutdown {
         for node in node_services {
-            match node.flush_index() {
-                Ok(resp) if resp.written => eprintln!(
-                    "shutdown: flushed {} vectors to {}",
-                    resp.num_vectors, resp.path
-                ),
-                Ok(_) => {}
-                Err(e) => eprintln!("shutdown: flush failed: {e}"),
-            }
+            let flush = node.flush_before_exit().await;
+            report_last_flush(node, &flush);
+            // Dropped, it lets writes in again, and a connection to a placed
+            // shard can outlive this function by a moment.
+            std::mem::forget(flush);
         }
     }
     // Vocabulary windows seal on shutdown too, independent of the index
     // flush (analytics, not a ledger — an empty window writes nothing).
     for node in node_services {
         node.snapshot_vocab_on_shutdown();
+    }
+}
+
+fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) {
+    let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
+    let (path, rows) = (path.display(), last.unsealed);
+    match &last.flushed {
+        Ok(flushed) if flushed.written => {
+            eprintln!(
+                "shutdown: flushed {} vectors to {path}",
+                flushed.num_vectors
+            )
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("shutdown: the flush of {path} failed: {}", e.message()),
+    }
+    let failed = last.flushed.is_err();
+    match &last.kept {
+        Ok(()) if rows == 0 && !failed => {}
+        Ok(()) if failed => eprintln!(
+            "shutdown: the log keeps for the next start what was written to {path} since the \
+             flush before"
+        ),
+        Ok(()) => eprintln!(
+            "shutdown: the log keeps {rows} rows of {path} for the next start, because the last \
+             of them has a document and no vector yet"
+        ),
+        Err(why) => eprintln!(
+            "shutdown: what was written to {path} since the flush before is lost, {rows} rows \
+             among it: {why}. Send it again after the start"
+        ),
     }
 }

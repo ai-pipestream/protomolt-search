@@ -154,7 +154,9 @@ finished by the next attempt. The WAL is untouched by a seal: it changes the
 on-disk layout, not the log's history, so reshard, replication catch-up, and
 compaction read the same full-history generation they always did.
 
-A flush seals whatever the tail has. `--seal-tail-docs` (default 500,000)
+A `Flush` call seals whatever the tail has. The flushes that nobody asks
+for leave or refuse a document that still waits for its vector
+([docs/mutations.md](mutations.md) lists them). `--seal-tail-docs` (default 500,000)
 bounds a segment: the ingest loop checks the tail between documents and
 seals a full tail before applying the next one, so one long AddDocuments
 stream produces segments of at most that many rows without waiting for the
@@ -245,7 +247,9 @@ one process on a machine; several that share one are each given their part.
   `RESOURCE_EXHAUSTED` once none has for five seconds, and at once when no
   shard waits for any, as when the rows belong to shards that seal nothing: those with no
   index path, and those with vectors and no documents. The message says what
-  holds the memory. Rows applied before the refusal stay; `Health` reports how many the
+  holds the memory. Rows that a shard takes back from its log after a start
+  can be sealed only once they all are back, so a write to another shard may
+  be refused until then, and the message says so. Rows applied before the refusal stay; `Health` reports how many the
   shard holds (`document_slots`). A driver that sends blocks of documents and
   then their vectors to many shards at once needs a limit of about twice one
   block of each. A tail whose seal failed is passed over for the next largest.

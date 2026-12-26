@@ -44,13 +44,13 @@ fn killed_while_flushing(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<(St
 /// Every live row's text, and every row a term search and a vector search
 /// find, with their scores.
 #[derive(Debug, PartialEq)]
-struct Answers {
-    texts: Vec<String>,
+pub(super) struct Answers {
+    pub(super) texts: Vec<String>,
     lexical: Vec<(u64, f32)>,
     dense: Vec<(i64, f32)>,
 }
 
-fn answers(node: &NodeServiceImpl) -> Answers {
+pub(super) fn answers(node: &NodeServiceImpl) -> Answers {
     let texts = served_texts(node);
     let runtime = tokio::runtime::Handle::current();
     let lexical = runtime.block_on(async {
@@ -97,7 +97,7 @@ fn answers(node: &NodeServiceImpl) -> Answers {
 
 /// The directories under the shard's `segments/`, all of which its manifest
 /// names.
-fn only_published_segments(config: &NodeConfig) {
+pub(super) fn only_published_segments(config: &NodeConfig) {
     let root = segments_root(config.index_path.as_ref().unwrap());
     let manifest = crate::segments::SegmentCatalog::read_manifest(&root);
     let mut published: Vec<String> = manifest

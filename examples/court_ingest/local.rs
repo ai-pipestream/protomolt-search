@@ -29,21 +29,28 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     };
     let (joined, dim, walked) = load_joined(&source)?;
     let m = joined.len();
-    let (shift, scale) = fit_on_stride(&joined, dim);
+    let backend = Backend::from_args(|| Ok(fit_on_stride(&joined, dim)))?;
     let (sidecar_child, analysis_addr) = start_analysis(sidecar_port).await?;
 
     let embedding = pipestream_search::security::embedding_flags(dim)?;
     court::check_model(record.as_ref(), &embedding.model, "each in-process node")?;
     let per = m / n_shards;
-    let (node_addrs, node_handles) =
-        start_shards(n_shards, per, &embedding, &out_dir, &analysis_addr).await;
+    let (node_addrs, node_handles) = start_shards(
+        n_shards,
+        per,
+        &embedding,
+        &out_dir,
+        &analysis_addr,
+        backend.kind(),
+    )
+    .await;
     let coordinator = CoordinatorServiceImpl::new(node_addrs.clone())
         .with_bm25(Some(analysis_addr), Default::default())
         .with_vector_field(
             "vector",
             &pipestream_search::security::embedding_model_flag()?,
         );
-    configure_backends(&coordinator, dim, &shift, &scale).await;
+    configure_backends(&coordinator, &security, &node_addrs, &backend, dim).await?;
 
     ingest_shards(&security, &node_addrs, &joined, dim, &columns).await?;
     let indexed = flush_shards(&security, &node_addrs).await;
@@ -58,7 +65,10 @@ pub(crate) async fn run(security: ToolClient) -> Result<(), Box<dyn std::error::
     if let Some(mut child) = sidecar_child {
         let _ = child.kill();
     }
-    eprintln!("\ningest complete; shards persisted under {out_dir}");
+    eprintln!(
+        "\ningest complete; shards persisted under {out_dir}; vector backend: {}",
+        backend.describe()
+    );
     Ok(())
 }
 
@@ -227,6 +237,7 @@ async fn start_shards(
     embedding: &pipestream_search::pb::VectorEmbedding,
     out_dir: &str,
     analysis_addr: &str,
+    vector_backend: &str,
 ) -> (Vec<String>, Vec<NodeHandle>) {
     let mut node_addrs = Vec::new();
     let mut node_handles = Vec::new();
@@ -237,6 +248,7 @@ async fn start_shards(
             slot_offset: start as u64,
             index_path: Some(PathBuf::from(out_dir).join(format!("shard-{shard}.tv"))),
             analysis_addr: Some(analysis_addr.to_string()),
+            vector_backend: vector_backend.to_string(),
             ..Default::default()
         })
         .await;

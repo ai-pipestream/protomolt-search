@@ -50,7 +50,7 @@ impl DenseProviderFacts {
 /// backend.
 struct SidecarRows {
     rows: u64,
-    /// Whether every product shard answered.
+    /// Whether every product shard answered, and has all its rows.
     whole: bool,
     /// A shard that holds more rows than FP32 rows, and both counts.
     short: Option<(usize, u64, u64)>,
@@ -60,8 +60,9 @@ impl SidecarRows {
     /// A shard-local FP32 scan covers the product shards' rows. It certifies
     /// the clustered corpus only when the two hold the same row count; a
     /// candidate pool needs no such proof, since each candidate is rescored
-    /// from its own row. Without a lost shard's count, each shard that
-    /// answered must hold an FP32 row for every row of its own instead.
+    /// from its own row. Without the count of a lost shard, or of one that is
+    /// still bringing back rows, each shard that answered must hold an FP32 row
+    /// for every row of its own instead.
     fn certify(&self, clustered_rows: u64) -> Result<(), Status> {
         let exact_rows = self.rows;
         if self.whole && exact_rows != clustered_rows || exact_rows > clustered_rows {
@@ -204,6 +205,12 @@ impl CoordinatorServiceImpl {
             short: None,
         };
         for (shard, health) in reports {
+            // Its counts have the rows that are not back yet.
+            if self.shard_lacks_rows(shard) && health.exact_vectors_available {
+                sidecar.whole = false;
+                sidecar.rows = sidecar.rows.saturating_add(health.exact_vector_rows);
+                continue;
+            }
             let (exact, held) = (
                 health.exact_vector_rows,
                 health.num_vectors.max(health.bm25_docs),

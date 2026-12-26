@@ -318,7 +318,7 @@ impl NodeServiceImpl {
         mut batch: AddVectorsRequest,
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let spans = std::mem::take(&mut batch.source_spans);
         let materialized =
             crate::multi_res_wal::decode_batch(&batch).map_err(Status::invalid_argument)?;

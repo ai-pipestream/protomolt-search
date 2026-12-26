@@ -140,6 +140,10 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// Why the files are those of another image than the one served here. The
+    /// next start has theirs, so nothing is written until then, neither to them
+    /// nor to the one that goes.
+    pub(crate) half_installed: Option<String>,
     /// What the rows outside every segment count for under the node's
     /// write memory.
     pub(crate) unsealed: UnsealedRows,
@@ -166,7 +170,19 @@ impl ShardState {
         Ok(())
     }
 
+    /// Refuse to write files that another image has the place of by now
+    /// ([`Self::half_installed`]).
+    pub(crate) fn check_not_half_installed(&self) -> Result<(), Status> {
+        self.half_installed.as_ref().map_or(Ok(()), |reason| {
+            Err(Status::failed_precondition(format!(
+                "the install of another image stopped half way ({reason}); a restart of the node \
+                 ends it"
+            )))
+        })
+    }
+
     pub(in crate::node) fn check_catalog_publication(&self) -> Result<(), Status> {
+        self.check_not_half_installed()?;
         if let Some(reason) = self
             .pending_compaction
             .as_ref()
@@ -227,10 +243,12 @@ impl ShardState {
     /// names no lineage parent or arrived with a routing key): a persisted
     /// shard whose sealed segments, frozen part and tail all carry it. A
     /// shard without a segment catalog proves nothing. A scan reads it under
-    /// its own guard, so the answer covers every row it could score.
+    /// its own guard, so the answer covers every row it could score. Nor does
+    /// one that lacks rows it is bringing back: their parents are unknown.
     pub(crate) fn parents_colocated(&self) -> bool {
-        matches!(self.bm25.as_ref(),
-            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
+        self.rows_in_the_log().is_none()
+            && matches!(self.bm25.as_ref(),
+                Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
     }
 
     pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {

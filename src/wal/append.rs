@@ -163,6 +163,11 @@ impl WalWriter {
     }
 
     fn append_routed(&mut self, mut op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
+        if self.kept.is_some() {
+            // The shard applies the rows that the log kept for it, and their
+            // records are where they belong.
+            return Ok(());
+        }
         match &mut op {
             wal_record::Op::AddVectors(add) => validate_vectors(add)?,
             wal_record::Op::Bind(binding) => validate_binding(binding)?,
@@ -191,12 +196,11 @@ impl WalWriter {
             }
             None => self.markers.append(clock, &op),
         };
-        if result.is_ok() {
-            self.fence.record(clock, &op);
-            self.next_clock = self.next_clock.saturating_add(1);
-            self.dirty = true;
-        }
-        result
+        self.last_crc = result?;
+        self.fence.record(clock, &op);
+        self.next_clock = self.next_clock.saturating_add(1);
+        self.dirty = true;
+        Ok(())
     }
 
     /// Append the marker `op` and sync the log. A failure uses the writer
@@ -205,6 +209,13 @@ impl WalWriter {
     /// itself: a crash can bring the record back, and an open syncs the
     /// one it finds.
     pub(crate) fn append_marker_synced(mut self, op: wal_record::Op) -> io::Result<Self> {
+        if self.kept.is_some() {
+            return Err(io::Error::other(format!(
+                "the log still holds the rows of the last stop and takes no record before they \
+                 are applied; remove {} to go on without them",
+                super::kept::note_path(&self.dir).display()
+            )));
+        }
         let len = self.markers.written_len()?;
         let Err(error) = self.append(op).and_then(|()| self.flush()) else {
             return Ok(self);
