@@ -13,9 +13,9 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", default-features = false }
-turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "3fc275cb9cbeab193b69e3ca5655dfe54619a5b8", default-features = false }
+turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "3fc275cb9cbeab193b69e3ca5655dfe54619a5b8" }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "3fc275cb9cbeab193b69e3ca5655dfe54619a5b8" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.
@@ -173,12 +173,12 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", default-features = false }
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "3fc275cb9cbeab193b69e3ca5655dfe54619a5b8", default-features = false }
 # tests/panic_policy_contained.rs gives the one-pass query analyzer a
 # gazetteer that panics on one name, the only seam where a test's own code
 # runs inside a real query annotator. Already in the tree through
 # turbo-client; TEST-ONLY.
-turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
+turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "3fc275cb9cbeab193b69e3ca5655dfe54619a5b8" }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
