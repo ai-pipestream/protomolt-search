@@ -71,6 +71,7 @@ fn two_shard_fanout() -> StreamFanout {
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
         failovers: (0..2).map(|_| None).collect(),
+        broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
         copies: vec![Default::default(); 2],
     }
@@ -131,8 +132,9 @@ async fn a_shard_that_breaks_its_dense_scan_after_certifying_it_is_refused() {
         total_doc_length: 8,
         dfs: vec![1],
     };
+    let lexical = super::super::lexical_leg::LexicalLeg::body(terms, 3, global);
     let claims = [StatsClaim::default(), StatsClaim::default()];
-    let round = HybridRound::new(query, &terms, 3, &global, &claims, 2).unwrap();
+    let round = HybridRound::new(query, &lexical, &claims, 2).unwrap();
     // Rows after the certificate, and a second certificate: the shard
     // breaks the protocol of its stream, with or without an identity
     // exchange to follow.

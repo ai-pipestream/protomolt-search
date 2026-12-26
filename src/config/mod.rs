@@ -143,8 +143,8 @@ pub struct Config {
     pub coalesce: bool,
     /// Concurrent batched scans per node (0 = half the cores).
     pub scan_parallel: usize,
-    /// Bounded worker lanes per shard for page-local FP32 reranking. Zero
-    /// auto-sizes and caps itself at four.
+    /// Processor lanes for exact FP32 scoring in the whole process (0 = half
+    /// the processors).
     pub rerank_parallel: usize,
     /// Minimum score improvement before a node publishes its next floor
     /// (0.0 = publish every raise).
@@ -215,6 +215,12 @@ pub struct Config {
     /// Coordinator: HTTP/2 streams one connection to the public listener
     /// may hold open at once (`--max-concurrent-streams`). At least 1.
     pub max_concurrent_streams: u32,
+    /// Node: the memory of all the shards of this process for stream results
+    /// that clients have not read (`--stream-backlog-mib`).
+    pub stream_backlog: crate::node::StreamBacklog,
+    /// How the listeners notice that a client's machine is gone
+    /// (`--http2-keepalive-ms`, `--http2-keepalive-timeout-ms`).
+    pub keepalive: crate::http2::Keepalive,
     /// Issue one demo search against the coordinator at startup.
     pub demo_query: bool,
     /// Dimension of the demo-query vector.
@@ -362,6 +368,14 @@ pub struct Config {
     /// Serve sealed segments' vector images through memory maps
     /// (`--vector-mmap=true|false`); on by default.
     pub vector_mmap: bool,
+    /// Memory this process may spend on keeping mapped vector images ready
+    /// to scan (`--scan-memory-bytes`), over all its shards; unset is half
+    /// of the memory the process may use.
+    pub scan_memory_bytes: Option<u64>,
+    /// Memory this process may spend on rows in no segment yet
+    /// (`--write-memory-bytes`), over all its shards; unset is a quarter of
+    /// the memory the process may use.
+    pub write_memory_bytes: Option<u64>,
     /// Documents per vocabulary window before automatic rollover (only
     /// relevant to shards with `vocab` enabled).
     pub vocab_window_docs: u64,

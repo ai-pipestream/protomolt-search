@@ -12,11 +12,10 @@
 //! write service itself serves plain loopback HTTP here with a bearer
 //! principal; in production it registers on the process's secured listener.
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
-// Every test holds the target-wide `serial()` guard for its whole body,
-// across awaits, on purpose.
-#![allow(clippy::await_holding_lock)]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,6 +38,7 @@ use pipestream_search::raft::RaftHost;
 use tonic::Code;
 
 use raft_kit::Voters;
+use turns::serial;
 
 use pipestream_search::config::RaftManagedCatalog;
 use pipestream_search::document_write_service::hosted::recover_catalogs;

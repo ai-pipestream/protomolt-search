@@ -77,8 +77,7 @@ pub(crate) async fn ingest_rows(addr: &str, rows: &[Row]) -> u64 {
 }
 
 /// Lock the shard's hnsw configuration before any row is logged, the way
-/// a deployment configures a provider up front: a WAL manifest completes
-/// only until its first record, and a compaction replays from it.
+/// a deployment configures a provider up front.
 pub(crate) async fn configure(addr: &str) {
     let config = HnswConfig::default().backend_config().unwrap();
     client(addr)

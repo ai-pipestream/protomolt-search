@@ -57,6 +57,15 @@ pub trait VectorProvider: Send + Sync {
     fn as_hnsw(&self) -> Option<&crate::hnsw::HnswIndex> {
         None
     }
+    /// The heap this image takes until it is written out, with what writing
+    /// it takes on top. Counted as FP32 rows by default; a provider that
+    /// holds more says so, and a mapped one holds nothing.
+    fn unsealed_bytes(&self) -> u64 {
+        if self.is_mapped() {
+            return 0;
+        }
+        (self.len() * self.dimension().unwrap_or(0) * size_of::<f32>()) as u64
+    }
     /// Whether the provider serves from a mapped file; owned by default.
     fn is_mapped(&self) -> bool {
         false

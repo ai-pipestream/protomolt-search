@@ -3,6 +3,8 @@
 
 use std::time::Instant;
 
+use tonic::Status;
+
 use super::boosts::BoostPlan;
 use super::cursor::Cursor;
 use super::prepare_dense::DensePlan;
@@ -10,6 +12,7 @@ use super::selection::Plan;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::{LexicalQuery, QueryRequest};
 use crate::turbo_bridge::query_plan::BoundOnePassQuery;
+use crate::turbo_bridge::query_reader::QueryMoment;
 
 /// What every phase reads: the coordinator the request runs on (scoped
 /// to the selection's vector field when it has a dense leaf), the
@@ -19,6 +22,7 @@ pub(super) struct Base<'a> {
     pub(super) coordinator: &'a CoordinatorServiceImpl,
     pub(super) req: &'a QueryRequest,
     pub(super) plan: &'a Plan<'a>,
+    pub(super) moment: Option<QueryMoment>,
     pub(super) t_total: Instant,
 }
 
@@ -66,20 +70,29 @@ impl Run<'_> {
             .map_or_else(|| query.text.clone(), |b| b.residual_text.clone())
     }
 
-    /// The one-pass analyzer's residual terms, when they are the terms
-    /// the leaf's own analysis would produce: a plain leaf (no phrase,
-    /// no prefixes) under the body analysis.
-    pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Vec<String> {
-        self.one_pass
-            .as_ref()
-            .filter(|b| {
-                !b.residual_terms.is_empty()
-                    && query.phrase.is_none()
-                    && query.prefixes.is_empty()
-                    && (query.analysis.is_none()
-                        || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()))
-            })
-            .map(|b| b.residual_terms.iter().map(|(t, _)| t.clone()).collect())
-            .unwrap_or_default()
+    /// Whether the selection's one text is nothing but words that filters
+    /// stand for, and the leaf asks for nothing else of a document: every
+    /// document the filters keep is an answer then, whatever words it has.
+    pub(super) fn filters_alone(&self, query: &LexicalQuery) -> bool {
+        self.one_pass.as_ref().is_some_and(|b| b.filters_alone)
+            && query.phrase.is_none()
+            && query.prefixes.is_empty()
+    }
+
+    /// The terms of the effective text, for a coordinator that has no
+    /// analysis backend to ask; empty when the route is to ask its backend,
+    /// whose terms are the ones the index holds. In-process analysis stands
+    /// in for a plain leaf only: no phrase, no prefixes, the body analysis.
+    pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Result<Vec<String>, Status> {
+        let plain = query.phrase.is_none()
+            && query.prefixes.is_empty()
+            && (query.analysis.is_none()
+                || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()));
+        match &self.one_pass {
+            Some(bound) if plain && !self.base.coordinator.has_analysis_backend() => {
+                bound.residual_terms()
+            }
+            _ => Ok(Vec::new()),
+        }
     }
 }

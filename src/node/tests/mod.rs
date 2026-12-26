@@ -2,8 +2,10 @@
 
 use super::*;
 
+mod copy_fence_tests;
 mod filter_domain_tests;
 mod floor_lane_tests;
+mod off_runtime_tests;
 #[cfg(all(unix, feature = "net"))]
 mod panic_under_lock_tests;
 #[cfg(feature = "net")]

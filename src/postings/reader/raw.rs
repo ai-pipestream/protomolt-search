@@ -121,8 +121,13 @@ impl Bm25Reader {
         }
     }
 
-    /// The shared stored text of a document, if present.
-    pub(super) fn read_text(&self, doc_id: u32) -> Option<String> {
+    /// Whether `row` has a document. A row without one is a vector alone,
+    /// and a store that holds no document at all has no slot for it.
+    pub(crate) fn has_document(&self, row: u32) -> bool {
+        self.text_range(row).is_some()
+    }
+
+    fn text_range(&self, doc_id: u32) -> Option<std::ops::Range<usize>> {
         let slot = doc_id as usize;
         if slot >= self.n_slots() {
             return None;
@@ -130,10 +135,12 @@ impl Bm25Reader {
         let e = (self.text_index_off + 12 * doc_id as u64) as usize;
         let offset = u64::from_le_bytes(self.map[e..e + 8].try_into().unwrap()) + self.text_base;
         let len = u32::from_le_bytes(self.map[e + 8..e + 12].try_into().unwrap());
-        if len == u32::MAX {
-            return None;
-        }
-        let bytes = &self.map[offset as usize..offset as usize + len as usize];
+        (len != u32::MAX).then(|| offset as usize..offset as usize + len as usize)
+    }
+
+    /// The shared stored text of a document, if present.
+    pub(super) fn read_text(&self, doc_id: u32) -> Option<String> {
+        let bytes = &self.map[self.text_range(doc_id)?];
         String::from_utf8(bytes.to_vec()).ok()
     }
 

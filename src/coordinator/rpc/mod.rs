@@ -4,6 +4,7 @@ use super::*;
 
 mod admin;
 mod health;
+mod misplaced;
 mod placement;
 mod preview;
 mod topology;

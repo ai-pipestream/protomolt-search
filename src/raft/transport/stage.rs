@@ -39,7 +39,7 @@ impl RaftTransportService {
             staging,
             rejections,
             transfer: tokio::sync::Mutex::new(None),
-            final_receipt: tokio::sync::Mutex::new(None),
+            receipts: tokio::sync::Mutex::default(),
             idle: Duration::from_millis(limits.snapshot_idle_timeout_ms),
             read_timeout,
         }
@@ -51,14 +51,14 @@ impl RaftTransportService {
     /// length bounds the disk it may take and the image bound caps that.
     /// One transfer at a time: a chunk of another id from the same peer or
     /// under a higher vote supersedes the transfer in progress, an idle
-    /// transfer is dropped, and anything else waits. On the final chunk
-    /// the complete image is validated (length, digest, store identity,
-    /// applied position, membership on a probe copy); an invalid image is
-    /// refused here, by name, and never reaches the library.
-    pub(super) async fn stage(
+    /// transfer is dropped, and anything else waits. The final chunk of a
+    /// transfer as long as announced starts its finalization, which
+    /// `installed` is for.
+    async fn stage(
         &self,
         from: NodeId,
         rpc: InstallSnapshotRequest<ControlRaft>,
+        installed: bool,
     ) -> Result<Staged, Status> {
         let announced = self.check_announced(from, &rpc)?;
         let now = std::time::Instant::now();
@@ -78,30 +78,18 @@ impl RaftTransportService {
                 reasons::TRANSPORT_SNAPSHOT_OVER_ANNOUNCED,
             ));
         }
-        // Claim ownership of the incoming directory before yielding to the
-        // blocking pool so caller cancellation or a later transfer start can
-        // neither delete nor leak this image while disk verification runs, and
-        // release the transfer slot lock so higher-vote transfers never wait on
-        // blocking image verification.
+        // Claim ownership of the incoming directory, so that a later transfer
+        // start can neither delete nor leak this image while disk verification
+        // runs, and release the transfer slot lock so higher-vote transfers
+        // never wait on blocking image verification.
         let claimed = self.staging.claim(&complete.dir, complete.file)?;
         drop(guard);
-        let staging = Arc::clone(&self.staging);
-        let verify_meta = complete.meta.clone();
-        let mut snapshot = tokio::task::spawn_blocking(move || {
-            claimed.verify_and_into_snapshot(&staging, &verify_meta)
-        })
-        .await
-        .map_err(|error| {
-            Status::internal(format!("snapshot verification task failed: {error}"))
-        })??;
-        let completion = Arc::new(SnapshotCompletion::new());
-        snapshot.set_completion(Arc::clone(&completion));
-        Ok(Staged::Complete {
-            meta: complete.meta,
-            vote: complete.vote,
-            snapshot: Box::new(snapshot),
-            completion,
-        })
+        Ok(Staged::Finalizing(self.finalize(
+            claimed,
+            complete.meta,
+            complete.vote,
+            installed,
+        )))
     }
 
     /// The length the snapshot id announces, refused by name past the
@@ -280,32 +268,41 @@ impl RaftTransportService {
         Ok(None)
     }
 
+    /// [`Self::stage`], except that the final chunk of a transfer already in
+    /// finalization, or installed, is answered from that finalization.
     pub(super) async fn stage_or_replay(
         &self,
         from: NodeId,
         rpc: InstallSnapshotRequest<ControlRaft>,
     ) -> Result<Staged, Status> {
-        let Some(chunk) = rpc.done.then(|| FinalChunk::new(from, &rpc)) else {
-            return self.stage(from, rpc).await;
+        let chunk = rpc.done.then(|| FinalChunk::new(from, &rpc));
+        let mut receipts = self.receipts.lock().await;
+        let Some(chunk) = chunk else {
+            // A sender that stopped waiting for its final chunk may begin
+            // the same snapshot again while the first copy is still being
+            // checked. It is told to come back: a second copy would only
+            // add to the work it waits for.
+            if rpc.offset == 0 && receipts.finalizing(from, &rpc) {
+                return Err(Status::unavailable(format!(
+                    "node {} is still finalizing snapshot {}",
+                    self.node_id, rpc.meta.snapshot_id
+                )));
+            }
+            drop(receipts);
+            return self.stage(from, rpc, false).await;
         };
-        let mut receipt = self.final_receipt.lock().await;
-        if receipt
-            .as_ref()
-            .is_some_and(|previous| previous.completion.failed())
-        {
-            *receipt = None;
-        }
-        if let Some(previous) = receipt.as_ref() {
+        if let Some(completion) = receipts.of(&chunk) {
             let restarted = self.transfer.lock().await.as_ref().is_some_and(|active| {
                 active.peer == from && active.vote == rpc.vote && active.meta == rpc.meta
             });
-            if !restarted && previous.chunk == chunk {
-                return Ok(Staged::Replay(Arc::clone(&previous.completion)));
+            if !restarted {
+                return Ok(Staged::Replay(Arc::clone(completion)));
             }
         }
-        let staged = self.stage(from, rpc).await?;
-        if let Staged::Complete { completion, .. } = &staged {
-            *receipt = Some(FinalReceipt {
+        let installed = receipts.has_installed(&rpc.meta);
+        let staged = self.stage(from, rpc, installed).await?;
+        if let Staged::Finalizing(completion) = &staged {
+            receipts.begin(FinalReceipt {
                 chunk,
                 completion: Arc::clone(completion),
             });

@@ -105,11 +105,14 @@ pub(super) fn load(path: &Path) -> Result<VectorIndex, VectorError> {
         .map_err(|e| VectorError::new(format!("load {}: {e}", path.display())))
 }
 
-pub(super) fn load_mapped(path: &Path) -> Result<VectorIndex, VectorError> {
+pub(super) fn load_mapped(
+    path: &Path,
+    memory: &super::ScanMemory,
+) -> Result<VectorIndex, VectorError> {
     // SAFETY: this path is reached only for immutable vector artifacts in
     // a sealed segment generation. Writers publish a different generation
     // and never modify or truncate this image while the segment is open.
-    unsafe { TurboQuantIndex::load_mapped(path) }
+    unsafe { TurboQuantIndex::load_mapped_shared(path, memory.cache()) }
         .map(wrap)
         .map_err(|e| VectorError::new(format!("map {}: {e}", path.display())))
 }
@@ -243,6 +246,16 @@ impl VectorProvider for EmbeddedTurboVec {
             start = end;
         }
         Ok(())
+    }
+
+    /// The packed rows and the copy arranged for scanning, which a search
+    /// or a write builds beside them.
+    fn unsealed_bytes(&self) -> u64 {
+        if self.index.is_mapped() {
+            return 0;
+        }
+        let codes = self.index.bit_width() * self.index.dim_opt().unwrap_or(0) / 8;
+        (self.index.len() * 2 * (codes + size_of::<f32>())) as u64
     }
 
     fn representation_materialized(&self) -> Option<bool> {

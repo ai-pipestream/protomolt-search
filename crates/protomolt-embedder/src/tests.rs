@@ -39,7 +39,7 @@ fn wordpiece_greedy_longest_match() {
     assert_eq!(out, vec![1]);
 }
 
-/// Writes a synthetic model directory: tokenizer.json from the given
+/// Writes a synthetic F32 model directory: tokenizer.json from the given
 /// vocab/added-tokens, safetensors from the given rows (vocab id order)
 /// plus an optional weights tensor appended after the table.
 fn write_model(
@@ -49,6 +49,57 @@ fn write_model(
     rows: &[&[f32]],
     weights: Option<&[f32]>,
 ) -> std::path::PathBuf {
+    write_model_as(name, vocab, added_tokens, rows, weights, Stored::F32)
+}
+
+/// How [`write_model_as`] stores table and weight values.
+#[derive(Clone, Copy)]
+enum Stored {
+    F32,
+    F16,
+}
+
+/// The binary16 bits of `v`, which F16 must hold exactly (infinities and NaN
+/// included); any other value panics rather than be rounded.
+fn f16_bits(v: f32) -> u16 {
+    let sign = if v.is_sign_negative() { 0x8000 } else { 0 };
+    let a = v.abs();
+    let bits = if a.is_nan() {
+        0x7e00
+    } else if a.is_infinite() {
+        0x7c00
+    } else if a < 2f32.powi(-14) {
+        (a / 2f32.powi(-24)) as u16
+    } else {
+        let exponent = a.log2().floor() as i32;
+        let mantissa = (a / 2f32.powi(exponent) - 1.0) * 1024.0;
+        (((exponent + 15) as u16) << 10) | mantissa as u16
+    };
+    let out = sign | bits;
+    let back = element::f16_to_f32(out);
+    assert!(
+        back.to_bits() == v.to_bits() || (v.is_nan() && back.is_nan()),
+        "{v} has no exact F16 form"
+    );
+    out
+}
+
+fn write_model_as(
+    name: &str,
+    vocab: &[(&str, u32)],
+    added_tokens: serde_json::Value,
+    rows: &[&[f32]],
+    weights: Option<&[f32]>,
+    stored: Stored,
+) -> std::path::PathBuf {
+    let (dtype, size) = match stored {
+        Stored::F32 => ("F32", 4),
+        Stored::F16 => ("F16", 2),
+    };
+    let put = |st: &mut Vec<u8>, v: f32| match stored {
+        Stored::F32 => st.extend_from_slice(&v.to_le_bytes()),
+        Stored::F16 => st.extend_from_slice(&f16_bits(v).to_le_bytes()),
+    };
     let dir = std::env::temp_dir().join(format!("pm-embedder-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let vocab_json: serde_json::Map<String, serde_json::Value> = vocab
@@ -67,17 +118,17 @@ fn write_model(
     std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
 
     let dim = rows[0].len();
-    let table_bytes = rows.len() * dim * 4;
-    let weights_bytes = weights.map_or(0, <[f32]>::len) * 4;
+    let table_bytes = rows.len() * dim * size;
+    let weights_bytes = weights.map_or(0, <[f32]>::len) * size;
     let mut header = format!(
-        r#"{{"embeddings":{{"dtype":"F32","shape":[{},{}],"data_offsets":[0,{}]}}"#,
+        r#"{{"embeddings":{{"dtype":"{dtype}","shape":[{},{}],"data_offsets":[0,{}]}}"#,
         rows.len(),
         dim,
         table_bytes
     );
     if let Some(w) = weights {
         header.push_str(&format!(
-            r#","weights":{{"dtype":"F32","shape":[{}],"data_offsets":[{},{}]}}"#,
+            r#","weights":{{"dtype":"{dtype}","shape":[{}],"data_offsets":[{},{}]}}"#,
             w.len(),
             table_bytes,
             table_bytes + weights_bytes
@@ -89,13 +140,11 @@ fn write_model(
     st.extend_from_slice(header.as_bytes());
     for row in rows {
         for &v in *row {
-            st.extend_from_slice(&v.to_le_bytes());
+            put(&mut st, v);
         }
     }
-    if let Some(ws) = weights {
-        for &w in ws {
-            st.extend_from_slice(&w.to_le_bytes());
-        }
+    for &w in weights.unwrap_or_default() {
+        put(&mut st, w);
     }
     std::fs::write(dir.join("model.safetensors"), st).unwrap();
     dir
@@ -241,3 +290,6 @@ fn load_rejects_malformed_content_instead_of_panicking() {
     ));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[path = "tests_f16.rs"]
+mod f16;

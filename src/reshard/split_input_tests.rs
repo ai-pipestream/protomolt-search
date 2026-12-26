@@ -3,10 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::split_inputs::{replay_clocked, SplitInputs, BEFORE_CUTOFF};
+use super::split_inputs::{
+    durable_clock, replay_clocked, SplitInputs, AFTER_CUTOFF, BEFORE_CUTOFF,
+};
 use super::*;
 use crate::pb::wal::wal_record::Op;
-use crate::pb::wal::{LoggedAddVectors, LoggedBinding};
+use crate::pb::wal::{FlushMarker, LoggedAddVectors, LoggedBinding};
 use crate::pb::AddVectorsRequest;
 use crate::placement::{PlacementNodeConfig, PlacementTreeConfig};
 use crate::postings::StoredBinding;
@@ -78,6 +80,11 @@ fn vector() -> Op {
         batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8)),
         stable_routing_keys: vec![b"row".to_vec()],
     })
+}
+
+/// The marker of a flush that sealed the shard's `rows`.
+fn flushed(rows: u64) -> Op {
+    Op::Flush(FlushMarker { sealed_rows: rows })
 }
 
 /// Two children from each of the splits that replay the log into images.
@@ -182,7 +189,8 @@ fn every_child_of_bound_inputs_without_rows_is_bound() {
 #[test]
 fn the_children_of_a_split_without_the_documents_are_all_unbound() {
     let dir = Directory::new();
-    let gens = [dir.log(0, vec![bind(), vector()]).dir().to_path_buf()];
+    let records = vec![bind(), vector(), flushed(1)];
+    let gens = [dir.log(0, records).dir().to_path_buf()];
     for (split, children) in flat_splits(&gens, &dir.0, true) {
         let mut rows: Vec<u64> = children.iter().map(|child| child.num_vectors).collect();
         rows.sort_unstable();
@@ -210,7 +218,7 @@ fn a_bind_logged_before_the_cutoff_is_in_the_baseline() {
         log.flush().unwrap();
     })));
 
-    let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false).unwrap();
+    let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false, durable_clock).unwrap();
     assert_eq!(cutoffs[0].high_watermark, 1, "the Bind is below the cutoff");
     assert_eq!(inputs.binding, Some(binding()));
 }
@@ -232,8 +240,33 @@ fn a_bind_logged_before_the_last_cutoff_is_in_the_baseline() {
         BEFORE_CUTOFF.set(Some(Box::new(bind_last)));
     })));
 
-    let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false).unwrap();
+    let (_, cutoffs) = replay_clocked(&mut inputs, &gens, false, durable_clock).unwrap();
     let clocks: Vec<u64> = cutoffs.iter().map(|cut| cut.high_watermark).collect();
     assert_eq!(clocks, [0, 1], "the Bind is below the last cutoff");
     assert_eq!(inputs.binding, Some(binding()));
+}
+
+/// Each of several inputs can take a row after its own cutoff and before it
+/// is read. The live tail brings that row, so the baseline is without it.
+#[test]
+fn a_row_logged_after_the_cutoff_of_any_input_is_not_in_the_baseline() {
+    let dir = Directory::new();
+    let logs = [0, 1].map(|shard| dir.log(shard, Vec::new()));
+    let gens = logs.each_ref().map(|log| log.dir().to_path_buf());
+    let mut inputs = SplitInputs::check(&gens, "stable split", false).unwrap();
+    let [mut write_first, write_last] = logs.map(|mut log| {
+        move || {
+            log.append(vector()).unwrap();
+            log.flush().unwrap();
+        }
+    });
+    AFTER_CUTOFF.set(Some(Box::new(move || {
+        write_first();
+        AFTER_CUTOFF.set(Some(Box::new(write_last)));
+    })));
+
+    let (replay, cutoffs) = replay_clocked(&mut inputs, &gens, false, durable_clock).unwrap();
+    assert!(AFTER_CUTOFF.take().is_none(), "both inputs took a row");
+    let clocks: Vec<u64> = cutoffs.iter().map(|cut| cut.high_watermark).collect();
+    assert_eq!((clocks, replay.vectors.len()), (vec![0, 0], 0));
 }

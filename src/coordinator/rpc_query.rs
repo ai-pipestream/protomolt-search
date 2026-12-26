@@ -131,32 +131,12 @@ impl CoordinatorServiceImpl {
         }
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
-        let mut walks = false;
-        let rows = if !self.has_clustered_vectors() {
-            let fleet = self.search_vector_identity().await?;
-            walks = fleet.walks && !req.enumerate_all && !exact_fp32_scan;
-            fleet.rows
-        } else if exact_fp32_scan {
-            self.ensure_shard_vector_rows().await?;
-            self.clustered_quality_identity()
-                .await?
-                .map_or(0, |id| id.rows)
-        } else {
-            0
+        let raw_transport = |walks| {
+            let walks = walks && !req.enumerate_all && !exact_fp32_scan;
+            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks))
         };
-        let transport =
-            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks));
-
-        #[cfg(feature = "net")]
-        let (mut response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {
-            self.search_clustered(request_id, &req, k, &filters).await?
-        } else {
-            self.search_shards(request_id, &req, k, &filters, rows, transport)
-                .await?
-        };
-        #[cfg(not(feature = "net"))]
         let (mut response, exec) = self
-            .search_shards(request_id, &req, k, &filters, rows, transport)
+            .search_fleet(request_id, &req, k, &filters, raw_transport)
             .await?;
         if req.floor_prune == Some(true) {
             let ran = floor_mode_run(filters.floor_prune_mode, response.seeded_cap_dropped);
@@ -170,6 +150,36 @@ impl CoordinatorServiceImpl {
             )
             .map_err(dense_status)?;
         }
+        Ok((response, exec))
+    }
+
+    /// The search on the backend that holds the vectors: the shards, or the
+    /// clustered one unless the request rescores every row. `transport` names
+    /// the one to run on for shards that walk a graph, or do not.
+    async fn search_fleet(
+        &self,
+        request_id: String,
+        req: &SearchRequest,
+        k: u32,
+        filters: &RequestFilters,
+        transport: impl Fn(bool) -> DenseTransport,
+    ) -> Result<(SearchResponse, DenseScanExecution), Status> {
+        if !self.has_clustered_vectors() {
+            let scan = |on| self.search_shards(request_id.clone(), req, k, filters, on);
+            let ((response, mut exec), rows) = self.scan_checked(transport, scan).await?;
+            exec.evidence.rows = rows;
+            return Ok((response, exec));
+        }
+        #[cfg(feature = "net")]
+        if !filters.exact_fp32_scan {
+            return self.search_clustered(request_id, req, k, filters).await;
+        }
+        self.ensure_shard_vector_rows().await?;
+        let corpus = self.clustered_quality_identity().await?;
+        let (response, mut exec) = self
+            .search_shards(request_id, req, k, filters, transport(false))
+            .await?;
+        exec.evidence.rows = corpus.map_or(0, |id| id.rows);
         Ok((response, exec))
     }
 
@@ -232,18 +242,19 @@ impl CoordinatorServiceImpl {
         ))
     }
 
+    /// The search on the shards. The caller knows how many rows they hold and
+    /// puts that into the evidence.
     async fn search_shards(
         &self,
         request_id: String,
         req: &SearchRequest,
         k: u32,
         filters: &RequestFilters,
-        rows: u64,
         transport: DenseTransport,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         if transport.streams() {
             return self
-                .search_shards_streaming(request_id, req, k, filters, rows)
+                .search_shards_streaming(request_id, req, k, filters)
                 .await;
         }
         let result = if req.collapse_parents {
@@ -259,7 +270,7 @@ impl CoordinatorServiceImpl {
             )
             .await?
         };
-        let exec = self.evidence_from_fanout(&result, rows);
+        let exec = self.evidence_from_fanout(&result, 0);
         Ok((unary_search_response(request_id, result), exec))
     }
 
@@ -271,7 +282,6 @@ impl CoordinatorServiceImpl {
         req: &SearchRequest,
         k: u32,
         filters: &RequestFilters,
-        rows: u64,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         let collapse = req.collapse_parents;
         let run = self
@@ -288,7 +298,7 @@ impl CoordinatorServiceImpl {
         let exec = self.evidence_from_summaries(
             &run.summaries,
             run.skipped.as_deref(),
-            rows,
+            0,
             run.shards_floor_pruned,
         );
         let mut response = stream_search_response(request_id, &run.summaries, run.hits);

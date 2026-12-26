@@ -17,11 +17,10 @@
 //! raft,fault-injection -- --test-threads=1` (the target holds a
 //! target-wide serial lock, so any `--test-threads` value is safe).
 #![cfg(all(feature = "raft", feature = "tls"))]
-// Every test holds the target-wide `serial()` guard for its whole body,
-// across awaits, on purpose.
-#![allow(clippy::await_holding_lock)]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -39,23 +38,11 @@ use pipestream_search::pb::{
 };
 use tonic::Code;
 
+// The single-node tests share the kit's fixed `NODE_ADDR`, so two at a time
+// would collide on it.
+use turns::serial;
+
 const OWNER_WORKFLOW: &[u8] = b"installation-one";
-
-/// Target-wide serialization for the parallel release gate. The single-node
-/// tests share the raft kit's fixed `NODE_ADDR` — every `bootstrap_single`
-/// host in this target binds `127.0.0.1:9917`, so two concurrent tests would
-/// collide on the bind. Every test holds this lock for its whole body. The
-/// guard is taken before the first `.await` and is `Send`, so it is safe
-/// inside `#[tokio::test(flavor = "multi_thread")]`. Panics are possible
-/// here, so the lock is re-acquired across poisoning; mutual exclusion is
-/// what matters, not mutex state.
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
 
 /// One accepted document, mirroring `src/document_catalog/managed/tests.rs`:
 /// the history id it returns is what the managed bridge binds to.

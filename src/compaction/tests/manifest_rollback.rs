@@ -26,7 +26,7 @@ fn interrupted(
 ) -> PathBuf {
     let index_path = temp_shard_dir(label).join("shard.tv");
     let root = crate::node::segments_root(&index_path);
-    std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, STAGED)).unwrap();
+    std::fs::create_dir_all(&root).unwrap();
     std::fs::create_dir_all(wal::gen_dir(&wal::wal_dir(&index_path), 1)).unwrap();
     if let Some(kept) = kept {
         crate::segments::write_manifest_file(&manifest_backup_path(&root), kept).unwrap();
@@ -35,6 +35,7 @@ fn interrupted(
         crate::segments::write_manifest_file(&SegmentCatalog::manifest_path(&root), on_disk)
             .unwrap();
     }
+    std::fs::create_dir_all(SegmentCatalog::segment_dir(&root, STAGED)).unwrap();
     let marker = CommitMarker {
         format: MARKER_FORMAT,
         old_wal_generation: 0,

@@ -259,3 +259,25 @@ fn exhaustive_oracle_floors_before_truncating_a_wire_tie() {
         (1, high.to_bits())
     );
 }
+
+#[test]
+fn an_inclusive_floor_is_the_lowest_score_that_rounds_to_it() {
+    let floors = [
+        1.0f32,
+        1.0f32.next_up(),
+        3.650_882_7,
+        -2.5,
+        f32::MIN_POSITIVE,
+        0.0,
+        f32::MAX,
+    ];
+    for floor in floors {
+        let lowest = inclusive_floor(floor);
+        assert!(lowest as f32 >= floor, "{floor}");
+        assert!((lowest.next_down() as f32) < floor, "{floor}");
+    }
+    for floor in [f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(inclusive_floor(floor), f64::from(floor));
+    }
+    assert!(inclusive_floor(f32::NAN).is_nan());
+}

@@ -175,30 +175,135 @@ thread_local! {
         const { std::cell::Cell::new(None) };
 }
 
-pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io::Result<()> {
+/// A commit marker written and synced under a temporary name beside its
+/// final one. Dropped before it lands, it takes the temporary file along:
+/// left behind, a restart under another pid would never write over it.
+pub(super) struct StagedMarker {
+    tmp: PathBuf,
+    path: PathBuf,
+    landed: bool,
+    /// Open, and locked, while the run is at work: see
+    /// [`retire_staged_markers`].
+    file: std::fs::File,
+}
+
+/// What the name of every staged marker beside `marker` begins with. The id
+/// of the process that wrote it follows.
+pub(super) fn staged_prefix(marker: &Path) -> std::ffi::OsString {
+    let mut prefix = marker.file_name().unwrap_or_default().to_owned();
+    prefix.push(".tmp-");
+    prefix
+}
+
+/// Write and sync `marker` beside its final name, without putting it there.
+pub(super) fn stage_marker(
+    index_path: &Path,
+    marker: &CommitMarker,
+) -> std::io::Result<StagedMarker> {
     use std::io::Write;
     let path = marker_path(index_path);
     let bytes = serde_json::to_vec_pretty(marker)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".tmp-{}", std::process::id()));
-    let tmp = PathBuf::from(tmp);
-    let mut file = std::fs::File::create(&tmp)?;
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(error) = written.and_then(|()| std::fs::rename(&tmp, &path)) {
-        // The temporary file is this call's own; left behind, a restart
-        // under another pid would never write over it.
-        let _ = std::fs::remove_file(&tmp);
-        return Err(error);
+    let mut name = staged_prefix(&path);
+    name.push(std::process::id().to_string());
+    let tmp = path.with_file_name(name);
+    let file = std::fs::File::create(&tmp)?;
+    // The file is this call's own from here on, also when a write fails.
+    let staged = StagedMarker {
+        tmp,
+        path,
+        landed: false,
+        file,
+    };
+    let mut file = &staged.file;
+    // On a file system without locks an open can't tell this file from a
+    // stale one, and its own lock attempt fails too, so it leaves the file.
+    let _ = file.try_lock();
+    file.write_all(&bytes)?;
+    file.sync_all()?;
+    Ok(staged)
+}
+
+/// Remove the staged markers of runs that crashed before theirs landed.
+/// Nothing reads such a file: without a marker under its final name the
+/// shard opens at the generation the run would have replaced. A run at work
+/// holds the lock on its own file, and that one stays, whatever process it
+/// belongs to. The ids in the names can't tell: a restarted container has
+/// the same ones. Only logged on failure, as for the copies: the next open
+/// tries again.
+pub(crate) fn retire_staged_markers(index_path: &Path) {
+    let marker = marker_path(index_path);
+    let dir = match marker.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let prefix = staged_prefix(&marker);
+    let report = |path: &Path, error: std::io::Error| {
+        eprintln!(
+            "compaction: removing stale staged markers: {}: {error}; remove them by hand",
+            path.display()
+        );
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return report(dir, error),
+    };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(error) => return report(dir, error),
+        };
+        let name = path.file_name().unwrap_or_default();
+        if !name
+            .as_encoded_bytes()
+            .starts_with(prefix.as_encoded_bytes())
+        {
+            continue;
+        }
+        if let Err(error) = remove_unless_locked(&path) {
+            report(&path, error);
+        }
     }
-    #[cfg(test)]
-    if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
-        return Err(std::io::Error::other(
-            "injected directory sync failure after the marker rename",
-        ));
+}
+
+/// Remove the file at `path`, unless another open file has its lock.
+fn remove_unless_locked(path: &Path) -> std::io::Result<()> {
+    let file = std::fs::File::open(path)?;
+    match file.try_lock() {
+        Ok(()) => std::fs::remove_file(path),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(()),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
     }
-    crate::postings::fsync_parent(&path)
+}
+
+impl StagedMarker {
+    /// Rename the marker into place and sync its directory. An error after
+    /// the rename leaves it there.
+    pub(super) fn land(mut self) -> std::io::Result<()> {
+        std::fs::rename(&self.tmp, &self.path)?;
+        self.landed = true;
+        #[cfg(test)]
+        if FAIL_MARKER_SYNC.with(|fail| fail.replace(false)) {
+            return Err(std::io::Error::other(
+                "injected directory sync failure after the marker rename",
+            ));
+        }
+        crate::postings::fsync_parent(&self.path)
+    }
+}
+
+impl Drop for StagedMarker {
+    fn drop(&mut self) {
+        if !self.landed {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Stage and land `marker` at once.
+#[cfg(test)]
+pub(super) fn write_marker(index_path: &Path, marker: &CommitMarker) -> std::io::Result<()> {
+    stage_marker(index_path, marker)?.land()
 }
 
 /// A commit marker the cutover could not write.
@@ -210,17 +315,18 @@ pub(super) struct MarkerNotWritten {
     pub(super) landed: bool,
 }
 
-/// Write `marker` for a cutover that holds every fence and has published
-/// nothing yet. A rename that lands before its directory sync fails leaves
-/// the marker on disk; it is rolled back here, before the caller lets go of
-/// its fences, since left for the open it would make every Flush and seal
-/// refuse until then. Another run's marker is not this run's to roll back,
-/// and one that cannot be read is left for the open.
-pub(super) fn write_marker_or_roll_back(
+/// Land `staged`, which holds `marker`, for a cutover that holds every
+/// fence and has published nothing yet. A rename that lands before its
+/// directory sync fails leaves the marker on disk; it is rolled back here,
+/// before the caller lets go of its fences, since left for the open it would
+/// make every Flush and seal refuse until then. Another run's marker is not
+/// this run's to roll back, and one that cannot be read is left for the open.
+pub(super) fn land_marker_or_roll_back(
     index_path: &Path,
+    staged: StagedMarker,
     marker: &CommitMarker,
 ) -> Result<(), MarkerNotWritten> {
-    let Err(error) = write_marker(index_path, marker) else {
+    let Err(error) = staged.land() else {
         return Ok(());
     };
     let landed = marker_on_disk(index_path, marker);
@@ -245,8 +351,8 @@ fn marker_on_disk(index_path: &Path, marker: &CommitMarker) -> Option<bool> {
 
 #[cfg(test)]
 thread_local! {
-    /// Fails the next [`write_marker`] on this thread after its rename, as a
-    /// directory sync that fails once the marker is in place.
+    /// Fails the next [`StagedMarker::land`] on this thread after its rename,
+    /// as a directory sync that fails once the marker is in place.
     pub(super) static FAIL_MARKER_SYNC: std::cell::Cell<bool> =
         const { std::cell::Cell::new(false) };
 }

@@ -33,6 +33,35 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--stream-backlog-mib` (256) is what one node process keeps in memory for
+  results that clients have not read yet. A scan never waits for its client,
+  because it holds its shard's lock and every write would wait with it. What
+  the client has not read waits in memory instead, and no search fails for that
+  as long as its client reads:
+  - A scan that knows how much its caller keeps takes the rows that better ones
+    push out of the answer back out of what waits. It leaves no more than
+    about twice the answer behind, or 256 KiB when that is more.
+  - A search whose answer has more than 256 KiB, such as a stream of every row
+    of a shard, starts only when the budget has room for that answer, or half
+    of the budget for a larger one. It waits its turn before it scans, with no
+    thread and no lock. Smaller answers start at once, whatever the budget
+    says, and so does a search with access limits: its caller reads no
+    shard's rows before all its shards have started, so one that waited could
+    be waiting for the others.
+  - When more is in use than the budget allows, or a search waits for room, a
+    client that has taken nothing for 30 seconds loses its stream, with
+    RESOURCE_EXHAUSTED. A client that reads keeps it, however slow it is. The
+    time that a search with access limits waits for its other shards to start
+    does not count.
+
+  A scan that runs is not held back, so the memory can go over the budget by
+  what the running scans still find: at most 12 bytes for each row of a shard,
+  20 in a search that keeps documents, and the rows' identities where the
+  stream carries them. Lower the budget on a machine with little memory.
+- `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
+  how every listener notices that a client's machine is gone: it pings each
+  connection and closes the ones that do not answer in time. A client that is
+  alive answers by itself, however slowly it reads.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall

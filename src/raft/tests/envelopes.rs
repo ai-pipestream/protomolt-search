@@ -110,6 +110,19 @@ fn malformed_envelopes_refuse() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_log_store_is_free_while_something_else_has_its_file_open() {
+    let dir = Directory::new("shared-file");
+    let group = identity(7);
+    let path = dir.0.join("raft-log.redb");
+    let store = RaftLogStore::create(&path, &group, 1).unwrap();
+    let _others = crate::test_support::share_open_files(&path);
+    assert!(RaftLogStore::open(&path, &group, 1).is_err());
+    drop(store);
+    RaftLogStore::open(&path, &group, 1).unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_log_store_keeps_votes_consecutive_entries_and_boundaries() {
     let dir = Directory::new("log");

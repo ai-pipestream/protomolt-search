@@ -1,11 +1,15 @@
 //! Shard service state container, startup initialization, and runtime diagnostics.
 
+use crate::node::storage::TailSealer;
 use crate::node::*;
 
 mod attach;
 mod builder;
+mod fence;
 mod layout_diagnostics;
 mod open;
+
+pub(in crate::node) use self::fence::Brings;
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
@@ -23,7 +27,10 @@ pub struct NodeServiceImpl {
     /// Ingest fence set by the node agent during shard split cutover so no
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
-    pub(in crate::node) ingest_fence: Arc<std::sync::Mutex<Option<String>>>,
+    pub(in crate::node) ingest_fence: Arc<tokio::sync::watch::Sender<fence::IngestFences>>,
+    /// What the stream brings that this handle serves, as far as a fence goes
+    /// by it.
+    pub(in crate::node) stream_brings: fence::Brings,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -32,8 +39,9 @@ pub struct NodeServiceImpl {
     /// Shared scan queue for coalesced searches; the scheduler task is
     /// spawned on first use (shared across service clones).
     pub(in crate::node) scan_jobs: Arc<std::sync::OnceLock<mpsc::Sender<ScanJob>>>,
-    /// Lane budget shared by every exact-rerank request on this node.
-    pub(in crate::node) rerank_slots: Arc<tokio::sync::Semaphore>,
+    /// The lanes exact FP32 scoring runs on, shared with the process's other
+    /// shards.
+    pub(in crate::node) exact_lanes: ExactLanes,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -48,6 +56,8 @@ pub struct NodeServiceImpl {
     pub(crate) phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Mutex serializing tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+    /// Writes the tail out, over the same state and lock.
+    pub(in crate::node) sealer: Arc<TailSealer>,
     /// Single-compaction gate per shard; concurrent `CompactShard` calls refuse.
     pub(crate) compacting: Arc<std::sync::atomic::AtomicBool>,
     /// Notification fired after each flush so the node agent reports to the control plane.
@@ -132,37 +142,37 @@ impl NodeServiceImpl {
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
         });
         let vocab = open_vocab(&config);
-        let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
+        let exact_lanes = ExactLanes::shared(resolved_rerank_parallel(config.rerank_parallel));
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
-        Ok(Self {
-            knobs,
+        let sealer = Arc::new(TailSealer {
             state: Arc::new(RwLock::new(ShardState {
                 index,
-                exact_vectors: None,
-                multi_res_vectors: Default::default(),
-                bm25: None,
-                live_docs: LiveDocs::default(),
                 wal,
-                parents: None,
                 mapped_binding,
                 vector_field: config.vector_field.clone(),
                 vector_embedding: config.vector_embedding.clone(),
                 stats_epoch: 1,
-                rows_revision: 0,
-                files_current: false,
-                stats_incarnation: Default::default(),
-                pending_compaction: None,
+                ..ShardState::default()
             })),
+            config: config.clone(),
+            seal_lock: Arc::default(),
+        });
+        config.write_memory.cover(&sealer);
+        Ok(Self {
+            knobs,
+            state: Arc::clone(&sealer.state),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
-            ingest_fence: Arc::new(std::sync::Mutex::new(None)),
-            seal_lock: Arc::new(std::sync::Mutex::new(())),
+            ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
+            stream_brings: fence::Brings::Other,
+            seal_lock: Arc::clone(&sealer.seal_lock),
+            sealer,
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
-            rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
+            exact_lanes,
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
@@ -280,38 +290,6 @@ impl NodeServiceImpl {
         }
     }
 
-    /// Fence ingest on this shard: every later ingest stream is refused
-    /// naming `reason`; queries are unaffected. Idempotent.
-    pub fn fence_ingest(&self, reason: String) {
-        *self.ingest_fence.lock().expect("ingest fence lock") = Some(reason);
-    }
-
-    /// The fence reason, when the shard is fenced.
-    pub fn ingest_fence(&self) -> Option<String> {
-        self.ingest_fence.lock().expect("ingest fence lock").clone()
-    }
-
-    /// Claim the single-writer ingest gate, or refuse the stream.
-    pub(in crate::node) fn claim_ingest(&self) -> Result<IngestGuard, Status> {
-        use std::sync::atomic::Ordering;
-        if let Some(reason) = self.ingest_fence() {
-            return Err(Status::failed_precondition(format!(
-                "ingest is fenced on this shard: {reason}"
-            )));
-        }
-        validate_column_tables(&self.config).map_err(Status::failed_precondition)?;
-        if self
-            .ingest_busy
-            .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
-            ));
-        }
-        Ok(IngestGuard(self.ingest_busy.clone()))
-    }
-
     /// The knobs this node reads at request time.
     pub fn knobs(&self) -> &Arc<crate::diagnostics::Knobs> {
         &self.knobs
@@ -407,6 +385,22 @@ impl NodeServiceImpl {
     /// instead.
     pub fn parents_colocated(&self) -> bool {
         read_shard(&self.state).parents_colocated()
+    }
+
+    /// The exact-vector store for an index that was just created: over the
+    /// sealed documents it already counts, else an empty one.
+    pub(in crate::node) fn exact_store_beside(
+        &self,
+        index: Option<&VectorIndex>,
+        dim: usize,
+    ) -> Result<ExactVectorStore, Status> {
+        match index.and_then(VectorIndex::as_segmented) {
+            Some(provider) if !provider.snapshot().is_empty() => {
+                ExactVectorStore::beside_index(provider.snapshot(), Some(dim))
+                    .map_err(|e| Status::internal(format!("sealed exact-vector view: {e}")))
+            }
+            _ => self.fresh_exact_store(dim),
+        }
     }
 
     /// Create an empty exact-vector store: disk-spilling at the tail's exact

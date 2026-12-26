@@ -1,5 +1,8 @@
 //! Gauges sampled at scrape time from live state.
 
+use crate::node::WriteMemoryUse;
+use crate::vector::ScanMemoryUse;
+
 /// One shard's gauges, sampled at SCRAPE time from live state, so a
 /// gauge can never go stale and never needs an update site.
 #[derive(Debug, Clone)]
@@ -36,6 +39,72 @@ pub struct PeerRejectionGauges {
     /// Rejections answered by this peer since the member started.
     pub count: u64,
 }
+
+/// One series of the whole process: name, kind, help text, and its value.
+type ProcessSeries<T> = (&'static str, &'static str, &'static str, fn(&T) -> u64);
+
+/// The process's scan memory in page order.
+pub(super) const SCAN_MEMORY: [ProcessSeries<ScanMemoryUse>; 4] = [
+    (
+        "turbovec_scan_memory_used_bytes",
+        "gauge",
+        "Memory holding sealed vectors arranged for scanning.",
+        |memory| memory.used_bytes,
+    ),
+    (
+        "turbovec_scan_memory_needed_bytes",
+        "gauge",
+        "Memory every open sealed vector image together takes, fully arranged.",
+        |memory| memory.needed_bytes,
+    ),
+    (
+        "turbovec_scan_memory_kept_total",
+        "counter",
+        "Pieces of sealed vector images arranged once and kept.",
+        |memory| memory.kept,
+    ),
+    (
+        "turbovec_scan_memory_repeated_total",
+        "counter",
+        "Pieces arranged for one scan and dropped, because --scan-memory-bytes had no \
+         room for them.",
+        |memory| memory.repeated,
+    ),
+];
+
+/// The process's write memory in page order.
+pub(super) const WRITE_MEMORY: [ProcessSeries<WriteMemoryUse>; 5] = [
+    (
+        "turbovec_write_memory_limit_bytes",
+        "gauge",
+        "Limit on the memory of rows in no segment yet (--write-memory-bytes).",
+        |memory| memory.limit_bytes,
+    ),
+    (
+        "turbovec_write_memory_unsealed_bytes",
+        "gauge",
+        "Memory holding rows in no segment yet, those a seal is writing out included.",
+        |memory| memory.unsealed_bytes,
+    ),
+    (
+        "turbovec_write_memory_in_flight_bytes",
+        "gauge",
+        "Memory holding documents and vectors received and not yet applied.",
+        |memory| memory.in_flight_bytes,
+    ),
+    (
+        "turbovec_write_memory_early_seals_total",
+        "counter",
+        "Tails written out to make room before --seal-tail-docs or a flush asked for it.",
+        |memory| memory.early_seals,
+    ),
+    (
+        "turbovec_write_memory_refused_total",
+        "counter",
+        "Writes refused because the limit was reached and no tail could be written out.",
+        |memory| memory.refused,
+    ),
+];
 
 /// One Raft member's gauges, sampled at SCRAPE time from the live host,
 /// so a gauge can never go stale and never needs an update site. A

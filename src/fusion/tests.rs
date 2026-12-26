@@ -15,16 +15,15 @@ fn merge_legs_reconstructs_global_ranking() {
 }
 
 #[test]
-fn merge_legs_ties_break_by_shard_then_doc_id() {
+fn merge_legs_ties_break_by_doc_id_whichever_shard_holds_it() {
     let merged = merge_legs_by_score(vec![
         (2, vec![(7, 1.0)]),
         (0, vec![(9, 1.0)]),
         (1, vec![(3, 1.0), (1, 1.0)]),
     ]);
-    // All scores tie at 1.0: shard 0's doc 9 first, then shard 1's
-    // docs 1 and 3 (doc id ascending), then shard 2's doc 7.
+    // All scores tie at 1.0, so the order is the doc ids'.
     let order: Vec<u64> = merged.iter().map(|h| h.0).collect();
-    assert_eq!(order, vec![9, 1, 3, 7]);
+    assert_eq!(order, vec![1, 3, 7, 9]);
     // Same total order regardless of input shard order.
     let again = merge_legs_by_score(vec![
         (1, vec![(3, 1.0), (1, 1.0)]),

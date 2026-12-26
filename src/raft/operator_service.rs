@@ -11,8 +11,8 @@
 //! learner, the library's membership error mapped as the host maps it.
 //! The service does not retry, does not forward and adds no wording of
 //! its own on top of the host's. `GetMemberStatus` reads through the
-//! host's existing read accessors only and holds no guard across an
-//! await.
+//! host's existing read accessors only, each on its own: it keeps no lock
+//! of one while it reads the next.
 use super::types::{log_id_to_proto, membership_to_proto, vote_to_proto};
 use super::RaftHost;
 use crate::control_plane::cluster_membership;
@@ -42,15 +42,14 @@ fn hex(bytes: &[u8]) -> String {
 pub fn member_status(host: &RaftHost) -> Result<MemberStatus, Status> {
     let store = host.store()?;
     let identity = store.identity();
-    let readings = host.metrics();
-    let metrics = readings.borrow();
+    let metrics = host.report();
     let now = std::time::Instant::now();
     Ok(MemberStatus {
         node_id: host.node_id(),
         group_id: hex(&identity.group_id),
         authority_incarnation: hex(&identity.authority_incarnation),
         advertised_addr: host.advertised_addr().map(str::to_string),
-        believed_leader: host.believed_leader(),
+        believed_leader: metrics.current_leader,
         leads: metrics.state == openraft::ServerState::Leader,
         vote: Some(vote_to_proto(&metrics.vote)),
         applied: host.applied_position()?,
@@ -94,10 +93,9 @@ pub fn member_status(host: &RaftHost) -> Result<MemberStatus, Status> {
 }
 
 fn membership_change(host: &RaftHost) -> Result<MembershipChange, Status> {
+    let metrics = host.report();
     Ok(MembershipChange {
-        membership: Some(membership_to_proto(
-            host.metrics().borrow().membership_config.membership(),
-        )),
+        membership: Some(membership_to_proto(metrics.membership_config.membership())),
         applied: host.applied_position()?,
     })
 }

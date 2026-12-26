@@ -36,6 +36,8 @@
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,8 @@ use control_adversarial::raft_kit;
 use pipestream_search::pb::storage::{SourceAuthorityCommand, SourceAuthorityIdentity};
 use pipestream_search::raft::{inspect_node, NodeInspection, RaftHost, RaftLogInspection};
 use pipestream_search::source_authority::ExitFault;
+// Each case restarts its group on the ports it had, so no other may run.
+use turns::serial;
 
 const CRASH_ENV: &str = "PSEARCH_RAFT_CRASH_WORKER";
 const FAMILY_ENV: &str = "PSEARCH_RAFT_CRASH_FAMILY";
@@ -53,14 +57,6 @@ const FAULT_ENV: &str = "PSEARCH_RAFT_CRASH_FAULT";
 const OWNER_WORKFLOW: &[u8] = b"crash-owner";
 /// The worker records the two listeners' ports here for the restart.
 const PORTS: &str = "ports";
-
-/// One case at a time: each runs its own group and restarts it on fixed
-/// ports.
-static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
-async fn serial() -> tokio::sync::MutexGuard<'static, ()> {
-    SERIAL.lock().await
-}
 
 fn parse_fault() -> ExitFault {
     match std::env::var(FAULT_ENV).unwrap().as_str() {
@@ -364,7 +360,7 @@ async fn converge(leader: &RaftHost, member: &RaftHost, label: &str) {
 /// position and the store is untouched. Both seed after the restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crash_member_purge_record_before_and_after_commit() {
-    let _serial = serial().await;
+    let _serial = serial();
     for fault in ["before", "after"] {
         let label = format!("member-purge:{fault}");
         let dir = kit::TestDir::new(&format!("raft-crash-{label}"));
@@ -392,7 +388,7 @@ async fn crash_member_purge_record_before_and_after_commit() {
 /// complete after the restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crash_member_install_before_and_after_commit() {
-    let _serial = serial().await;
+    let _serial = serial();
     for fault in ["before", "after"] {
         let label = format!("member-install:{fault}");
         let dir = kit::TestDir::new(&format!("raft-crash-{label}"));
@@ -425,7 +421,7 @@ async fn crash_member_install_before_and_after_commit() {
 /// entry after the restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crash_member_settle_before_and_after_commit() {
-    let _serial = serial().await;
+    let _serial = serial();
     for fault in ["before", "after"] {
         let label = format!("member-settle:{fault}");
         let dir = kit::TestDir::new(&format!("raft-crash-{label}"));
@@ -464,7 +460,7 @@ async fn crash_member_settle_before_and_after_commit() {
 /// a fresh `add_learner` seeds it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn crash_leader_purge_before_and_after_commit() {
-    let _serial = serial().await;
+    let _serial = serial();
     for fault in ["before", "after"] {
         let label = format!("leader-purge:{fault}");
         let dir = kit::TestDir::new(&format!("raft-crash-{label}"));

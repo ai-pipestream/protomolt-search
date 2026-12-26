@@ -14,6 +14,7 @@ mod bm25_legs;
 mod bm25_stream;
 mod boolean;
 mod diagnostics;
+mod expand_parents;
 mod fanout;
 mod fetch;
 mod floors_seen;
@@ -266,7 +267,7 @@ fn refused(route: &str) -> Status {
          Bm25Rescore, ShardLegs), VectorRescore, ExactVectorRescore, the bitmap routes \
          (ResolveFilterBitmap, ResolveLexicalBitmap, ResolveVectorBitmap), the \
          dictionaries (ExpandTermPrefix, SuggestTerms), the fetches by id (GetDocuments, \
-         ResolveParents, FetchValues, BrowseShard), the folds (AggregateShard, \
+         ResolveParents, FetchValues, BrowseShard), ExpandParents, the folds (AggregateShard, \
          QuantileCounts, EvaluateBoolean)"
     ))
 }

@@ -668,8 +668,9 @@ phrase signal per document, so nested concepts do not stack. See
 configuration, scoring, mobile use, WAL durability, and the required reindex
 boundary.
 
-Phrase and proximity queries (`PhraseMatch` on `Bm25Search` and on the
-single lexical leaf of `Query`) are served by two opt-in per-field
+Phrase and proximity queries (`PhraseMatch` on `Bm25Search`, on
+`HybridSearch`, and on the lexical leaves of `Query`, alone, in a Boolean
+query or in a hybrid composite) are served by two opt-in per-field
 payloads: a derived bigram column (`--bigram-fields=body`) answers
 two-term exact phrases as one term, and token positions
 (`--position-fields=body`) answer longer phrases and slop exactly at the
@@ -710,7 +711,8 @@ gets to a named collection only through a configured default. See
 
 Segments are the layout of every persisted shard
 (`docs/immutable-segments.md`): the catalog under `<index>.segments/` plus
-a heap tail that each flush (or `--seal-tail-docs`) seals into a new
+a heap tail that each flush (or `--seal-tail-docs`, or
+`--write-memory-bytes`, one limit over all shards) seals into a new
 immutable segment; queries read every segment and the tail as one shard
 with global statistics, chained block-max cursors, and union
 dictionaries.

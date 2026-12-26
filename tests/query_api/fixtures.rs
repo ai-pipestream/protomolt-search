@@ -200,6 +200,11 @@ impl FaultyFleet {
             })
     }
 
+    /// Shard 1's node without the faults: for a change behind a query's back.
+    pub(crate) fn steady_link(&self) -> NodeLink {
+        self.links[2].clone()
+    }
+
     /// A coordinator over shard 0 and shard 1's primary that accepts a
     /// partial answer unless a request refuses one.
     pub(crate) fn coordinator(&self) -> CoordinatorServiceImpl {
@@ -328,6 +333,7 @@ pub(crate) fn boolean(
             should,
             must_not,
             minimum_should_match,
+            maximum_should_match: 0,
             aggregate,
         })),
     }

@@ -46,8 +46,9 @@ pub fn recover_interrupted(index_path: &Path) -> Result<(), String> {
         .transpose()?;
     // The first step replaces or removes the live manifest: one the open
     // could not read, the catalog root not a directory included, refuses
-    // here rather than stopping that step.
-    SegmentCatalog::read_manifest(&root).map_err(|error| {
+    // here rather than stopping that step. A missing one does not: the
+    // marker tells what the catalog had.
+    SegmentCatalog::manifest_on_disk(&root).map_err(|error| {
         format!(
             "compaction marker {} names a cutover to roll back, and the live manifest cannot \
              be read: {error}",

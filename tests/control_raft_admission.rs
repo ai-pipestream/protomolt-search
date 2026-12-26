@@ -17,11 +17,10 @@
 //! `raft_kit::host_config` (lease 100 ms, skew 50 ms, election
 //! 150/300 ms); every sleep is computed from those values.
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
-// Every test holds the target-wide `serial()` guard for its whole body,
-// across awaits, on purpose.
-#![allow(clippy::await_holding_lock)]
 
 mod control_adversarial;
+#[path = "control_adversarial/turns.rs"]
+mod turns;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,18 +42,7 @@ use pipestream_search::raft::{HostConfig, RaftHost};
 use tonic::Code;
 
 use raft_kit::Voters;
-
-/// Target-wide serialization: the cluster tests share timing-sensitive
-/// election windows and loopback mTLS listeners, so tests hold this lock
-/// for their whole body (the suite is small; serialized wall time is
-/// unchanged in practice).
-static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn serial() -> std::sync::MutexGuard<'static, ()> {
-    SERIAL
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
+use turns::serial;
 
 const WORKFLOW: &[u8] = b"admission-owner-one";
 

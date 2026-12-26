@@ -141,6 +141,17 @@ pub(super) fn page(after: u64) -> pb::ReadReplayJournalRequest {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_journal_is_free_while_something_else_has_its_file_open() {
+    let dir = Directory::new("shared-file");
+    let journal = ReplayJournal::create(&dir.path(), binding()).unwrap();
+    let _others = crate::test_support::share_open_files(&dir.path());
+    assert!(ReplayJournal::open(&dir.path(), binding()).is_err());
+    drop(journal);
+    ReplayJournal::open(&dir.path(), binding()).unwrap();
+}
+
 #[test]
 fn exact_retries_survive_reopen_and_do_not_claim_search_visibility() {
     let dir = Directory::new("retry");

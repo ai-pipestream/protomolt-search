@@ -50,11 +50,11 @@ async fn a_missing_manifest_under_an_overlay_refuses_before_the_log() {
         let manifest = manifest_of(&config);
         std::fs::rename(&manifest, set_aside(&manifest)).unwrap();
         let refusal = refusal_of(&config);
-        assert!(refusal.contains("covers 6 sealed rows"), "{refusal}");
-        assert!(
-            refusal.contains(&manifest.display().to_string()),
-            "{refusal}"
+        let named = format!(
+            "{} is missing but the catalog holds segments",
+            manifest.display()
         );
+        assert!(refusal.starts_with(&named), "{refusal}");
         std::fs::rename(set_aside(&manifest), &manifest).unwrap();
         assert_eq!(shard_files(shard_dir(&config)), before, "the log is uncut");
         serves_and_compacts_every_row(&config);
@@ -199,41 +199,130 @@ async fn a_log_with_no_marker_for_the_shard_refuses_the_open_uncut() {
     .unwrap();
 }
 
-/// A shard that never flushed, with bare segment directories placed where
-/// a seal would have renamed them.
-fn unflushed_shard_with_segments(label: &str, segments: &[&str]) -> NodeConfig {
-    let (config, node) = wal_shard(label);
-    drop(node);
-    let root = segments_root(config.index_path.as_ref().unwrap());
-    for segment in segments {
-        std::fs::create_dir_all(root.join("segments").join(segment)).unwrap();
-    }
-    config
-}
-
+/// Rows sealed by the tail limit and never flushed, so no live-doc overlay
+/// tells of them: a manifest lost then refuses the open, which cuts no log
+/// and leaves the segments. With the manifest back every row is served.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn segments_renamed_before_a_first_publication_still_open() {
+async fn a_manifest_lost_before_the_first_flush_refuses_before_the_log() {
     tokio::task::spawn_blocking(|| {
-        for segments in [
-            &["seg-00000001"][..],
-            &["source-0a1b-1-0", "source-0a1b-1-1"],
-        ] {
-            let config = unflushed_shard_with_segments("unpublished-segments", segments);
-            let root = segments_root(config.index_path.as_ref().unwrap());
+        for (wal, seals) in [(true, 1), (true, 3), (false, 1), (false, 3)] {
+            let config = sealed_and_never_flushed(wal, seals);
+            let manifest = manifest_of(&config);
+            std::fs::rename(&manifest, set_aside(&manifest)).unwrap();
+            let before = shard_files(shard_dir(&config));
+            let refusal = refusal_of(&config);
+            let named = format!("{} is missing", manifest.display());
+            assert!(refusal.contains(&named), "{refusal}");
+            assert!(refusal.contains("seg-00000001"), "{refusal}");
+            assert_eq!(shard_files(shard_dir(&config)), before, "nothing changes");
+            std::fs::rename(set_aside(&manifest), &manifest).unwrap();
             let node = NodeServiceImpl::open(config.clone(), None).unwrap();
-            assert!(served_texts(&node).is_empty());
+            assert_eq!(served_texts(&node).len(), 4 * seals);
+            append_rows(&node, "after", 1);
+            node.flush_index().unwrap();
             drop(node);
-            for segment in segments {
-                let kept = root.join("segments").join(segment);
-                assert_eq!(
-                    entry_at(&kept),
-                    Entry::Directory,
-                    "the open removes no segment"
-                );
-            }
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert_eq!(served_texts(&node).len(), 4 * seals + 1);
+            drop(node);
             remove_shard(&config);
         }
     })
     .await
     .unwrap();
+}
+
+/// What an older version left when its node was killed in a shard's very
+/// first write: a segment, no manifest and no live-doc overlay. No flush
+/// reported its rows as saved. With the segments moved aside, as the refusal
+/// says, the shard opens empty and takes the rows again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_first_segment_without_a_manifest_opens_once_it_is_moved_aside() {
+    tokio::task::spawn_blocking(|| {
+        for wal in [true, false] {
+            let config = sealed_and_never_flushed(wal, 1);
+            let index_path = config.index_path.clone().unwrap();
+            assert!(!live_docs_sidecar_path(&index_path).exists());
+            std::fs::remove_file(manifest_of(&config)).unwrap();
+            let segments = segments_root(&index_path).join("segments");
+            let refusal = refusal_of(&config);
+            let advice = format!("move {} aside", segments.display());
+            assert!(refusal.contains(&advice), "{refusal}");
+
+            std::fs::rename(&segments, set_aside(&segments)).unwrap();
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert_eq!(served_texts(&node).len(), 0);
+            flush_rows(&node, "again", 4);
+            drop(node);
+            let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+            assert_eq!(served_texts(&node).len(), 4);
+            drop(node);
+            remove_shard(&config);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+/// The same advice followed on a shard that did flush, and lost its
+/// manifest: the open still refuses, cuts nothing from the log, and with
+/// everything back in its place serves every row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flushed_segment_moved_aside_is_still_refused() {
+    tokio::task::spawn_blocking(|| {
+        let (config, node) = wal_shard("moved-aside");
+        flush_rows(&node, "row", 6);
+        drop(node);
+        let before = shard_files(shard_dir(&config));
+        let manifest = manifest_of(&config);
+        let kept = std::fs::read(&manifest).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        let segments = manifest.with_file_name("segments");
+        std::fs::rename(&segments, set_aside(&segments)).unwrap();
+        let refusal = refusal_of(&config);
+        assert!(refusal.contains("covers 6 sealed rows"), "{refusal}");
+        std::fs::rename(set_aside(&segments), &segments).unwrap();
+        std::fs::write(&manifest, kept).unwrap();
+        assert_eq!(shard_files(shard_dir(&config)), before, "nothing changes");
+        serves_and_compacts_every_row(&config);
+    })
+    .await
+    .unwrap();
+}
+
+/// The manifest goes while the node runs: its next flush refuses and keeps
+/// every segment.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manifest_lost_under_a_running_node_refuses_the_flush() {
+    tokio::task::spawn_blocking(|| {
+        let config = sealed_and_never_flushed(true, 2);
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        let manifest = manifest_of(&config);
+        std::fs::rename(&manifest, set_aside(&manifest)).unwrap();
+        append_rows(&node, "after", 1);
+        let refusal = node.flush_index().unwrap_err();
+        let named = format!("{} is missing", manifest.display());
+        assert!(refusal.message().contains(&named), "{refusal}");
+        std::fs::rename(set_aside(&manifest), &manifest).unwrap();
+        node.flush_index().unwrap();
+        assert_eq!(served_texts(&node).len(), 9);
+        drop(node);
+        remove_shard(&config);
+    })
+    .await
+    .unwrap();
+}
+
+/// Four rows in each of `seals` segments, no flush, and the node is gone.
+fn sealed_and_never_flushed(wal: bool, seals: usize) -> NodeConfig {
+    let (config, node) = wal_shard("lost-before-flush");
+    drop(node);
+    remove_shard(&config);
+    std::fs::create_dir_all(shard_dir(&config)).unwrap();
+    let config = NodeConfig { wal, ..config };
+    let node = NodeServiceImpl::new(Some(fresh_index()), config.clone());
+    for _ in 0..seals {
+        append_rows(&node, "row", 4);
+        assert!(node.seal_tail().unwrap());
+    }
+    config
 }

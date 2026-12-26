@@ -6,6 +6,7 @@
 //! seed's.
 
 use super::*;
+use crate::coordinator::stream_transport::shard_failure;
 use crate::coordinator::vector_fanout::{CopiesAsked, Leg as Copy, Seed, ShardDone, VectorAsk};
 use crate::pb::{FloorPruneMode, QueryStage};
 
@@ -59,31 +60,88 @@ impl SeededStream {
     }
 }
 
+/// What a run knows of the shards' copies before it opens a stream.
+#[derive(Default)]
+pub(super) struct KnownCopies {
+    /// Shards to ask through their replica first.
+    pub(super) on_replica: Vec<u32>,
+    /// Shards whose replica failed in the run before, after it had won the
+    /// race or in it, with its error. It is not asked again: it could win
+    /// and fail once more, and take rows with it that had raised the floor.
+    pub(super) replica_failed: Vec<(usize, Status)>,
+}
+
 impl StreamRun<'_> {
-    /// Whether every shard read the rows the seed did ([`Seed::stood_by`]).
+    /// Whether every shard read the rows the seed did ([`Seed::stood_by`]),
+    /// and the answer still holds them. A shard given back to the copy that
+    /// answered the seed, after a replica won its race and broke, has lost
+    /// its seed rows, and a graph walk pruned by the cap does not find each
+    /// of them again.
     pub(super) fn stood_by(&self, seeded: &SeededStream) -> bool {
         let scans = &self.completion.summaries;
-        seeded.seed.stood_by(|shard| {
+        let mut answered = scans.iter().zip(&self.completion.pruned_with);
+        let kept = !answered.any(|(scan, dropped)| scan.is_some() && *dropped);
+        kept && seeded.seed.stood_by(|shard| {
             let scan = scans[shard as usize].as_ref();
             scan.map(|scan| scan.rows_version.as_slice())
         })
     }
 
+    /// The first shard whose other copy answered it in full after rows of
+    /// the copy asked before had raised the floor, when the answer is short:
+    /// a graph walk under that floor may miss rows its own copy holds. Had
+    /// the failed copy never sent any, the answer would be whole.
+    pub(super) fn short_by_dropped_rows(&self) -> Option<usize> {
+        let completion = &self.completion;
+        let shard = (0..completion.summaries.len())
+            .find(|&shard| completion.summaries[shard].is_some() && completion.pruned_with[shard]);
+        shard.filter(|_| self.collector.hits_from(self.shared_floor()) < self.query.k as usize)
+    }
+
+    /// Refuse an answer that a second pass left short as well, when the
+    /// request takes no partial one, with the error of the copy that broke.
+    pub(super) fn refuse_short(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        if coordinator.fanout_terms().allows_partial() {
+            return Ok(());
+        }
+        let Some(shard) = self.short_by_dropped_rows() else {
+            return Ok(());
+        };
+        let given_up = &self.completion.failed_over[shard];
+        let error = given_up
+            .as_ref()
+            .or(self.completion.replica_error[shard].as_ref());
+        let error = error.map_or_else(
+            || Status::unavailable("a copy failed after its rows had raised the floor"),
+            Status::clone,
+        );
+        Err(shard_failure(shard, &error))
+    }
+
     /// Drop a collected run whose rows the answer cannot use, and close its
     /// streams. The request is told of the shards that answered it, and
     /// goes on without the ones it lost, none of whose rows are kept.
-    /// Returns the shards whose replica answered, for the next run to ask.
-    pub(super) fn drop_answer(mut self, coordinator: &CoordinatorServiceImpl) -> Vec<u32> {
+    /// Returns what the next run is to know of the copies.
+    pub(super) fn drop_answer(mut self, coordinator: &CoordinatorServiceImpl) -> KnownCopies {
         let shards = self.completion.lost.len();
         // No row this run pruned is missing from the next one's answer.
         self.completion.pruned_with = vec![false; shards];
         let kept = (0..shards).map(|_| Vec::new()).collect();
         self.completion
             .report(coordinator, kept, false, self.started.elapsed());
-        let by_replica = self.completion.by_replica.iter().zip(0u32..);
-        by_replica
-            .filter_map(|(by_replica, shard)| by_replica.then_some(shard))
-            .collect()
+        let completion = self.completion;
+        let mut known = KnownCopies::default();
+        for (shard, by_replica) in completion.by_replica.iter().enumerate() {
+            if *by_replica {
+                known.on_replica.push(shard as u32);
+                continue;
+            }
+            let given_back = completion.failed_over[shard].as_ref();
+            let error = completion.replica_error[shard].as_ref().or(given_back);
+            let failed = error.map(|error| (shard, error.clone()));
+            known.replica_failed.extend(failed);
+        }
+        known
     }
 }
 
@@ -142,12 +200,12 @@ impl StreamRun<'_> {
 impl StreamCollector {
     /// Hold the seed pass's rows. Only a row stream takes a seed: a
     /// request that keeps parents cannot ask for `SEEDED_CAP`.
-    pub(super) fn seed(&mut self, replies: &[ShardDone], k: u32) -> Result<(), Status> {
+    pub(super) fn seed(&mut self, replies: &[ShardDone]) -> Result<(), Status> {
         let Self::Rows(rows) = self else {
             return Err(Status::internal("a parent stream cannot take seed rows"));
         };
         for (shard, _, done) in replies {
-            rows.batch(*shard as usize, &seed_batch(&done.hits), k)?;
+            rows.batch(*shard as usize, seed_batch(&done.hits))?;
         }
         Ok(())
     }

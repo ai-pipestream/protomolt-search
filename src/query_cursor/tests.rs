@@ -22,7 +22,15 @@ fn context() -> QueryCursorContext {
         ..Default::default()
     }
 }
+/// When the requests of these tests come.
+const NOW: QueryMoment = QueryMoment(1_798_099_200);
+
 fn issued(signer: Arc<CursorSigner>) -> String {
+    issued_at(signer, Some(NOW))
+}
+
+/// The cursor of a query that ran at `moment`, or whose text nothing reads.
+fn issued_at(signer: Arc<CursorSigner>, moment: Option<QueryMoment>) -> String {
     let mut binding = CursorBinding::prepare(
         signer,
         &mut QueryRequest {
@@ -30,6 +38,7 @@ fn issued(signer: Arc<CursorSigner>) -> String {
             ..Default::default()
         },
         context(),
+        moment,
     )
     .unwrap();
     let mut response = QueryResponse {
@@ -53,7 +62,8 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         StatsClaim::required(3, &[7; 32]).unwrap(),
         StatsClaim::required(4, &[9; 32]).unwrap(),
     ];
-    let mut binding = CursorBinding::prepare(signer.clone(), &mut query(), context()).unwrap();
+    let mut binding =
+        CursorBinding::prepare(signer.clone(), &mut query(), context(), Some(NOW)).unwrap();
     let mut response = QueryResponse {
         next_cursor: "tvq1:2:00000000:7".into(),
         ..Default::default()
@@ -65,7 +75,7 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
     binding.bind_read_versions(&claims).unwrap();
     binding.finish(&mut response).unwrap();
     let token = signer.open(&response.next_cursor).unwrap();
-    assert_eq!(token.format_version, 2);
+    assert_eq!(token.format_version, 3);
     assert_eq!(token.read_versions_sha256.len(), 32);
     assert!(!token
         .encode_to_vec()
@@ -85,11 +95,66 @@ fn read_versions_are_mandatory_ordered_and_cannot_be_rebound() {
         let mut request = query();
         request.cursor = response.next_cursor.clone();
         // Static context still validates without contacting a shard.
-        let mut resumed = CursorBinding::prepare(signer.clone(), &mut request, context()).unwrap();
+        let mut resumed =
+            CursorBinding::prepare(signer.clone(), &mut request, context(), Some(NOW)).unwrap();
         assert_eq!(
             resumed.bind_read_versions(&versions).is_ok(),
             versions == claims
         );
+    }
+}
+
+#[test]
+fn every_page_runs_at_the_moment_of_the_first() {
+    let signer = Arc::new(CursorSigner::from_key([7; 32]));
+    let mut cursor = String::new();
+    for later in [0, 60, 86_400] {
+        let mut request = QueryRequest {
+            k: 2,
+            cursor,
+            ..Default::default()
+        };
+        let now = QueryMoment(NOW.0 + later);
+        let mut binding =
+            CursorBinding::prepare(signer.clone(), &mut request, context(), Some(now)).unwrap();
+        assert_eq!(binding.moment(), Some(NOW), "{later} seconds later");
+        let mut response = QueryResponse {
+            next_cursor: "tvq1:2:00000000:7".into(),
+            ..Default::default()
+        };
+        binding.bind_read_versions(&[]).unwrap();
+        binding.finish(&mut response).unwrap();
+        cursor = response.next_cursor;
+    }
+}
+
+/// A coordinator that reads no filters from the text puts no time in its
+/// cursors, and one that reads them does not go on without the first's.
+#[test]
+fn only_a_query_whose_text_is_read_has_its_moment_in_the_cursor() {
+    let signer = Arc::new(CursorSigner::from_key([7; 32]));
+    let moment_of = |cursor: &str| signer.open(cursor).unwrap().moment_seconds;
+    let (read, unread) = (issued(signer.clone()), issued_at(signer.clone(), None));
+    assert_eq!((moment_of(&read), moment_of(&unread)), (Some(NOW.0), None));
+    for (cursor, now, goes_on) in [
+        (&read, Some(NOW), true),
+        (&read, None, false),
+        (&unread, Some(NOW), false),
+        (&unread, None, true),
+    ] {
+        let mut request = QueryRequest {
+            k: 2,
+            cursor: cursor.clone(),
+            ..Default::default()
+        };
+        let page = CursorBinding::prepare(signer.clone(), &mut request, context(), now);
+        match page {
+            Ok(page) => assert!(goes_on && page.moment() == now, "{now:?}"),
+            Err(refused) => {
+                assert!(!goes_on, "{now:?}: {refused}");
+                assert_eq!(refused.code(), Code::FailedPrecondition);
+            }
+        }
     }
 }
 
@@ -105,7 +170,7 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
         required_topology_generation: 9,
         ..Default::default()
     };
-    CursorBinding::prepare(signer.clone(), &mut request, context()).unwrap();
+    CursorBinding::prepare(signer.clone(), &mut request, context(), Some(NOW)).unwrap();
     assert_eq!(request.cursor, "tvq1:2:00000000:7");
     for position in [PREFIX.len(), token.len() - 1] {
         let mut corrupt = token.clone().into_bytes();
@@ -132,7 +197,8 @@ fn boundary_is_integrity_protected_and_metadata_is_not_a_credential() {
             cursor: token.clone(),
             ..Default::default()
         },
-        anonymous
+        anonymous,
+        Some(NOW)
     )
     .is_err());
     let other = CursorSigner::from_key([8; 32]);
@@ -174,6 +240,7 @@ fn every_authority_and_route_component_is_bound() {
                 ..Default::default()
             },
             ctx,
+            Some(NOW),
         );
         assert!(
             matches!(result, Err(error) if error.code() == Code::FailedPrecondition),
@@ -204,15 +271,16 @@ fn decoder_refuses_old_malformed_oversized_and_noncanonical_tokens() {
         Code::InvalidArgument
     );
     let envelope = QueryCursorEnvelope {
-        format_version: 2,
+        format_version: 3,
         read_versions_sha256: vec![2; 32],
         context_sha256: vec![1; 32],
         boundary: "b".into(),
+        moment_seconds: Some(NOW.0),
     };
     for change in 0..5 {
         let mut envelope = envelope.clone();
         match change {
-            0 => envelope.format_version = 1,
+            0 => envelope.format_version = 2,
             1 => envelope.context_sha256.pop().map(|_| ()).unwrap(),
             2 => envelope.boundary.clear(),
             4 => {

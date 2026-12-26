@@ -78,11 +78,20 @@ pub async fn atomic_live_cutover(
 /// Refuse children that lack a row of the source. The freeze stops routed
 /// writes through the coordinator, so a write that goes to the source
 /// itself can still land after the last round read the log. Published
-/// children would not have it, and nothing would send it later.
+/// children would not have it, and nothing would send it later. A round
+/// takes a row that was added, and refuses a source that deleted one.
 pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), String> {
     let source = health_of(&state.source, "source").await?;
     if state.covers(&source) {
         return Ok(());
+    }
+    if source.deleted_docs != 0 {
+        return Err(format!(
+            "a row was deleted or replaced at the source {} during the cutover, past the freeze \
+             of routed writes, and the children still have it; a live reshard cannot take a \
+             delete, so build the children again from a new baseline",
+            state.source
+        ));
     }
     Err(format!(
         "the source {} was written to during the cutover, past the freeze of routed writes, and \

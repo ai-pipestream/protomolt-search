@@ -24,25 +24,12 @@ pub struct HybridLegs {
     pub min_vector_score: f32,
 }
 
-/// Build wire leg payloads, omitting `vector` or `(terms, dfs)` when that leg's
-/// weight is zero so shards skip the disabled leg's scan altogether.
-pub(super) fn leg_payloads(
-    vector: &[f32],
-    terms: &[String],
-    global: &CorpusStats,
-    legs: HybridLegs,
-) -> (Vec<f32>, Vec<String>, Vec<u32>) {
-    let vector = if legs.vector_weight == 0.0 {
-        Vec::new()
-    } else {
-        vector.to_vec()
-    };
-    let (terms, dfs) = if legs.bm25_weight == 0.0 {
-        (Vec::new(), Vec::new())
-    } else {
-        (terms.to_vec(), global.dfs.clone())
-    };
-    (vector, terms, dfs)
+impl HybridLegs {
+    /// Whether `leg_k` cuts a leg by score alone and keeps every row that
+    /// ties the last one.
+    pub(super) fn cut_is_tie_complete(self) -> bool {
+        self.fusion_mode == FusionMode::ScoreBlend
+    }
 }
 
 /// How the shards' providers answered a request's filter, summed over their
@@ -193,22 +180,27 @@ pub struct StreamFanoutResult {
 /// Heap wrapper whose `Ord` IS the merge's total order ([`cmp_hits`]:
 /// better entries compare Less), so a max-heap's peek is the worst
 /// survivor — the running k-th best.
+#[cfg(feature = "net")]
 pub(super) struct StreamHeapEntry(pub(super) MergedHit);
 
+#[cfg(feature = "net")]
 impl PartialEq for StreamHeapEntry {
     fn eq(&self, other: &Self) -> bool {
         cmp_hits(&self.0, &other.0) == std::cmp::Ordering::Equal
     }
 }
 
+#[cfg(feature = "net")]
 impl Eq for StreamHeapEntry {}
 
+#[cfg(feature = "net")]
 impl PartialOrd for StreamHeapEntry {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(feature = "net")]
 impl Ord for StreamHeapEntry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         cmp_hits(&self.0, &other.0)

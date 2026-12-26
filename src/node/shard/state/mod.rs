@@ -105,6 +105,8 @@ pub(crate) fn physical_rows(guard: &ShardState) -> u64 {
 #[derive(Default)]
 pub(crate) struct ShardState {
     pub(crate) index: Option<VectorIndex>,
+    /// The empty image at the index path, as this process wrote it.
+    pub(crate) empty_image: crate::node::storage::vector_state::EmptyImage,
     /// Row-major FP32 vectors aligned one-for-one with provider slots.
     pub(crate) exact_vectors: Option<ExactVectorStore>,
     /// Generation-bound multi-resolution rows swapped atomically on publication.
@@ -138,6 +140,9 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
+    /// What the rows outside every segment count for under the node's
+    /// write memory.
+    pub(crate) unsealed: UnsealedRows,
 }
 
 #[derive(Clone)]

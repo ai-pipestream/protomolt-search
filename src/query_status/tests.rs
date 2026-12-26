@@ -155,3 +155,103 @@ fn redaction_keeps_the_reason_stage_and_shard_of_an_issue() {
         }
     );
 }
+
+/// A summary without a score space passes only as a relay's partial answer
+/// in which no leaf shard finished its scan.
+#[test]
+fn a_summary_names_its_score_space_unless_no_shard_under_it_finished() {
+    let coverage = |complete: u32| crate::pb::QueryCoverage {
+        shards_planned: 2,
+        shards_complete: complete,
+        shards_partial: 1,
+        shards_missing: 1 - complete,
+        timed_out: true,
+    };
+    let nameless = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Warn as i32,
+        coverage: Some(coverage(0)),
+        issues: vec![QueryIssue::default()],
+        ..Default::default()
+    };
+    assert_eq!(nameless.score_space("shard 1").unwrap(), None);
+    let named = crate::pb::StreamSearchSummary {
+        scoring_fingerprint: "space".into(),
+        ..nameless.clone()
+    };
+    assert_eq!(named.score_space("shard 1").unwrap(), Some("space"));
+
+    let node = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        ..Default::default()
+    };
+    let whole = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        ..nameless.clone()
+    };
+    let one_finished = crate::pb::StreamSearchSummary {
+        coverage: Some(coverage(1)),
+        ..nameless.clone()
+    };
+    let no_coverage = crate::pb::StreamSearchSummary {
+        coverage: None,
+        ..nameless.clone()
+    };
+    let no_cause = crate::pb::StreamSearchSummary {
+        issues: Vec::new(),
+        ..nameless
+    };
+    for (case, summary) in [
+        ("a node's full scan", node),
+        ("a certified relay", whole),
+        ("one shard finished", one_finished),
+        ("no coverage", no_coverage),
+        ("no cause", no_cause),
+    ] {
+        let refusal = summary.score_space("shard 1").unwrap_err();
+        assert_eq!(refusal.code(), Code::FailedPrecondition, "{case}");
+        assert_eq!(
+            refusal.message(),
+            "shard 1 completed without a vector scoring fingerprint",
+            "{case}"
+        );
+    }
+}
+
+/// Summaries are held to the first score space one of them names; one that
+/// names none changes nothing.
+#[test]
+fn summaries_that_name_two_score_spaces_are_refused() {
+    let named = |space: &str| crate::pb::StreamSearchSummary {
+        status: QueryStatus::Success as i32,
+        scoring_fingerprint: space.into(),
+        ..Default::default()
+    };
+    let nameless = crate::pb::StreamSearchSummary {
+        status: QueryStatus::Warn as i32,
+        coverage: Some(crate::pb::QueryCoverage {
+            shards_planned: 1,
+            ..Default::default()
+        }),
+        issues: vec![QueryIssue::default()],
+        ..Default::default()
+    };
+    let mut joined = None;
+    nameless.join_score_space("shard 0", &mut joined).unwrap();
+    assert_eq!(joined, None);
+    named("first")
+        .join_score_space("shard 1", &mut joined)
+        .unwrap();
+    named("first")
+        .join_score_space("shard 2", &mut joined)
+        .unwrap();
+    nameless.join_score_space("shard 3", &mut joined).unwrap();
+    let refusal = named("second")
+        .join_score_space("shard 4", &mut joined)
+        .unwrap_err();
+    assert_eq!(refusal.code(), Code::FailedPrecondition);
+    assert_eq!(
+        refusal.message(),
+        "shard 4 vector scoring fingerprint second differs from first"
+    );
+    assert_eq!(joined.as_deref(), Some("first"));
+}

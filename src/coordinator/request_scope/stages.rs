@@ -38,12 +38,13 @@ impl RequestScope {
     /// run found out about the shards stands: a shard it went on without
     /// is not asked again, and is missing from the answer, since the rows
     /// kept from it went with the run. What the shards still asked
-    /// reported (their statistics, and what a relay said of the shards
-    /// below it) goes too: the next run asks them again.
+    /// reported (their statistics, a replica that answered for its primary,
+    /// and what a relay said of the shards below it) goes too: the next run
+    /// asks them again. A replica that stood in at admission stays told: the
+    /// request reads that copy in every run.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;
-        state.issues.retain(|issue| issue.shard.is_some());
         state.shards_held = false;
         state.lexical_basis = None;
         state.retained.clear();
@@ -57,6 +58,11 @@ impl RequestScope {
             }
             lost.push(*coverage == Coverage::Missing);
         }
+        let admission = QueryStage::Admission as i32;
+        state.issues.retain(|issue| {
+            let stands = |shard: u32| lost[shard as usize] || issue.stage == admission;
+            issue.shard.is_some_and(stands)
+        });
         state.stats.retain(|stats| lost[stats.shard as usize]);
         for stats in &mut state.stats {
             stats.status = QueryStatus::Failed as i32;
@@ -185,6 +191,54 @@ mod tests {
         let outcome = no_loss.outcome();
         assert_eq!(outcome.status, QueryStatus::Success);
         assert!(!outcome.coverage.timed_out);
+    }
+
+    /// The next run asks a shard that is still in the request again, and
+    /// says itself whether a replica answered. Admission is not run again and
+    /// a lost shard is not asked, so what was said of either stands.
+    #[test]
+    fn a_failover_goes_with_the_dropped_run_unless_the_shard_was_lost() {
+        let scope = scope(RequestAsks::default());
+        let away = Status::unavailable("away");
+        scope.failover(0, QueryStage::Admission, &away);
+        for shard in [0, 1] {
+            scope.failover(shard, QueryStage::Dense, &away);
+        }
+        scope.lose(ShardLoss {
+            shard: 1,
+            stage: QueryStage::Rerank,
+            error: &away,
+            target: "http://shard-b",
+            rows: 0,
+            retained: Vec::new(),
+            elapsed: std::time::Duration::from_millis(40),
+        });
+        scope.forget_dropped_run();
+        scope.failover(0, QueryStage::Dense, &away);
+        let issues = scope.outcome().issues;
+        let told = issues.iter().map(|one| (one.shard, one.stage, one.reason));
+        let (admission, dense) = (QueryStage::Admission as i32, QueryStage::Dense as i32);
+        let failover = QueryIssueReason::ReplicaFailover as i32;
+        let lost = QueryIssueReason::ShardUnavailable as i32;
+        assert_eq!(
+            told.collect::<Vec<_>>(),
+            [
+                (Some(0), admission, failover),
+                (Some(0), dense, failover),
+                (Some(1), dense, failover),
+                (Some(1), QueryStage::Rerank as i32, lost),
+            ]
+        );
+    }
+
+    /// A primary that is back when the next run asks it answers for itself:
+    /// nothing in the answer came from the replica.
+    #[test]
+    fn a_failover_of_a_dropped_run_is_not_told_when_the_next_run_needs_none() {
+        let scope = scope(RequestAsks::default());
+        scope.failover(0, QueryStage::Dense, &Status::unavailable("away"));
+        scope.forget_dropped_run();
+        assert!(scope.outcome().issues.is_empty());
     }
 
     const RELAY: &str = "http://shard-a";

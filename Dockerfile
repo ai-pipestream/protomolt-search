@@ -14,7 +14,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY . .
-RUN cargo build --release --bin pipestream-search \
+# The binary and the examples build in separate commands: a command that
+# names examples turns on the test-only features of the self
+# dev-dependency for everything it builds (tests/test_features.rs).
+RUN cargo build --release --bin pipestream-search
+RUN cargo build --release \
       --example court_chunks \
       --example court_extract \
       --example court_ingest \

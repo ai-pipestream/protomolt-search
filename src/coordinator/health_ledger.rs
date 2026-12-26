@@ -1,8 +1,9 @@
 //! Which shards a query found unhealthy, and whether they have answered
 //! cleanly since. Events are ordered by a counter, never by a clock, so the
 //! same sequence of queries and probes always reads the same way. The
-//! ledger also keeps how many leaf shards each target last said it answers
-//! for, so that losing a relay counts the leaves behind it.
+//! ledger also keeps what each target last said of itself: how many leaf
+//! shards it answers for, so that losing a relay counts the leaves behind
+//! it, and whether it walks a graph.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,8 @@ struct ShardRecord {
     query_ok: u64,
     /// The leaf shards the target last reported; 0 before any report.
     leaves: u32,
+    /// Whether its vector backend walks a graph, once it has said so.
+    walks: Option<bool>,
 }
 
 /// One coordinator's record, keyed by each shard's primary address and
@@ -78,6 +81,21 @@ impl HealthLedger {
         let shards = self.shards.lock().expect("health ledger poisoned");
         let reported = |primary: &String| shards.get(primary).map_or(0, |shard| shard.leaves);
         primaries.iter().map(|p| reported(p).max(1)).collect()
+    }
+
+    /// The target at `primary` reported whether its vector backend answers a
+    /// plain search by walking a graph.
+    pub(crate) fn walks_reported(&self, primary: &str, walks: bool) {
+        let mut shards = self.shards.lock().expect("health ledger poisoned");
+        shards.entry(primary.to_string()).or_default().walks = Some(walks);
+    }
+
+    /// Whether any of `primaries` walks a graph, by what each reported last;
+    /// `None` while one of them has reported nothing.
+    pub(crate) fn walks(&self, primaries: &[String]) -> Option<bool> {
+        let shards = self.shards.lock().expect("health ledger poisoned");
+        let mut reported = primaries.iter().map(|p| shards.get(p)?.walks);
+        reported.try_fold(false, |any, walks| Some(any | walks?))
     }
 
     /// The issue that stands against a shard: the last one recorded, until

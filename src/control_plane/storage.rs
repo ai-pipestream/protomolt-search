@@ -7,6 +7,8 @@ use std::sync::Arc;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 
+use crate::file_lock::ExclusiveLock;
+
 fn error(action: &str, path: &Path, error: impl std::fmt::Display) -> String {
     format!("{action} {}: {error}", path.display())
 }
@@ -74,7 +76,10 @@ fn private_options() -> OpenOptions {
 /// Take ownership before reading any state. Parent aliases resolve to the same
 /// lock. A symlink at the state leaf is refused, since replacing it would split
 /// one apparent authority into two independent paths.
-pub(super) fn acquire(path: &Path, allow_create: bool) -> Result<(PathBuf, Arc<File>), String> {
+pub(super) fn acquire(
+    path: &Path,
+    allow_create: bool,
+) -> Result<(PathBuf, Arc<ExclusiveLock>), String> {
     let name = path
         .file_name()
         .ok_or_else(|| "control state path requires a filename".to_string())?;
@@ -134,14 +139,15 @@ pub(super) fn acquire(path: &Path, allow_create: bool) -> Result<(PathBuf, Arc<F
     }
     #[cfg(any(test, feature = "fork-guard"))]
     let _handoff = crate::test_support::lock_handoff();
-    lock.try_lock().map_err(|e| {
+    let lock = ExclusiveLock::try_acquire(lock).map_err(|e| {
         error(
             "exclusive control ownership lock unavailable",
             &lock_path,
             e,
         )
     })?;
-    lock.sync_all()
+    lock.file()
+        .sync_all()
         .map_err(|e| error("sync control ownership lock", &lock_path, e))?;
     File::open(&parent)
         .and_then(|directory| directory.sync_all())

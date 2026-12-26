@@ -90,18 +90,22 @@ impl CutBuild<'_> {
         Ok(Some((image, rows)))
     }
 
-    /// Key order within the cut, ties by source id, unkeyed rows last;
-    /// vector-bearing rows first, the slot shape the image builder assigns.
+    /// Key order within the cut, ties by source id, unkeyed rows last, among
+    /// them those without a document; vector-bearing rows first, the slot
+    /// shape the image builder assigns.
     fn cut_order(&self, replay: &Replay) -> Result<Vec<u64>, String> {
         let mut keyed: Vec<(i64, u64)> = Vec::with_capacity(replay.documents.len());
-        let mut unkeyed: Vec<u64> = Vec::new();
-        for (id, document) in &replay.documents {
+        let documents = &replay.documents;
+        let vectors = replay.vectors.keys().copied();
+        let mut unkeyed: Vec<u64> = vectors.filter(|id| !documents.contains_key(id)).collect();
+        for (id, document) in documents {
             match partition_key_of(document, self.column)? {
                 Some(key) => keyed.push((key, *id)),
                 None => unkeyed.push(*id),
             }
         }
         keyed.sort_unstable();
+        unkeyed.sort_unstable();
         let ordered = keyed.into_iter().map(|(_, id)| id).chain(unkeyed);
         let (mut order, rest): (Vec<u64>, Vec<u64>) =
             ordered.partition(|id| replay.vectors.contains_key(id));

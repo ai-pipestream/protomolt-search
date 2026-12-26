@@ -60,6 +60,19 @@ impl VectorProvider for HnswIndex {
         self.config.backend_config()
     }
 
+    /// The rows with their links, twice: the seal links them and writes a
+    /// copy in its own order.
+    fn unsealed_bytes(&self) -> u64 {
+        let Backing::Heap(store) = &self.backing else {
+            return 0;
+        };
+        // A row's floats and reciprocal norm; its layer-0 links; its level,
+        // its two upper-layer addresses and its share of those layers.
+        let row = store.dim * 4 + 4;
+        let links = store.m0 * 4 + 16;
+        (store.n() * 2 * (row + links)) as u64
+    }
+
     fn len(&self) -> usize {
         match &self.backing {
             Backing::Heap(store) => store.n(),

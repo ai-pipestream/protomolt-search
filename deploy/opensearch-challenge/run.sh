@@ -192,7 +192,10 @@ run_cells() {
 }
 
 say "building release engine and challenge driver"
-(cd "$REPO" && cargo build --release --locked --bin pipestream-search --example opensearch_challenge)
+# Separate commands: one that names an example turns on the test-only
+# features for the binary as well (tests/test_features.rs).
+(cd "$REPO" && cargo build --release --locked --bin pipestream-search)
+(cd "$REPO" && cargo build --release --locked --example opensearch_challenge)
 
 mkdir -p "$WORK/data" "$WORK/protomolt" "$WORK/opensearch"
 chmod 0777 "$WORK/opensearch"

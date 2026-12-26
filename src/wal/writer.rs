@@ -70,11 +70,7 @@ pub fn open_or_create(
     loop {
         let attempt = match latest_gen(wal_dir)? {
             Some((_, gen)) => match read_manifest(&gen) {
-                Ok(m) => {
-                    check_manifest_tables(&m, &fresh)
-                        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-                    resume_at_durable_point(&gen, m, sealed_rows)
-                }
+                Ok(m) => resume_at_durable_point(&gen, m, &fresh, sealed_rows),
                 Err(e) => Err(e),
             },
             None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()),
@@ -88,11 +84,17 @@ pub fn open_or_create(
     }
 }
 
+/// Resume `gen` for an opener whose own manifest would be `fresh`. The
+/// tables are compared before the cut: a refused opener may be looking at
+/// the log of a running peer, whose last rows are not durable yet.
 fn resume_at_durable_point(
     gen: &Path,
     manifest: WalManifest,
+    fresh: &WalManifest,
     sealed_rows: u64,
 ) -> io::Result<WalWriter> {
+    check_manifest_tables(&manifest, fresh)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     let recovery = cut_to_durable_point(gen, &manifest, sealed_rows)?;
     if recovery.dropped > 0 {
         eprintln!(
@@ -173,13 +175,16 @@ impl BucketWriter {
 /// Buffered writer for one generation directory. Bucket files open lazily
 /// on the first record that routes to them; the manifest is on disk from
 /// creation and atomically rewritten by [`WalWriter::update_manifest`]
-/// until the first record lands.
+/// until the first record lands, and by [`WalWriter::settle_vector_state`]
+/// until the first vector does.
 pub struct WalWriter {
     pub(super) dir: PathBuf,
     pub(super) manifest: WalManifest,
     pub(super) buckets: HashMap<u32, BucketWriter>,
     pub(super) markers: BucketWriter,
     pub(super) records_appended: u64,
+    /// Whether one of those records is a vector.
+    pub(super) holds_vectors: bool,
     pub(super) next_clock: u64,
     pub(super) dirty: bool,
     pub(super) sources: Option<sources::Writer>,
@@ -211,6 +216,7 @@ impl WalWriter {
             manifest,
             buckets: HashMap::new(),
             records_appended: 0,
+            holds_vectors: false,
             next_clock: 1,
             dirty: false,
             sources: None,
@@ -234,7 +240,8 @@ impl WalWriter {
     ///
     /// A resumed generation is cut back to the durable point of a catalog
     /// that seals `sealed_rows` rows, as [`open_or_create`] resumes one, so
-    /// this writer knows which of its records are durable.
+    /// this writer knows which of its records are durable. One whose tables
+    /// differ from `manifest`'s is refused and left as it is.
     pub fn create_or_resume(
         wal_dir: &Path,
         sealed_rows: u64,
@@ -267,13 +274,14 @@ impl WalWriter {
                         manifest,
                         buckets: HashMap::new(),
                         records_appended: 0,
+                        holds_vectors: false,
                         next_clock: 1,
                         dirty: false,
                         sources: None,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
-                    Ok(m) => return resume_at_durable_point(&dir, m, sealed_rows),
+                    Ok(m) => return resume_at_durable_point(&dir, m, &manifest, sealed_rows),
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                         std::thread::sleep(PEER_CREATE_POLL);
                     }
@@ -292,6 +300,7 @@ impl WalWriter {
         validate_derived(&manifest)?;
         let mut buckets = HashMap::new();
         let mut max_clock = 0u64;
+        let mut holds_vectors = false;
         for entry in std::fs::read_dir(gen_dir)? {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -299,6 +308,7 @@ impl WalWriter {
                 let path = entry.path();
                 let scan = scan_records(&path)?;
                 max_clock = max_clock.max(scan.max_clock);
+                holds_vectors |= scan.holds_vectors;
                 buckets.insert(bucket, BucketWriter::open_append(&path, &scan)?);
             }
         }
@@ -319,48 +329,12 @@ impl WalWriter {
             buckets,
             markers,
             records_appended,
+            holds_vectors,
             next_clock: max_clock.saturating_add(1).max(1),
             dirty: false,
             sources: None,
             fence: FenceLedger::default(),
         })
-    }
-
-    /// Complete the manifest (provider state on configuration, dimension on
-    /// the first batch); rewrites `manifest.toml` atomically when anything
-    /// changed. Returns false once any vector/document record has been
-    /// logged — the manifest records describe the shard as the log
-    /// started and must never change under it.
-    pub fn update_manifest(&mut self, update: impl FnOnce(&mut WalManifest)) -> bool {
-        if self.records_appended > 0 {
-            return false;
-        }
-        let mut updated = self.manifest.clone();
-        update(&mut updated);
-        updated.format_version = FORMAT_VERSION;
-        if let Err(error) = validate_derived(&updated) {
-            eprintln!(
-                "wal: refusing manifest update in {}: {error}",
-                self.dir.display()
-            );
-            return false;
-        }
-        if updated == self.manifest {
-            return true;
-        }
-        match write_manifest(&self.dir, &updated) {
-            Ok(()) => {
-                self.manifest = updated;
-                true
-            }
-            Err(e) => {
-                eprintln!(
-                    "wal: manifest rewrite in {} failed: {e}",
-                    self.dir.display()
-                );
-                false
-            }
-        }
     }
 
     pub fn manifest(&self) -> &WalManifest {

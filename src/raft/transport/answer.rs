@@ -79,15 +79,8 @@ impl RaftTransportService {
             Staged::Replay(completion) => {
                 InstallOutcome::Vote(vote_to_proto(&self.replay_vote(&completion).await?))
             }
-            Staged::Complete {
-                meta,
-                vote,
-                snapshot,
-                completion,
-            } => {
-                let installed = self
-                    .install_complete(meta, vote, snapshot, completion)
-                    .await?;
+            Staged::Finalizing(completion) => {
+                let installed = self.first_caller(self.installed_vote(&completion)).await?;
                 InstallOutcome::Vote(vote_to_proto(&installed))
             }
         };
@@ -97,77 +90,61 @@ impl RaftTransportService {
         }))
     }
 
-    /// The vote a replayed final chunk answers with, once the original
-    /// finalization completed. A replay observes the current term; an old
-    /// cached vote or a lagging metrics watch must never hide a later vote.
+    /// The vote a final chunk answers with, once the finalization of its
+    /// image completed. It is the core's current vote: an old cached vote or
+    /// a lagging metrics watch must never hide a later one.
+    async fn installed_vote(
+        &self,
+        completion: &SnapshotCompletion,
+    ) -> Result<openraft::Vote<NodeId>, Status> {
+        completion.wait().await?;
+        self.raft
+            .with_raft_state(|state| *state.vote_ref())
+            .await
+            .map_err(|error| Status::unavailable(format!("raft core: {error}")))
+    }
+
     async fn replay_vote(
         &self,
         completion: &SnapshotCompletion,
     ) -> Result<openraft::Vote<NodeId>, Status> {
-        tokio::time::timeout(self.idle, async {
-            completion.wait().await?;
-            self.raft
-                .with_raft_state(|state| *state.vote_ref())
-                .await
-                .map_err(|error| Status::unavailable(format!("raft core: {error}")))
-        })
-        .await
-        .map_err(|_| {
-            Status::unavailable(
-                "snapshot finalization has not completed within the receive idle interval",
-            )
-        })?
+        tokio::time::timeout(self.idle, self.installed_vote(completion))
+            .await
+            .map_err(|_| {
+                Status::unavailable(
+                    "snapshot finalization has not completed within the receive idle interval",
+                )
+            })?
     }
 
-    /// Hand a validated image to the library. It applies its own term and
-    /// position rules and may decline it (an older vote, a position it
-    /// already holds); only a storage failure in the swap is fatal. The
-    /// completion records the outcome for a replayed final chunk.
-    async fn install_complete(
-        &self,
-        meta: SnapshotMeta<NodeId, BasicNode>,
-        vote: openraft::Vote<NodeId>,
-        snapshot: Box<SnapshotFile>,
-        completion: Arc<SnapshotCompletion>,
-    ) -> Result<openraft::Vote<NodeId>, Status> {
+    /// `answer`, of the call that brought the final chunk. The
+    /// fault-injection tests count such a call dropped before its answer.
+    async fn first_caller<T>(&self, answer: impl std::future::Future<Output = T>) -> T {
         #[cfg(any(test, feature = "fault-injection"))]
-        let mut drop_guard = FinalHandlerDropGuard {
+        let mut dropped = FinalHandlerDropGuard {
             staging: &self.staging,
-            snapshot: Some(snapshot),
             armed: true,
         };
-        #[cfg(any(test, feature = "fault-injection"))]
-        let snapshot = {
-            self.staging.gates().pause_handoff().await;
-            drop_guard.snapshot.take().expect("snapshot still held")
-        };
-        let response = self
-            .raft
-            .install_full_snapshot(vote, Snapshot { meta, snapshot })
-            .await
-            .map_err(|e| Status::unavailable(format!("raft core: {e}")));
+        let answer = answer.await;
         #[cfg(any(test, feature = "fault-injection"))]
         {
-            drop_guard.armed = false;
+            dropped.armed = false;
         }
-        completion.finish(response.as_ref().map(|_| ()).map_err(Clone::clone));
-        Ok(response?.vote)
+        answer
     }
 }
 
-/// Counts a final-chunk handler dropped while it still held the image,
-/// for the fault-injection tests.
+/// Counts a final-chunk handler dropped while its image was being
+/// finalized, for the fault-injection tests.
 #[cfg(any(test, feature = "fault-injection"))]
 struct FinalHandlerDropGuard<'a> {
     staging: &'a SnapshotStaging,
-    snapshot: Option<Box<SnapshotFile>>,
     armed: bool,
 }
 
 #[cfg(any(test, feature = "fault-injection"))]
 impl Drop for FinalHandlerDropGuard<'_> {
     fn drop(&mut self) {
-        drop(self.snapshot.take());
         if self.armed {
             self.staging.gates().record_final_handler_drop();
         }

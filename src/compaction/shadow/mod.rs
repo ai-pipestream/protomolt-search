@@ -7,6 +7,7 @@ pub(in crate::compaction) use self::open::{
     open_segmented_vectors, stage_compacted_images, verify_compacted_vector_descriptor,
     StageImagesSpec,
 };
+pub(in crate::compaction) use self::tail::compacted_wal;
 
 use std::time::Instant;
 
@@ -125,12 +126,14 @@ impl NodeServiceImpl {
         pre: &Preflight,
         tail_bound: usize,
         analyze: &mut Analyze<'_>,
+        marker_landed: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         self.build_and_cut_over_with_shadow_flush(
             pre,
             tail_bound,
             analyze,
             &mut Self::flush_compaction_shadow,
+            marker_landed,
         )
     }
 
@@ -167,6 +170,7 @@ impl NodeServiceImpl {
             pinned_fingerprints: pins.as_deref(),
             columns: pre.columns.as_ref(),
             derived: derived.as_ref(),
+            layers: Some(&pre.layers),
             hnsw_sources: pre.hnsw_sources.as_ref(),
             ..crate::reshard::CompactionRequest::new(&pre.gen_dir, pre.cutoff_clock, &build_dir)
         };
@@ -191,6 +195,7 @@ impl NodeServiceImpl {
         tail_bound: usize,
         analyze: &mut Analyze<'_>,
         flush_shadow: &mut dyn FnMut(&mut Shadow) -> Result<(), Status>,
+        marker_landed: &mut bool,
     ) -> Result<CompactShardResponse, Status> {
         let (mut new_wal, bound_first) = create_rewritten_wal(pre)?;
         let build = self.run_wal_compaction_build(pre, tail_bound, &mut new_wal, analyze)?;
@@ -206,7 +211,9 @@ impl NodeServiceImpl {
             .map_err(|e| Status::internal(format!("fsync the rewritten WAL generation: {e}")))?;
         let mut shadow = self.open_segmented_shadow(pre, &build, new_wal)?;
         shadow.id_map = build.id_map;
-        match self.tail_and_cut_over(pre, &mut shadow, tail_bound, analyze, flush_shadow) {
+        let cut_over = self.tail_and_cut_over(pre, &mut shadow, tail_bound, analyze, flush_shadow);
+        *marker_landed = shadow.marker_landed;
+        match cut_over {
             Ok((write_lock_ms, tail_passes)) => {
                 let closing = Instant::now();
                 self.closing_flush()?;

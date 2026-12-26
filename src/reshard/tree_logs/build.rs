@@ -26,7 +26,7 @@ impl PinnedTables {
     pub(super) fn of(plan: &TreePlan<'_>) -> Self {
         let (fingerprints, mut columns, fields) = match &plan.sources {
             Some((_, tables)) => (
-                Some(tables.fingerprints.clone()),
+                Some(tables.analysis.fingerprints().to_vec()),
                 Some(tables.columns.clone()),
                 Some(tables.fields.clone()),
             ),
@@ -79,7 +79,7 @@ impl<'a> TreeBuild<'a> {
             binding: plan.binding.as_ref(),
             derived: pinned.derived.as_ref(),
             columns: pinned.columns.as_ref(),
-            hnsw_sources: None,
+            ..ChildSchema::default()
         };
         let generation = plan
             .top_generation

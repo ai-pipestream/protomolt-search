@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod at_pin;
+mod beside;
 mod exact;
 mod fleet;
 mod provider;
@@ -11,6 +13,8 @@ mod transport;
 
 pub use transport::STREAM_HNSW_BY_DEFAULT;
 pub(crate) use transport::{plan_is_staged, DenseTransport};
+
+pub(in crate::coordinator) use at_pin::BackendsAtPin;
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,
@@ -144,7 +148,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// The evidence of a streamed fan-out. A shard the mask skipped was not
-    /// asked, and one the request goes on without sent no certificate.
+    /// asked, and one the request goes on without sent no certificate, nor
+    /// did a relay under which no scan finished.
     pub(in crate::coordinator) fn evidence_from_summaries(
         &self,
         summaries: &[StreamSearchSummary],
@@ -157,6 +162,7 @@ impl CoordinatorServiceImpl {
         for (shard, s) in summaries.iter().enumerate() {
             if skipped.is_some_and(|mask| mask.get(shard).copied().unwrap_or(false))
                 || self.shard_lost(shard)
+                || s.no_scan_finished()
             {
                 continue;
             }

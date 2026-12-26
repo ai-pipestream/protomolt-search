@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
 use tonic::codec::{Codec, Streaming};
 use tonic::{IntoRequest, IntoStreamingRequest, Request, Response, Status};
@@ -53,7 +52,7 @@ impl std::fmt::Debug for NodeLink {
 pub enum LinkStream<T> {
     #[cfg(feature = "net")]
     Remote(Box<Streaming<T>>),
-    Local(crate::metrics::Timed<ReceiverStream<Result<T, Status>>>),
+    Local(Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>),
 }
 
 impl<T> LinkStream<T> {
@@ -78,7 +77,7 @@ impl<T> Stream for LinkStream<T> {
         match self.get_mut() {
             #[cfg(feature = "net")]
             LinkStream::Remote(stream) => Pin::new(stream.as_mut()).poll_next(cx),
-            LinkStream::Local(stream) => Pin::new(stream).poll_next(cx),
+            LinkStream::Local(stream) => stream.as_mut().poll_next(cx),
         }
     }
 }
@@ -198,7 +197,7 @@ macro_rules! server_streaming {
                     }
                     NodeLink::Local(node) => NodeService::$name(&**node, request.into_request())
                         .await
-                        .map(|r| r.map(LinkStream::Local)),
+                        .map(|r| r.map(|stream| LinkStream::Local(Box::pin(stream)))),
                 }
             }
         )*
@@ -222,7 +221,7 @@ macro_rules! bidi_streaming {
                     }
                     NodeLink::Local(node) => NodeService::$name(&**node, local_stream(request))
                         .await
-                        .map(|r| r.map(LinkStream::Local)),
+                        .map(|r| r.map(|stream| LinkStream::Local(Box::pin(stream)))),
                 }
             }
         )*

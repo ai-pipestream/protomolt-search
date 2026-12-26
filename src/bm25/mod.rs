@@ -5,10 +5,11 @@
 //! the same corpus stats, so nothing here reads shard-local stats: the
 //! caller supplies N, total document length, and per-term df.
 //!
-//! Every top-k scorer takes a [`TopK`] request. The four entry points are
+//! Every top-k scorer takes a [`TopK`] request. The entry points are
 //! [`top_k`] (single-field, block-max pruned), [`top_k_fused`] (multi-field,
-//! block-max pruned), and their exhaustive oracles [`top_k_exhaustive`] and
-//! [`top_k_fused_exhaustive`] (which also scores phrase groups).
+//! block-max pruned), [`top_k_fused_phrase`] (the same with a phrase group),
+//! and their exhaustive oracles [`top_k_exhaustive`] and
+//! [`top_k_fused_exhaustive`] (with or without a phrase group).
 
 use crate::postings::Posting;
 
@@ -24,7 +25,9 @@ pub use candidates::{
     breakdown, score_candidates, score_candidates_plain, score_candidates_plain_walk,
     CandidateWalk, TermPresence,
 };
-pub use request::{top_k, top_k_exhaustive, top_k_fused, top_k_fused_exhaustive, Phrase, TopK};
+pub use request::{
+    top_k, top_k_exhaustive, top_k_fused, top_k_fused_exhaustive, top_k_fused_phrase, Phrase, TopK,
+};
 
 /// A resolved score-function chain plus this shard's numeric-column
 /// read surface; `None` means no chain, and every scorer is then
@@ -127,6 +130,24 @@ pub fn floor_seed(kth_best: f32) -> f32 {
     }
 }
 
+/// The lowest `f64` score that is `floor` or more once rounded to `f32`.
+///
+/// Callers and coordinators know a score as `f32`, and the rounding can go
+/// up. A scan that compared its `f64` scores with the plain `floor` would
+/// drop the very hit the floor was read from.
+pub fn inclusive_floor(floor: f32) -> f64 {
+    if !floor.is_finite() {
+        return f64::from(floor);
+    }
+    // Halfway to the neighbor below, exact in f64, rounds to the even one.
+    let halfway = f64::midpoint(f64::from(floor.next_down()), f64::from(floor));
+    if floor.to_bits() & 1 == 0 {
+        halfway
+    } else {
+        halfway.next_up()
+    }
+}
+
 /// Score one posting for one query term.
 pub fn score_posting(
     params: Bm25Params,
@@ -205,11 +226,34 @@ pub type LiveFloorHook<'a> = &'a mut dyn FnMut(Option<f32>) -> Option<f32>;
 
 /// Compact candidate emission for the coordinator-owned lexical heap.
 ///
-/// On the block-max path it is called for every fully evaluated,
-/// filter-admitted document at or above the live inclusive floor. The
-/// exhaustive fallbacks publish their complete local top-k after scoring,
-/// which suffices because no global winner falls outside its shard's top-k.
-pub type CandidateHook<'a> = &'a mut dyn FnMut(u32, f32);
+/// On the block-max path it is offered every document that enters the
+/// shard's own running top-k. The exhaustive fallbacks offer their local
+/// top-k best first after scoring. Either suffices, because no global winner
+/// falls outside its shard's top-k.
+pub type CandidateHook<'a> = &'a mut dyn CandidateSink;
+
+/// Where a scan offers its candidates.
+pub trait CandidateSink {
+    /// `doc` is among the best of its shard so far, with this score.
+    fn offer(&mut self, doc: u32, score: f32);
+    /// No row that scores under `floor` is in the answer any more, one that
+    /// was offered before included.
+    fn rule_out(&mut self, _floor: f32) {}
+    /// The search as a whole has reached `floor`, which rules rows out like
+    /// the scan's own. Told again at every look, raised or not.
+    fn reached(&mut self, floor: f32) {
+        self.rule_out(floor);
+    }
+    /// Nothing more is offered. What was may go out now, while the scan
+    /// looks up what its answer says of each row.
+    fn finish(&mut self) {}
+}
+
+impl<F: FnMut(u32, f32)> CandidateSink for F {
+    fn offer(&mut self, doc: u32, score: f32) {
+        self(doc, score);
+    }
+}
 
 /// `scale * max over the block frontier of tf_norm(..)`: the term's upper
 /// bound anywhere in the cursor's current block. The scale is idf for a

@@ -140,7 +140,7 @@ fn remove_dir_if_present(path: &Path, context: &str) -> std::io::Result<()> {
 /// sealed data, so the recovery refuses and removes nothing.
 fn refuse_sealed_root(root: &Path, old: &Path) -> std::io::Result<()> {
     let invalid = |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message);
-    let sealed = super::sealed_tip::sealed_segments(root).map_err(invalid)?;
+    let sealed = crate::segments::sealed_segments(root).map_err(invalid)?;
     if sealed.is_empty() {
         return Ok(());
     }
@@ -166,7 +166,7 @@ pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
     let root = segments_root(index_path);
     let old = segments_old_dir(index_path);
     if probe_path_exists_io(&old, "segment catalog backup")? {
-        let live = crate::segments::SegmentCatalog::read_manifest(&root).map_err(|error| {
+        let live = crate::segments::SegmentCatalog::manifest_on_disk(&root).map_err(|error| {
             std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!(

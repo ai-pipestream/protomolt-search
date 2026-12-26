@@ -26,6 +26,19 @@ impl Drop for Directory {
 fn create_source(directory: &Directory) -> DocumentCatalog {
     DocumentCatalog::create(&directory.0.join("source"), "books").unwrap()
 }
+/// redb releases its lock by name when the database is dropped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_dropped_catalog_is_free_while_something_else_has_its_file_open() {
+    let directory = Directory::new();
+    let path = directory.0.join("source");
+    let source = create_source(&directory);
+    let _others = crate::test_support::share_open_files(&path);
+    let held = DocumentCatalog::open(&path, "books").err().unwrap();
+    assert_eq!(held.code(), Code::FailedPrecondition);
+    drop(source);
+    DocumentCatalog::open(&path, "books").unwrap();
+}
 fn request(sequence: u64) -> AcceptDocumentRequest {
     AcceptDocumentRequest {
         contract_version: 1,

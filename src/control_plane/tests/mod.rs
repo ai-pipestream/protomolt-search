@@ -1,7 +1,14 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
+mod analysis;
 mod balance;
+mod leftover_copies;
+mod lost_shards;
+mod needed_copies;
+mod random_clusters;
 mod reconcile;
+mod replaced;
+mod retired_copies;
 mod slot_limits;
 mod topology;
 

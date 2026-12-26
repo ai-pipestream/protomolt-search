@@ -1,6 +1,7 @@
 //! The source archive builder.
 
 use super::*;
+use crate::heap_size::{allocated, tree_entry, vec_bytes};
 
 /// Builder for a source section. Ordinals are private to this archive.
 #[derive(Debug, Default)]
@@ -14,9 +15,41 @@ pub struct SourceArchive {
     pub(super) identity_heads: Vec<u32>,
     pub(super) identity_links: Vec<IdentityLink>,
     pub(super) spill: Option<Mutex<File>>,
+    /// Heap bytes of the blobs and identities interned so far.
+    interned_bytes: u64,
+}
+
+/// What one interned blob takes: its bytes, its place in the table and its
+/// address in the content index.
+fn blob_bytes(blob: &ArchiveBlob) -> u64 {
+    let held = match blob {
+        ArchiveBlob::Memory(bytes) => allocated(bytes.len() + 16),
+        ArchiveBlob::Spill { .. } => 0,
+    };
+    held + 2 * size_of::<([u8; 32], ArchiveBlob)>() as u64
+        + tree_entry(size_of::<([u8; 32], u32)>())
+}
+
+/// What one interned identity takes: the key in the table and again in the
+/// index over it.
+fn identity_bytes(identity: &DocumentIdentity) -> u64 {
+    let key = identity.document_key.len();
+    allocated(key + 16)
+        + allocated(key)
+        + 2 * size_of::<SharedIdentity>() as u64
+        + tree_entry(size_of::<((Vec<u8>, u64), u32)>())
 }
 
 impl SourceArchive {
+    /// The heap bytes the archive takes, counted as it grows.
+    pub fn heap_bytes(&self) -> u64 {
+        let rows = self.rows.len() * size_of::<SourceRow>();
+        self.interned_bytes
+            + rows as u64
+            + vec_bytes(&self.identity_links)
+            + vec_bytes(&self.identity_heads)
+    }
+
     /// Payloads live in the builder's scratch file; only addresses and row
     /// references stay in memory. Scratch bytes are copied into the image at
     /// seal and follow the caller's existing spill-directory lifecycle.
@@ -127,9 +160,11 @@ impl SourceArchive {
             .ok_or_else(|| invalid("source count exceeds u32"))?;
         if !self.descriptors.contains_key(&descriptor_sha) {
             let blob = self.store_blob(source.descriptor_set.clone())?;
+            self.interned_bytes += blob_bytes(&blob);
             self.descriptors.insert(descriptor_sha, blob);
         }
         let blob = self.store_blob(record)?;
+        self.interned_bytes += blob_bytes(&blob);
         self.sources.push((source_sha, blob));
         self.source_ids.insert(source_sha, id);
         Ok(id)
@@ -208,6 +243,7 @@ impl SourceArchive {
                         source: id,
                     });
                     self.identity_heads.push(0);
+                    self.interned_bytes += identity_bytes(identity);
                     self.identity_ids.insert(key, ordinal);
                     ordinal
                 }

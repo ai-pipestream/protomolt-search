@@ -101,12 +101,21 @@ max group is the key rule: a document matching both `New York City` and its
 registered `New York` parent receives the stronger evidence, not both summed.
 All matching spans remain in the hit for highlighting.
 
-The phrase path is currently exhaustive on each shard. The ordinary fused
-path still uses block-max pruning where supported. This is intentional: a
-safe max-group upper-bound implementation has not landed, so phrase search
-does not claim pruning it cannot prove. Global results remain exact because
-every shard scores with the same global statistics and returns its local
-top-k for the coordinator's exact merge.
+The scan prunes by block bounds, like the ordinary fused one
+(`docs/block-max.md`), wherever a shard's segments have them. A phrase term's
+bound is its BM25 bound times its `phrase_weight_i`, and the terms' bounds are
+summed after the base fields' bounds. No contribution is negative, so that sum
+is never below `max_i`, and the score adds its strongest term last too, so the
+sum also holds after rounding. A shard without block bounds scores every
+matching document. `tests/phrase_group_pruning.rs` holds both to the same
+answer, bit for bit.
+
+With `bm25_stream` on (the default), a phrase search uses the candidate
+stream: each shard sends candidates as it scores them, and the coordinator's
+shared floor stops the documents that can no longer make the top k on any
+shard. The answer is the one `--bm25-stream=false` gives
+(`tests/phrase_search_streaming.rs`). Every shard scores with the same global
+statistics.
 
 Filters, plain facets, map facets, range facets, and seeded score floors are
 supported. Score-function stages, stats, cardinality, and projections are

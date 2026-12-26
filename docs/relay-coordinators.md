@@ -53,8 +53,9 @@ own error code. A parent's `Stop` that the relay reads before its last
 child's summary yields `QUERY_STATUS_WARN`; nothing orders it against that
 summary, so a relay that reads it later may still answer
 `QUERY_STATUS_SUCCESS`, as a node may, and the parent discards what follows
-its `Stop`. The relay keeps no heap and raises no floor of its own, because
-`StartStreamSearch` carries no k.
+its `Stop`. The relay keeps no heap and raises no floor of its own. It passes
+the parent's `keep_rows` or `keep_parents` on to every child, so each leaf
+shard leaves out the rows under its own best that many.
 
 When the parent's Start sets `allow_partial_results`, a child that cannot
 be reached, runs out of capacity or does not finish inside the relay's shard
@@ -231,6 +232,13 @@ versions, the relay's incarnation, and the fingerprint of the visibility
 the caller sent, which every child must echo (a child echoing another
 scope refuses by name); the parent's claim on the next call translates
 back into each child's claim.
+
+`ExpandParents`. Every child is asked for every parent, since a document's
+chunks can lie on any of them, and the relay sums each parent's count and
+joins its rows ([parent expansion](lineage-reads.md#parent-expansion)). A
+parent whose sum is above the caller's cap keeps the count and lists no rows,
+as on a node. The children's slot ranges must be contiguous, and the receipt
+is a relay token as above.
 
 `BrowseShard`. Every child pages from the same boundary (a row's keys and
 id, which each child applies to its own rows), and the relay merges the

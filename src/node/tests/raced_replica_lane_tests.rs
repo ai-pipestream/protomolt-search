@@ -8,10 +8,8 @@ use crate::coordinator::{CoordinatorServiceImpl, RequestFilters, StreamFanout, S
 use crate::stream_signal::{encode_cancel, encode_floor};
 use std::sync::atomic::Ordering;
 use std::sync::Weak;
-use tokio::sync::OwnedSemaphorePermit;
 
 const DIM: usize = 16;
-const ALL_SLOTS: u32 = 2;
 
 /// Wait until `find` answers.
 async fn until<T>(mut find: impl FnMut() -> Option<T>) -> T {
@@ -45,30 +43,29 @@ fn registered(node: &NodeServiceImpl, other: Option<&Registered>) -> Option<Regi
 /// A shard whose replica was raced, stopped when its primary answered, and
 /// opened again when the primary failed.
 ///
-/// An FP32 scan waits for the node's rerank slots before it starts, first
-/// come first served, so the slots held here keep both streams open. The
-/// test and the node share one thread: a stream the node has registered is
+/// An FP32 scan waits for a processor lane before it starts, first come
+/// first served, so the one lane held here keeps both streams open. A scan
+/// whose caller keeps few rows waits for nothing before that, and the test
+/// and the node share one thread: a stream the node has registered is
 /// already in the queue.
 struct RacedShard {
     node: NodeServiceImpl,
     racer: Registered,
     fresh: Registered,
-    /// The slots both streams wait for.
-    held: Option<OwnedSemaphorePermit>,
+    /// The lane both streams wait for.
+    held: Option<HeldLane>,
     /// The place in the queue between the two streams.
-    between: tokio::task::JoinHandle<OwnedSemaphorePermit>,
+    between: tokio::task::JoinHandle<HeldLane>,
     _fanout: StreamFanout,
 }
 
 impl RacedShard {
     async fn open() -> Self {
-        let config = NodeConfig {
-            rerank_parallel: ALL_SLOTS as usize,
-            ..crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM)
-        };
-        let node = NodeServiceImpl::new(None, config);
-        let slots = Arc::clone(&node.rerank_slots);
-        let held = Arc::clone(&slots).acquire_many_owned(ALL_SLOTS).await;
+        let config = crate::harness::stated_embedding(crate::harness::TEST_MODEL, DIM);
+        let mut node = NodeServiceImpl::new(None, config);
+        let lanes = ExactLanes::new(1);
+        node.exact_lanes = lanes.clone();
+        let held = lanes.hold().await;
         let (replica, _) = crate::harness::serve_node(node.clone()).await;
         // Nothing listens at the primary: the test decides the race itself.
         let coordinator = CoordinatorServiceImpl::new(vec!["http://127.0.0.1:1".into()])
@@ -81,11 +78,12 @@ impl RacedShard {
         let vector = crate::harness::unit_vectors(1, DIM, 0x202);
         let open = StreamOpen::new("raced", &vector, None, Some(4), false, &filters, None)
             .unwrap()
+            .keeping(Some(4), None)
             .with_replica_failover();
         let mut fanout = coordinator.open_stream_context(open, None).unwrap();
         assert!(fanout.hedge(0, f32::NEG_INFINITY));
         let racer = until(|| registered(&node, None)).await;
-        let between = tokio::spawn(async { slots.acquire_many_owned(ALL_SLOTS).await.unwrap() });
+        let between = tokio::spawn(async move { lanes.hold().await.unwrap() });
         tokio::task::yield_now().await;
         fanout.primary_won(0);
         assert!(fanout.fail_over(0, f32::NEG_INFINITY));

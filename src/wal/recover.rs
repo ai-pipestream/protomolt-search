@@ -16,6 +16,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::frames::RecordReader;
+use super::layout::markers_path;
 use super::manifest::WalManifest;
 use super::tail::generation_files;
 use crate::pb::wal::{wal_record, WalRecord};
@@ -130,22 +131,45 @@ fn is_row(record: &WalRecord) -> bool {
 
 /// Whether `record` is a durable point of a catalog sealing `sealed_rows`
 /// rows: a flush marker for that count, or the bind of a shard that held
-/// no row, with no row logged before it.
-fn seals(record: &WalRecord, sealed_rows: u64, rows_before: bool) -> bool {
+/// no row, with no row logged before it. With no catalog to name a count,
+/// every flush marker is one.
+fn seals(record: &WalRecord, sealed_rows: Option<u64>, rows_before: bool) -> bool {
     match record.op.as_ref() {
-        Some(wal_record::Op::Flush(marker)) => marker.sealed_rows == sealed_rows,
-        Some(wal_record::Op::Bind(_)) => sealed_rows == 0 && !rows_before,
+        Some(wal_record::Op::Flush(marker)) => {
+            sealed_rows.is_none_or(|sealed| marker.sealed_rows == sealed)
+        }
+        Some(wal_record::Op::Bind(_)) => {
+            sealed_rows.is_none_or(|sealed| sealed == 0) && !rows_before
+        }
         _ => false,
     }
 }
 
+/// The clock of the last record in the marker file that can be a durable
+/// point for `sealed_rows`; 0 without one. Rows are in the other files, so
+/// this reads none of them.
+fn last_seal(cursors: &[Cursor], gen_dir: &Path, sealed_rows: Option<u64>) -> io::Result<u64> {
+    let markers = markers_path(gen_dir);
+    let mut last = 0;
+    if cursors.iter().any(|cursor| cursor.path == markers) {
+        let mut reader = RecordReader::open(&markers)?;
+        while let Some(record) = reader.next_record()? {
+            if seals(&record, sealed_rows, false) {
+                last = record.clock;
+            }
+        }
+    }
+    Ok(last)
+}
+
 /// Read every file in clock order for as long as the clocks run without
-/// a gap, and return the last durable point for `sealed_rows` on the way.
-/// A marker past a gap does not count: the records it claims to follow
-/// are not all on disk.
+/// a gap, up to `last_seal`, and return the last durable point for
+/// `sealed_rows` on the way. A marker past a gap does not count: the
+/// records it claims to follow are not all on disk.
 fn last_durable_point(
     cursors: &mut [Cursor],
-    sealed_rows: u64,
+    last_seal: u64,
+    sealed_rows: Option<u64>,
     tombstones: &mut Vec<u64>,
 ) -> io::Result<Option<Fence>> {
     let mut order: BinaryHeap<Reverse<(u64, usize)>> = cursors
@@ -157,7 +181,7 @@ fn last_durable_point(
     let mut expected = 1u64;
     let mut rows_before = false;
     while let Some(Reverse((clock, file))) = order.pop() {
-        if clock != expected {
+        if clock != expected || clock > last_seal {
             break;
         }
         let record = cursors[file].take()?;
@@ -190,47 +214,77 @@ fn cut_file(cursor: &mut Cursor, kept: Position) -> io::Result<u64> {
     Ok(dropped)
 }
 
-/// Cut the generation in `gen_dir` back to the last durable point of a
-/// shard whose catalog seals `sealed_rows` rows: the last flush marker
-/// naming that count with every clock up to its own on disk.
+/// The files of the generation in `gen_dir`, read up to their last durable
+/// point for `sealed_rows`, and that point.
 ///
-/// With no such marker the log holds nothing durable, which is only so
+/// With no such point the log holds nothing durable, which is only so
 /// while the catalog still seals the rows the generation started over
 /// (`preexisting_*` in its manifest): a log that seals other rows and
-/// carries no marker for them is not this catalog's log, and is refused
-/// before anything is cut.
-pub fn cut_to_durable_point(
+/// carries no marker for them is not this catalog's log, and is refused.
+fn read_to_durable_point(
     gen_dir: &Path,
     manifest: &WalManifest,
-    sealed_rows: u64,
-) -> io::Result<Recovery> {
+    sealed_rows: Option<u64>,
+    tombstones: &mut Vec<u64>,
+) -> io::Result<(Vec<Cursor>, Fence)> {
     let mut cursors = generation_files(gen_dir)?
         .into_iter()
         .map(Cursor::open)
         .collect::<io::Result<Vec<_>>>()?;
-    let mut tombstones = Vec::new();
-    let fence = match last_durable_point(&mut cursors, sealed_rows, &mut tombstones)? {
+    let started_over = manifest.started_over();
+    let last_seal = last_seal(&cursors, gen_dir, sealed_rows)?;
+    let fence = match last_durable_point(&mut cursors, last_seal, sealed_rows, tombstones)? {
         Some(fence) => fence,
-        None => {
-            let started_over = manifest.started_over();
-            if sealed_rows != started_over {
+        None => match sealed_rows.filter(|&sealed| sealed != started_over) {
+            None => Fence::before_every_record(cursors.len()),
+            Some(sealed_rows) => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!(
                         "the catalog seals {sealed_rows} rows but the log at {} holds no durable \
                          point for them (a flush marker for that count with every earlier record \
                          on disk) and started over {started_over} rows; the log does not describe \
-                         this catalog, so nothing was cut. A snapshot install interrupted before \
+                         this catalog and is left as it is. A snapshot install interrupted before \
                          it rotated the log, or a log from before logging was switched off or \
                          retired, leaves this. Restore the log, or move it aside to start a new \
                          one over the rows the shard holds",
                         gen_dir.display()
                     ),
-                ));
+                ))
             }
-            Fence::before_every_record(cursors.len())
-        }
+        },
     };
+    Ok((cursors, fence))
+}
+
+/// Where a node that opened the generation in `gen_dir` now would go on:
+/// the clock of its last durable point, or 0 with nothing durable in it.
+/// Another node may be writing to the log. `sealed_rows` is what the
+/// catalog seals, read before this call: the marker of a seal that is
+/// still being written names a point the catalog has not reached. For a
+/// log without its catalog the last flush marker is the point.
+pub fn durable_clock(
+    gen_dir: &Path,
+    manifest: &WalManifest,
+    sealed_rows: Option<u64>,
+) -> io::Result<u64> {
+    let (_, fence) = read_to_durable_point(gen_dir, manifest, sealed_rows, &mut Vec::new())?;
+    Ok(fence.clock)
+}
+
+/// Cut the generation in `gen_dir` back to the last durable point of a
+/// shard whose catalog seals `sealed_rows` rows: the last flush marker
+/// naming that count with every clock up to its own on disk. A log
+/// without one that is not this catalog's is refused before anything is
+/// cut.
+pub fn cut_to_durable_point(
+    gen_dir: &Path,
+    manifest: &WalManifest,
+    sealed_rows: u64,
+) -> io::Result<Recovery> {
+    let mut tombstones = Vec::new();
+    let (mut cursors, fence) =
+        read_to_durable_point(gen_dir, manifest, Some(sealed_rows), &mut tombstones)?;
     tombstones.truncate(fence.tombstones);
     let mut dropped = 0u64;
     for (cursor, kept) in cursors.iter_mut().zip(&fence.positions) {

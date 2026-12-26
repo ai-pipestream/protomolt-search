@@ -123,6 +123,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "relay/aggregates_and_browse.rs"]
 mod aggregates_and_browse;
+#[path = "relay/backend_beside_pin.rs"]
+mod backend_beside_pin;
 #[path = "relay/backend_capability_intersection.rs"]
 mod backend_capability_intersection;
 #[path = "relay/child_loss.rs"]
@@ -139,6 +141,8 @@ mod leaf_count;
 mod lexical_and_hybrid_fanout;
 #[path = "relay/map_moves_and_route_health.rs"]
 mod map_moves_and_route_health;
+#[path = "relay/rows_without_certificate.rs"]
+mod rows_without_certificate;
 #[path = "relay/unary_cascade_and_boolean.rs"]
 mod unary_cascade_and_boolean;
 #[path = "relay/vector_streaming_and_stats.rs"]

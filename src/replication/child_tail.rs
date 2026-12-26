@@ -140,12 +140,16 @@ impl ChildTail {
     ) -> Result<(), String> {
         crate::multi_res_wal::require_supported(self.vector_version, &vector)?;
         match self.waiting.pop_front() {
-            Some(waiting) if waiting.id == id => self.send_whole(waiting, vector, key).await,
-            Some(waiting) => Err(format!(
+            Some(waiting) if waiting.id != id => Err(format!(
                 "the document at id {} of the source goes to live child {}, and its vector does \
                  not: the next vector for that child is at id {id}; give both the same stable key",
                 waiting.id, self.addr
             )),
+            Some(waiting) if waiting.key != key => Err(format!(
+                "the document and the vector at id {id} of the source have different stable \
+                 keys; give both the same one"
+            )),
+            Some(waiting) => self.send_whole(waiting, vector).await,
             None => self.send_lone_vector(vector, key.to_vec()).await,
         }
     }
@@ -174,13 +178,12 @@ impl ChildTail {
         &mut self,
         waiting: Waiting,
         vector: AddVectorsRequest,
-        key: &[u8],
     ) -> Result<(), String> {
         self.send_trailing().await?;
         let slot = self.next_slot();
+        let key = waiting.key.clone();
         self.unsealed = Unsealed::Whole;
         self.send_document(slot, waiting).await?;
-        let key = key.to_vec();
         self.send_vector(LoneVector { slot, vector, key }).await
     }
 

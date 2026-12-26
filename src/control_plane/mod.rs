@@ -16,6 +16,7 @@ mod ownership_tests;
 mod persistence_tests;
 mod plan;
 mod reconcile;
+mod replaced;
 mod service;
 mod state;
 #[cfg(test)]
@@ -40,6 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tonic::{Request, Status};
 
 use crate::coordinator::TopologyRoute;
+use crate::file_lock::ExclusiveLock;
 
 use self::state::{StoredRoute, StoredState, StoredTopology};
 use self::state_write::{StateWriter, UNCERTAIN_CONTROL_STATE};
@@ -79,8 +81,10 @@ pub struct DurableControlPlane {
     // acquiring that same lock, so a queued operation cannot miss the failure.
     persistence_uncertain: Arc<AtomicBool>,
     writer: StateWriter,
-    // Every clone retains the same open lock file through its lifetime.
-    _ownership_lock: Option<Arc<std::fs::File>>,
+    // Every clone holds the same lock through its lifetime, and a state write
+    // borrows its clone until the write is synced or has failed. So the lock
+    // is released after the last write of the last clone.
+    _ownership_lock: Option<Arc<ExclusiveLock>>,
 }
 
 impl DurableControlPlane {

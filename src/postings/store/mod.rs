@@ -1,6 +1,7 @@
 //! Heap-resident BM25 postings and column builder (`Bm25Store`).
 
 mod columns;
+mod heap;
 mod ingest;
 mod loader;
 mod vector_spans;
@@ -59,6 +60,8 @@ pub(in crate::postings) struct FieldStore {
     doc_sentences: Vec<Vec<(u32, u32)>>,
     /// Optional calibrated quantized SPLADE inverted index (`COLUMN_KIND_SPLADE`).
     splade: Option<crate::turbo_bridge::splade::SpladeFieldIndex>,
+    /// Heap bytes of the dictionary, the postings and the sentence spans.
+    entry_bytes: u64,
 }
 
 impl FieldStore {
@@ -74,6 +77,7 @@ impl FieldStore {
             sentences: false,
             doc_sentences: Vec::new(),
             splade: None,
+            entry_bytes: 0,
         }
     }
 }
@@ -93,6 +97,8 @@ pub struct Bm25Store {
     /// Per-document typed column tables and inline binding/derived metadata.
     pub(in crate::postings) columns: ColumnSet,
     sources: crate::source_archive::SourceArchive,
+    /// Heap bytes of the raw texts.
+    text_bytes: u64,
 }
 
 impl Default for Bm25Store {
@@ -103,6 +109,7 @@ impl Default for Bm25Store {
             lineages: LineageColumn::default(),
             columns: ColumnSet::default(),
             sources: Default::default(),
+            text_bytes: 0,
         }
     }
 }
@@ -176,6 +183,7 @@ impl Bm25Store {
             lineages: LineageColumn::default(),
             columns: ColumnSet::default(),
             sources: Default::default(),
+            text_bytes: 0,
         }
     }
 

@@ -26,7 +26,9 @@ A **shard belongs to only one collection.** The node is configured
 with it (`--collection`, or `collection` per `[[shards]]` entry), reports
 it in `Health.collection`, writes it on every document it logs, refuses
 a document or a bind that names another, writes it into the WAL
-manifest, and refuses to open a log that names another. Reshard children
+manifest, and refuses to open a log that names another. It refuses
+before it changes that log, so a node that is started over the wrong
+files by mistake costs their own node nothing. Reshard children
 inherit it from the parent generation, and generations of different
 collections never merge (`same_backend_config` compares it first).
 
@@ -126,10 +128,16 @@ construction — a split, merge, or move never pairs shards of two.
 ## The WAL and resharding
 
 `WalManifest.collection` is written at generation creation. A log
-written before collections (empty field) is adopted by the node that
-opens it under a named collection and written; a log that names another
-collection refuses to open, naming both, because a replay of it here
-would put that dataset's documents into this one. `reshard` children copy
+written before collections (empty field) is adopted by the first node
+that opens it under a named collection, which writes its own name into
+it: the log itself cannot say which collection it was of, so that open
+decides. A node whose configured shards name more than one collection
+does not start over such a log (the error says to open that shard alone
+under its collection once), no two configured shards may name one index
+path, and a placed shard's log under a named root must already name it.
+A log that names another collection fails to open, naming both, and the
+check runs before the open cuts the log back to its last flush, so the
+other collection's unflushed records are left whole. `reshard` children copy
 the parent manifest, so they carry the collection, and merging
 generations of different collections is refused as a backend mismatch.
 

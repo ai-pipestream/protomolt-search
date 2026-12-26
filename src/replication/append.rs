@@ -11,7 +11,7 @@ use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 
 use super::batch::{Held, Piece, Run, MAX_STREAM_ROWS};
 use super::sync::ReplicaWriter;
-use super::vector_row;
+use super::{to_replica, vector_row};
 use crate::replication_wire::{
     encode_replay_first_id, encode_stable_keys, plan_keyed_streams, STABLE_KEYS_METADATA,
     WAL_REPLAY_METADATA,
@@ -24,7 +24,7 @@ fn keyed_stream<T>(
     requests: Vec<T>,
     keys: &[Vec<u8>],
 ) -> Result<tonic::Request<tokio_stream::Iter<std::vec::IntoIter<T>>>, String> {
-    let mut request = tonic::Request::new(tokio_stream::iter(requests));
+    let mut request = to_replica(tokio_stream::iter(requests));
     if !keys.is_empty() {
         request.metadata_mut().insert_bin(
             STABLE_KEYS_METADATA,
@@ -100,7 +100,7 @@ impl ReplicaWriter {
             return Err("WAL vector record is empty".to_string());
         }
         self.require_keyed(&add.stable_routing_keys, rows, "vector")?;
-        let tip = self.target.slot_offset + self.target.num_vectors;
+        let tip = self.vector_tip();
         if !Self::admit(add.first_id, rows, tip, "vector")? {
             return Ok(());
         }
@@ -125,16 +125,21 @@ impl ReplicaWriter {
     }
 
     /// Hold an admitted vector piece, joining the held vector run when it
-    /// fits and sending whatever is held first when it does not.
+    /// fits and sending whatever is held first when it does not. The first
+    /// row that has no document starts a run of its own: a document opens a
+    /// new row, so none comes for a row that is already there.
     async fn hold_vectors(
         &mut self,
         first_id: u64,
         mut piece: Piece<AddVectorsRequest>,
     ) -> Result<(), String> {
+        let without_document = self.document_tip();
         if let Held::Vectors(run) = &mut self.held {
-            match run.extend(piece) {
-                None => return Ok(()),
-                Some(refused) => piece = refused,
+            if first_id != without_document {
+                match run.extend(piece) {
+                    None => return Ok(()),
+                    Some(refused) => piece = refused,
+                }
             }
         }
         self.send_held().await?;
@@ -172,7 +177,16 @@ impl ReplicaWriter {
             return Err("WAL document record is empty".to_string());
         }
         self.require_keyed(&add.stable_routing_keys, rows, "document")?;
-        let tip = self.target.slot_offset + self.target.document_slots;
+        let mut tip = self.document_tip();
+        if add.first_id > tip && add.first_id == self.vector_tip() {
+            // It opens a row behind vectors alone. One segment takes them
+            // together with this row, so nothing is sealed before them.
+            self.send().await?;
+            tip = add.first_id;
+        }
+        // Also for one that is already there: an earlier attempt may have
+        // stopped before it sealed it.
+        self.unsealed_documents = true;
         if !Self::admit(add.first_id, rows, tip, "document")? {
             return Ok(());
         }
@@ -182,7 +196,7 @@ impl ReplicaWriter {
             self.hold_documents(first_id, piece).await?;
             first_id += rows;
         }
-        self.target.document_slots += rows;
+        self.target.document_slots = add.first_id + rows - self.target.slot_offset;
         Ok(())
     }
 
@@ -204,9 +218,31 @@ impl ReplicaWriter {
         Ok(())
     }
 
+    /// The row of the replica's next document, as far as its documents tell.
+    fn document_tip(&self) -> u64 {
+        self.target.slot_offset + self.target.document_slots
+    }
+
+    /// The row of the replica's next vector.
+    fn vector_tip(&self) -> u64 {
+        self.target.slot_offset + self.target.num_vectors
+    }
+
+    /// Send the held run. No segment takes a document before a row that ends
+    /// the tail with a vector alone, so when the run starts with the first
+    /// such row, the replica seals its documents before it gets the run.
+    pub(super) async fn send_held(&mut self) -> Result<(), String> {
+        if let Held::Vectors(run) = &self.held {
+            if self.unsealed_documents && run.first_id == self.document_tip() {
+                self.flush().await?;
+            }
+        }
+        self.send().await
+    }
+
     /// Send the held run as one stream and hold the replica to the ids
     /// and row count the run was admitted under.
-    pub(super) async fn send_held(&mut self) -> Result<(), String> {
+    async fn send(&mut self) -> Result<(), String> {
         match std::mem::replace(&mut self.held, Held::Nothing) {
             Held::Nothing => Ok(()),
             Held::Documents(run) => {

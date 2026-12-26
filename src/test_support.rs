@@ -3,10 +3,14 @@
 //!
 //! `flock` locks belong to an open file description. Between `fork` and
 //! `exec`, a child process keeps duplicates of every descriptor of the test
-//! process, so a lock the parent releases in that window stays in force until
-//! the child's close-on-exec sweep. A test that drops its last handle and
-//! reopens the file could then see "would block" only because a sibling
-//! test was spawning a worker at that instant.
+//! process, so a lock the parent lets go by closing its file in that window
+//! stays in force until the child's close-on-exec sweep. A test that drops
+//! its last handle and reopens the file could then see "would block" only
+//! because a sibling test was spawning a worker at that instant.
+//!
+//! The library's own locks are released by name (`crate::file_lock`, and
+//! redb for its files), which frees them whoever else has the file open. The
+//! guard below holds for what a test locks and only closes.
 //!
 //! Two layers close the window, and both are needed:
 //!
@@ -39,8 +43,7 @@
 //! public; the crate's dev-dependency on itself turns the feature on for
 //! every test build and for no serving binary. A test binary that spawns
 //! this same executable (the crash harnesses under `tests/`) spawns through
-//! [`ForkGuarded`]; `tests/fork_window.rs` pins the window through the
-//! document catalog's lock.
+//! [`ForkGuarded`].
 //!
 //! `reexecuted_alone` spawns the lib test binary the same way, to run one
 //! test in a process of its own. `reexecuted` and `reexecution` are its two
@@ -147,6 +150,29 @@ pub(crate) fn reexecution(mut runner: Command, marker: &str, test: &str) -> Comm
     runner
 }
 
+/// Second owners of this process's open files at `path`, as a child between
+/// fork and exec is one, or a program that looks at this process's open
+/// files. Whatever the process closes, these keep open until they drop.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn share_open_files(path: &std::path::Path) -> Vec<std::os::fd::OwnedFd> {
+    let path = path.canonicalize().unwrap();
+    let shared: Vec<_> = std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .flatten()
+        .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
+        .map(|entry| {
+            let number = entry.file_name().to_str().unwrap().parse().unwrap();
+            // SAFETY: the caller has the file open through this call, so the
+            // number names its descriptor.
+            unsafe { std::os::fd::BorrowedFd::borrow_raw(number) }
+                .try_clone_to_owned()
+                .unwrap()
+        })
+        .collect();
+    assert!(!shared.is_empty(), "{} is not open", path.display());
+    shared
+}
+
 /// `program` started with core files off, for a child that is meant to
 /// abort: a host that keeps core files would collect one per run. The
 /// shell sets the limit and becomes the program, so the child's id and
@@ -248,6 +274,7 @@ fn close_regular_files_after_fork() -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::ForkGuarded;
+    use crate::file_lock::ExclusiveLock;
     use std::fs::File;
     use std::io::Write;
     use std::process::Command;
@@ -269,7 +296,7 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let mut kept = File::create(dir.join("kept")).unwrap();
         kept.write_all(b"kept across the spawn").unwrap();
-        kept.try_lock().unwrap();
+        let kept = ExclusiveLock::try_acquire(kept).unwrap();
         let output = Command::new("/bin/sh")
             .arg("-c")
             .arg("for f in /proc/self/fd/*; do n=${f##*/}; [ \"$n\" -ge 3 ] && [ -f \"$f\" ] && readlink \"$f\"; done; exit 0")
@@ -281,28 +308,22 @@ mod tests {
             listed.trim().is_empty(),
             "the child inherited regular files:\n{listed}"
         );
-        // The lock and the file are unchanged in the parent. The re-take
-        // goes through the handoff, as the store and control locks do: a
-        // sibling test's spawn may be between fork and the hook.
+        // The lock and the file are unchanged in the parent.
         let again = File::create(dir.join("kept")).unwrap();
         assert!(again.try_lock().is_err(), "the parent's lock was lost");
         drop(kept);
-        {
-            let _handoff = super::lock_handoff();
-            again.try_lock().unwrap();
-        }
+        again.try_lock().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The path a re-take runs while a sibling test spawns workers: hold
-    /// a lock, drop the holder and re-take through a fresh open, again and
-    /// again while another thread spawns two hundred children under the
-    /// guard. The window closed here was a rare one, so the re-takes
-    /// number in the thousands.
+    /// Hold the lock, drop it and take it again through a fresh open, again
+    /// and again, while one thread spawns two hundred children and another
+    /// looks at this process's open files, as a process monitor does. Each
+    /// has the locked file open for an instant that no guard covers.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_lock_dropped_during_spawns_is_free_at_once() {
         use std::sync::atomic::{AtomicU64, Ordering};
-        use std::sync::Arc;
         const SPAWNS: u64 = 200;
         let path = std::env::temp_dir().join(format!(
             "fork-guard-retake-{}-{}",
@@ -312,40 +333,31 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ));
-        let spawned = Arc::new(AtomicU64::new(0));
-        let spawner = {
-            let spawned = Arc::clone(&spawned);
-            std::thread::spawn(move || {
-                for _ in 0..SPAWNS {
-                    let status = Command::new("/bin/true").status_guarded().unwrap();
-                    assert!(status.success());
-                    spawned.fetch_add(1, Ordering::Relaxed);
-                }
-            })
-        };
+        let spawned = AtomicU64::new(0);
+        let running = || spawned.load(Ordering::Relaxed) < SPAWNS;
         let mut rounds = 0u64;
-        while spawned.load(Ordering::Relaxed) < SPAWNS {
-            // Each take under the handoff, as the store and control locks
-            // take it; the drops are outside the guard, as theirs are.
-            let holder = File::create(&path).unwrap();
-            {
-                let _handoff = super::lock_handoff();
-                holder
-                    .try_lock()
-                    .unwrap_or_else(|e| panic!("round {rounds}: take rejected: {e}"));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for _ in 0..SPAWNS {
+                    let status = Command::new("/bin/true").status_guarded();
+                    spawned.fetch_add(1, Ordering::Relaxed);
+                    assert!(status.unwrap().success());
+                }
+            });
+            scope.spawn(|| {
+                while running() {
+                    for entry in std::fs::read_dir("/proc/self/fd").unwrap().flatten() {
+                        let _ = std::fs::read_link(entry.path());
+                    }
+                }
+            });
+            while running() {
+                let lock = ExclusiveLock::try_acquire(File::create(&path).unwrap());
+                drop(lock.unwrap_or_else(|e| panic!("round {rounds}: take rejected: {e}")));
+                rounds += 1;
             }
-            drop(holder);
-            let again = File::create(&path).unwrap();
-            {
-                let _handoff = super::lock_handoff();
-                again
-                    .try_lock()
-                    .unwrap_or_else(|e| panic!("round {rounds}: re-take rejected: {e}"));
-            }
-            rounds += 1;
-        }
-        spawner.join().unwrap();
-        assert!(rounds >= SPAWNS, "{rounds} re-takes during {SPAWNS} spawns");
+        });
+        assert!(rounds >= SPAWNS, "{rounds} takes during {SPAWNS} spawns");
         std::fs::remove_file(&path).unwrap();
     }
 }

@@ -18,21 +18,30 @@ use crate::pb::{
     search_query, selection_query, AggregateRequest, QueryRequest, QueryResponse, SearchQuery,
     SelectionOperator, SelectionQuery,
 };
+use crate::turbo_bridge::query_reader::QueryMoment;
 
-/// Execute one public query.
+/// Execute one public query. Where its text is read for filters, it is read as
+/// asked at `moment`.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
-/// pool; the request is then run again at that depth from here, so each
-/// run's futures are dropped before the next begins.
+/// pool, and a route that lost a shard whose rows it had already selected
+/// asks to run without it. The request is then run again from here, so each
+/// run's futures are dropped before the next begins. A lost shard is not
+/// asked again, so losses run a request again at most once per shard.
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
+    moment: Option<QueryMoment>,
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
     loop {
-        let depth = match execute_once(coordinator, &req).await? {
+        let depth = match execute_once(coordinator, &req, moment).await? {
             Routed::Done(response) => return Ok(*response),
             Routed::Deepen(depth) => depth,
+            Routed::Again => {
+                coordinator.forget_dropped_run();
+                continue;
+            }
         };
         if deepened_to.is_some_and(|last| depth <= last) {
             return Err(Status::internal(format!(
@@ -50,6 +59,7 @@ pub(crate) async fn execute(
 async fn execute_once(
     coordinator: &CoordinatorServiceImpl,
     req: &QueryRequest,
+    moment: Option<QueryMoment>,
 ) -> Result<Routed, Status> {
     let t_total = std::time::Instant::now();
     let selection = req
@@ -72,6 +82,7 @@ async fn execute_once(
         coordinator: scoped.as_ref().unwrap_or(coordinator),
         req,
         plan: &plan,
+        moment,
         t_total,
     };
     let run = prepare(base, pool_aggregate).await?;

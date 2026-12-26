@@ -12,12 +12,11 @@ use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::CompactShardRequest;
 
 use self::checks::{
-    check_no_stranded_marker, check_tail_row_alignment, check_unclaimed_staged_segments,
-    extract_column_tables, provider_descriptor, resolve_empty_work_dir, resolve_hnsw_sources,
-    resolve_wal_partition_column, shard_field_fingerprints, validate_partition_integer_column,
-    validate_wal_preconditions,
+    check_no_stranded_marker, check_tail_row_alignment, extract_column_tables, field_layers,
+    provider_descriptor, resolve_hnsw_sources, resolve_wal_partition_column,
+    shard_field_fingerprints, validate_partition_integer_column, validate_wal_preconditions,
 };
-use super::{MidRow, Preflight, PreflightKind, SegmentPreflight};
+use super::{work_dir, MidRow, Preflight, PreflightKind, SegmentPreflight};
 
 impl NodeServiceImpl {
     /// Preflight at a row boundary: a tail whose documents and vectors
@@ -70,10 +69,8 @@ impl NodeServiceImpl {
         let partition = resolve_wal_partition_column(bm25, shard, &request.partition_column)?;
         let columns = extract_column_tables(guard.bm25.as_ref());
         let (backend_kind, scoring_fingerprint) = provider_descriptor(&guard);
-        let work_dir = resolve_empty_work_dir(&index_path, &request.work_dir)?;
+        let work_dir = work_dir::resolve(&index_path, &request.work_dir)?;
         let cutoff_generation = wal.generation();
-        let prefix = format!("cmp-{:06}-", cutoff_generation + 1);
-        check_unclaimed_staged_segments(&index_path, |name| name.starts_with(&prefix))?;
         if let Some(mid) = check_tail_row_alignment(shard, &guard) {
             return Ok(Err(mid));
         }
@@ -94,6 +91,7 @@ impl NodeServiceImpl {
             stats_epoch: guard.stats_epoch,
             partition,
             columns,
+            layers: field_layers(shard),
             hnsw_sources,
         }))))
     }
@@ -139,16 +137,7 @@ impl NodeServiceImpl {
         .map_err(Status::failed_precondition)?;
         let fields = guard.bm25.as_ref().map(shard_field_fingerprints);
         let (backend_kind, scoring_fingerprint) = provider_descriptor(guard);
-        let work_dir = resolve_empty_work_dir(index_path, &request.work_dir)?;
-        let published: std::collections::BTreeSet<&str> = set
-            .manifest()
-            .segments
-            .iter()
-            .map(|s| s.segment_id.as_str())
-            .collect();
-        check_unclaimed_staged_segments(index_path, |name| {
-            name.starts_with("cmp-") && !published.contains(name)
-        })?;
+        let work_dir = work_dir::resolve(index_path, &request.work_dir)?;
         if let Some(mid) = check_tail_row_alignment(bm25, guard) {
             return Ok(Err(mid));
         }

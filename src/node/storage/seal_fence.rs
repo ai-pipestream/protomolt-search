@@ -101,7 +101,7 @@ pub(super) fn frozen_live_docs(
 
 /// The tombstone overlay as a crash now would leave the log describing
 /// it: without the rows retired after the flush marker in force.
-pub(super) fn durable_live_docs(guard: &ShardState, slot_offset: u64) -> Option<LiveDocs> {
+pub(in crate::node) fn durable_live_docs(guard: &ShardState, slot_offset: u64) -> Option<LiveDocs> {
     let wal = guard.wal.as_ref()?;
     let unfenced: Vec<usize> = slots(wal.retired_after(wal.durable_clock()), slot_offset).collect();
     (!unfenced.is_empty()).then(|| guard.live_docs.without(unfenced))

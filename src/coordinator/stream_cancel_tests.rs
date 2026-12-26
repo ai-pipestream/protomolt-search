@@ -31,6 +31,7 @@ fn fanout_over(
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
         failovers: vec![None],
+        broke_after_scan: None,
         races: vec![None],
         copies: vec![Default::default()],
     }

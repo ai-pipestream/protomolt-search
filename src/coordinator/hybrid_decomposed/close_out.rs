@@ -59,14 +59,7 @@ impl DecomposedRun<'_> {
         let (mut exact, unknown) = self.exact_and_unknown();
         let (ids, docs) = self.rescore_candidates(&exact, unknown);
         let rescored = coordinator
-            .fanout_bm25_rescore_scores(
-                self.round.terms(),
-                self.round.analysis_fingerprint(),
-                self.round.global(),
-                self.round.claims(),
-                ids,
-                &[],
-            )
+            .fanout_bm25_rescore_scores(self.round.lexical(), self.round.claims(), ids, &[])
             .await?;
         for (doc, shard, vector) in docs {
             exact.push((

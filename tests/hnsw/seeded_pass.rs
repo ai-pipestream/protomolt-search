@@ -18,19 +18,19 @@ use tonic::Code;
 
 /// Shard 0 with one copy, and shard 1 with two whose rows are numbered in
 /// opposite orders.
-struct TwoCopies {
-    first: String,
+pub(super) struct TwoCopies {
+    pub(super) first: String,
     primary: String,
-    replica: String,
+    pub(super) replica: String,
     /// What shard 1's primary does with its calls, and what its replica does.
-    primary_faults: Faults,
-    replica_faults: Faults,
+    pub(super) primary_faults: Faults,
+    pub(super) replica_faults: Faults,
 }
 
 impl TwoCopies {
     /// The replica holds only its first `held` rows: all of the primary's
     /// documents, or a part when it is behind.
-    async fn serve(held: usize) -> Self {
+    pub(super) async fn serve(held: usize) -> Self {
         let first: Vec<usize> = (0..IDENTIFIED).collect();
         let second: Vec<usize> = (IDENTIFIED..2 * IDENTIFIED).collect();
         let reversed: Vec<usize> = second.iter().rev().take(held).copied().collect();
@@ -44,13 +44,13 @@ impl TwoCopies {
         }
     }
 
-    fn both(&self) -> CoordinatorServiceImpl {
+    pub(super) fn both(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.primary.clone()])
             .with_replicas(vec![None, Some(self.replica.clone())])
     }
 
     /// A coordinator that knows shard 1's replica as its only copy.
-    fn replica_only(&self) -> CoordinatorServiceImpl {
+    pub(super) fn replica_only(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.replica.clone()])
     }
 }
@@ -426,4 +426,77 @@ async fn rows_a_dropped_stream_pruned_with_are_not_told_of() {
         "{reasons:?}"
     );
     assert_eq!(documents(&answer.hits), documents(&want.hits));
+}
+
+/// A stream that also resolves rerank candidates stays open after its scan.
+/// A copy that breaks there costs neither the query nor a row: it runs again
+/// with the shard on its other copy, seeded or not, whichever copy broke,
+/// and also for a request that refuses a partial answer. Half of the cases
+/// break before the candidates are asked for, the others after they are sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_that_breaks_while_candidates_are_resolved_gives_way_to_the_other() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let both = shards.both().with_stream_search(true);
+    let primary = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
+        .with_stream_search(true);
+    let replica = shards.replica_only().with_stream_search(true);
+    for (seeded, partial, replica_breaks) in [
+        (false, false, false),
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let name = format!("seeded {seeded}, partial {partial}, replica breaks {replica_breaks}");
+        let ask = SearchRequest {
+            include_rerank_candidate: true,
+            ..seeded_request(&query_vector(6), Some(partial))
+        };
+        let plain = local_only(&ask);
+        let (left, broken) = if replica_breaks {
+            // The replica is scanned first because it answered the seed.
+            let refused = Code::Unavailable;
+            shards.primary_faults.refuse("SearchShard", refused);
+            (&primary, &shards.replica_faults)
+        } else {
+            (&replica, &shards.primary_faults)
+        };
+        if partial {
+            broken.scan_then_fail(Code::Unavailable);
+        } else {
+            broken.rows_then_fail(Code::Unavailable);
+        }
+        let answer = search(&both, if seeded { ask } else { plain.clone() }).await;
+        shards.primary_faults.heal();
+        shards.replica_faults.heal();
+        let want = search(left, plain).await;
+        check_whole(&name, &answer);
+        assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
+        assert!(
+            answer.hits.iter().all(|hit| hit.rerank_candidate.is_some()),
+            "{name}"
+        );
+        assert_eq!(answer.seeded_cap_dropped, seeded, "{name}");
+        let reasons: Vec<_> = answer.issues.iter().map(|i| i.reason()).collect();
+        assert_eq!(reasons, [QueryIssueReason::ReplicaFailover], "{name}");
+    }
+}
+
+/// The query runs again once: with both copies broken it ends with an error
+/// that names the shard, after each copy was asked once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_copies_that_break_while_candidates_are_resolved_end_the_query() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let both = shards.both().with_stream_search(true);
+    let faults = [&shards.primary_faults, &shards.replica_faults];
+    for copy in faults {
+        copy.rows_then_fail(Code::Unavailable);
+    }
+    let ask = SearchRequest {
+        include_rerank_candidate: true,
+        ..local_only(&seeded_request(&query_vector(6), Some(true)))
+    };
+    let error = both.search(Request::new(ask)).await.unwrap_err();
+    assert!(error.message().contains("shard 1"), "{error}");
+    assert_eq!(faults.map(|copy| copy.calls("StreamSearch")), [1, 1]);
 }

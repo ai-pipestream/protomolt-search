@@ -1,6 +1,7 @@
 //! BM25 candidate streams and certified shard responses.
 
 use super::*;
+use crate::bm25_start::Bm25Start;
 
 /// A process-unique, well-mixed stream token for the UDP signal lane
 /// (0 is reserved for "no UDP"). Tokens route datagrams to in-flight
@@ -39,27 +40,28 @@ pub(super) async fn stream_bm25_shard(
     shard: u32,
     k: usize,
     mut client: crate::link::NodeLink,
-    request: Bm25QueryRequest,
+    start: Bm25Start,
     floor_tx: Arc<watch::Sender<f32>>,
     floor_rx: watch::Receiver<f32>,
     global_heap: Arc<Mutex<Bm25StreamHeap>>,
 ) -> Result<Bm25StreamShardResult, Status> {
     let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
+    let started = start_floor(start.query());
     out_tx
-        .send(Bm25QueryStreamRequest {
-            payload: Some(bm25_query_stream_request::Payload::Start(request)),
-        })
+        .send(start.into_message())
         .await
         .map_err(|_| Status::internal("bm25 stream request channel closed before start"))?;
     let mut inbound = client
         .bm25_query_stream(ReceiverStream::new(out_rx))
         .await?
         .into_inner();
-    let forwarder = tokio::spawn(forward_floors(out_tx.clone(), floor_rx));
+    let (reported_tx, reported) = watch::channel(f32::NEG_INFINITY);
+    let forwarder = tokio::spawn(forward_floors(out_tx.clone(), started, floor_rx, reported));
     let mut state = LexicalStream {
         shard,
         k,
         received: 0,
+        reported: reported_tx,
         floor_tx,
         global_heap,
     };
@@ -77,23 +79,43 @@ pub(super) async fn stream_bm25_shard(
     result
 }
 
+/// The floor a shard starts its scan under.
+pub(super) fn start_floor(request: &Bm25QueryRequest) -> f32 {
+    if request.min_score == 0.0 {
+        f32::NEG_INFINITY
+    } else {
+        request.min_score
+    }
+}
+
+/// Send every raise of the fleet's floor over `started` on to a shard, one
+/// that came while its stream was still opening included. Those the shard has
+/// `reported` itself stay here: its scan prunes by them already, and each
+/// message wakes the scan's process while it works.
 async fn forward_floors(
     out: mpsc::Sender<Bm25QueryStreamRequest>,
+    started: f32,
     mut floors: watch::Receiver<f32>,
+    reported: watch::Receiver<f32>,
 ) {
-    let mut last = *floors.borrow_and_update();
-    while floors.changed().await.is_ok() {
+    let mut last = started;
+    loop {
         let floor = *floors.borrow_and_update();
         if floor > last {
             last = floor;
-            let message = Bm25QueryStreamRequest {
-                payload: Some(bm25_query_stream_request::Payload::FloorUpdate(
-                    FloorUpdate { floor },
-                )),
-            };
-            if out.send(message).await.is_err() {
-                break;
+            if floor > *reported.borrow() {
+                let message = Bm25QueryStreamRequest {
+                    payload: Some(bm25_query_stream_request::Payload::FloorUpdate(
+                        FloorUpdate { floor },
+                    )),
+                };
+                if out.send(message).await.is_err() {
+                    return;
+                }
             }
+        }
+        if floors.changed().await.is_err() {
+            return;
         }
     }
 }
@@ -102,6 +124,8 @@ struct LexicalStream {
     shard: u32,
     k: usize,
     received: u64,
+    /// The highest floor this shard sent.
+    reported: watch::Sender<f32>,
     floor_tx: Arc<watch::Sender<f32>>,
     global_heap: Arc<Mutex<Bm25StreamHeap>>,
 }
@@ -120,7 +144,17 @@ impl LexicalStream {
                 ))
             })?;
             match message.payload {
-                Some(Payload::FloorUpdate(update)) => self.raise(update.floor),
+                Some(Payload::FloorUpdate(update)) => {
+                    // Before the raise, which wakes the forwarder.
+                    self.reported.send_if_modified(|held| {
+                        let higher = update.floor > *held;
+                        if higher {
+                            *held = update.floor;
+                        }
+                        higher
+                    });
+                    self.raise(update.floor);
+                }
                 Some(Payload::CandidateBatch(batch)) => self.candidates(&batch.candidates)?,
                 Some(Payload::Completion(completion)) => return self.complete(completion),
                 None => {}
@@ -266,6 +300,7 @@ mod tests {
             shard,
             k: 1,
             received: 0,
+            reported: watch::Sender::new(f32::NEG_INFINITY),
             floor_tx: Arc::new(tx),
             global_heap: heap,
         }
@@ -292,6 +327,52 @@ mod tests {
         }
         stream.raise(-100.0);
         assert_eq!(*stream.floor_tx.borrow(), 0.0_f32.next_down());
+    }
+
+    /// A shard is told of a floor raised before its stream was open, not of
+    /// one it reported itself, and again of the next one that is higher. The
+    /// clock is paused, so a wait for a floor that never comes ends at once.
+    #[tokio::test(start_paused = true)]
+    async fn a_shard_is_told_of_the_floors_it_does_not_know() {
+        let (out, mut sent) = mpsc::channel(4);
+        let (floor_tx, floor_rx) = watch::channel(0.5);
+        let (reported, seen) = watch::channel(f32::NEG_INFINITY);
+        floor_tx.send(1.0).unwrap();
+        let forwarder = tokio::spawn(forward_floors(out, 0.5, floor_rx, seen));
+        assert_eq!(next_floor(&mut sent).await, 1.0);
+        reported.send(2.0).unwrap();
+        floor_tx.send(2.0).unwrap();
+        // One thread runs both: the forwarder takes that floor here.
+        tokio::task::yield_now().await;
+        assert!(sent.try_recv().is_err(), "the shard has that floor");
+        floor_tx.send(3.0).unwrap();
+        assert_eq!(next_floor(&mut sent).await, 3.0);
+        drop(floor_tx);
+        in_time(forwarder).await.unwrap();
+        assert!(sent.recv().await.is_none());
+    }
+
+    #[test]
+    fn a_shard_starts_under_the_minimum_score_of_its_query() {
+        let under = |min_score| Bm25QueryRequest {
+            min_score,
+            ..Default::default()
+        };
+        assert_eq!(start_floor(&under(0.0)), f32::NEG_INFINITY);
+        assert_eq!(start_floor(&under(-1.5)), -1.5);
+    }
+
+    async fn in_time<F: std::future::IntoFuture>(waited_for: F) -> F::Output {
+        let limit = std::time::Duration::from_secs(60);
+        let waited = tokio::time::timeout(limit, waited_for).await;
+        waited.expect("nothing more came")
+    }
+
+    async fn next_floor(sent: &mut mpsc::Receiver<Bm25QueryStreamRequest>) -> f32 {
+        match in_time(sent.recv()).await.unwrap().payload.unwrap() {
+            bm25_query_stream_request::Payload::FloorUpdate(update) => update.floor,
+            other => panic!("not a floor: {other:?}"),
+        }
     }
 
     #[test]

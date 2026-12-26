@@ -1,6 +1,7 @@
 //! Shared flat and fused BM25 fan-out and certified winner reduction.
 
 use super::*;
+use crate::bm25_start::Bm25Start;
 use crate::pb::QueryStage;
 
 struct PreparedRound<'a> {
@@ -170,16 +171,9 @@ impl CoordinatorServiceImpl {
         round: &PreparedRound<'_>,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<AggregatedHits>, Status> {
-        let stream_enabled = self.bm25_stream && round.phrase.is_none();
+        let stream_enabled = self.bm25_stream;
         let relay = stream_enabled
-            .then(|| {
-                let floor = if round.request.min_score == 0.0 {
-                    f32::NEG_INFINITY
-                } else {
-                    round.request.min_score
-                };
-                watch::channel(floor)
-            })
+            .then(|| watch::channel(super::lexical_stream::start_floor(&round.request)))
             .map(|(tx, rx)| (Arc::new(tx), rx));
         let stream_heap = stream_enabled.then(|| {
             Arc::new(Mutex::new(Bm25StreamHeap {
@@ -256,17 +250,20 @@ impl CoordinatorServiceImpl {
             let mut request = round.request.clone();
             request.expected_stats_epoch = round.claims[shard].epoch;
             request.expected_stats_incarnation = round.claims[shard].incarnation();
-            let phrase = round
-                .phrase
-                .map(|(leg, weights, _)| crate::pb::Bm25PhraseQueryRequest {
-                    query: Some(request.clone()),
-                    phrase_leg: leg as u32,
-                    phrase_term_weights: weights.to_vec(),
-                });
+            let start = match round.phrase {
+                Some((leg, weights, _)) => Bm25Start::Phrase(
+                    request,
+                    Box::new(crate::pb::Bm25PhraseQueryRequest {
+                        query: None,
+                        phrase_leg: leg as u32,
+                        phrase_term_weights: weights.to_vec(),
+                    }),
+                ),
+                None => Bm25Start::Query(request),
+            };
             let transport = ShardRound {
                 shard: shard as u32,
-                request,
-                phrase,
+                start,
                 client: self.node_client(node)?,
                 relay: relay.clone(),
                 heap: heap.clone(),
@@ -282,6 +279,9 @@ impl CoordinatorServiceImpl {
         heap: Option<&Arc<Mutex<Bm25StreamHeap>>>,
         fingerprint: Option<&String>,
     ) {
+        if self.query_progress.is_none() {
+            return;
+        }
         if let (Some(heap), Some(fingerprint)) = (heap, fingerprint) {
             let snapshot = super::lexical_stream::lexical_snapshot(
                 &heap.lock().expect("BM25 stream heap poisoned"),
@@ -302,8 +302,7 @@ type RoundTask = (usize, Duration, Result<Bm25Reply, Status>);
 /// One shard's part of a round.
 struct ShardRound {
     shard: u32,
-    request: Bm25QueryRequest,
-    phrase: Option<crate::pb::Bm25PhraseQueryRequest>,
+    start: Bm25Start,
     client: crate::link::NodeLink,
     relay: Option<FloorRelay>,
     heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
@@ -330,9 +329,9 @@ impl ShardRound {
         if let Some((tx, rx)) = self.relay {
             let run = stream_bm25_shard(
                 self.shard,
-                self.request.k as usize,
+                self.start.query().k as usize,
                 self.client,
-                self.request,
+                self.start,
                 tx,
                 rx,
                 self.heap.expect("relay has heap"),
@@ -347,13 +346,17 @@ impl ShardRound {
                 })??;
             return Ok((result.response, Some(result.scoring_fingerprint)));
         }
-        let response = match self.phrase {
-            Some(request) => {
+        let response = match self.start {
+            Bm25Start::Phrase(query, phrase) => {
+                let request = crate::pb::Bm25PhraseQueryRequest {
+                    query: Some(query),
+                    ..*phrase
+                };
                 let call = self.client.bm25_phrase_query(request);
                 self.asked.answer("BM25 phrase query", call).await
             }
-            None => {
-                let call = self.client.bm25_query(self.request);
+            Bm25Start::Query(request) => {
+                let call = self.client.bm25_query(request);
                 self.asked.answer("BM25 query", call).await
             }
         }?;
@@ -369,53 +372,76 @@ fn trace_fused_timing(timing: Option<FusedTiming>, query_elapsed: Option<Duratio
     }
 }
 
+/// The best `k` hits of the round, best first. A streamed round certifies
+/// them against the rows it kept from the candidate streams.
 pub(super) fn finish_bm25_hits(
     mut all: Vec<(u32, Bm25Hit)>,
     stream_heap: Option<Arc<Mutex<Bm25StreamHeap>>>,
     k: u32,
 ) -> Result<Vec<Bm25Hit>, Status> {
+    all.sort_by(|(sa, a), (sb, b)| {
+        (b.score + 0.0)
+            .total_cmp(&(a.score + 0.0))
+            .then_with(|| sa.cmp(sb))
+            .then_with(|| a.doc_id.cmp(&b.doc_id))
+    });
     if let Some(stream_heap) = stream_heap {
-        let winners: Vec<MergedHit> = {
+        let mut winners: Vec<MergedHit> = {
             let state = stream_heap.lock().expect("BM25 stream heap poisoned");
-            let mut winners: Vec<MergedHit> = state.heap.iter().map(|entry| entry.0).collect();
-            winners.sort_by(crate::merge::cmp_lexical_hits);
-            winners
+            state.heap.iter().map(|entry| entry.0).collect()
         };
-        let mut details: HashMap<(u32, u64), Bm25Hit> = all
-            .drain(..)
-            .map(|(shard, hit)| ((shard, hit.doc_id), hit))
-            .collect();
-        all = winners
-                .into_iter()
-                .map(|winner| {
-                    let hit = details
-                        .remove(&(winner.shard, winner.vector_id))
-                        .ok_or_else(|| {
-                            Status::data_loss(format!(
-                                "BM25 global winner {} from shard {} was absent from its certified local top-k",
-                                winner.vector_id, winner.shard
-                            ))
-                        })?;
-                    if hit.score.to_bits() != winner.score.to_bits() {
-                        return Err(Status::data_loss(format!(
-                            "BM25 global winner {} from shard {} changed score from {:?} in the candidate stream to {:?} in the certified response",
-                            winner.vector_id,
-                            winner.shard,
-                            winner.score,
-                            hit.score
-                        )));
-                    }
-                    Ok((winner.shard, hit))
-                })
-                .collect::<Result<_, _>>()?;
-    } else {
-        all.sort_by(|(sa, a), (sb, b)| {
-            (b.score + 0.0)
-                .total_cmp(&(a.score + 0.0))
-                .then_with(|| sa.cmp(sb))
-                .then_with(|| a.doc_id.cmp(&b.doc_id))
-        });
-        all.truncate(k as usize);
+        winners.sort_by(crate::merge::cmp_lexical_hits);
+        certify_winners(&all, &winners, k as usize)?;
     }
+    all.truncate(k as usize);
     Ok(all.into_iter().map(|(_, hit)| hit).collect())
+}
+
+/// The `k` best of the certified responses must be the rows the candidate
+/// streams left as winners, with the same scores.
+fn certify_winners(
+    ranked: &[(u32, Bm25Hit)],
+    winners: &[MergedHit],
+    k: usize,
+) -> Result<(), Status> {
+    let same = |(shard, hit): &(u32, Bm25Hit), winner: &MergedHit| {
+        *shard == winner.shard && hit.doc_id == winner.vector_id
+    };
+    for (at, winner) in winners.iter().enumerate() {
+        let (id, shard) = (winner.vector_id, winner.shard);
+        let hit = match ranked.get(at).filter(|row| same(row, winner)) {
+            Some((_, hit)) => hit,
+            None => match ranked.iter().find(|row| same(row, winner)) {
+                Some((_, hit)) if hit.score.to_bits() == winner.score.to_bits() => {
+                    return Err(Status::data_loss(format!(
+                        "a certified response ranks a hit above BM25 global winner {id} from \
+                         shard {shard} that no candidate stream carried"
+                    )));
+                }
+                Some((_, hit)) => hit,
+                None => {
+                    return Err(Status::data_loss(format!(
+                        "BM25 global winner {id} from shard {shard} was absent from its certified \
+                         local top-k"
+                    )));
+                }
+            },
+        };
+        if hit.score.to_bits() != winner.score.to_bits() {
+            return Err(Status::data_loss(format!(
+                "BM25 global winner {id} from shard {shard} changed score from {:?} in the \
+                 candidate stream to {:?} in the certified response",
+                winner.score, hit.score
+            )));
+        }
+    }
+    let expected = ranked.len().min(k);
+    if winners.len() != expected {
+        return Err(Status::data_loss(format!(
+            "the certified responses hold {expected} BM25 winners but the candidate streams \
+             carried {}",
+            winners.len()
+        )));
+    }
+    Ok(())
 }

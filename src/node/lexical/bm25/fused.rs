@@ -120,24 +120,17 @@ impl FusedExecution<'_> {
 
 fn score_fused(
     queries: &[bm25::FieldQuery],
-    mut request: bm25::TopK<'_>,
+    request: bm25::TopK<'_>,
     phrase: Option<&FusedPhrase>,
 ) -> Vec<bm25::FusedDoc> {
     let Some((field, weights)) = phrase else {
         return bm25::top_k_fused(queries, request);
     };
-    let mut sink = request.candidate.take();
     let phrase = bm25::Phrase {
         field: *field,
         weights,
     };
-    let docs = bm25::top_k_fused_exhaustive(queries, request, Some(phrase));
-    if let Some(sink) = sink.as_mut() {
-        for doc in &docs {
-            sink(doc.doc_id, doc.score as f32);
-        }
-    }
-    docs
+    bm25::top_k_fused_phrase(queries, request, phrase)
 }
 
 fn validate_fused_request(req: &Bm25QueryRequest) -> Result<Vec<crate::geo::GeoRegion>, Status> {

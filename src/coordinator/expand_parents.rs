@@ -18,8 +18,9 @@ pub struct ExpandedPage {
     /// The `[lo, hi)` slot ranges of the shards that answered.
     pub(crate) answered: Vec<(u64, u64)>,
     /// False when the request goes on without a shard: one lost before
-    /// expansion, or lost by it. The documents then hold only the chunks
-    /// of the shards that answered.
+    /// expansion or by it, or one below a relay that answered the selection
+    /// without it. The documents then hold only the chunks of the shards
+    /// that answered.
     pub whole: bool,
 }
 
@@ -32,8 +33,9 @@ impl ExpandedPage {
     }
 }
 
-/// Running per-parent totals while shard replies arrive.
-struct ExpandMerge {
+/// Running per-parent totals while the replies of a coordinator's shards,
+/// or of a relay's children, arrive.
+pub(crate) struct ExpandMerge {
     requested: HashMap<u64, ExpandedDocument>,
     counts: HashMap<u64, u64>,
     owners: HashMap<u64, usize>,
@@ -42,7 +44,7 @@ struct ExpandMerge {
 }
 
 impl ExpandMerge {
-    fn new(parent_ids: &[u64], max_chunks: u32) -> Self {
+    pub(crate) fn new(parent_ids: &[u64], max_chunks: u32) -> Self {
         Self {
             requested: parent_ids
                 .iter()
@@ -59,7 +61,7 @@ impl ExpandMerge {
     /// unrequested parent, repeats one, lists rows that disagree with its
     /// count, lists rows outside its own slot range or out of order, or
     /// claims a row another shard owns is refused.
-    fn add(
+    pub(crate) fn add(
         &mut self,
         shard: usize,
         response: &crate::pb::ExpandParentsResponse,
@@ -93,6 +95,44 @@ impl ExpandMerge {
             *self.counts.entry(parent.parent_id).or_default() += u64::from(parent.admitted_rows);
         }
         Ok(())
+    }
+
+    /// The replies as the one reply a relay gives its parent: the parents
+    /// with an admitted row, in request order, each with its summed count.
+    /// One whose sum exceeds the cap lists no rows, as on a node, and the
+    /// coordinator refuses it by that count.
+    pub(crate) fn into_reply(
+        mut self,
+        parent_ids: &[u64],
+    ) -> Result<Vec<crate::pb::ExpandedParent>, Status> {
+        let mut parents = Vec::new();
+        for &parent_id in parent_ids {
+            let Some(count) = self.counts.remove(&parent_id) else {
+                continue;
+            };
+            let admitted_rows = u32::try_from(count).map_err(|_| {
+                Status::resource_exhausted(format!(
+                    "ExpandParents: parent {parent_id} has {count} rows, more than u32::MAX"
+                ))
+            })?;
+            let mut chunks = self
+                .requested
+                .remove(&parent_id)
+                .map_or_else(Vec::new, |document| document.chunks);
+            if admitted_rows > self.max_chunks {
+                chunks.clear();
+            }
+            chunks.sort_unstable_by_key(|&(doc_id, _)| doc_id);
+            parents.push(crate::pb::ExpandedParent {
+                parent_id,
+                admitted_rows,
+                rows: chunks
+                    .into_iter()
+                    .map(|(doc_id, span_start)| crate::pb::ExpandedRow { doc_id, span_start })
+                    .collect(),
+            });
+        }
+        Ok(parents)
     }
 
     /// The documents, or a refusal naming the first parent (in request
@@ -243,7 +283,7 @@ impl CoordinatorServiceImpl {
         }
         if parent_ids.is_empty() {
             return Ok(ExpandedPage {
-                whole: !self.any_shard_lost(),
+                whole: self.answer_is_whole(),
                 ..Default::default()
             });
         }
@@ -281,7 +321,7 @@ impl CoordinatorServiceImpl {
         }
         self.check_visibility_columns(&visibility_known)?;
         known.refuse_unknown(filters)?;
-        merge.finish(parent_ids, !self.any_shard_lost())
+        merge.finish(parent_ids, self.answer_is_whole())
     }
 }
 

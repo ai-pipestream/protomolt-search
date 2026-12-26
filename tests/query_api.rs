@@ -38,6 +38,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
+#[path = "query_api/clustered_leg_ties.rs"]
+mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
 #[path = "query_api/collapse.rs"]
@@ -60,16 +62,24 @@ mod health_marks;
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
 mod leaves_and_dense_modes;
+#[path = "query_api/listing_loss.rs"]
+mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
 #[path = "query_api/query_streaming.rs"]
 mod query_streaming;
 #[path = "query_api/replica_failover.rs"]
 mod replica_failover;
+#[path = "query_api/round_trips.rs"]
+mod round_trips;
+#[path = "query_api/scan_beside_read.rs"]
+mod scan_beside_read;
 #[path = "query_api/shard_faults.rs"]
 mod shard_faults;
 #[path = "query_api/shard_loss.rs"]
 mod shard_loss;
+#[path = "query_api/should_bounds.rs"]
+mod should_bounds;
 #[path = "query_api/stack_depth.rs"]
 mod stack_depth;
 #[path = "query_api/streamed_failover.rs"]

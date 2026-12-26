@@ -271,6 +271,29 @@ async fn a_full_answer_with_a_row_below_the_shared_floor_is_told() {
     );
 }
 
+/// The same answer, given to a request that takes no partial one, is an
+/// error that names the shard and what its primary broke with.
+#[tokio::test]
+async fn an_answer_left_short_by_dropped_rows_is_refused_when_none_partial_is_taken() {
+    let coordinator = scoped(false);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        (PRIMARY_OF_0, one_row(2, 0.50, b"doc-on-its-way")),
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(2)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    assert_eq!(run.short_by_dropped_rows(), Some(1));
+    let refused = run.finish(&coordinator).await.err().unwrap();
+    assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert!(refused.message().contains("shard 1 failed"), "{refused}");
+}
+
 /// The floor came from shard 0's own rows: shard 1's primary had sent
 /// nothing, so nothing was dropped and the loss alone is told.
 #[tokio::test]
@@ -327,4 +350,58 @@ async fn a_scoped_scan_holds_no_replica_ready() {
         let ready: Vec<bool> = fanout.failovers.iter().map(Option::is_some).collect();
         assert_eq!(ready, vec![false, !scoped_scan]);
     }
+}
+
+fn many_rows(rows: impl IntoIterator<Item = (u64, f32)>) -> StreamSearchResponse {
+    let mut batch = StreamSearchBatch::default();
+    for (id, score) in rows {
+        batch.hits.extend(id.to_le_bytes());
+        batch.hits.extend(score.to_le_bytes());
+        batch.identities.push(identity(&id.to_le_bytes()));
+    }
+    StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Batch(batch)),
+    }
+}
+
+/// Shard 1's last rows push shard 0's worst three out of the best k just
+/// before its primary fails, too few of them for a new floor, and its replica
+/// finds one row fewer, as a graph walk may. The places go to the best rows
+/// that were found, not to a worse one shard 0 sends later.
+#[tokio::test]
+async fn rows_pushed_out_just_before_a_failover_come_back() {
+    let coordinator = scoped(true);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(StreamQuery {
+        k: 200,
+        ..query(&filters)
+    });
+    let low = |row: u64| 0.1 + row as f32 / 1000.0;
+    for (tag, reply) in [
+        (PRIMARY_OF_0, many_rows((0..100).map(|row| (row, low(row))))),
+        (PRIMARY_OF_1, many_rows((1000..1100).map(|row| (row, 0.5)))),
+        (PRIMARY_OF_1, many_rows((1100..1103).map(|row| (row, 0.9)))),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+        let inbound = run.fanout.next_delivery().await.unwrap();
+        run.inbound(&coordinator, inbound).unwrap();
+    }
+    fail_over_shard_1(&mut run);
+    for (tag, reply) in [
+        (REPLICA_OF_1, many_rows((2000..2102).map(|row| (row, 0.5)))),
+        (REPLICA_OF_1, certified_scan(102)),
+        (PRIMARY_OF_0, many_rows([(500, 0.1005)])),
+        (PRIMARY_OF_0, certified_scan(101)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    let held = |row: u64| result.hits.iter().any(|hit| hit.vector_id == row);
+    assert_eq!(result.hits.len(), 200);
+    assert!(held(2) && !held(500), "row 2 scores higher than row 500");
+    assert_eq!(
+        reasons(&coordinator),
+        vec![(QueryIssueReason::ReplicaFailover as i32, Some(1))]
+    );
 }

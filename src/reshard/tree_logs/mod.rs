@@ -140,6 +140,15 @@ fn spill_logs(spill: &mut TreeSpill<'_>) -> Result<(), String> {
     Ok(())
 }
 
+/// The refusal of a live row without a document. The tree gives it no child.
+fn no_document(id: u64) -> String {
+    format!(
+        "live source id {id} has a vector and no document; a re-placement split evaluates the \
+         tree on documents (a code-keyed split, --placement-ranges, routes such a row to its \
+         default child)"
+    )
+}
+
 fn spill_log_row(
     spill: &mut TreeSpill<'_>,
     replay: &Replay,
@@ -148,11 +157,7 @@ fn spill_log_row(
 ) -> Result<(), String> {
     spill.first_sight(id, "input generation")?;
     let Some(document) = replay.documents.get(&id) else {
-        return Err(format!(
-            "live source id {id} has a vector and no document; a re-placement split evaluates \
-             the tree on documents (a code-keyed split, --placement-ranges, routes such a row \
-             to its default child)"
-        ));
+        return Err(no_document(id));
     };
     let key = replay.stable_keys.get(&id);
     let (index, document) = spill.route_row(id, document.clone(), key)?;
@@ -214,14 +219,8 @@ fn spill_segments(spill: &mut TreeSpill<'_>) -> Result<(), String> {
                     context()
                 ));
             }
-            let rows = bm25.next_doc_id();
-            if u64::from(rows) != meta.rows {
-                return Err(format!(
-                    "{}: the store has {rows} rows, the metadata {}",
-                    context(),
-                    meta.rows
-                ));
-            }
+            let rows = u32::try_from(meta.rows)
+                .map_err(|_| format!("{}: its rows exceed u32", context()))?;
             let transposes = transpose_segment(bm25, &context)?;
             let bytes = transposes.iter().map(|t| t.bytes() as u64).sum::<u64>();
             let stats = &mut spill.stats;
@@ -266,6 +265,9 @@ fn spill_segment_row(
     spill.first_sight(id, "source")?;
     let (_, tables) = spill.plan.sources.as_ref().expect("segment sources");
     let bm25 = shard.set.bm25(segment.segment);
+    if !bm25.has_document(row) {
+        return Err(no_document(id));
+    }
     let document = super::reconstruct::reconstruct_document(bm25, row, tables, true)
         .map_err(|e| format!("{}: {e}", segment.context()))?;
     let (index, document) = spill.route_row(id, document, None)?;

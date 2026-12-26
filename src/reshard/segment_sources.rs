@@ -4,8 +4,10 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::pb::wal::wal_record;
+use crate::segments::TextAnalysis;
 use crate::wal::{self, RecordReader, WalManifest};
 
+use super::child_build::FieldLayers;
 use super::replay::read_gen_manifest;
 use super::source_agreement::PinnedSources;
 use super::ColumnTables;
@@ -46,19 +48,36 @@ impl SegmentSourceShard {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SourceTables {
     pub(crate) fields: Vec<String>,
-    pub(crate) fingerprints: Vec<u64>,
+    pub(crate) analysis: TextAnalysis,
     pub(crate) position_fields: Vec<String>,
     pub(crate) sentence_fields: Vec<String>,
     pub(crate) columns: ColumnTables,
+}
+
+impl SourceTables {
+    pub(super) fn layers(&self) -> FieldLayers {
+        FieldLayers {
+            positions: self.position_fields.clone(),
+            sentences: self.sentence_fields.clone(),
+        }
+    }
+
+    /// Take the tables of one more segment. They must be these, with an
+    /// analysis per field that agrees with what is known so far and can add
+    /// to it. Returns `false` for any other.
+    pub(crate) fn admit(&mut self, segment: &SourceTables) -> bool {
+        self.fields == segment.fields
+            && self.position_fields == segment.position_fields
+            && self.sentence_fields == segment.sentence_fields
+            && self.columns == segment.columns
+            && self.analysis.admit(&segment.analysis)
+    }
 }
 
 /// The field and column tables a sealed store declares, in index order.
 pub(crate) fn segment_tables(bm25: &crate::postings::Bm25Reader) -> SourceTables {
     let fields: Vec<String> = (0..bm25.field_count())
         .map(|f| bm25.field_name(f).to_string())
-        .collect();
-    let fingerprints: Vec<u64> = (0..bm25.field_count())
-        .map(|f| bm25.analysis_fingerprint(f))
         .collect();
     let position_fields: Vec<String> = (0..bm25.field_count())
         .filter(|&f| bm25.field_has_positions(f))
@@ -99,35 +118,47 @@ pub(crate) fn segment_tables(bm25: &crate::postings::Bm25Reader) -> SourceTables
     };
     SourceTables {
         fields,
-        fingerprints,
+        analysis: TextAnalysis::of(bm25),
         position_fields,
         sentence_fields,
         columns,
     }
 }
 
+/// The index path of the shard whose log generation is `gen`:
+/// `<index>.tv.wal/gen-N` -> `<index>.tv`. `None` for a log directory of
+/// another name.
+fn index_path_of_gen(gen: &Path) -> Option<PathBuf> {
+    let wal_dir = gen.parent()?;
+    let index = wal_dir.file_name()?.to_str()?.strip_suffix(".wal")?;
+    Some(wal_dir.with_file_name(index))
+}
+
 /// The catalog root of the shard whose log generation is `gen`:
 /// `<index>.tv.wal/gen-N` -> `<index>.tv.segments`.
 fn segments_root_of_gen(gen: &Path) -> Result<PathBuf, String> {
-    let wal_dir = gen.parent().ok_or_else(|| {
+    let index_path = index_path_of_gen(gen).ok_or_else(|| {
         format!(
-            "{}: a generation directory has a log directory above it",
+            "{}: the log directory is not named <index>.wal, so the segment catalog beside it \
+             cannot be found; split from the logs instead",
             gen.display()
         )
     })?;
-    let name = wal_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| format!("{}: log directory has no name", wal_dir.display()))?;
-    let Some(index) = name.strip_suffix(".wal") else {
-        return Err(format!(
-            "{}: the log directory is not named <index>.wal, so the segment catalog beside it \
-             cannot be found; split from the logs instead",
-            wal_dir.display()
-        ));
-    };
-    let index_path = wal_dir.with_file_name(index);
     Ok(crate::node::segments_root(&index_path))
+}
+
+/// The rows the shard of the log generation `gen` has sealed, by the
+/// catalog beside the log. `None` for a log that lies without one, as an
+/// archived log does.
+pub(super) fn sealed_rows_beside(gen: &Path) -> Result<Option<u64>, String> {
+    let Some(index_path) = index_path_of_gen(gen) else {
+        return Ok(None);
+    };
+    let root = crate::node::segments_root(&index_path);
+    if !crate::node::probe_path_exists(&root, "segment catalog")? {
+        return Ok(None);
+    }
+    crate::node::sealed_row_tip(&index_path).map(Some)
 }
 
 /// `<index>.tv` of a catalog root `<index>.tv.segments`.
@@ -343,4 +374,33 @@ pub(crate) fn open_segment_exact(
         ));
     }
     Ok(Some(store))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One store cannot hold both, although their analysis agrees.
+    #[test]
+    fn a_segment_with_other_tables_is_not_admitted() {
+        let tables = SourceTables {
+            fields: vec!["body".into()],
+            analysis: TextAnalysis::default(),
+            position_fields: Vec::new(),
+            sentence_fields: Vec::new(),
+            columns: ColumnTables::default(),
+        };
+        let changes: [fn(&mut SourceTables); 4] = [
+            |other| other.fields = vec!["title".into()],
+            |other| other.position_fields.push("body".into()),
+            |other| other.sentence_fields.push("body".into()),
+            |other| other.columns.integers.push("year".into()),
+        ];
+        for change in changes {
+            let mut other = tables.clone();
+            change(&mut other);
+            assert!(!tables.clone().admit(&other), "{other:?}");
+        }
+        assert!(tables.clone().admit(&tables));
+    }
 }

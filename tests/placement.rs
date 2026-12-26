@@ -356,8 +356,7 @@ fn boolean(must: Vec<SelectionQuery>) -> SelectionQuery {
             must,
             should: Vec::new(),
             must_not: Vec::new(),
-            minimum_should_match: 0,
-            aggregate: None,
+            ..Default::default()
         })),
     }
 }

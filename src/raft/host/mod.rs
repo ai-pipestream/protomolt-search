@@ -9,6 +9,8 @@ mod membership;
 mod observe;
 mod propose;
 mod start;
+#[cfg(test)]
+mod status_tests;
 
 pub use self::config::{HostConfig, NoNetwork};
 #[cfg(any(test, feature = "fault-injection"))]

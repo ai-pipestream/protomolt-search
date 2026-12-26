@@ -102,7 +102,7 @@ impl<'a> DecomposedRun<'a> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<(), Status> {
-        if !self.round.terms().is_empty() {
+        if !self.round.lexical().terms.is_empty() {
             let admission = coordinator.vector_read_barrier()?;
             for task in self.spawn_lexical(coordinator, &admission)? {
                 let (shard, response) = task.await.map_err(|error| {

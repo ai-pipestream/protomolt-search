@@ -1,7 +1,7 @@
 //! Document-mode requests that are refused by name, never reinterpreted.
 
 use super::*;
-use pipestream_search::pb::{BoostQuery, QueryStreamRequest};
+use pipestream_search::pb::BoostQuery;
 
 /// A document-mode request over the dense leaf.
 fn base(fleet: &Fleet, document: (Option<CollapseSpec>, DocumentMode)) -> QueryRequest {
@@ -96,24 +96,4 @@ async fn parts_a_chunk_outside_the_pool_cannot_carry_are_refused() {
         Code::InvalidArgument,
         "does not combine with a boost",
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn query_stream_refuses_document_mode() {
-    let fleet = start_fleet().await;
-    let request = QueryStreamRequest {
-        query: Some(base(
-            &fleet,
-            with_document("parent_id", 0, mode(8, DocumentChunkOrder::Score)),
-        )),
-        ..Default::default()
-    };
-    let status = fleet
-        .coordinator
-        .query_stream(Request::new(request))
-        .await
-        .err()
-        .expect("refused before the stream opens");
-    assert_eq!(status.code(), Code::InvalidArgument);
-    assert!(status.message().contains("unary Query route"), "{status:?}");
 }

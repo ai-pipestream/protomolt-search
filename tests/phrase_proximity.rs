@@ -15,9 +15,8 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, selection_query, AddDocumentsRequest, AnalysisSpec, Bm25Hit, Bm25SearchRequest,
-    Bm25SearchResponse, CompositeSearchStrategy, DocumentField, FlushRequest, LexicalQuery,
-    PhraseMatch, QueryField, QueryRequest, ScoreStage, SearchQuery, SelectionQuery,
-    SelectionScoreStrategy, SingleScore,
+    Bm25SearchResponse, DocumentField, FlushRequest, LexicalQuery, PhraseMatch, QueryField,
+    QueryRequest, ScoreStage, SearchQuery, SelectionQuery,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store};
 use pipestream_search::proximity;
@@ -31,6 +30,11 @@ use dir::tempdir;
 #[path = "common/ingest.rs"]
 mod ingest;
 use ingest::ingest;
+
+#[path = "phrase_proximity/boolean_clauses.rs"]
+mod boolean_clauses;
+#[path = "phrase_proximity/hybrid_legs.rs"]
+mod hybrid_legs;
 
 /// `(body, title)`. Under `body_spec` (whitespace tokens, STRIP_INVISIBLE,
 /// Porter): doc 2's soft hyphen is a token that normalizes to nothing, so
@@ -436,16 +440,13 @@ async fn a_mixed_fleet_refuses_rather_than_matching_half_the_corpus() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_query_adapter_serves_the_single_lexical_leaf_and_refuses_the_rest() {
+async fn the_query_adapter_serves_the_single_lexical_leaf() {
     let fleet = native_fleet().await;
     let lexical = |slop: u32| LexicalQuery {
         text: "new york".into(),
         analysis: Some(body_spec()),
-        score_stages: Vec::new(),
         phrase: Some(PhraseMatch { slop }),
-        prefixes: Vec::new(),
-        synonyms: Vec::new(),
-        synonyms_off: false,
+        ..Default::default()
     };
     let leaf = |slop: u32| SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
@@ -473,31 +474,6 @@ async fn the_query_adapter_serves_the_single_lexical_leaf_and_refuses_the_rest()
             .collect();
         assert_eq!(got, signature(&direct.hits), "slop {slop}");
     }
-    // Composite and boolean shapes refuse the constraint by name.
-    let composite = SelectionQuery {
-        node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
-            operator: 0,
-            clauses: vec![leaf(0)],
-            scoring: Some(SelectionScoreStrategy {
-                strategy: Some(
-                    pipestream_search::pb::selection_score_strategy::Strategy::Single(
-                        SingleScore {},
-                    ),
-                ),
-            }),
-        })),
-    };
-    let error = SearchService::query(
-        &fleet.coordinator,
-        Request::new(QueryRequest {
-            k: 10,
-            selection: Some(composite),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.message().contains("phrase"), "{}", error.message());
     for handle in fleet.handles {
         handle.abort();
     }

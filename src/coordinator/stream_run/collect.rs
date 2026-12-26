@@ -148,7 +148,8 @@ impl StreamRun<'_> {
         for shard in 0..self.completion.summaries.len() {
             let silent = self.completion.scanning(shard)
                 && !self.completion.heard[shard]
-                && !self.completion.by_replica[shard];
+                && !self.completion.by_replica[shard]
+                && self.completion.replica_error[shard].is_none();
             if silent {
                 self.fanout.hedge(shard, self.completion.last_floor);
             }
@@ -166,6 +167,11 @@ impl StreamRun<'_> {
     ) -> Result<(), Status> {
         if self.fail_over(shard, &error) {
             return Ok(());
+        }
+        if self.completion.summaries[shard].is_some() {
+            if let Some(broke) = self.fanout.breaks_after_scan(shard, &error) {
+                return Err(broke);
+            }
         }
         let error = self.copy_error(shard, &error);
         coordinator.shard_failed(shard, &error);
@@ -211,7 +217,7 @@ impl StreamRun<'_> {
 
     /// The error a shard ends with: a copy's failure, or its timeout, is
     /// weighed with the failure of the copy asked before it.
-    fn copy_error(&self, shard: usize, error: &Status) -> Status {
+    pub(super) fn copy_error(&self, shard: usize, error: &Status) -> Status {
         match (
             &self.completion.failed_over[shard],
             &self.completion.replica_error[shard],
@@ -242,7 +248,7 @@ impl StreamRun<'_> {
         // A copy that failed before sending anything leaves the answer the
         // rows held from the copy asked before it.
         if let Some((stash, pruned_before)) = self.completion.stashed[shard].take() {
-            self.collector.restore(stash, self.query.k)?;
+            self.collector.restore(stash)?;
             self.completion.pruned_with[shard] = pruned_before;
         }
         self.fanout.leave_out(shard);
@@ -304,7 +310,7 @@ impl StreamRun<'_> {
         let ends_at_summary = self.ends_at_summary();
         let summary = match message.payload {
             Some(stream_search_response::Payload::Batch(batch)) => {
-                return self.batch(coordinator, shard, &batch);
+                return self.batch(coordinator, shard, batch);
             }
             Some(stream_search_response::Payload::IdentityReady(ready)) if !ends_at_summary => {
                 ready
@@ -343,7 +349,7 @@ impl StreamRun<'_> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
         shard: usize,
-        batch: &crate::pb::StreamSearchBatch,
+        batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
         let update = self.collector.batch(shard, batch, self.query.k)?;
         if let Some(floor) = self.completion.batch(update) {
@@ -377,21 +383,8 @@ impl StreamRun<'_> {
             summary.issues.clone(),
         )?;
         if !self.query.collapse {
-            if summary.scoring_fingerprint.is_empty() {
-                return Err(Status::failed_precondition(format!(
-                    "shard {shard} completed without a vector scoring fingerprint"
-                )));
-            }
-            match self.scoring_fingerprint.as_ref() {
-                Some(expected) if expected != &summary.scoring_fingerprint => {
-                    return Err(Status::failed_precondition(format!(
-                        "shard {shard} vector scoring fingerprint {} differs from {expected}",
-                        summary.scoring_fingerprint
-                    )));
-                }
-                None => self.scoring_fingerprint = Some(summary.scoring_fingerprint.clone()),
-                _ => {}
-            }
+            let told = format_args!("shard {shard}");
+            summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         }
         Ok(())
     }
