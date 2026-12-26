@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod leftover_copies;
+mod lost_shards;
 mod needed_copies;
 mod reconcile;
 mod replaced;
