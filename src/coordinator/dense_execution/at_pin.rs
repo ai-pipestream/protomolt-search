@@ -28,7 +28,7 @@ impl BackendsAtPin {
             && self.0.iter().all(|(shard, _, answer)| match answer {
                 Ok(at) => {
                     pinned.shard_lost(*shard)
-                        || StatsClaim::required(at.stats_epoch, &at.stats_incarnation)
+                        || StatsClaim::required(at.read_epoch, &at.read_incarnation)
                             .is_ok_and(|claim| claims.get(*shard) == Some(&claim))
                 }
                 Err(_) => true,
@@ -48,6 +48,13 @@ impl CoordinatorServiceImpl {
         }
         let ((mut pinned, reads), backends) =
             tokio::try_join!(self.pin_read_versions(), self.ask_backends())?;
+        for (shard, _, answer) in &backends.0 {
+            if let Ok(at) = answer {
+                // True of the target whichever version it answered at.
+                let addr = &self.node_addrs[*shard];
+                self.health.leaves_reported(addr, at.leaf_shards);
+            }
+        }
         if backends.stand_for(&self.node_addrs, &pinned) {
             pinned.backends_at_pin = Some(Arc::new(backends));
         }
