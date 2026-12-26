@@ -54,6 +54,10 @@ pub fn select_filtered_ann_strategy(
 pub struct BoundOnePassQuery {
     /// The query text without the words its structured predicates stand for.
     pub residual_text: String,
+    /// The predicates stand for the whole query, stop words aside ("in
+    /// 2024"). `residual_text` is the whole query then, to rank by, and no
+    /// document has to contain any of it.
+    pub filters_alone: bool,
     /// Multi-word and single-word synonym expansions matched by `turbo-matcher`.
     pub synonym_expansions: Vec<SynonymExpansion>,
     /// Synthesized CEL predicate string for extracted structured filters (`""` when none).
@@ -128,7 +132,9 @@ fn number(column: &str, key: Option<&str>, op: Op, value: V) -> FilterExpr {
 /// The interval a date phrase names, on the date column. The analyzer says
 /// which ends it has and whether each belongs to it, so the comparison word
 /// adds nothing: "before" has no start, "since" no end. `None` for a phrase
-/// without an interval ("for 3 days") and for one no instant is in.
+/// without an interval ("for 3 days"), for one no instant is in, and for a
+/// time of day without a day ("3pm", "in the morning"): its ends count from
+/// midnight, so they name no instant.
 fn date_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> Option<FilterExpr> {
     let P::Temporal(t) = &f.payload else {
         return None;
@@ -136,7 +142,8 @@ fn date_filter(f: &StructuredFilterPlan, c: &NlpColumnSpec) -> Option<FilterExpr
     let (start, end) = (t.start_epoch_seconds, t.end_epoch_seconds);
     let closed = t.start_inclusive && t.end_inclusive;
     let empty = |(start, end)| start > end || (start == end && !closed);
-    if c.date_column.is_empty() || start.zip(end).is_some_and(empty) {
+    let without_a_day = matches!(t.kind.name(), "time" | "timerange");
+    if c.date_column.is_empty() || without_a_day || start.zip(end).is_some_and(empty) {
         return None;
     }
     let bound = |op, seconds: i64| {
@@ -286,7 +293,7 @@ pub fn bind_one_pass_query(
 ) -> Result<BoundOnePassQuery, Status> {
     columns.validate()?;
     let bound = compile_structured_filters(plan, columns);
-    let residual_text = words::left_to_match(plan, &bound.spans)?;
+    let left = words::left_to_match(plan, &bound.spans)?;
     let clauses: Vec<_> = bound.exprs.iter().map(diagnostic_cel).collect();
     let synthesized_cel = clauses.join(" && ");
     let caller = crate::cel::compile_filter(caller_cel.unwrap_or_default())?;
@@ -305,7 +312,8 @@ pub fn bind_one_pass_query(
         }
     }
     Ok(BoundOnePassQuery {
-        residual_text,
+        residual_text: left.text,
+        filters_alone: left.nothing,
         synonym_expansions,
         synthesized_cel,
         filter_expr,

@@ -96,6 +96,11 @@ enum QueryStage {
   // A shard lost here leaves the documents incomplete
   // (`QueryGroup.complete` = false).
   QUERY_STAGE_DOCUMENT_EXPANSION = 7;
+  // The listing of documents without a score, by id or in the order of a
+  // column: a query of filters alone, a text query sorted by a column, and
+  // the documents that follow the scored ones when filters stand for the
+  // whole text.
+  QUERY_STAGE_BROWSE = 8;
 }
 
 // One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.
