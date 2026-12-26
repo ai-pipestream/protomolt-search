@@ -9,8 +9,8 @@ use tonic::{Code, Request};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, GetClusterPlanRequest, HealthRequest, LogPosition, NodeCapacity, NodeLease,
-    RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, GetClusterPlanRequest, HealthRequest, HealthResponse, LogPosition, NodeCapacity,
+    NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
@@ -204,27 +204,7 @@ impl NodeAgent {
             }
             None => (health.wal_generation, true),
         };
-        // A primary states its own log tip; a placed replica the primary
-        // position its catch-up has applied through. A configured copy the
-        // plane made a replica follows no primary yet, so it states none.
-        let log_position = if role == ShardReplicaRole::Primary as i32 {
-            health.wal_clocked.then_some(LogPosition {
-                wal_generation: health.wal_generation,
-                clock: health.wal_high_watermark,
-                log_id: health.wal_log_id.clone(),
-            })
-        } else {
-            let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
-            shard
-                .placed
-                .as_ref()
-                .filter(known)
-                .map(|placed| LogPosition {
-                    wal_generation: placed.cursor_generation,
-                    clock: placed.cursor_clock,
-                    log_id: placed.cursor_log.clone(),
-                })
-        };
+        let log_position = log_position_of(role, &health, shard.placed.as_ref());
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -286,4 +266,28 @@ fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
         ));
     }
     Ok(lease)
+}
+
+/// How far the copy's log reaches. A primary states its own log tip; a
+/// placed replica the primary position its catch-up has applied through. A
+/// configured copy the plane made a replica follows no primary yet, so it
+/// states none.
+fn log_position_of(
+    role: i32,
+    health: &HealthResponse,
+    placed: Option<&PlacedShard>,
+) -> Option<LogPosition> {
+    if role == ShardReplicaRole::Primary as i32 {
+        return health.wal_clocked.then(|| LogPosition {
+            wal_generation: health.wal_generation,
+            clock: health.wal_high_watermark,
+            log_id: health.wal_log_id.clone(),
+        });
+    }
+    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
+    placed.filter(known).map(|placed| LogPosition {
+        wal_generation: placed.cursor_generation,
+        clock: placed.cursor_clock,
+        log_id: placed.cursor_log.clone(),
+    })
 }
