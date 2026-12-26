@@ -125,3 +125,21 @@ async fn a_shard_that_opens_before_a_second_report_is_not_reported_as_closed() {
     let telling = it.agent.report_closed(&[], &it.plan);
     assert_eq!(it.heard(telling, async {}).await, []);
 }
+
+/// The plane has agreed that the shard opens. A report that waits for its turn
+/// meanwhile says that it is open, not that it is still closed.
+#[tokio::test]
+async fn a_shard_that_opens_is_open_before_the_next_report() {
+    let it = Told::new("turn-lifted").await;
+    it.serve().await;
+    it.agent.close(&it.agent.served("s0").unwrap(), 7).unwrap();
+    let telling = async {
+        let opens = it.agent.settle_moves(&it.plan);
+        let reports = it.agent.report_shard_with("s0", &it.plan);
+        let (opened, reported) = tokio::join!(opens, reports);
+        opened.and(reported.map(drop)).unwrap();
+    };
+    let heard = it.heard(telling, async {}).await;
+    let closed_for: Vec<u64> = heard.iter().map(|copy| copy.closed_for).collect();
+    assert_eq!(closed_for, [0, 0]);
+}
