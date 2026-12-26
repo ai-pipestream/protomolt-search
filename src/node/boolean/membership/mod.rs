@@ -6,7 +6,6 @@ mod prepass;
 mod resolve;
 
 pub(in crate::node) use domains::filter_leaf_domains;
-pub(in crate::node) use prepass::lexical_field_index;
 use prepass::{check_leaf_bindings, filter_domains, shard_authority, universe, LexicalPrepass};
 use resolve::BooleanMembership;
 

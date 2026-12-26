@@ -179,7 +179,7 @@ fn run_vector_rescore(
 fn run_exact_vector_rescore(
     state: &Arc<RwLock<ShardState>>,
     offset: u64,
-    parallel: usize,
+    lane: &HeldLane,
     req: ExactVectorRescoreRequest,
 ) -> Result<ExactVectorRescoreResponse, Status> {
     let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
@@ -220,14 +220,8 @@ fn run_exact_vector_rescore(
     }
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, offset, Some(n))?;
     let slots = exact.filter_present_slots(slots);
-    let scored = score_exact_slots_checked(
-        exact,
-        dim,
-        &req.vector,
-        &slots,
-        req.max_logical_bytes,
-        parallel,
-    )?;
+    let scored =
+        score_exact_slots_checked(exact, dim, &req.vector, &slots, req.max_logical_bytes, lane)?;
     Ok(ExactVectorRescoreResponse {
         hits: scored
             .rows
@@ -271,17 +265,9 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let offset = self.config.slot_offset;
             let state = self.state.clone();
-            let parallel = resolved_rerank_parallel(self.config.rerank_parallel);
-            let lanes = crate::exact_vectors::rerank_task_count(req.candidate_ids.len(), parallel);
-            let permits = self
-                .rerank_slots
-                .clone()
-                .acquire_many_owned(lanes as u32)
-                .await
-                .map_err(|_| Status::unavailable("exact rerank worker budget closed"))?;
+            let lane = self.exact_lanes.hold().await?;
             let result = tokio::task::spawn_blocking(move || {
-                let _permits = permits;
-                run_exact_vector_rescore(&state, offset, parallel, req)
+                run_exact_vector_rescore(&state, offset, &lane, req)
             })
             .await
             .map_err(|e| Status::internal(format!("exact vector rescore task failed: {e}")))??;

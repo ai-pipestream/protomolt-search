@@ -4178,10 +4178,15 @@ message Bm25QueryResponse {
 // One message on the client-to-shard leg of `Bm25QueryStream`.
 message Bm25QueryStreamRequest {
   oneof payload {
-    // Opens the scan. Exactly one per stream, first message; the same
-    // request the unary Bm25Query takes, `min_score` included (the
-    // relay's floors arrive on top of it, never instead of it).
+    // Opens the scan with the request the unary Bm25Query takes,
+    // `min_score` included (the relay's floors arrive on top of it, never
+    // instead of it). Exactly one of `start` and `phrase_start` per
+    // stream, as the first message; one sent later is ignored.
     Bm25QueryRequest start = 1;
+    // Opens the scan with the request the unary Bm25PhraseQuery takes, for
+    // a PhraseSearch. Its candidates and floors carry the phrase leg's
+    // evidence, and its completion's response is the unary one.
+    Bm25PhraseQueryRequest phrase_start = 4;
     // Raises the shard's score floor mid-scan. Same monotone contract
     // as the vector relay: senders only raise, receivers ignore
     // non-raises. Values are emission-safe seeds (one f32 ULP below a
@@ -4221,7 +4226,8 @@ message Bm25StreamCompletion {
   // projections, facets, and known-column flags.
   Bm25QueryResponse response = 2;
   // SHA-256 identity of the BM25 score space: analyzed terms/field order,
-  // global statistics, k1/b, field weights/fingerprints, and score stages.
+  // global statistics, k1/b, field weights/fingerprints, score stages, and a
+  // `phrase_start`'s leg and term weights.
   // k, min_score, filters, projections, and stats epochs do not change a
   // score and are deliberately excluded. Every shard must report the same
   // non-empty value.
@@ -5130,6 +5136,13 @@ message HybridShardRequest {
   optional uint32 floor_greediness_ppm = 26;
   optional uint32 floor_clamp_min = 27;
   bool staged_selection = 28;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string bm25_field = 31;
+  // Positional phrase constraint over `terms`, on the BM25 leg alone: that
+  // leg lists only documents that hold the window. Same contract as
+  // Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 32;
 }
 
 // One fused hit in a shard's hybrid result, with per-leg provenance.
@@ -5281,6 +5294,12 @@ message HybridSearchRequest {
   // field is read; each shard refuses a model other than the one its field
   // holds, and a shard that declares no embedding refuses every model.
   string embedding_model = 30;
+  // Phrase or proximity constraint on `text`, as `Bm25SearchRequest.phrase`
+  // (docs/phrase-proximity.md). It gates the BM25 leg alone: a document
+  // without the window has no BM25 score, and stays a hit where the vector
+  // leg found it. Cannot be combined with `pre_analyzed_terms`, which carry
+  // no token positions.
+  PhraseMatch phrase = 31;
 }
 
 // Profile of one hybrid query; populated only when the request set
@@ -5448,6 +5467,13 @@ message ShardLegsRequest {
   // where more than 1,048,576 rows tie the `k`-th refuses the call
   // (FAILED_PRECONDITION naming the leg) instead of leaving any out.
   bool tie_complete = 28;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string bm25_field = 29;
+  // Positional phrase constraint over `terms`, on the BM25 leg alone: that
+  // leg lists only documents that hold the window. Same contract as
+  // Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 30;
 }
 
 // One raw leg hit.
@@ -5538,6 +5564,13 @@ message Bm25RescoreRequest {
   bytes expected_stats_incarnation = 11;
   // Mandatory trusted-planner view, applied before candidate scoring.
   DocumentVisibility visibility = 12;
+  // The lexical field `terms` are looked up and scored in; empty is the
+  // body. A two-term exact phrase may be one term of its bigram column.
+  string field = 13;
+  // Positional phrase constraint over `terms`: a candidate without the
+  // window is left out, as one that holds none of the terms is. Same
+  // contract as Bm25FieldLeg.phrase.
+  PhraseLeg phrase = 14;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -6172,8 +6205,9 @@ message LexicalQuery {
   repeated ScoreStage score_stages = 3;
   // Ordered-window constraint over the analyzed terms
   // (docs/phrase-proximity.md); served on the single lexical leaf through
-  // Bm25Search's phrase route and on a lexical clause of BooleanQuery,
-  // refused by name elsewhere until certified.
+  // Bm25Search's phrase route, on a lexical clause of BooleanQuery, and on
+  // the lexical leaf of a composite, where it gates that leg alone; refused
+  // by name on a boost.
   PhraseMatch phrase = 4;
   // Term prefixes expanded in the field's dictionary
   // (docs/prefix-terms.md); served on the single lexical leaf.

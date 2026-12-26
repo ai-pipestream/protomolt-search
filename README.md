@@ -668,8 +668,9 @@ phrase signal per document, so nested concepts do not stack. See
 configuration, scoring, mobile use, WAL durability, and the required reindex
 boundary.
 
-Phrase and proximity queries (`PhraseMatch` on `Bm25Search` and on the
-single lexical leaf of `Query`) are served by two opt-in per-field
+Phrase and proximity queries (`PhraseMatch` on `Bm25Search`, on
+`HybridSearch`, and on the lexical leaves of `Query`, alone, in a Boolean
+query or in a hybrid composite) are served by two opt-in per-field
 payloads: a derived bigram column (`--bigram-fields=body`) answers
 two-term exact phrases as one term, and token positions
 (`--position-fields=body`) answer longer phrases and slop exactly at the
