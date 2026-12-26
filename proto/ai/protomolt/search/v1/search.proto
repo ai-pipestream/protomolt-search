@@ -271,9 +271,9 @@ service NodeService {
   // scoring fingerprint. Cancellation, deadline, transport loss, or a
   // missing shard therefore cannot be mistaken for a complete answer. Flat and fused multi-field
   // block-max scorers both consume the live inclusive floor.
-  // A node whose scan is under way opens its response with the first message
-  // of it. A client may wait for the response before it sends its start; it
-  // must not wait for it before it sends a floor or a stop.
+  // A client sends its start with the call, and floors as they rise, without
+  // waiting for the response to open: a relay opens it after the start, and a
+  // node whose scan is under way opens it with the first message of the scan.
   rpc Bm25QueryStream(stream Bm25QueryStreamRequest) returns (stream Bm25QueryStreamResponse);
 
   // Reads raw document texts from the shard's doc store (the highlight
