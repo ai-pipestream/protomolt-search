@@ -201,13 +201,15 @@ async fn nothing_is_copied_to_or_from_a_node_that_does_not_check_which_shard_is_
 /// the source's log.
 async fn reshard(source: &str, child: &str, child_id: u64) -> Result<LiveReshardState, String> {
     let health = connect(source).await.health(HealthRequest {}).await;
+    let health = health.unwrap().into_inner();
     let source = LiveSource {
         addr: source.into(),
         hash_lo: 0,
         hash_hi: u64::MAX,
         cutoff: WalCutoff {
-            generation: health.unwrap().into_inner().wal_generation,
+            generation: health.wal_generation,
             high_watermark: 0,
+            log_id: health.wal_log_id,
         },
     };
     let child = LiveChild {
