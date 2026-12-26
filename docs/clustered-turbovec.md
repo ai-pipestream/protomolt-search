@@ -173,12 +173,15 @@ built_from = [
 The three values are `sealed_rows` of the shard's `Health` response. To set
 the backend up, for each product shard:
 
-1. Flush the shard and read `sealed_rows`:
+1. Flush the shard and read `sealed_rows`, from the root of this repository
+   because a node does not serve its proto files by reflection:
 
    ```bash
-   grpcurl -plaintext -d '{}' shard-a:50051 \
+   grpcurl -plaintext -import-path proto \
+     -proto ai/protomolt/search/v1/search.proto -d '{}' shard-a:50051 \
      ai.protomolt.search.v1.NodeService/Flush
-   grpcurl -plaintext -d '{}' shard-a:50051 \
+   grpcurl -plaintext -import-path proto \
+     -proto ai/protomolt/search/v1/search.proto -d '{}' shard-a:50051 \
      ai.protomolt.search.v1.NodeService/Health
    ```
 
