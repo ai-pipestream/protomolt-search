@@ -147,7 +147,7 @@ fn drain_places_a_copy_across_failure_domains_without_a_competing_rewrite() {
         .unwrap();
     let mut replica = action_output("s0", 7, 0, u64::MAX, 10);
     replica.role = ShardReplicaRole::Replica as i32;
-    stops_writes(&plane, "a");
+    stops_writes(&plane, "a", copy.action_id);
     complete(&plane, &target, copy.action_id, vec![replica], 100).unwrap();
     let drop_action = plane
         .plan()

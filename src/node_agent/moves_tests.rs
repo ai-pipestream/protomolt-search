@@ -27,7 +27,7 @@ use crate::replication::{is_behind, ReplicaCursor};
 
 /// Where a client writes to.
 #[derive(Clone, Copy)]
-enum Writes {
+pub(super) enum Writes {
     /// All the time, where the published route leads.
     AsRouted,
     /// To `a`, when that is about to remove its copy: the client has the first
@@ -36,24 +36,31 @@ enum Writes {
 }
 
 /// The shard `s0` of `a`, which is to be emptied, and `c`, which is to have it.
-struct Move {
+pub(super) struct Move {
     dir: PathBuf,
     plane: Channel,
-    a: NodeAgent,
-    old_addr: String,
-    c: NodeAgent,
+    pub(super) a: NodeAgent,
+    pub(super) old_addr: String,
+    pub(super) c: NodeAgent,
     writes: Writes,
     /// How many rows the client has tried to write.
     tried: Mutex<u64>,
     /// The texts of the rows that a shard took.
-    taken: Mutex<Vec<String>>,
+    pub(super) taken: Mutex<Vec<String>>,
 }
 
 impl Move {
-    async fn begun(tag: &str, writes: Writes) -> Arc<Self> {
+    pub(super) async fn begun(tag: &str, writes: Writes) -> Arc<Self> {
+        let it = Self::to_come(tag, writes, 1).await;
+        it.empty_a().await;
+        it
+    }
+
+    /// `a` is not to be emptied yet, and the shard is to have so many copies.
+    pub(super) async fn to_come(tag: &str, writes: Writes, copies: usize) -> Arc<Self> {
         let dir = directory(tag);
         let plane = DurableControlPlane::in_memory(ControlPolicy {
-            replication_factor: 1,
+            replication_factor: copies,
             split_rows: u64::MAX,
             compact_segments: u32::MAX,
             merge_rows: 0,
@@ -76,13 +83,6 @@ impl Move {
         a.register().await.unwrap();
         assert_eq!(a.report_all().await, Ok(1));
         c.register().await.unwrap();
-        let mut control = ClusterControlClient::new(plane.clone());
-        let emptied = DrainNodeRequest {
-            node_id: "a".into(),
-            lease_token: a.lease().unwrap().lease_token,
-            collection: String::new(),
-        };
-        control.drain_node(emptied).await.unwrap();
         let it = Arc::new(Self {
             dir,
             plane,
@@ -101,13 +101,30 @@ impl Move {
         it
     }
 
-    async fn plan(&self) -> ClusterPlan {
+    /// `a` is to be emptied. That ends when it registers again.
+    pub(super) async fn empty_a(&self) {
+        let mut control = ClusterControlClient::new(self.plane.clone());
+        let emptied = DrainNodeRequest {
+            node_id: "a".into(),
+            lease_token: self.a.lease().unwrap().lease_token,
+            collection: String::new(),
+        };
+        control.drain_node(emptied).await.unwrap();
+    }
+
+    /// The plane has `a` back, which is still to be emptied.
+    async fn a_is_back(&self) {
+        self.a.register().await.unwrap();
+        self.empty_a().await;
+    }
+
+    pub(super) async fn plan(&self) -> ClusterPlan {
         let mut control = ClusterControlClient::new(self.plane.clone());
         let plan = control.get_cluster_plan(GetClusterPlanRequest::default());
         plan.await.unwrap().into_inner()
     }
 
-    async fn write(&self) {
+    pub(super) async fn write(&self) {
         let plan = self.plan().await;
         let removes = |action: &PlacementAction| action.kind() == PlacementActionKind::DropReplica;
         let addr = match self.writes {
@@ -127,7 +144,7 @@ impl Move {
 
     /// Both nodes do what the plan has for them, and a client writes in between,
     /// until `a` is empty.
-    async fn done(&self) {
+    pub(super) async fn done(&self) {
         for _ in 0..10 {
             self.write().await;
             let _ = self.c.run_once().await;
@@ -140,36 +157,17 @@ impl Move {
         panic!("the shard is still to move: {:?}", self.plan().await);
     }
 
-    /// The plane hears nothing from `node` any more, and takes it for lost.
-    async fn lose(&self, node: &NodeAgent) {
+    pub(super) async fn lose(&self, node: &NodeAgent) {
         let mut control = ClusterControlClient::new(self.plane.clone());
-        let last = RenewNodeLeaseRequest {
-            node_id: node.node_id().into(),
-            lease_token: node.lease().unwrap().lease_token,
-            // The shortest that there is.
-            lease_ms: 1_000,
-            ..Default::default()
-        };
-        control.renew_node_lease(last).await.unwrap();
-        let is_lost = |it: &ClusterNode| {
-            it.node_id == node.node_id() && it.state() == ClusterNodeState::Expired
-        };
-        loop {
-            let request = ReconcileClusterRequest::default();
-            let plan = control.reconcile_cluster(request).await.unwrap();
-            if plan.into_inner().nodes.iter().any(is_lost) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        lose(&mut control, node).await;
     }
 
     /// What says that the shard of `a` is closed.
-    fn record(&self) -> PathBuf {
+    pub(super) fn record(&self) -> PathBuf {
         record_of_move(&self.a.inner.config.data_dir, "", "s0").unwrap()
     }
 
-    async fn primary(&self) -> String {
+    pub(super) async fn primary(&self) -> String {
         let mut copies = self.plan().await.replicas;
         copies.retain(|copy| copy.role() == ShardReplicaRole::Primary);
         assert_eq!(copies.len(), 1);
@@ -177,19 +175,23 @@ impl Move {
     }
 
     /// Whether a client can write a row where the route leads.
-    async fn takes_writes(&self) -> bool {
+    pub(super) async fn takes_writes(&self) -> bool {
         let before = self.taken.lock().unwrap().len();
         self.write().await;
         self.taken.lock().unwrap().len() > before
     }
 
-    fn ended(&self) {
+    pub(super) fn ended(&self) {
         self.c.stop();
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
 
     /// The texts that `c` has beside the first rows.
-    async fn moved(&self) -> Vec<String> {
+    pub(super) async fn moved(&self) -> Vec<String> {
+        self.texts_of_c().await.split_off(ROWS as usize)
+    }
+
+    pub(super) async fn texts_of_c(&self) -> Vec<String> {
         let addr = self.c.shard_addr("s0").unwrap();
         let mut client = NodeServiceClient::connect(addr).await.unwrap();
         let request = GetDocumentsRequest {
@@ -197,8 +199,29 @@ impl Move {
             ..Default::default()
         };
         let documents = client.get_documents(request).await.unwrap().into_inner();
-        let texts = documents.documents.into_iter().map(|it| it.text);
-        texts.skip(ROWS as usize).collect()
+        documents.documents.into_iter().map(|it| it.text).collect()
+    }
+}
+
+/// The plane hears nothing from `node` any more, and takes it for lost.
+pub(super) async fn lose(control: &mut ClusterControlClient<Channel>, node: &NodeAgent) {
+    let last = RenewNodeLeaseRequest {
+        node_id: node.node_id().into(),
+        lease_token: node.lease().unwrap().lease_token,
+        // The shortest that there is.
+        lease_ms: 1_000,
+        ..Default::default()
+    };
+    control.renew_node_lease(last).await.unwrap();
+    let is_lost =
+        |it: &ClusterNode| it.node_id == node.node_id() && it.state() == ClusterNodeState::Expired;
+    loop {
+        let request = ReconcileClusterRequest::default();
+        let plan = control.reconcile_cluster(request).await.unwrap();
+        if plan.into_inner().nodes.iter().any(is_lost) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
 
@@ -226,38 +249,46 @@ async fn a_moved_shard_has_the_rows_of_a_client_with_the_old_routes() {
 }
 
 /// The plane loses `a` while `c` waits for the last rows, so `c` takes over and
-/// gets the writes. It completes the copy with them, unless `a` has a row that
-/// it lacks. That one is on `a` alone, which keeps its copy then.
+/// gets the writes. Clients with the first routes can still write to `a`, until
+/// that is back and closes the shard. `c` completes the copy then, unless `a` has
+/// a row that it lacks. That one is on `a` alone, which keeps its copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
-    for has_more in [false, true] {
-        let it = Move::begun(&format!("lost-{has_more}"), Writes::AsRouted).await;
+    for (nth, last_row) in ["none", "before", "after"].into_iter().enumerate() {
+        let it = Move::begun(&format!("lost-{last_row}"), Writes::AsRouted).await;
         // The second row comes with the log, after the image.
         for _ in 0..2 {
             it.write().await;
             it.c.run_once().await.unwrap();
         }
         assert_eq!(it.primary().await, "a");
-        if has_more {
+        if last_row == "before" {
             it.write().await;
         }
         it.lose(&it.a).await;
         assert_eq!(it.primary().await, "c");
         assert!(it.takes_writes().await);
+        it.c.run_once().await.unwrap();
+        assert_eq!(it.c.stats().copies_completed.load(Ordering::Relaxed), 0);
+        if last_row == "after" {
+            let row = ["later".to_string()];
+            add_rows(&it.old_addr, &row).await.unwrap();
+        }
+        it.a_is_back().await;
+        it.a.run_once().await.unwrap();
+        let late = add_rows(&it.old_addr, &["late".into()]).await;
+        assert!(late.unwrap_err().to_string().contains(MOVES));
 
         let completed = it.c.run_once().await;
-        let _ = it.a.run_once().await;
-        match has_more {
-            false => {
-                completed.unwrap();
-                assert!(it.a.shard_ids().is_empty());
-                assert_eq!(it.moved().await, *it.taken.lock().unwrap());
-            }
-            true => {
-                let error = completed.unwrap_err();
-                assert!(error.contains("that the primary lacks"), "{error}");
-                assert_eq!(it.a.shard_ids(), ["s0"]);
-            }
+        it.a.run_once().await.unwrap();
+        if nth == 0 {
+            completed.unwrap();
+            assert!(it.a.shard_ids().is_empty());
+            assert_eq!(it.moved().await, *it.taken.lock().unwrap());
+        } else {
+            let error = completed.unwrap_err();
+            assert!(error.contains("that the primary lacks"), "{error}");
+            assert_eq!(it.a.shard_ids(), ["s0"]);
         }
         assert_eq!(it.primary().await, "c");
         assert!(it.takes_writes().await);
@@ -267,20 +298,33 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
     }
 }
 
-/// The plane has lost `a`, which `c` can still reach. `c` is the primary with
-/// the report of its copy, and clients write to it before it completes that.
+/// The plane loses `a`, which `c` can still reach, while `c` makes its copy. `c`
+/// is the primary with the report of that, and clients write to it from then on.
+/// So it takes nothing more from `a`, whether the shard was to move or to have two
+/// copies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_takes_over_with_its_report_from_a_lost_node() {
-    let it = Move::begun("lost-before", Writes::AsRouted).await;
-    it.lose(&it.a).await;
-    assert_eq!(it.primary().await, "a");
-    it.c.run_once().await.unwrap();
-    assert_eq!(it.primary().await, "c");
-    it.done().await;
-    let taken = it.taken.lock().unwrap().clone();
-    assert!(!taken.is_empty());
-    assert_eq!(it.moved().await, taken);
-    it.ended();
+    for copies in [1, 2] {
+        let it = Move::to_come(&format!("lost-before-{copies}"), Writes::AsRouted, copies).await;
+        match copies {
+            1 => it.empty_a().await,
+            _ => assert_eq!(it.a.report_all().await, Ok(1)),
+        }
+        let before = it.plan().await;
+        it.lose(&it.a).await;
+        assert_eq!(it.primary().await, "a");
+        let copy = it.c.execute_copy(&before.actions[0], &before).await;
+        copy.unwrap();
+        assert_eq!(it.primary().await, "c");
+        // The client writes when `c` is about to read the log once more.
+        assert_eq!(*it.tried.lock().unwrap(), 0);
+        it.a_is_back().await;
+        it.done().await;
+        let taken = it.taken.lock().unwrap().clone();
+        assert!(!taken.is_empty());
+        assert_eq!(it.moved().await, taken);
+        it.ended();
+    }
 }
 
 /// A flush can come after the last row that the copy has read, and leaves a
@@ -317,6 +361,8 @@ async fn a_primary_with_an_unknown_image_does_not_replace_the_old_copy() {
     let forget = |placed: &mut PlacedShard| placed.image_of.clear();
     it.c.update_placed("s0", forget).unwrap();
     assert!(it.takes_writes().await);
+    it.a_is_back().await;
+    it.a.run_once().await.unwrap();
     let error = it.c.run_once().await.unwrap_err();
     assert!(error.contains("is not known to have the rows"), "{error}");
     assert_eq!(it.c.stats().installs.load(Ordering::Relaxed), 1);
@@ -334,16 +380,8 @@ async fn a_shard_whose_move_is_called_off_takes_writes_again() {
     assert!(it.takes_writes().await);
     it.a.run_once().await.unwrap();
     assert!(!it.takes_writes().await);
-    assert!(it.plan().await.replicas[0].takes_no_writes);
-
-    // The plane can have an outdated report, so `c` looks at the shard itself.
-    let node = it.a.served("s0").unwrap().node;
-    node.lift_ingest_fence(MOVES);
-    let error = it.c.run_once().await.unwrap_err();
-    assert!(error.contains("takes writes, so shard"), "{error}");
-    assert_eq!(it.primary().await, "a");
-    it.a.run_once().await.unwrap();
-    assert!(!it.takes_writes().await);
+    let action = it.plan().await.actions[0].action_id;
+    assert_eq!(it.plan().await.replicas[0].closed_for, action);
 
     it.lose(&it.c).await;
     let mut deaf = ScriptedPlane::new(0, &[60_000]);
@@ -356,7 +394,10 @@ async fn a_shard_whose_move_is_called_off_takes_writes_again() {
     *it.a.inner.control.lock().unwrap() = reached;
     it.a.run_once().await.unwrap();
     assert!(it.takes_writes().await && is_absent(&it.record()));
-    assert!(!it.plan().await.replicas[0].takes_no_writes);
+    // What `a` said before does not end the move any more.
+    let plan = it.plan().await;
+    assert_eq!(plan.replicas[0].closed_for, 0);
+    assert_ne!(plan.actions[0].action_id, action);
     it.a.stop();
     it.ended();
 }
@@ -382,17 +423,16 @@ async fn a_moved_shard_takes_no_writes_after_a_start() {
     let addr = again.shard_addr("s0").unwrap();
     let refused = add_rows(&addr, &["late".into()]).await.unwrap_err();
     assert!(refused.to_string().contains(MOVES), "{refused}");
-    // As if the node had been lost before it closed the shard. One that is
-    // closed for another reason stays so.
+    // As if the record had been lost. That the shard is closed for another reason
+    // as well changes nothing.
     again.forget_move("s0").unwrap();
     let node = again.served("s0").unwrap().node;
+    node.lift_ingest_fence(MOVES);
     again.register().await.unwrap();
     node.fence_clients("it splits".into());
     again.first_report().await.unwrap();
-    assert_eq!(node.fence_of_clients().as_deref(), Some("it splits"));
-    assert!(is_absent(&it.record()));
+    assert!(it.record().is_file());
     node.lift_ingest_fence("it splits");
-    again.first_report().await.unwrap();
     assert_eq!(node.fence_of_clients().as_deref(), Some(MOVES));
     drop(node);
     add_rows(&addr, &["late".into()]).await.unwrap_err();

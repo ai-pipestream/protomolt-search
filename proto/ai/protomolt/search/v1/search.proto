@@ -1415,10 +1415,6 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
-  // Whether the shard takes nothing from clients, because another node takes
-  // it over or has done so. Every stream that was open has ended, so its rows
-  // are final but for what its primary's log brings.
-  bool takes_no_writes = 30;
 }
 
 message ClusterHealthRequest {
@@ -7727,11 +7723,26 @@ message ShardReplicaState {
   // stays, so searches go on to a replica and writes fail, and no copy,
   // split, merge or removal is planned from it.
   string closed = 19;
-  // Whether the copy takes nothing from clients any more, as its health
-  // reports it (HealthResponse.takes_no_writes). A shard that moves to another
-  // node (PlacementAction.hands_over) is taken over only once its primary
-  // reports this, so the new primary has every row that the old one took.
-  bool takes_no_writes = 20;
+  // The action for which the copy takes nothing from clients any more; 0 while
+  // it takes writes. A shard that moves to another node
+  // (PlacementAction.hands_over) is taken over only once its old copy is closed
+  // for that very action, so the new primary has every row that the old one
+  // took. The node lets clients in again only after the plane has taken a report
+  // with 0 here. That gives an action which was still pending another number, so
+  // it can't be completed with what was said before. The plane refuses such a
+  // report of a node that takes its copy for the primary when that is another
+  // one by now: the old copy stays closed.
+  uint64 closed_for = 20;
+  // The COPY_REPLICA action for which the copy has the image of its source, and
+  // the log up to the lag bound; 0 for none. The source closes for the action
+  // then. When its log starts anew before the end, the copy needs another image,
+  // and says 0 until it has that.
+  uint64 caught_up_for = 21;
+  // The node has removed the copy, or an operator has stated that its files are
+  // lost. `ready` is false beside it. Nobody can write to such a copy, so
+  // nothing waits for its last rows: when it was the primary, a ready replica
+  // takes over at once.
+  bool removed = 22;
 }
 
 message ReportShardRequest {
@@ -7874,13 +7885,12 @@ message PlacementAction {
   // and completion fails children on any other range. Empty for every
   // other kind.
   repeated SlotRange child_slot_ranges = 14;
-  // COPY_REPLICA only: the shard moves. The target becomes its primary when it
-  // completes the action, and the source's copy goes. The source stops taking
-  // writes from clients as soon as the target's copy is ready, and reports it
-  // (ShardReplicaState.takes_no_writes). The action cannot be completed before
-  // that, and the target does not become the primary earlier. False when the
-  // source's node is lost: the target takes over at once then, and takes
-  // nothing more from the source.
+  // COPY_REPLICA only: the copy on the source goes when the action is completed,
+  // and the target is the primary from then on. The source stops taking writes
+  // from clients for this action once the target has caught up for it
+  // (ShardReplicaState.caught_up_for), or once the target has become the primary
+  // because the source's node was lost. It reports that
+  // (ShardReplicaState.closed_for), and the action can't be completed before.
   bool hands_over = 15;
 }
 

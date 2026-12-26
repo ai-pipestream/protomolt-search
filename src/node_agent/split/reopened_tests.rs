@@ -7,7 +7,8 @@ use super::open_row::{
 };
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
-use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
+use crate::node_agent::moves_tests::lose;
+use crate::pb::{CompactShardRequest, ReportShardRequest};
 use crate::replication::ReplicaCursor;
 
 /// No control plane answers there.
@@ -166,7 +167,8 @@ async fn a_source_opens_again_under_a_plane_that_does_not_know_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Node b has every row of the source, and the plane makes it the primary.
+/// Node b has every row of the source, and becomes the primary while the plane
+/// has lost node a.
 async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAgent, Client) {
     let held = source(&dir.join("b")).await;
     let mut client = NodeServiceClient::connect(held.addr.clone()).await.unwrap();
@@ -186,12 +188,8 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
         ..Default::default()
     };
     plane.client.report_shard(report).await.unwrap();
-    let leaving = DrainNodeRequest {
-        node_id: "a".to_string(),
-        lease_token: running.agent.lease().unwrap().lease_token,
-        ..Default::default()
-    };
-    plane.client.drain_node(leaving).await.unwrap();
+    lose(&mut plane.client, &running.agent).await;
+    running.agent.register().await.unwrap();
     plane.reconcile().await;
     (other, client)
 }

@@ -25,7 +25,9 @@ fn copy_to(plane: &DurableControlPlane, node: &NodeLease, now: u64) {
     let mut copies = plan.actions.iter().filter(|one| one.kind == kind);
     let copy = copies.find(|one| one.target_node_id == node.node_id);
     let copy = copy.expect("a copy for the node");
-    stops_writes(plane, &copy.source_node_id);
+    if copy.hands_over {
+        stops_writes(plane, &copy.source_node_id, copy.action_id);
+    }
     let copied = replica_state("s0", ShardReplicaRole::Replica, 10, 1, 0..=u64::MAX);
     complete(plane, node, copy.action_id, vec![copied], now).unwrap();
 }

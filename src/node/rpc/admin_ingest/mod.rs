@@ -42,8 +42,6 @@ impl NodeServiceImpl {
         &self,
         _request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        // Before the counts: once this is true, they are final.
-        let takes_no_writes = self.takes_no_writes();
         let guard = read_shard(&self.state);
         let (num_vectors, dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
             match guard.index.as_ref() {
@@ -111,7 +109,6 @@ impl NodeServiceImpl {
             wal_high_watermark,
             wal_clocked,
             document_slots,
-            takes_no_writes,
         }))
     }
 

@@ -4,9 +4,8 @@ use tonic::Status;
 
 use crate::pb::PlacementActionKind;
 
-use super::super::moves::REBALANCE;
 use super::super::state::{
-    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    replica_key, ActionSpec, StoredAction, StoredReplica, StoredRole, StoredState,
 };
 use super::super::DurableControlPlane;
 
@@ -57,7 +56,8 @@ impl DurableControlPlane {
                 "COPY_REPLICA completion needs exactly one output",
             ));
         };
-        Self::check_can_take_over(state, completion.action, source)?;
+        Self::check_can_go(state, completion.action)?;
+        let is_handed_over = Self::hands_over(state, completion.action);
         Self::require_same_contract(output, source, completion.action.target_generation)?;
         // One that took over when the primary was lost has writes of its own
         // since, and its node has compared the logs.
@@ -85,12 +85,7 @@ impl DurableControlPlane {
         };
         state.replicas.insert(key, copied);
         Self::keep_copy(state, output);
-        let source_state = state
-            .nodes
-            .get(&source.node_id)
-            .map(|node| node.state)
-            .unwrap_or(StoredNodeState::Expired);
-        if source_state != StoredNodeState::Active || completion.action.reason == REBALANCE {
+        if is_handed_over {
             for held in state
                 .replicas
                 .values_mut()

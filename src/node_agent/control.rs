@@ -247,7 +247,12 @@ impl NodeAgent {
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
             closed: String::new(),
-            takes_no_writes: health.takes_no_writes,
+            closed_for: self.closed_for(shard),
+            caught_up_for: shard
+                .placed
+                .as_ref()
+                .map_or(0, |placed| placed.caught_up_for),
+            removed: false,
         }))
     }
 

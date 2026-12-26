@@ -9,17 +9,10 @@ use crate::replication_wire::REPLICA_WRITE_METADATA;
 #[derive(Clone, Default)]
 pub(in crate::node) struct IngestFences {
     raised: Option<IngestFence>,
-    /// What keeps clients out of a shard that is a copy now, or will be one. They
-    /// stay out also while another fence is up, and after that one is gone.
-    copy: Option<ClientFence>,
-}
-
-#[derive(Clone)]
-struct ClientFence {
-    reason: String,
-    /// Whether clients are let in again soon, so that nobody may go by what the
-    /// shard holds meanwhile.
-    is_brief: bool,
+    /// What keeps clients out of a shard that is a copy now, or will be one, in the
+    /// order in which it came. They are let in after the last of these is gone, and
+    /// stay out also while another fence is up, and after that.
+    copy: Vec<String>,
 }
 
 /// Why a shard refuses writes, and what it still takes.
@@ -55,16 +48,17 @@ impl IngestFences {
         self.raised = Some(IngestFence { reason, lets_in });
     }
 
-    fn close_for_clients(&mut self, fence: ClientFence) {
-        self.lift(&fence.reason);
-        self.copy = Some(fence);
+    fn close_for_clients(&mut self, reason: String) {
+        self.lift(&reason);
+        self.copy.push(reason);
     }
 
     /// Whether a fence with `reason` was up.
     fn lift(&mut self, reason: &str) -> bool {
         let raised = self.raised.take_if(|fence| fence.reason == reason);
-        let copy = self.copy.take_if(|copy| copy.reason == reason);
-        raised.is_some() || copy.is_some()
+        let before = self.copy.len();
+        self.copy.retain(|copy| copy != reason);
+        raised.is_some() || self.copy.len() < before
     }
 
     /// Refuse what a copy does not take: all that is not from its primary.
@@ -72,9 +66,9 @@ impl IngestFences {
     /// stream and hands on what it brings. Nobody does that for a replica, and
     /// its primary never gets the rows.
     fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
-        match (&self.copy, brings) {
+        match (self.copy.first(), brings) {
             (None, _) | (_, Brings::Replay | Brings::Image) => Ok(()),
-            (Some(ClientFence { reason, .. }), _) => Err(refusal(&format!(
+            (Some(reason), _) => Err(refusal(&format!(
                 "{reason}. This node holds a copy of the shard now, or will when the shard has \
                  moved. A copy takes only what its primary has, from a sender that may replay a log"
             ))),
@@ -111,25 +105,14 @@ impl NodeServiceImpl {
     /// in this copy alone, also in a stream that is open already, and that ends.
     /// Each row is in the shard before this returns, or refused.
     pub fn fence_clients(&self, reason: String) {
-        self.raise_client_fence(reason, false);
-    }
-
-    /// [`Self::fence_clients`] for a step after which they can be let in again.
-    /// The shard's health doesn't say meanwhile that it takes no writes.
-    pub fn fence_clients_briefly(&self, reason: String) {
-        self.raise_client_fence(reason, true);
-    }
-
-    fn raise_client_fence(&self, reason: String, is_brief: bool) {
         // The agent asks again on every tick, and searches would wait each
         // time for a lock that waits for the ones before them.
-        if self.fence_of_clients().as_ref() == Some(&reason) {
+        if self.keeps_clients_out(&reason) {
             return;
         }
-        let fence = ClientFence { reason, is_brief };
         let _between_rows = self.write_awaited();
         self.ingest_fence
-            .send_modify(|fences| fences.close_for_clients(fence));
+            .send_modify(|fences| fences.close_for_clients(reason));
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {
@@ -146,23 +129,21 @@ impl NodeServiceImpl {
 
     /// Why clients stay out ([`Self::fence_clients`]), if they do.
     pub fn fence_of_clients(&self) -> Option<String> {
-        let fences = self.ingest_fence.borrow();
-        fences.copy.as_ref().map(|fence| fence.reason.clone())
+        self.ingest_fence.borrow().copy.first().cloned()
     }
 
-    /// Whether what clients have written is final: they stay out, and not only
-    /// for a moment. Another copy takes over by this.
-    pub(in crate::node) fn takes_no_writes(&self) -> bool {
+    /// Whether they stay out for `reason`, maybe among others.
+    pub fn keeps_clients_out(&self, reason: &str) -> bool {
         let fences = self.ingest_fence.borrow();
-        fences.copy.as_ref().is_some_and(|fence| !fence.is_brief)
+        fences.copy.iter().any(|copy| copy == reason)
     }
 
     /// The fence reason, when the shard is fenced. That of a copy comes last,
     /// because the other one keeps out more.
     pub fn ingest_fence(&self) -> Option<String> {
         let fences = self.ingest_fence.borrow().clone();
-        let copy = fences.copy.map(|fence| fence.reason);
-        fences.raised.map(|fence| fence.reason).or(copy)
+        let raised = fences.raised.map(|fence| fence.reason);
+        raised.or(fences.copy.into_iter().next())
     }
 
     /// Refuse a write to a fenced shard.

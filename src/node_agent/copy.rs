@@ -23,8 +23,8 @@ enum Completion {
 impl NodeAgent {
     /// `COPY_REPLICA`: place the shard, install the primary's image,
     /// catch up, report ready, and complete with counts that match the
-    /// source at the completion clock. When the shard moves here, that waits
-    /// until the source takes no more writes. When this copy has become the
+    /// source at the completion clock. When the copy on the source is to go, that
+    /// waits until the source takes no more writes. When this copy has become the
     /// primary before, see [`Self::complete_as_primary`].
     pub async fn execute_copy(
         &self,
@@ -53,41 +53,49 @@ impl NodeAgent {
                 action.shard_id, source.addr
             ));
         }
-        self.update_placed(&action.shard_id, PlacedShard::has_caught_up)?;
+        self.update_placed(&action.shard_id, |placed| {
+            placed.has_caught_up(action.action_id)
+        })?;
         self.report_shard_with(&action.shard_id, plan).await?;
-        if action.hands_over && !source.takes_no_writes {
-            // Its node stops that when it sees this copy ready, and a later
-            // plan says so.
-            eprintln!(
-                "node {:?}: replica {:?} is ready, and waits until {} takes no more writes \
-                 (action {})",
-                self.inner.config.node_id, action.shard_id, source.addr, action.action_id
-            );
-            return Ok(());
-        }
         // The report makes it the primary if the source's node is lost.
         let plan = &self.plan().await?;
+        let mut listed = plan.actions.iter();
+        let Some(action) = listed.find(|it| it.action_id == action.action_id) else {
+            // It goes on under another number, or was called off.
+            return Ok(());
+        };
+        let source = copy_source(action, plan)?;
         if self.is_primary_of(&action.shard_id, plan) {
             return self.complete_as_primary(action, source, plan).await;
         }
+        if !self.has_the_last_rows(action, source) {
+            return Ok(());
+        }
+        self.complete_caught_up(action, plan, &node, &source.addr)
+            .await
+    }
+
+    /// Complete only with counts that match the source now: a source
+    /// that moved since the last catch-up is synced again first, and
+    /// a completion the plane refuses (its record of the source is
+    /// older or newer than the live source) is retried next tick.
+    async fn complete_caught_up(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+        node: &NodeServiceImpl,
+        source_addr: &str,
+    ) -> Result<(), String> {
         self.before_complete().await;
-        // Complete only with counts that match the source now: a source
-        // that moved since the last catch-up is synced again first, and
-        // a completion the plane refuses (its record of the source is
-        // older or newer than the live source) is retried next tick.
         for _ in 0..COMPLETION_ROUNDS {
-            match self
-                .complete_copy(action, plan, &node, &source.addr)
-                .await?
-            {
+            match self.complete_copy(action, plan, node, source_addr).await? {
                 Completion::Done => return Ok(()),
                 Completion::SourceMoved => continue,
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds; continuing \
-             next tick",
-            source.addr
+            "source {source_addr} kept moving through {COMPLETION_ROUNDS} completion rounds; \
+             continuing next tick"
         ))
     }
 
@@ -112,8 +120,8 @@ impl NodeAgent {
     }
 
     /// Place the copy if it is new, and install the source's image when
-    /// it has none of that node for the action's generation. Returns the
-    /// copy's node.
+    /// it has none of that node for the action's generation, or one whose log
+    /// has ended. Returns the copy's node.
     ///
     /// A shard of that name can be here from a split that this node did not
     /// finish and another one did, at the same generation: its rows have
@@ -139,15 +147,31 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        let is_of_source = placed.image_of == source.node_id;
         let is_current = placed.installed
             && placed.source_generation == action.target_generation
-            && is_of_source;
+            && placed.image_of == source.node_id
+            && self.follows_the_log(&placed, source).await?;
         let has_rows = placed.installed || placed.ready;
         if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
+            if placed.caught_up_for != 0 {
+                // The source does not stop its writes for as long as this takes.
+                self.update_placed(&action.shard_id, |placed| placed.caught_up_for = 0)?;
+                self.report_shard_with(&action.shard_id, plan).await?;
+            }
             self.take_image(action, source, plan, &node).await?;
         }
         Ok(node)
+    }
+
+    /// Whether the log of `source` goes on from where `placed` has read it. A
+    /// compaction starts another one, without what came before.
+    async fn follows_the_log(
+        &self,
+        placed: &PlacedShard,
+        source: &ShardReplicaState,
+    ) -> Result<bool, String> {
+        let live = node_health(&source.addr).await?;
+        Ok(placed.cursor_generation == live.wal_generation)
     }
 
     /// Whether the plan has the copy of `shard_id` here as the primary. It takes
@@ -172,14 +196,6 @@ impl NodeAgent {
             .map_err(|e| format!("local health: {e}"))?
             .into_inner();
         let live = node_health(source_addr).await?;
-        if action.hands_over && !live.takes_no_writes {
-            // Two reports of the source can reach the plane in the wrong order.
-            return Err(format!(
-                "source {source_addr} takes writes, so shard {:?} is not taken over yet; \
-                 continuing next tick",
-                action.shard_id
-            ));
-        }
         if rows_of(&local) != rows_of(&live) || local.deleted_docs != live.deleted_docs {
             self.inner
                 .stats

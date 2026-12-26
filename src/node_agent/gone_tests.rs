@@ -88,6 +88,7 @@ async fn a_copy_that_is_gone_is_reported_when_another_can_take_over() {
         plan.replicas[0].role = role as i32;
         let gone = ShardReplicaState {
             ready: false,
+            removed: true,
             role: ShardReplicaRole::Replica as i32,
             ..plan.replicas[0].clone()
         };

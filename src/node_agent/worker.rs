@@ -36,12 +36,7 @@ impl NodeAgent {
             .iter()
             .filter(|action| &action.target_node_id == node_id)
         {
-            let done = match self.waits_for_a_move(action, &plan).await {
-                Ok(true) => continue,
-                Ok(false) => self.execute(action, &plan).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = done {
+            if let Err(error) = self.execute(action.action_id).await {
                 eprintln!(
                     "node {node_id:?}: action {} on shard {:?}: {error}",
                     action.action_id, action.shard_id
@@ -49,7 +44,11 @@ impl NodeAgent {
                 first_error.get_or_insert(error);
             }
         }
-        if let Err(error) = self.follow_primaries(&plan).await {
+        let followed = match self.plan().await {
+            Ok(plan) => self.follow_primaries(&plan).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = followed {
             first_error.get_or_insert(error);
         }
         match first_error {
@@ -58,10 +57,21 @@ impl NodeAgent {
         }
     }
 
-    async fn execute(&self, action: &PlacementAction, plan: &ClusterPlan) -> Result<(), String> {
+    /// The plan of this round can be as old as the copies made in it. The plane
+    /// can have taken the action back since, or made a copy here the primary, so
+    /// each action goes by a plan of its own.
+    async fn execute(&self, action_id: u64) -> Result<(), String> {
+        let plan = &self.plan().await?;
+        let mut listed = plan.actions.iter();
+        let Some(action) = listed.find(|listed| listed.action_id == action_id) else {
+            return Ok(());
+        };
+        if self.waits_for_a_move(action, plan) {
+            return Ok(());
+        }
         match PlacementActionKind::try_from(action.kind) {
             Ok(PlacementActionKind::CopyReplica) => self.execute_copy(action, plan).await,
-            Ok(PlacementActionKind::DropReplica) => self.drop_if_still_listed(action).await,
+            Ok(PlacementActionKind::DropReplica) => self.drop_if_not_needed(action, plan).await,
             Ok(PlacementActionKind::SplitShard) => self.execute_split(action, plan).await,
             other => {
                 self.log_unhandled(action, other.ok());
@@ -70,23 +80,20 @@ impl NodeAgent {
         }
     }
 
-    /// The plane takes a removal back when it needs the copy again, and the
-    /// plan of this round can be as old as the copies made in it. The plane may
-    /// also have the removal listed because of other copies on this node.
-    async fn drop_if_still_listed(&self, action: &PlacementAction) -> Result<(), String> {
-        let plan = self.plan().await?;
-        let mut listed = plan.actions.iter();
-        if !listed.any(|listed| listed.action_id == action.action_id) {
-            return Ok(());
-        }
-        if let Some(copy) = self.not_ready_after_all(action, &plan).await? {
+    /// The plane may have the removal listed because of other copies on this node.
+    async fn drop_if_not_needed(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        if let Some(copy) = self.not_ready_after_all(action, plan).await? {
             return Err(format!(
                 "shard {:?} is not removed yet: the plane counts on the copy of {copy:?} here, \
                  which is not ready",
                 action.shard_id
             ));
         }
-        self.execute_drop(action, &plan).await
+        self.execute_drop(action, plan).await
     }
 
     /// Another shard with rows of the one that `removal` is for, whose copy here

@@ -288,7 +288,7 @@ fn a_removal_waits_while_the_other_copies_are_closed() {
 }
 
 #[test]
-fn a_report_of_a_copy_that_is_ready_and_closed_is_refused() {
+fn a_report_of_a_copy_in_two_states_is_refused() {
     let pair = Pair::new(ControlPolicy::default());
     let report = |replica: ShardReplicaState| {
         let request = ReportShardRequest {
@@ -303,9 +303,21 @@ fn a_report_of_a_copy_that_is_ready_and_closed_is_refused() {
         ready: true,
         ..closed(&copy_of("s0", ShardReplicaRole::Primary))
     };
-    let error = report(both.clone()).unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert!(error.message().contains("ready and closed"), "{error:?}");
+    let ready_and_removed = ShardReplicaState {
+        removed: true,
+        closed: String::new(),
+        ..both.clone()
+    };
+    let closed_and_removed = ShardReplicaState {
+        removed: true,
+        ready: false,
+        ..both.clone()
+    };
+    for copy in [both.clone(), ready_and_removed, closed_and_removed] {
+        let error = report(copy).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("more than one of"), "{error:?}");
+    }
     let state = pair.plane.lock_state().unwrap();
     let error = DurableControlPlane::checked_output(&state, "a", both).unwrap_err();
     assert!(error.message().contains("no closed reason"), "{error:?}");

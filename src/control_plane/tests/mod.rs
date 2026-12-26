@@ -198,12 +198,12 @@ fn action_output(
     }
 }
 
-/// Node `node_id` has reported that its copies take no more writes.
-fn stops_writes(plane: &DurableControlPlane, node_id: &str) {
+/// Node `node_id` has reported that its copies take no more writes, for `action`.
+fn stops_writes(plane: &DurableControlPlane, node_id: &str, action: u64) {
     let mut state = plane.lock_state().unwrap();
     let copies = state.replicas.values_mut();
     for held in copies.filter(|held| held.node_id == node_id) {
-        held.takes_no_writes = true;
+        held.closed_for = action;
     }
 }
 

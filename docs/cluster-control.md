@@ -392,11 +392,12 @@ which the plane acknowledges):
    another image stays ready while that comes, because the source can be
    lost meanwhile. Once the image is there and checked, the copy refuses
    the writes of clients, asks for the plan again, and takes the image
-   only if it is still a replica; a plane that doesn't answer leaves it
-   as it is. It has the old image or the new one at any time, also after
-   a stop, so it can take over at any time. Until it has caught up it is
-   reported with the generation it had, so no search is routed to it that
-   was not before.
+   only if it is still a replica and the plan still has the action: the
+   source can be the primary no more, and lack rows by now. A plane that
+   doesn't answer leaves the copy as it is. It has the old image or the
+   new one at any time, also after a stop, so it can take over at any
+   time. Until it has caught up it is reported with the generation it
+   had, so no search is routed to it that was not before.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
@@ -411,7 +412,7 @@ which the plane acknowledges):
    live copy refuses ("copied replica differs from its source"), and the
    worker retries on a later tick, after the source has reported. A
    stale copy is never completed. When the shard moves, this waits until the
-   source takes no more writes.
+   source has closed for the action ([Moving a shard](#moving-a-shard)).
 
 Catch-up advances its cursor only after a persistent `Flush` acknowledgment
 for the replayed mutations. It flushes even when rows or the binding were
@@ -434,7 +435,8 @@ to them and the rows are safe without them: each output has as many
 ready copies as the replication factor asks for, or the node has a ready
 copy of every output itself. A copy that is to go itself does not count.
 The plane takes such a drop back when this no longer holds, and the node
-asks for the plan again before it removes anything. It waits while the
+asks for the plan again before it removes anything, as before every other
+action: one of the same round can have taken long. It waits while the
 plane counts on another copy of the node that has rows of the shard and
 is not ready there. Until then the node needs the space for the old copy
 and the new ones together. The drop of a retired copy is listed only
@@ -458,19 +460,27 @@ name and stay pending; `SPLIT_SHARD` runs the sequence below.
 
 A shard moves when its primary is on a node that is being emptied, or when
 rebalancing takes it to a node with more room. The plan has a `COPY_REPLICA` with
-`hands_over` for it, and the old node stays the primary and takes writes until
-the copy is there:
+`hands_over` for it. A node that is being emptied hands over to a ready replica
+if there is one, because that lacks no more than the last rows. The old node stays
+the primary and takes writes until the copy has caught up:
 
-1. The target installs the image, catches up and reports its copy as ready. It
-   does not become the primary with that.
+1. The target installs the image, unless it has it, catches up and reports the
+   action's id as `caught_up_for`. It does not become the primary with that.
 2. The old node sees this in the plan and stops the writes of clients. Each row
    is in the shard before that, or its write fails, naming the move. The node
-   then reports `takes_no_writes`.
+   then reports the action's id as `closed_for`.
 3. The target gets the last rows and completes the action. The plane refuses that
-   while the old node has not reported `takes_no_writes`, or when the counts
-   differ.
+   while the old node has not reported this very id, or when the counts differ.
 4. The target is the primary now, with every row that the old node has taken. The
    old copy is listed for removal and takes no writes until it is gone.
+
+So a shard is closed for one action, by its number, and the plane completes only
+that one. To let clients in again, the node first reports 0 as `closed_for`. The
+plane gives the action another number with that, so it cannot be completed with
+what was said before. When the shard has moved in the meantime, the plane refuses
+the report, and the old copy stays closed. No row can come to the old copy after
+the target has read the last one, in whatever order the reports arrive and
+however old the plan is that a node goes by.
 
 The shard takes no writes from step 2 until the new routes are out, about two
 reconcile intervals. Searches go on. So that nothing makes this longer, neither
@@ -480,25 +490,43 @@ the target cannot get the last rows, for example because its disk is full, the
 writes to the shard fail for as long as that lasts. The worker of the target logs
 the reason on every tick.
 
-The old node writes down that it has stopped the writes,
+A node that cannot reach the plane neither hands a shard over nor opens one
+again, because it cannot know what the other node has done since:
+
+- A shard that is not closed goes on taking writes, and its move waits.
+- A shard that is at step 2 or 3 at that moment refuses writes until the node
+  reaches the plane again, and up to one reconcile interval longer. Then the
+  target completes the move, or the node asks to let clients in again. That is
+  at most one shard for each node that takes shards over.
+- When the plane is there and only the old node cannot reach it, the plane takes
+  that for lost when its lease ends. The target is the primary then, and clients
+  with the new routes write to it.
+
+When the log of the old shard starts anew before the end, as with a compaction,
+the target cannot go on from where it was. It reports 0 as `caught_up_for` and
+takes another image, and the old node lets clients in until that has caught up.
+A copy to a node that is itself to be emptied is called off, and the shard goes to
+another one.
+
+The old node writes down the action for which it has stopped the writes,
 `<root>/moves/<shard_id>`, before it reports it. It looks at that file before the
 shard's listener accepts after a restart, because a client with the old routes
-can be there first. When the plan no longer has the move, because the target is
-lost, the node reports that the shard takes writes again, and opens it once the
-plane has that report.
+can be there first. When the plan no longer has the move, or its target is lost,
+the node asks to let clients in again as above.
 
 When the old node is lost before the end, the ready copy takes over at once, as
 for every lost primary, without the rows of the last moments. From then on it
-takes neither image nor log of the old copy, because clients write to it. If the
-old node comes back, the new primary compares: when the old log has no change
-that it lacks, it completes the copy, and the old one is removed. Otherwise the
-old copy stays, and the worker's log names the reason.
+takes neither image nor log of the old copy, because clients write to it. The old
+node can be cut off from the plane alone and still take writes, so the old copy
+is not given up yet. If the node is back and is to be emptied, it closes its copy,
+and the new primary compares: when the old log has no change that it lacks, it
+completes the action, and the old copy is removed. Otherwise the old copy stays,
+and the worker's log names the reason.
 
-This is about a shard with one ready copy. When another ready replica exists, a
-node that is being emptied gives the primary to that one at once.
-
-Both nodes need a build with this. An older one never reports
-`takes_no_writes`, so its shards do not move until it is upgraded.
+A node can have removed its copy without the plane's knowledge, or an operator has
+stated that the files are lost (`give-up-copy`). It reports the copy as `removed`
+then. Nothing waits for it any more, and a ready replica takes the shard over at
+once.
 
 ## Shard split
 

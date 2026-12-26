@@ -113,6 +113,7 @@ impl NodeAgent {
             let report = ShardReplicaState {
                 ready: false,
                 closed: reason,
+                removed: false,
                 ..copy
             };
             failed.extend(self.send_report(report).await.err());
@@ -159,6 +160,9 @@ fn wanted_copies<'a>(
             role: ShardReplicaRole::Replica as i32,
             ready: false,
             closed: String::new(),
+            closed_for: 0,
+            caught_up_for: 0,
+            removed: false,
             ..primary.clone()
         })
     };

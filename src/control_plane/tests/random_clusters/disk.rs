@@ -11,7 +11,7 @@ impl Cluster {
         (node.disk, node.removed) = Default::default();
         node.writes.clear();
         node.has_lost_its_disk = true;
-        node.round.clear();
+        node.forget();
         node.reach = Reach::Everyone;
         let id = node.lease.node_id.clone();
         node.lease = register(&self.plane, &id, &format!("http://{id}"), &id, self.now);

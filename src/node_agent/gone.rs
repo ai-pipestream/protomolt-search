@@ -57,6 +57,7 @@ impl NodeAgent {
         let gone = ShardReplicaState {
             ready: false,
             closed: String::new(),
+            removed: true,
             // The plane can have made another copy the primary since.
             role: ShardReplicaRole::Replica as i32,
             ..copy.clone()

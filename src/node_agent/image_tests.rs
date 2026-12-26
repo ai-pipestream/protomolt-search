@@ -129,15 +129,17 @@ impl Scene {
         scene.a.register().await.unwrap();
         scene.b.register().await.unwrap();
         scene.is_copied().await;
-        let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
-            .await
-            .unwrap();
-        primary
-            .compact_shard(CompactShardRequest::default())
-            .await
-            .unwrap();
-        assert_eq!(scene.a.report_all().await, Ok(1));
+        scene.begin_a_new_log().await;
         scene
+    }
+
+    /// `a` compacts the shard and tells the plane.
+    async fn begin_a_new_log(&self) {
+        let primary = NodeServiceClient::connect(self.a_addr.clone()).await;
+        let mut primary = primary.unwrap();
+        let compacted = primary.compact_shard(CompactShardRequest::default());
+        compacted.await.unwrap();
+        assert_eq!(self.a.report_all().await, Ok(1));
     }
 
     fn copy(&self) -> Option<NodeServiceImpl> {
@@ -248,9 +250,6 @@ async fn refused_by_the_copy(scene: &Scene) {
     let request = keyed(vec![document], &[b"for the old image".to_vec()]);
     let refused = client.add_documents(request).await.unwrap_err();
     assert!(refused.message().contains("another image"), "{refused}");
-    // Nobody takes over from it for that.
-    let health = client.health(HealthRequest {}).await.unwrap();
-    assert!(!health.into_inner().takes_no_writes);
 }
 
 /// Rows that the primary takes after the image was made come with its log.
@@ -326,6 +325,32 @@ async fn no_image_goes_over_a_copy_that_has_just_taken_over() {
     assert!(failed.contains("has become the primary"), "{failed}");
     assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
     scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// The log of `a` starts anew once more while the image is on its way, so the
+/// plane plans another copy in place of this one.
+#[tokio::test]
+async fn no_image_goes_over_a_ready_copy_once_the_plane_wants_another() {
+    let scene = Scene::new("taken-back", |scene| async move {
+        if scene.b.inner.stats.installs.load(Ordering::Relaxed) > 1 {
+            return;
+        }
+        scene.begin_a_new_log().await;
+    })
+    .await;
+    let before = scene.b.placed("s0").unwrap();
+    let failed = scene.b.run_once().await.unwrap_err();
+    assert!(failed.contains("has taken action"), "{failed}");
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
+    let after = scene.b.placed("s0").unwrap();
+    // Its log goes on from nowhere, so it can take no shard over for now.
+    let kept = PlacedShard {
+        caught_up_for: 0,
+        ..before
+    };
+    assert_eq!(after, kept);
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
     scene.end();
 }
 

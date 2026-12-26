@@ -62,7 +62,9 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         tombstones: (1u64 << 53) + 5,
         confirmed: true,
         closed: String::new(),
-        takes_no_writes: true,
+        closed_for: 1,
+        caught_up_for: 2,
+        removed: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -83,7 +85,9 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         tombstones: (1u64 << 53) + 3,
         confirmed: false,
         closed: "the log is damaged".into(),
-        takes_no_writes: false,
+        closed_for: 0,
+        caught_up_for: 0,
+        removed: true,
     };
     (replica_a, replica_b)
 }

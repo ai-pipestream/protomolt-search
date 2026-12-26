@@ -144,9 +144,10 @@ fn a_second_copy_of_an_emptied_primary_does_not_take_over() {
         state.actions.last().unwrap().action_id
     });
     drop(state);
-    stops_writes(plane, "a");
     let copied = || vec![copy_of("s0", ShardReplicaRole::Replica, 100)];
+    stops_writes(plane, "a", first);
     complete(plane, b, first, copied(), 200).unwrap();
+    stops_writes(plane, "a", second);
     complete(plane, c, second, copied(), 200).unwrap_err();
     assert_eq!(cluster.primary(200), ("b".into(), 100));
 }

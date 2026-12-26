@@ -119,9 +119,17 @@ pub(super) struct StoredReplica {
     /// when it does. A closed copy is never ready.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) closed: String,
-    /// Whether the node has stopped taking writes for this copy.
+    /// The action for which the node has closed this copy for clients; 0 while it
+    /// lets them in.
     #[serde(default)]
-    pub(super) takes_no_writes: bool,
+    pub(super) closed_for: u64,
+    /// The copy action for which this copy has caught up with its source; 0 for
+    /// none.
+    #[serde(default)]
+    pub(super) caught_up_for: u64,
+    /// Nothing of this copy is on its node any more, by what that has recorded.
+    #[serde(default)]
+    pub(super) removed: bool,
 }
 
 impl StoredReplica {

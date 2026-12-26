@@ -339,7 +339,8 @@ impl Cluster {
         agent_c.run_once().await.unwrap();
         assert_eq!(agent_c.stats().copies_completed.load(Ordering::Relaxed), 0);
         agent_b.run_once().await.unwrap();
-        assert!(health(addr_b).await.takes_no_writes);
+        let plan = reconcile(&self.control_addr).await;
+        assert_eq!(record(&plan, "b").unwrap().closed_for, copy.action_id);
         agent_c.run_once().await.unwrap();
         assert_eq!(agent_c.stats().copies_completed.load(Ordering::Relaxed), 1);
         let addr_c = agent_c.shard_addr("s0").unwrap();

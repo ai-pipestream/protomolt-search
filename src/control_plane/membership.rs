@@ -175,7 +175,7 @@ impl DurableControlPlane {
         }
         Self::check_not_replaced(&state, &replica)?;
         Self::check_range_is_free(&state, &replica)?;
-        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
+        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr.clone())?;
         let key = replica_key(&replica.shard_id, &request.node_id);
         if !replica.closed.is_empty() {
             Self::check_is_expected(&state, &key, &replica.shard_id, &request.node_id)?;
@@ -184,6 +184,7 @@ impl DurableControlPlane {
         // another copy can have become the primary since.
         let recorded = state.replicas.get(&key).map(|held| held.role);
         let role = recorded.unwrap_or(role);
+        let closed_for = Self::closed_for(&mut state, &replica, &request.node_id)?;
         state.replicas.insert(
             key,
             StoredReplica {
@@ -205,7 +206,9 @@ impl DurableControlPlane {
                 tombstones: replica.tombstones,
                 confirmed: true,
                 closed: replica.closed,
-                takes_no_writes: replica.takes_no_writes,
+                closed_for,
+                caught_up_for: replica.caught_up_for,
+                removed: replica.removed,
             },
         );
         state.revision = revision;
@@ -257,9 +260,10 @@ impl DurableControlPlane {
                 "shard report hash range is inverted",
             ));
         }
-        if replica.ready && !replica.closed.is_empty() {
+        let states = [replica.ready, !replica.closed.is_empty(), replica.removed];
+        if states.into_iter().filter(|is_so| *is_so).count() > 1 {
             return Err(Status::invalid_argument(
-                "shard report has a copy that is ready and closed",
+                "shard report has a copy that is more than one of ready, closed and removed",
             ));
         }
         if replica.tombstones > replica.rows {

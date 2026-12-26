@@ -87,7 +87,9 @@ impl DurableControlPlane {
             tombstones: output.tombstones,
             confirmed: true,
             closed: String::new(),
-            takes_no_writes: false,
+            closed_for: 0,
+            caught_up_for: output.caught_up_for,
+            removed: false,
         })
     }
 

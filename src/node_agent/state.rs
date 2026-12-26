@@ -42,6 +42,10 @@ pub struct PlacedShard {
     pub cursor_clock: u64,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
+    /// The action for which the copy caught up last, unless it needs another
+    /// image since.
+    #[serde(default)]
+    pub caught_up_for: u64,
     /// The generation that a ready copy had before another image went over it,
     /// until it has caught up with that one's source. It is reported with this
     /// one meanwhile: it can take over, and a primary of a later generation
@@ -64,10 +68,12 @@ impl PlacedShard {
         before.unwrap_or(self.source_generation)
     }
 
-    /// The copy has what its primary has, up to the lag bound.
-    pub(super) fn has_caught_up(&mut self) {
+    /// The copy has what its primary has, up to the lag bound, as `action` asks
+    /// for.
+    pub(super) fn has_caught_up(&mut self, action: u64) {
         self.ready = true;
         self.generation_before = None;
+        self.caught_up_for = action;
     }
 
     pub fn path(dir: &Path) -> PathBuf {
@@ -253,7 +259,7 @@ pub(super) fn last_split(
 }
 
 /// A TOML record at `path`; `None` when there is none.
-fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub(super) fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     if !path.exists() {
         return Ok(None);
     }
@@ -266,7 +272,7 @@ fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
 
 /// Write `text` beside `path` in `dir`, sync it, rename it into place, and
 /// sync the directory.
-fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     create_dir_durably(dir)?;
     let mut tmp = path.as_os_str().to_owned();

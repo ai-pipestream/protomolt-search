@@ -24,6 +24,12 @@ fn is_primary(copy: &ShardReplicaState) -> bool {
 }
 
 impl Node {
+    /// The node starts again.
+    pub(super) fn forget(&mut self) {
+        self.round.clear();
+        (self.seen, self.done) = (None, None);
+    }
+
     pub(super) fn is_closed(&self, shard_id: &str) -> bool {
         let held = self.disk.get(shard_id);
         held.is_some_and(|held| !held.closed.is_empty())
@@ -51,6 +57,7 @@ impl Node {
             Some(ShardReplicaState {
                 ready: false,
                 closed,
+                removed: false,
                 ..copy.clone()
             })
         });
@@ -70,7 +77,7 @@ impl Cluster {
         let held = &mut open[nth];
         (held.ready, held.closed) = (false, DAMAGED.into());
         let told = format!("{} of {} is closed,", held.shard_id, node.lease.node_id);
-        node.round.clear();
+        node.forget();
         self.tell(told);
         self.report(at);
         self.tally.closed += 1;
@@ -86,7 +93,7 @@ impl Cluster {
             opened.push(held.shard_id.clone());
         }
         if !opened.is_empty() {
-            node.round.clear();
+            node.forget();
             let told = format!("{} opens {opened:?},", node.lease.node_id);
             self.tell(told);
         }
@@ -100,7 +107,7 @@ impl Cluster {
         self.assert_closed_primaries_stay();
         let node = &mut self.nodes[at];
         (node.disk, node.removed) = (disk, removed);
-        node.round.clear();
+        node.forget();
     }
 
     /// Another copy can lack writes that a closed primary has. So it stays the
@@ -140,6 +147,13 @@ impl Cluster {
         };
         closed.retain(|it| is_known(it) && !is_lost(it));
         self.closed_primaries = closed;
+    }
+
+    /// The shard has moved away from the node, and the new primary has every write
+    /// that was there. So it does not matter that the old copy does not open.
+    pub(super) fn is_not_missed(&mut self, node_id: &str, shard_id: &str) {
+        let copies = &mut self.closed_primaries;
+        copies.retain(|it| it.node_id != node_id || it.shard_id != shard_id);
     }
 
     /// The plane has heard of each copy that is open again. It hears nothing

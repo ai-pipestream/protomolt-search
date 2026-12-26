@@ -26,6 +26,8 @@ async fn a_closed_shard_that_the_plane_wants_copied_here_is_reported() {
     plan.replicas.retain(|it| it.node_id != "a");
     for copy in &mut plan.replicas {
         copy.set_role(ShardReplicaRole::Primary);
+        // What another node says of its own copy is not said of this one.
+        (copy.closed_for, copy.caught_up_for) = (8, 7);
         plan.actions.push(PlacementAction {
             shard_id: copy.shard_id.clone(),
             target_node_id: "a".into(),
@@ -41,6 +43,8 @@ async fn a_closed_shard_that_the_plane_wants_copied_here_is_reported() {
         role: ShardReplicaRole::Replica as i32,
         ready: false,
         closed: agent.closed_shards()["s0"].reason.clone(),
+        closed_for: 0,
+        caught_up_for: 0,
         ..plan.replicas[0].clone()
     };
     assert_eq!(*plane.reported.lock().unwrap(), [report]);
@@ -135,6 +139,7 @@ async fn a_copy_whose_files_are_missing_is_closed_until_it_is_given_up() {
     give_up_copy(&data_dir, "", "s0").unwrap();
     let gone = ShardReplicaState {
         closed: String::new(),
+        removed: true,
         role: ShardReplicaRole::Replica as i32,
         ..closed
     };
