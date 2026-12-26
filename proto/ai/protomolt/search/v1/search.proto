@@ -1577,6 +1577,10 @@ message ClusteredVectorHealth {
   // profile binds to (docs/dense-quality-profile.md).
   string scoring_fingerprint = 8;
   uint32 dimensions = 9;
+  // How many rows the coordinator's `built_from` records. With more `rows`
+  // than this, the backend holds rows that no answer has until they are
+  // recorded (docs/clustered-turbovec.md).
+  uint64 recorded_rows = 10;
 }
 
 // One message on the client-to-server leg of `SearchShard`. The first

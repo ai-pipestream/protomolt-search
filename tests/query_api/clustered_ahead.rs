@@ -4,7 +4,7 @@
 use super::clustered_generation::{add, clustered, embedded, stored_shard_spec};
 use super::*;
 use pipestream_search::harness::sealed_backend_rows_at;
-use pipestream_search::pb::QueryStatus;
+use pipestream_search::pb::{ClusterHealthRequest, QueryStatus};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// How many of shard 1's rows are there, and recorded, from the start.
@@ -73,6 +73,14 @@ async fn hybrid(coordinator: &CoordinatorServiceImpl) {
     }
 }
 
+/// How many rows the backend holds, and how many are recorded.
+async fn held_and_recorded(coordinator: &CoordinatorServiceImpl) -> (u64, u64) {
+    let request = Request::new(ClusterHealthRequest::default());
+    let health = coordinator.cluster_health(request).await.unwrap();
+    let backend = health.into_inner().clustered_vector.unwrap();
+    (backend.rows, backend.recorded_rows)
+}
+
 /// The backend holds every row from the start. Shard 1 is given the rows
 /// that are not recorded one at a time, each sealed, while searches without
 /// a filter run: each of them finds the recorded rows and no other.
@@ -92,6 +100,9 @@ async fn searches_go_on_while_rows_newer_than_the_record_are_written() {
 
     let built_from = sealed_backend_rows_at(&addrs).await;
     let coordinator = clustered(&addrs, &built_from).await;
+    let recorded_rows = (SHARD_DOCS + RECORDED) as u64;
+    let all = N_DOCS as u64;
+    assert_eq!(held_and_recorded(&coordinator).await, (all, recorded_rows));
     let written = AtomicBool::new(false);
     let write = async {
         for (document, vector) in documents.into_iter().zip(vectors.chunks(DIM)) {
@@ -122,7 +133,9 @@ async fn searches_go_on_while_rows_newer_than_the_record_are_written() {
 
     // Recorded anew, the rows are found.
     let built_from = sealed_backend_rows_at(&addrs).await;
-    let whole = found(&clustered(&addrs, &built_from).await, N_DOCS).await;
+    let coordinator = clustered(&addrs, &built_from).await;
+    assert_eq!(held_and_recorded(&coordinator).await, (all, all));
+    let whole = found(&coordinator, N_DOCS).await;
     assert_eq!(whole.len(), N_DOCS);
     assert_eq!(whole, found(&embedded(&addrs), N_DOCS).await);
 }
