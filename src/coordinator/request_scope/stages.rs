@@ -40,10 +40,10 @@ impl RequestScope {
     /// kept from it went with the run. The same goes for a node below a
     /// relay that the relay went on without. What the shards still asked
     /// reported (their statistics, a replica that answered for its primary,
-    /// and a relay's coverage) goes too: the next run asks them again. That
-    /// a shard lacks rows stays: what this run read of it may outlive the
-    /// run. So does a replica that stood in at admission: the request reads
-    /// that copy in every run.
+    /// and a relay's coverage) goes too: the next run asks them again. A
+    /// replica that stood in at admission stays told: the request reads that
+    /// copy in every run. That a shard lacks rows stays too: what this run
+    /// read of it may outlive the run.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;

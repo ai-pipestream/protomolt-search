@@ -536,10 +536,11 @@ replica gets rows from the log up to the last sealed one, so it lacks the same
 rows and does not know it. When it answers for a reason of its own, because the
 primary is slower than the hedge delay, the answer says nothing of them, as it
 says nothing of other rows that a replica is behind with. The health summary
-has no mark for a shard that is bringing back rows. A read of rows by their ids, as the
-stages after a selection make, says nothing, since the ids come from an
-answer that did. `PreviewDocuments`, which takes ids from its caller, leaves
-out a row that is not back.
+has no mark for a shard that is bringing back rows. `Health` and
+`ResolveParents` say it too. Other reads of rows by their ids, as the stages
+after a selection make, say nothing, since the ids come from an answer that
+did. `PreviewDocuments`, which takes ids from its caller, leaves out a row that
+is not back.
 
 ## Routes that need every shard
 
@@ -581,7 +582,9 @@ The clustered vector backend is one index over the whole fleet, and it knows
 nothing of deletes or of shards that are away. Before it is asked, each
 shard says whether it holds deleted rows, or which of its rows pass the
 filter. A shard that fails that read, or was lost before it, has its rows
-left out of what the backend may return, and is counted as missing. A shard
+left out of what the backend may return, and is counted as missing. Once a
+shard says that it is still bringing back rows, every shard lists the rows it
+has, and the backend may return only those. A shard
 lost after that read still stands behind a plain vector `Search`, which asks
 it nothing more. A `Search` that collapses rows into parents reads each
 batch's lineage from its shards: when one fails that read, the pass runs

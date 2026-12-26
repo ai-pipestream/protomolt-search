@@ -65,6 +65,11 @@ impl RequestScope {
         self.policy.allow_partial && !self.state().every_row_needed
     }
 
+    /// Whether `shard` said that it is still bringing back rows.
+    pub(crate) fn lacks_rows(&self, shard: usize) -> bool {
+        self.state().coming_back[shard].is_some()
+    }
+
     /// Record that shard `shard`, asked at `target`, answers without rows it
     /// is still bringing back. Fails when the request takes no partial
     /// answer, or runs a route that needs every row.

@@ -72,6 +72,8 @@ pub(crate) use self::publication::{
     set_rewrite_test_hooks, AFTER_MAINTENANCE_VERIFIED, FAIL_PROJECTION_DECISION,
     INTERRUPT_MAINTENANCE,
 };
+#[cfg(feature = "net")]
+pub(crate) use self::rpc::StagedImage;
 pub(crate) use self::rpc::{check_kept, collapse_conflict};
 pub(crate) use self::shard::{
     f64_from_order_bits, f64_order_bits, i64_from_order_bits, i64_order_bits, parse_score_stages,
@@ -80,7 +82,7 @@ pub(crate) use self::shard::{
     ShardState,
 };
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
+    generation_tmp_dir, heap_store, open_rows_told, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
@@ -127,7 +129,7 @@ pub(in crate::node) use self::shard::{
     AdmittedDocPass, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, SegmentPrune,
     ShardFilterInputs, ShardNumericRead, VectorRead,
 };
-pub(in crate::node) use self::snapshot::stream_file;
+pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
     persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,

@@ -1,5 +1,5 @@
-//! A test seam in a segment write: called on the writing thread after each
-//! step that a process can die behind.
+//! A test seam in the writes that change which files a shard has: called on the
+//! writing thread after each step that a process can die behind.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -20,9 +20,14 @@ pub(crate) enum Step {
     ManifestWritten,
     /// Renamed that manifest over the live one.
     ManifestRenamed,
+    /// Made another image whole beside the shard, with its log.
+    ImageStaged,
+    /// Decided for that image, or moved one part of it or of the old one.
+    ImageMoved,
 }
 
 impl Step {
+    /// Those of a segment's write.
     pub(crate) const ALL: [Self; 6] = [
         Self::Made,
         Self::Copied,
@@ -47,7 +52,7 @@ pub(crate) fn watched<T>(watcher: impl FnMut(Step) + 'static, write: impl FnOnce
     result
 }
 
-pub(super) fn reached(step: Step) {
+pub(crate) fn reached(step: Step) {
     WATCHER.with(|slot| {
         if let Some(watcher) = slot.borrow_mut().as_mut() {
             watcher(step);

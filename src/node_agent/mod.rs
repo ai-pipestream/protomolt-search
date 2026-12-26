@@ -9,6 +9,11 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+mod closed;
+#[cfg(test)]
+mod closed_report_tests;
+#[cfg(test)]
+mod closed_tests;
 #[cfg(test)]
 mod collection_root_tests;
 mod connections;
@@ -19,6 +24,7 @@ pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;
 mod host;
+mod image;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
@@ -28,6 +34,10 @@ mod lifecycle_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
+mod ports;
+#[cfg(test)]
+mod ports_tests;
+mod reopen;
 #[cfg(test)]
 mod report_tests;
 mod split;
@@ -53,6 +63,8 @@ use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
+pub use self::closed::ClosedShard;
+pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 pub use self::layout::check_data_dir_layout;
 pub use self::split::restore_split_fence;
@@ -201,6 +213,10 @@ struct Inner {
     unhandled: Mutex<BTreeSet<u64>>,
     /// Shards whose hash range is unknown, logged once each.
     unranged: Mutex<BTreeSet<String>>,
+    /// The placed shards that did not open, by shard id.
+    closed: Mutex<BTreeMap<String, ClosedShard>>,
+    /// The ports that the plan last read lists for this node's shards.
+    plan_ports: Mutex<BTreeMap<u16, String>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
 }
@@ -241,6 +257,8 @@ impl NodeAgent {
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),
                 unranged: Mutex::new(BTreeSet::new()),
+                closed: Mutex::new(BTreeMap::new()),
+                plan_ports: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
             }),
         }

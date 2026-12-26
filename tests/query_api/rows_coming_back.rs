@@ -20,6 +20,8 @@ use pipestream_search::pb::{
 use pipestream_search::phrases::PhraseIndex;
 use tonic::{Code, Status};
 
+#[path = "rows_coming_back/clustered.rs"]
+mod clustered;
 #[path = "rows_coming_back/copies.rs"]
 mod copies;
 #[path = "rows_coming_back/listings.rs"]

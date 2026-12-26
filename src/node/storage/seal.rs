@@ -104,7 +104,7 @@ pub(in crate::node) fn takes_vectors(provider: &SegmentedProvider) -> bool {
 /// Whether a tail of `docs` documents and `vectors` vectors stops inside a
 /// row. Documents alone do where the shard `takes_vectors`: theirs can
 /// still come.
-fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool {
+pub(super) fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usize) -> bool {
     docs != 0 && docs != vectors && (vectors != 0 || takes_vectors)
 }
 
@@ -483,23 +483,6 @@ impl NodeServiceImpl {
         guard: &ShardState,
     ) -> Result<(), Status> {
         self.sealer.check_no_stranded_marker(guard)
-    }
-
-    /// What the shard's last row still waits for, if it has only its document
-    /// or only its vector.
-    pub(crate) fn awaited_part(&self) -> Option<RowPart> {
-        let guard = read_shard(&self.state);
-        let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() else {
-            return None;
-        };
-        let provider = guard.index.as_ref().and_then(VectorIndex::as_segmented);
-        let docs = shard.tail().next_doc_id() as usize;
-        let vectors = provider.map_or(0, |provider| provider.tail().len());
-        let awaited = match docs > vectors {
-            true => RowPart::Vector,
-            false => RowPart::Document,
-        };
-        stops_inside_a_row(provider.is_some_and(takes_vectors), docs, vectors).then_some(awaited)
     }
 
     /// Whether the tail reached `--seal-tail-docs` (documents or

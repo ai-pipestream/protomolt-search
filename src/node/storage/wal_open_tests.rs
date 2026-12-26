@@ -11,6 +11,8 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::pb::AddDocumentsRequest;
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "install_crash_tests.rs"]
+mod install_crash;
 #[path = "kept_rows_tests.rs"]
 mod kept_rows;
 #[path = "last_flush_tests.rs"]

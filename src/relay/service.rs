@@ -45,7 +45,8 @@ impl NodeService for RelayService {
         &self,
         request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        self.handle_health(request).await
+        self.telling(|relay| async move { relay.handle_health(request).await })
+            .await
     }
 
     async fn search_shard(
@@ -198,7 +199,8 @@ impl NodeService for RelayService {
         &self,
         request: Request<crate::pb::ResolveParentsRequest>,
     ) -> Result<Response<crate::pb::ResolveParentsResponse>, Status> {
-        self.handle_resolve_parents(request).await
+        self.telling(|relay| async move { relay.handle_resolve_parents(request).await })
+            .await
     }
 
     async fn expand_parents(

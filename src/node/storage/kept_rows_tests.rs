@@ -135,7 +135,13 @@ async fn no_part_of_the_rows_is_sealed_before_the_others_are_back() {
     let index_path = config.index_path.clone().unwrap();
     let (tell, told) = std::sync::mpsc::channel();
     let next_step = index_path.clone();
-    let first_step = move |_: &NodeServiceImpl| {
+    let runtime = tokio::runtime::Handle::current();
+    let first_step = move |node: &NodeServiceImpl| {
+        // The vectors are next, and no client is to send them.
+        assert!(node.open_rows().is_some());
+        let health = node.health(tonic::Request::new(HealthRequest {}));
+        let health = runtime.block_on(health).unwrap().into_inner();
+        assert_eq!(health.open_rows, None);
         segment_staging_hook::install_at(Point::ShardAwaited, next_step, move |node| {
             let back = physical_rows(&read_shard(&node.state));
             // Nobody who looks for something to seal finds this tail.

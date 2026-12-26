@@ -14,7 +14,7 @@ mod build;
 mod build_tests;
 mod place;
 #[cfg(test)]
-mod retry_tests;
+pub(in crate::node_agent) mod retry_tests;
 mod settle;
 #[cfg(test)]
 mod unfinished_tests;
@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
 
-use crate::node::{NodeServiceImpl, RowPart};
+use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, ShardReplicaRole,
@@ -267,17 +267,12 @@ impl NodeAgent {
         ))
     }
 
-    /// What the last row of the source waits for, if it is not whole. No child
+    /// Which rows of the source are not whole, and what they wait for. No child
     /// gets the rows from there on before it is.
     fn open_row_of(split: &Split<'_>) -> Option<String> {
-        let (there, awaited) = match split.source.node.awaited_part()? {
-            RowPart::Vector => ("document", "vector"),
-            RowPart::Document => ("vector", "document"),
-        };
-        let shard = &split.action.shard_id;
-        Some(format!(
-            "a {there} of the source {shard:?} has no {awaited} yet"
-        ))
+        let open = split.source.node.open_rows()?;
+        let source = format!("the source {:?}", split.action.shard_id);
+        Some(open_rows_told(&open, &source))
     }
 
     /// Fence the source and drain the last records: with no append able

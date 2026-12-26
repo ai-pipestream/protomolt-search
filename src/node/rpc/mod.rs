@@ -6,6 +6,8 @@ mod browse_values;
 mod lexical;
 mod vector_search;
 
+#[cfg(feature = "net")]
+pub(crate) use admin_ingest::StagedImage;
 pub(crate) use vector_search::{check_kept, collapse_conflict};
 
 use crate::node::*;
@@ -142,7 +144,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        self.handle_health(request).await
+        beside(self.rows_coming_back(), self.handle_health(request)).await
     }
 
     async fn stream_search(
@@ -350,7 +352,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ResolveParentsRequest>,
     ) -> Result<Response<ResolveParentsResponse>, Status> {
-        self.handle_resolve_parents(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_parents(request),
+        )
+        .await
     }
 
     async fn expand_parents(

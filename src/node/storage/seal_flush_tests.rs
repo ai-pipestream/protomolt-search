@@ -231,8 +231,11 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
     let fixture = Fixture::new();
+    let slot_offset = fixture.node.config.slot_offset;
     fixture.append("sealed alone", None).await;
     assert_eq!(fixture.node.awaited_part(), Some(RowPart::Vector));
+    let open = fixture.node.open_rows().unwrap();
+    assert_eq!((open.first_id, open.rows), (slot_offset, 1));
     fixture.node.flush_index().unwrap();
     assert_eq!(fixture.node.awaited_part(), None);
     fixture.append("the next", None).await;

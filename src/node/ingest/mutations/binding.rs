@@ -17,15 +17,21 @@ fn bind_record(binding: &crate::postings::StoredBinding) -> wal_record::Op {
 
 impl ShardState {
     /// The binding a log that starts over this shard as it stands must
-    /// hold. The log of a shard without rows counts as its whole history: a
-    /// split or a replica that replays it must find the binding ahead of
-    /// the rows. A log that starts over rows records that it lacks them,
-    /// and no replay starts from it.
+    /// hold ([`Self::bind_record_over`]).
     pub(in crate::node) fn catalog_bind_record(&self) -> Option<wal_record::Op> {
-        self.mapped_binding
-            .as_ref()
-            .filter(|_| physical_rows(self) == 0)
-            .map(bind_record)
+        Self::bind_record_over(self.mapped_binding.as_ref(), physical_rows(self))
+    }
+
+    /// The binding a log that starts over `rows` rows must hold. The log of a
+    /// shard without rows counts as its whole history: a split or a replica
+    /// that replays it must find the binding ahead of the rows. A log that
+    /// starts over rows records that it lacks them, and no replay starts from
+    /// it.
+    pub(in crate::node) fn bind_record_over(
+        binding: Option<&crate::postings::StoredBinding>,
+        rows: u64,
+    ) -> Option<wal_record::Op> {
+        binding.filter(|_| rows == 0).map(bind_record)
     }
 }
 

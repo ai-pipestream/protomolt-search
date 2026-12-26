@@ -19,8 +19,13 @@ const LONG_SHARD_TIMEOUT: Duration = Duration::from_secs(30);
 /// The fleet's whole corpus behind one clustered provider, labelled by
 /// document id.
 pub(crate) async fn clustered_service() -> CoordinatorService {
-    let corpus = fleet_corpus();
-    let (shift, scale) = fit_calibration(DIM, 4, &corpus);
+    clustered_service_of(&fleet_corpus()).await
+}
+
+/// The rows of `corpus` behind one clustered provider, labelled by their
+/// place in it.
+pub(crate) async fn clustered_service_of(corpus: &[f32]) -> CoordinatorService {
+    let (shift, scale) = fit_calibration(DIM, 4, corpus);
     let mut index = turbovec::TurboQuantIndex::from_parts(
         Some(DIM),
         4,
@@ -31,10 +36,10 @@ pub(crate) async fn clustered_service() -> CoordinatorService {
         scale,
     )
     .unwrap();
-    index.add_2d(&corpus, DIM).unwrap();
+    index.add_2d(corpus, DIM).unwrap();
     index.prepare();
     let store = IndexStore::new();
-    let labels = (0..N_DOCS as u64).collect();
+    let labels = (0..(corpus.len() / DIM) as u64).collect();
     let index_id = store.insert_labelled(Index::Positional(index), labels);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
