@@ -50,13 +50,6 @@ impl ShardState {
                 "the rows named are of another lifetime of this shard; refetch TermStats",
             ));
         }
-        let held = self.bm25.as_ref().map_or(0, |store| store.next_doc_id());
-        if as_of.documents > held {
-            return Err(Status::invalid_argument(format!(
-                "as_of names {} document rows; this shard holds {held}",
-                as_of.documents
-            )));
-        }
         let Some(mut retired) = self.rows_history.retired_since(as_of.revision) else {
             return Err(stale_stats_epoch_status(format!(
                 "rows were numbered anew, or more were deleted than this shard remembers, since \
@@ -64,6 +57,14 @@ impl ShardState {
                 as_of.revision
             )));
         };
+        // Only now: a shard whose rows were numbered anew may hold fewer.
+        let held = self.bm25.as_ref().map_or(0, |store| store.next_doc_id());
+        if as_of.documents > held {
+            return Err(Status::invalid_argument(format!(
+                "as_of names {} document rows; this shard holds {held}",
+                as_of.documents
+            )));
+        }
         // Most reads find no row retired since, and copy nothing.
         let deleted = match retired.next() {
             None => self.live_docs.words(),

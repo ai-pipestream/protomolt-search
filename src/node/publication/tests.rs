@@ -308,3 +308,26 @@ fn a_publication_that_waited_for_the_shard_does_not_get_into_a_copy() {
     assert!(read_shard(&node.state).live_docs.is_deleted(0));
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// A row that an earlier change took out stays out of every version since,
+/// also when a later publication names it once more.
+#[test]
+fn a_row_retired_twice_does_not_come_back() {
+    let (root, config, old) = fixture("retired-twice");
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let retire = |rows| SegmentRowRetirement {
+        segment_id: "old".into(),
+        rows,
+    };
+    node.publish_segment_rows_blocking(claim(&node), old.epoch(), &[retire(vec![0])], vec![])
+        .unwrap();
+    let named = read_shard(&node.state).rows_as_of().unwrap();
+    let again = [retire(vec![0, 1])];
+    node.publish_segment_rows_blocking(claim(&node), old.epoch() + 1, &again, vec![])
+        .unwrap();
+    let read = read_shard(&node.state).rows_for(Some(&named), 0, &[], 0);
+    let gone = read.unwrap().deleted.expect("row 0 was gone");
+    assert_eq!(gone[..], [0b01]);
+    drop(node);
+    std::fs::remove_dir_all(root).unwrap();
+}

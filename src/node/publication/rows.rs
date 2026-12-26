@@ -71,7 +71,8 @@ pub(super) fn install_prepared_serving_state(
     guard.files_current = false;
 }
 
-/// The ids of the rows `retirements` names, resolved against `set`. A row
+/// The ids of the rows `retirements` names, resolved against `set`, without
+/// those that are deleted in it already and so do not go now. A row
 /// update puts new segments after the rows of `set`, so all others keep theirs.
 fn retired_ids(
     set: &OpenedSegmentSet,
@@ -84,7 +85,10 @@ fn retired_ids(
         for retirement in retirements {
             if retirement.segment_id == segment.segment_id {
                 let first = slot_offset + segment.base_label;
-                ids.extend(retirement.rows.iter().map(|row| first + row));
+                let deleted = set.live_docs(i);
+                let rows = retirement.rows.iter();
+                let live = rows.filter(|row| !deleted.is_deleted(**row as usize));
+                ids.extend(live.map(|row| first + row));
             }
         }
     }

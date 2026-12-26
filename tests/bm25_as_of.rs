@@ -232,6 +232,17 @@ async fn a_shard_scores_the_rows_its_statistics_counted() {
     assert_eq!(answers(&node, &second).await, now);
 }
 
+/// Rows added since stay out also when the shard never deleted one.
+#[tokio::test(flavor = "multi_thread")]
+async fn added_rows_stay_out_of_a_shard_without_deletes() {
+    let node = node(config(None));
+    add(&node, &TEXTS).await;
+    let first = stats(&node).await;
+    let before = answers(&node, &first).await;
+    add(&node, &["rust rust rust rust", "search rust"]).await;
+    assert_eq!(answers(&node, &first).await, before);
+}
+
 async fn refusals(node: &Arc<NodeServiceImpl>, stats: &TermStatsResponse) -> Vec<tonic::Status> {
     let mut out = Vec::new();
     for query in queries(stats) {
@@ -371,4 +382,48 @@ async fn writes_do_not_refuse_a_text_search() {
     );
     assert_eq!(scored.load(Ordering::SeqCst), 3);
     served.abort();
+}
+
+/// Between a search's two calls the shard takes a snapshot with fewer rows,
+/// as a replica does when its primary was compacted. The rows the statistics
+/// counted are gone, and the search reads the new ones.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shard_that_takes_a_smaller_snapshot_still_answers() {
+    use pipestream_search::pb::install_snapshot_from_request::Source;
+    use pipestream_search::pb::node_service_server::NodeService;
+    use pipestream_search::pb::InstallSnapshotFromRequest;
+
+    let dir = dir::tempdir("smaller");
+    let source = node(config(Some(dir.join("source.tv"))));
+    add(&source, &["rust"]).await;
+    NodeLink::Local(source.clone())
+        .flush(FlushRequest {})
+        .await
+        .unwrap();
+    let export = pipestream_search::pb::ExportSnapshotRequest {
+        directory: dir.join("image").to_str().unwrap().into(),
+    };
+    NodeService::export_snapshot(&*source, tonic::Request::new(export))
+        .await
+        .unwrap();
+
+    let node = node(config(Some(dir.join("shard.tv"))));
+    add(&node, &TEXTS).await;
+    NodeLink::Local(node.clone())
+        .flush(FlushRequest {})
+        .await
+        .unwrap();
+    let first = stats(&node).await;
+    let install = InstallSnapshotFromRequest {
+        source: Some(Source::Directory(
+            dir.join("image").to_str().unwrap().into(),
+        )),
+        ..Default::default()
+    };
+    NodeService::install_snapshot_from(&*node, tonic::Request::new(install))
+        .await
+        .unwrap();
+    for refused in refusals(&node, &first).await {
+        assert!(is_stale_stats_epoch(&refused), "{refused}");
+    }
 }
