@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::boolean_bits::Bits;
+use crate::node::lexical::{leg_field_index, leg_field_name, leg_phrase_gate};
 
 pub(super) fn check_leaf_bindings(
     guard: &ShardState,
@@ -10,9 +11,8 @@ pub(super) fn check_leaf_bindings(
 ) -> Result<(), Status> {
     for leaf in &req.leaves {
         match leaf.leaf.as_ref() {
-            Some(crate::pb::boolean_plan_leaf::Leaf::Lexical(leaf)) => {
-                guard.check_query_analysis("body", leaf.analysis_fingerprint)?
-            }
+            Some(crate::pb::boolean_plan_leaf::Leaf::Lexical(leaf)) => guard
+                .check_query_analysis(leg_field_name(&leaf.field), leaf.analysis_fingerprint)?,
             Some(crate::pb::boolean_plan_leaf::Leaf::Dense(leaf)) => {
                 guard.vector_binding(&leaf.field, &leaf.embedding_model)?;
             }
@@ -94,7 +94,7 @@ impl LexicalPrepass<'_> {
             match leaf.leaf.as_ref() {
                 Some(L::Filter(_)) | Some(L::Dense(_)) => leaves.push(LeafSlot::Todo),
                 Some(L::Lexical(lexical)) => {
-                    let mut bits = self.term_members(&lexical.terms, prune)?;
+                    let mut bits = self.lexical_members(lexical, prune)?;
                     bits.and_with(self.authority);
                     leaves.push(LeafSlot::Done(EvaluatedLeaf {
                         membership: bits,
@@ -113,51 +113,66 @@ impl LexicalPrepass<'_> {
         Ok(leaves)
     }
 
-    /// The undeleted rows holding any of `terms` in the body field.
-    fn term_members(
+    /// The undeleted rows holding any of the leaf's terms in its field and,
+    /// for a phrase, its window.
+    fn lexical_members(
         &self,
-        terms: &[String],
+        leaf: &crate::pb::BooleanPlanLexical,
         prune: &mut crate::segment_prune::PruneStats,
     ) -> Result<Bits, Status> {
-        let (guard, n, prune_enabled) = (self.guard, self.n, self.prune_enabled);
-        let mut bits = Bits::empty(n);
-        if terms.is_empty() {
-            return Ok(bits);
-        }
-        let Some(store) = guard.bm25.as_ref() else {
+        let mut bits = Bits::empty(self.n);
+        let terms = &leaf.terms;
+        let Some(store) = self.guard.bm25.as_ref().filter(|_| !terms.is_empty()) else {
             return Ok(bits);
         };
-        let index = store.as_index();
-        // A sealed segment none of the terms occur in contributes no member.
-        let (masked, stats) = match store {
-            Bm25Shard::Segmented(segmented) => {
-                let lacking = segmented.parts_lacking_terms(0, terms);
-                let skipped = lacking.iter().filter(|&&lacks| lacks).count() as u32;
-                let stats = crate::segment_prune::PruneStats {
-                    segments_total: lacking.len() as u32,
-                    segments_skipped: if prune_enabled { skipped } else { 0 },
-                };
-                let masked = (prune_enabled && skipped > 0).then(|| {
-                    segmented.masked(lacking.iter().map(|&lacks| !lacks).collect::<Arc<[bool]>>())
-                });
-                (masked, stats)
-            }
-            _ => (None, crate::segment_prune::PruneStats::default()),
+        let field = leg_field_index(store, &leaf.field)?;
+        let mask = self.lacking_segments(store, field, terms, prune);
+        let view = match &mask {
+            Some(mask) => store.field_view_masked(field, mask),
+            None => store.field_view(field),
         };
-        prune.add(stats);
-        let index: &dyn Bm25Index = match masked.as_ref() {
-            Some(masked) => masked,
-            None => index,
-        };
+        let index = view.as_ref();
         for term in terms {
             index.for_each_doc_tf(term, &mut |doc_id, _tf| {
                 let slot = doc_id as usize;
-                if slot < n && !guard.live_docs.is_deleted(slot) {
+                if slot < self.n && !self.guard.live_docs.is_deleted(slot) {
                     bits.set(slot);
                 }
             });
         }
+        if let Some(phrase) = &leaf.phrase {
+            let gate = leg_phrase_gate(index, &leaf.field, terms, phrase)?;
+            let outside: Vec<usize> = bits
+                .iter()
+                .filter(|&slot| !self.authority.test(slot) || !gate.passes(slot as u32))
+                .collect();
+            for slot in outside {
+                bits.clear(slot);
+            }
+        }
         Ok(bits)
+    }
+
+    /// The parts to read when some sealed segments hold none of `terms` in
+    /// `field`, and so no member; `None` reads them all.
+    fn lacking_segments(
+        &self,
+        store: &Bm25Shard,
+        field: usize,
+        terms: &[String],
+        prune: &mut crate::segment_prune::PruneStats,
+    ) -> Option<Arc<[bool]>> {
+        let Bm25Shard::Segmented(segmented) = store else {
+            return None;
+        };
+        let lacking = segmented.parts_lacking_terms(field, terms);
+        let skipped = lacking.iter().filter(|&&lacks| lacks).count() as u32;
+        let pruned = self.prune_enabled && skipped > 0;
+        prune.add(crate::segment_prune::PruneStats {
+            segments_total: lacking.len() as u32,
+            segments_skipped: if pruned { skipped } else { 0 },
+        });
+        pruned.then(|| lacking.iter().map(|&lacks| !lacks).collect())
     }
 }
 

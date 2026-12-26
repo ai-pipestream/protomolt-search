@@ -28,6 +28,7 @@ pub mod analyzer;
 pub mod authorization;
 mod best_rows;
 pub mod bm25;
+pub(crate) mod bm25_start;
 pub mod boolean_bits;
 pub mod capacity_tiers;
 pub mod cel;
@@ -54,7 +55,9 @@ pub mod exact_vectors;
 pub mod fail_stop;
 #[cfg(feature = "net")]
 pub mod harness;
+mod heap_size;
 pub mod hnsw;
+pub mod http2;
 pub mod index_contract;
 pub mod link;
 pub mod live_docs;

@@ -151,6 +151,11 @@ impl VectorIndex {
         self.engine.is_mapped()
     }
 
+    /// See [`VectorProvider::unsealed_bytes`].
+    pub fn unsealed_bytes(&self) -> u64 {
+        self.engine.unsealed_bytes()
+    }
+
     /// See [`VectorProvider::row_transcripts`].
     pub fn row_transcripts(
         &self,

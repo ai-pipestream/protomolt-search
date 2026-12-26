@@ -30,6 +30,7 @@ mod lexical;
 mod lexical_context;
 mod lexical_fused;
 mod lexical_fused_plan;
+mod lexical_leg;
 mod lexical_reduce;
 mod lexical_round;
 #[cfg(test)]
@@ -42,6 +43,7 @@ mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
 mod phrase;
+mod phrase_clause;
 mod placement;
 mod query_progress;
 #[cfg(test)]
@@ -89,6 +91,7 @@ mod vector_rows;
 pub use dense_execution::dense_policy_drifts;
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
+pub(crate) use phrase_clause::PhraseClause;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
@@ -196,7 +199,6 @@ use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
-use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
 use results::summed_tail_enumerated_rows;
@@ -418,13 +420,10 @@ pub struct CoordinatorServiceImpl {
     spellchecker: Option<Arc<turbo_client::QuerySpellchecker>>,
     /// Optional per-field contextual bigram spellcheckers overriding `spellchecker`.
     field_spellcheckers: Option<Arc<HashMap<String, Arc<turbo_client::QuerySpellchecker>>>>,
-    /// Optional one-pass query analyzer + typed NLP column mapping.
-    one_pass_query: Option<
-        Arc<(
-            turbo_client::OnePassQueryAnalyzer,
-            crate::turbo_bridge::NlpColumnSpec,
-        )>,
-    >,
+    /// Optional reader of the filters in a query's text.
+    one_pass_query: Option<Arc<crate::turbo_bridge::query_reader::QueryReader>>,
+    /// Tells the moment a query runs at.
+    query_clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>,
     /// Optional Stage-2 calibrated `RerankAndHighlight` policy.
     rerank_spec: Option<Arc<crate::turbo_bridge::rerank::RerankSpec>>,
 }

@@ -298,7 +298,9 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
     let rescore = |ids: Vec<u64>, claim: u64| pipestream_search::pb::Bm25RescoreRequest {
         visibility: None,
         analysis_fingerprint: 0,
+        field: String::new(),
         terms: vec!["court".into()],
+        phrase: None,
         global_doc_count: stats.doc_count,
         global_total_doc_length: stats.total_doc_length,
         global_doc_frequencies: stats.doc_frequencies.clone(),

@@ -1,5 +1,6 @@
 //! Ranked boolean scoring across lexical and dense vector leaves.
 
+use crate::node::lexical::leg_field_index;
 use crate::node::*;
 
 mod evaluate;
@@ -160,7 +161,8 @@ impl NodeServiceImpl {
         let Some(store) = guard.bm25.as_ref() else {
             return Ok((vec![None; slots.len()], vec![false; stage_specs.len()]));
         };
-        let index = store.as_index();
+        let view = store.field_view(leg_field_index(store, &leaf.field)?);
+        let index = view.as_ref();
         let chain = store.resolve_chain(&stage_specs);
         let stage_columns_known = chain
             .stages
@@ -209,6 +211,7 @@ impl NodeServiceImpl {
         leaf: &crate::pb::BooleanPlanDense,
         slots: &[u32],
         req: &crate::pb::BooleanShardRequest,
+        lane: Option<&HeldLane>,
         mut each: impl FnMut(u32, f32),
     ) -> Result<usize, Status> {
         if slots.is_empty() {
@@ -217,7 +220,7 @@ impl NodeServiceImpl {
         let mut products = 0usize;
         if leaf.exact_fp32 {
             let (exact, dim) = Self::prepare_exact_sidecar(guard, self.config.slot_offset, None)?;
-            let parallel = resolved_rerank_parallel(self.config.rerank_parallel);
+            let lane = lane.ok_or_else(|| Status::internal("an exact FP32 leaf holds no lane"))?;
             let batch = if req.exact_batch == 0 {
                 10_000
             } else {
@@ -231,7 +234,7 @@ impl NodeServiceImpl {
                     &leaf.vector,
                     &local,
                     req.max_logical_bytes,
-                    parallel,
+                    lane,
                 )?;
                 for (slot, score) in scored.rows {
                     products += 1;

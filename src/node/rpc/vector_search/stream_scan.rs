@@ -18,7 +18,7 @@ pub(super) struct StreamScanCtx {
     pub state: Arc<RwLock<ShardState>>,
     pub start: StartStreamSearch,
     pub geo_regions: Vec<crate::geo::GeoRegion>,
-    pub scan_tx: mpsc::Sender<Result<StreamSearchResponse, Status>>,
+    pub scan_tx: BacklogTx<StreamSearchResponse>,
     pub scan_signals: Arc<StreamSignals>,
     pub slot_offset: u64,
     pub segment_pruning: bool,
@@ -37,9 +37,9 @@ impl StreamScanCtx {
             return Ok(());
         };
         self.scan_tx
-            .blocking_send(Ok(StreamSearchResponse {
+            .send(StreamSearchResponse {
                 payload: Some(stream_search_response::Payload::ReadReady(receipt)),
-            }))
+            })
             .map_err(|_| Status::cancelled("scoped scan response closed"))
     }
 }
@@ -117,6 +117,23 @@ pub(super) struct BatchPacking<'a> {
     pub(super) include_rerank_candidate: bool,
 }
 
+impl BatchPacking<'_> {
+    /// The bytes of one packed row.
+    pub(super) fn stride(&self) -> usize {
+        stream_stride(self.parents.is_some())
+    }
+}
+
+/// The bytes a stream packs one row in: its id, its score, and in a collapse
+/// its parent.
+pub(super) fn stream_stride(collapse: bool) -> usize {
+    if collapse {
+        20
+    } else {
+        12
+    }
+}
+
 /// Pack a batch's rows, and beside them one identity per row when the
 /// stream carries identities inline. A row without an imported identity
 /// carries an empty one, so the two lists stay parallel.
@@ -125,8 +142,7 @@ fn pack_stream_batch(
     packing: &BatchPacking<'_>,
     emitted_slots: &mut Vec<u32>,
 ) -> StreamSearchBatch {
-    let stride = if packing.parents.is_some() { 20 } else { 12 };
-    let mut hits = Vec::with_capacity(stride * batch.slots.len());
+    let mut hits = Vec::with_capacity(packing.stride() * batch.slots.len());
     let mut identities = Vec::new();
     for (&slot, &score) in batch.slots.iter().zip(batch.scores) {
         if slot < 0 {
@@ -312,9 +328,9 @@ pub(super) fn emit_stream_batch(
     emitted_slots: &mut Vec<u32>,
 ) -> VectorStreamControl {
     let batch = pack_stream_batch(batch, packing, emitted_slots);
-    let sent = ctx.scan_tx.blocking_send(Ok(StreamSearchResponse {
+    let sent = ctx.scan_tx.send(StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),
-    }));
+    });
     if sent.is_err() {
         VectorStreamControl::Stop
     } else {
@@ -340,6 +356,7 @@ fn emit_own_top(
     {
         return VectorStreamControl::Stop;
     }
+    own.trim(&ctx.scan_tx, packing.stride());
     own.floor().map_or(
         VectorStreamControl::Continue,
         VectorStreamControl::RaiseFloor,
@@ -378,7 +395,7 @@ fn execute_stream_scan(
     // A walk has rules of its own for the rows it finds and when it ends.
     let exhaustive =
         index.descriptor().quality_contract == crate::vector::QualityContract::ExhaustiveQuantized;
-    let mut own = OwnTop::of(&ctx.start).filter(|_| exhaustive);
+    let mut own = OwnTop::of(&ctx.start, parents).filter(|_| exhaustive);
     let summary = index
         .try_search_streaming_controlled(
             &ctx.start.vector,

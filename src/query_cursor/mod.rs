@@ -5,10 +5,12 @@ use prost::Message;
 use tonic::Status;
 
 use crate::pb::{QueryCursorContext, QueryCursorEnvelope, QueryRequest, QueryResponse};
+use crate::turbo_bridge::query_reader::QueryMoment;
 
 const PREFIX: &str = "pqc1:";
 const DOMAIN: &[u8] = b"protomolt.search.query-cursor.v1\0";
 const MAX_PAYLOAD: usize = 64 * 1024;
+const FORMAT_VERSION: u32 = 3;
 
 /// Shared by clones of one coordinator. Default keys live for that coordinator's
 /// lifetime; a host may supply a retained key to permit reuse across instances.
@@ -61,7 +63,7 @@ impl CursorSigner {
             return Err(Status::failed_precondition("cursor integrity check failed or its signing key changed; restart from the first page"));
         }
         let envelope = QueryCursorEnvelope::decode(bytes.as_slice()).map_err(|_| bad())?;
-        if envelope.format_version != 2
+        if envelope.format_version != FORMAT_VERSION
             || envelope.context_sha256.len() != 32
             || envelope.read_versions_sha256.len() != 32
             || envelope.boundary.is_empty()
@@ -122,12 +124,16 @@ pub(crate) struct CursorBinding {
     digest: Vec<u8>,
     expected_read_digest: Option<Vec<u8>>,
     read_digest: Option<Vec<u8>>,
+    moment: Option<QueryMoment>,
 }
 impl CursorBinding {
+    /// `now` is when this request came, if its text is read for filters; a
+    /// cursor in it brings the moment its first page ran at instead.
     pub(crate) fn prepare(
         signer: Arc<CursorSigner>,
         request: &mut QueryRequest,
         mut context: QueryCursorContext,
+        now: Option<QueryMoment>,
     ) -> Result<Self, Status> {
         // CollectionSet already resolved defaults. Direct library hosts use the
         // coordinator's own collection, never a second namespace from the token.
@@ -142,6 +148,7 @@ impl CursorBinding {
         context.query_sha256 = turbo_sha256::sha256(&normalized.encode_to_vec()).0.to_vec();
         let digest = turbo_sha256::sha256(&context.encode_to_vec()).0.to_vec();
         let mut expected_read_digest = None;
+        let mut moment = now;
         if !request.cursor.is_empty() {
             let envelope = signer.open(&request.cursor)?;
             if !crate::security::constant_time_eq(&envelope.context_sha256, &digest) {
@@ -149,13 +156,26 @@ impl CursorBinding {
             }
             request.cursor = envelope.boundary;
             expected_read_digest = Some(envelope.read_versions_sha256);
+            moment = envelope.moment_seconds.map(QueryMoment);
+            if moment.is_some() != now.is_some() {
+                return Err(Status::failed_precondition(
+                    "the coordinator reads filters from the text for only one of this page and \
+                     the first; restart from the first page",
+                ));
+            }
         }
         Ok(Self {
             signer,
             digest,
             expected_read_digest,
             read_digest: None,
+            moment,
         })
+    }
+    /// The moment every page of the query runs at, if its text is read for
+    /// filters.
+    pub(crate) fn moment(&self) -> Option<QueryMoment> {
+        self.moment
     }
     pub(crate) fn bind_read_versions(
         &mut self,
@@ -194,13 +214,14 @@ impl CursorBinding {
     pub(crate) fn finish(&self, response: &mut QueryResponse) -> Result<(), Status> {
         if !response.next_cursor.is_empty() {
             response.next_cursor = self.signer.seal(QueryCursorEnvelope {
-                format_version: 2,
+                format_version: FORMAT_VERSION,
                 read_versions_sha256: self
                     .read_digest
                     .clone()
                     .ok_or_else(|| Status::internal("cursor data versions were not bound"))?,
                 context_sha256: self.digest.clone(),
                 boundary: response.next_cursor.clone(),
+                moment_seconds: self.moment.map(|moment| moment.0),
             })?;
         }
         Ok(())

@@ -1,5 +1,6 @@
 //! Gauges sampled at scrape time from live state.
 
+use crate::node::WriteMemoryUse;
 use crate::vector::ScanMemoryUse;
 
 /// One shard's gauges, sampled at SCRAPE time from live state, so a
@@ -39,16 +40,11 @@ pub struct PeerRejectionGauges {
     pub count: u64,
 }
 
-/// One scan memory series: name, kind, help text, and its value.
-type ScanMemorySeries = (
-    &'static str,
-    &'static str,
-    &'static str,
-    fn(&ScanMemoryUse) -> u64,
-);
+/// One series of the whole process: name, kind, help text, and its value.
+type ProcessSeries<T> = (&'static str, &'static str, &'static str, fn(&T) -> u64);
 
 /// The process's scan memory in page order.
-pub(super) const SCAN_MEMORY: [ScanMemorySeries; 4] = [
+pub(super) const SCAN_MEMORY: [ProcessSeries<ScanMemoryUse>; 4] = [
     (
         "turbovec_scan_memory_used_bytes",
         "gauge",
@@ -73,6 +69,40 @@ pub(super) const SCAN_MEMORY: [ScanMemorySeries; 4] = [
         "Pieces arranged for one scan and dropped, because --scan-memory-bytes had no \
          room for them.",
         |memory| memory.repeated,
+    ),
+];
+
+/// The process's write memory in page order.
+pub(super) const WRITE_MEMORY: [ProcessSeries<WriteMemoryUse>; 5] = [
+    (
+        "turbovec_write_memory_limit_bytes",
+        "gauge",
+        "Limit on the memory of rows in no segment yet (--write-memory-bytes).",
+        |memory| memory.limit_bytes,
+    ),
+    (
+        "turbovec_write_memory_unsealed_bytes",
+        "gauge",
+        "Memory holding rows in no segment yet, those a seal is writing out included.",
+        |memory| memory.unsealed_bytes,
+    ),
+    (
+        "turbovec_write_memory_in_flight_bytes",
+        "gauge",
+        "Memory holding documents and vectors received and not yet applied.",
+        |memory| memory.in_flight_bytes,
+    ),
+    (
+        "turbovec_write_memory_early_seals_total",
+        "counter",
+        "Tails written out to make room before --seal-tail-docs or a flush asked for it.",
+        |memory| memory.early_seals,
+    ),
+    (
+        "turbovec_write_memory_refused_total",
+        "counter",
+        "Writes refused because the limit was reached and no tail could be written out.",
+        |memory| memory.refused,
     ),
 ];
 

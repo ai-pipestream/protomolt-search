@@ -1,6 +1,6 @@
 //! The streamed BM25 relay: children's candidate batches go up untouched,
-//! their cutoff raises go up monotone, the parent's raises and its stop go
-//! down, and the relay's completion follows the last child's.
+//! their cutoff raises go up monotone and across to the other children, the
+//! parent's raises and its stop go down, and the relay's completion follows the last child's.
 
 use std::time::Duration;
 
@@ -8,6 +8,7 @@ use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use crate::bm25_start::Bm25Start;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::metrics::Route;
 use crate::pb::node_service_server::NodeService;
@@ -32,7 +33,7 @@ pub(super) struct Bm25Args {
     pub(super) frozen: CoordinatorServiceImpl,
     pub(super) pinned: MapSnapshot,
     pub(super) map_changes: watch::Receiver<u64>,
-    pub(super) req: Bm25QueryRequest,
+    pub(super) start: Bm25Start,
     pub(super) claims: Vec<StatsClaim>,
     pub(super) inbound: ReadToEnd<Streaming<Bm25QueryStreamRequest>>,
     pub(super) tx: ParentTx,
@@ -108,7 +109,7 @@ impl RelayService {
             Ok(Some(incomplete)) => incomplete,
             Ok(None) => {
                 self.still_current(&args.pinned, "Bm25QueryStream")?;
-                certify(&args.req, &legs.children, progress)?
+                certify(args.start.query(), &legs.children, progress)?
             }
             Err(status) => {
                 legs.stop().await;
@@ -131,16 +132,8 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
             let mut inbound = ReadToEnd::new(request);
-            let req = match inbound.message().await? {
-                Some(Bm25QueryStreamRequest {
-                    payload: Some(bm25_query_stream_request::Payload::Start(req)),
-                }) => req,
-                _ => {
-                    return Err(Status::invalid_argument(
-                        "first Bm25QueryStreamRequest must be a Bm25QueryRequest start",
-                    ))
-                }
-            };
+            let start = Bm25Start::read(inbound.message().await?)?;
+            let req = start.query();
             refuse_bm25_aggregates(
                 "Bm25QueryStream",
                 &req.stats_fields,
@@ -162,7 +155,7 @@ impl RelayService {
                 frozen,
                 pinned,
                 map_changes: self.inner.map.changes(),
-                req,
+                start,
                 claims,
                 inbound,
                 tx: tx.clone(),
@@ -246,7 +239,7 @@ async fn on_event(
         }))) => {
             if !u.floor.is_nan() && u.floor > progress.last_down {
                 progress.last_down = u.floor;
-                legs.raise(u.floor).await;
+                legs.raise(u.floor, None).await;
             }
             Ok(None)
         }
@@ -316,6 +309,12 @@ async fn on_child(
             if !u.floor.is_nan() && u.floor > progress.last_up {
                 progress.last_up = u.floor;
                 send_up(tx, Up::FloorUpdate(u)).await?;
+            }
+            // The parent does not send a relay's own floors back to it, so
+            // its other children learn of them here.
+            if !u.floor.is_nan() && u.floor > progress.last_down {
+                progress.last_down = u.floor;
+                legs.raise(u.floor, Some(shard)).await;
             }
             Ok(())
         }
@@ -403,4 +402,57 @@ fn certify(
         scoring_fingerprint: progress.fingerprint.unwrap_or_default(),
         candidates_emitted: forwarded,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bm25_query_stream_request::Payload as Down;
+    use super::bm25_query_stream_response::Payload as Up;
+    use super::*;
+    use crate::pb::FloorUpdate;
+
+    fn floor(floor: f32) -> FloorUpdate {
+        FloorUpdate { floor }
+    }
+
+    /// What a child is told, `None` when nothing waits for it.
+    fn told(child: &mut mpsc::Receiver<Bm25QueryStreamRequest>) -> Option<f32> {
+        match child.try_recv().ok()?.payload.unwrap() {
+            Down::FloorUpdate(update) => Some(update.floor),
+            other => panic!("not a floor: {other:?}"),
+        }
+    }
+
+    /// The parent does not send a relay's own floor back to it, so one
+    /// child's floor reaches the others here, and only when it is higher
+    /// than what they were told last.
+    #[tokio::test]
+    async fn a_childs_floor_goes_up_and_across_but_not_back() {
+        let (tx, mut parent) = mpsc::channel(8);
+        let (first_tx, mut first) = mpsc::channel(8);
+        let (second_tx, mut second) = mpsc::channel(8);
+        let mut legs = ChildLegs::over(vec![first_tx, second_tx]);
+        let mut progress = Progress::new(2);
+        let raise = |value| Bm25QueryStreamResponse {
+            payload: Some(Up::FloorUpdate(floor(value))),
+        };
+        on_child(&tx, &mut legs, &mut progress, 0, raise(1.0))
+            .await
+            .unwrap();
+        let up = parent.try_recv().unwrap().unwrap();
+        assert_eq!(up.payload, Some(Up::FloorUpdate(floor(1.0))));
+        assert_eq!((told(&mut first), told(&mut second)), (None, Some(1.0)));
+
+        for not_higher in [0.5, 1.0, f32::NAN] {
+            on_child(&tx, &mut legs, &mut progress, 1, raise(not_higher))
+                .await
+                .unwrap();
+            assert!(parent.try_recv().is_err());
+            assert_eq!((told(&mut first), told(&mut second)), (None, None));
+        }
+        on_child(&tx, &mut legs, &mut progress, 1, raise(2.0))
+            .await
+            .unwrap();
+        assert_eq!((told(&mut first), told(&mut second)), (Some(2.0), None));
+    }
 }

@@ -130,6 +130,7 @@ impl DurableControlPlane {
         state
             .actions
             .iter()
+            .filter(|action| !Self::drops_the_last_copy(state, action))
             .map(|action| PlacementAction {
                 collection: state.collection.clone(),
                 action_id: action.action_id,

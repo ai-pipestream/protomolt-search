@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -68,25 +69,16 @@ impl CoordinatorServiceImpl {
 
     /// Candidate-scoped BM25 fan-out (the cascade phase-2 seam),
     /// reduced to doc -> score. Docs absent from the response match no
-    /// query term and score exactly 0.
+    /// query term, or miss the leg's phrase, and score exactly 0.
     pub(super) async fn fanout_bm25_rescore_scores(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
     ) -> Result<HashMap<u64, f32>, Status> {
         let (scores, _) = self
-            .bm25_rescore_round(
-                terms,
-                analysis_fingerprint,
-                global,
-                claims,
-                &by_shard,
-                score_stages,
-            )
+            .bm25_rescore_round(lexical, claims, &by_shard, score_stages)
             .await?;
         Ok(scores
             .into_iter()
@@ -99,9 +91,7 @@ impl CoordinatorServiceImpl {
     /// authority view and the same physical claim as its global statistics.
     pub(super) async fn bm25_rescore_round(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: &HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
@@ -124,14 +114,7 @@ impl CoordinatorServiceImpl {
                 by_shard.entry(shard as u32).or_default();
             }
         }
-        let tasks = self.spawn_bm25_rescores(
-            terms,
-            analysis_fingerprint,
-            global,
-            claims,
-            by_shard,
-            score_stages,
-        )?;
+        let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
         let mut scores = HashMap::new();
         let mut debug = HashMap::new();
         let mut stage_known = vec![false; score_stages.len()];
@@ -199,9 +182,7 @@ impl CoordinatorServiceImpl {
 
     fn spawn_bm25_rescores(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
@@ -214,11 +195,13 @@ impl CoordinatorServiceImpl {
             })?;
             let requested: HashSet<u64> = ids.iter().copied().collect();
             let request = Bm25RescoreRequest {
-                analysis_fingerprint,
-                terms: terms.to_vec(),
-                global_doc_count: global.doc_count,
-                global_total_doc_length: global.total_doc_length,
-                global_doc_frequencies: global.dfs.clone(),
+                analysis_fingerprint: lexical.analysis_fingerprint,
+                field: lexical.field.clone(),
+                terms: lexical.terms.clone(),
+                phrase: lexical.phrase.clone(),
+                global_doc_count: lexical.global.doc_count,
+                global_total_doc_length: lexical.global.total_doc_length,
+                global_doc_frequencies: lexical.global.dfs.clone(),
                 candidate_ids: ids,
                 k1: self.bm25_params.k1 as f32,
                 b: self.bm25_params.b as f32,

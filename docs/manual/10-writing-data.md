@@ -127,8 +127,8 @@ It is rejected by name on an in-memory shard, a shard with no log whose catalog
 does not qualify for compaction from its sealed segments, a generation
 that began from a snapshot install (its
 log does not hold that history), a compaction or bulk build already running, no
-analysis backend, a non-empty work directory, or a work directory on another
-filesystem.
+analysis backend, a work directory that is in use or holds files that no compaction
+of this shard left, or a work directory on another filesystem.
 
 Global ids change across a compaction. A cursor issued before the cutover is
 rejected by name on resumption.
@@ -194,6 +194,10 @@ every hash and count before it can serve.
 Queries read every segment and the tail as one shard, with global statistics and
 chained block-max cursors. `--seal-tail-docs` (default 500,000) seals a full
 tail into a new immutable segment between documents; 0 seals on flush only.
+`--write-memory-bytes` (default a quarter of the machine's or container's
+memory) limits what the unsealed rows of all shards of a process take together:
+the largest tail is sealed to make room, and a write waits, or is refused when
+no tail can be sealed.
 Sealed vector images are memory-mapped by default (`--vector-mmap=false` loads
 them into memory instead).
 

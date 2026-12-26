@@ -1,7 +1,7 @@
 //! The registry as values: the same series the page prints, in the same
 //! order, with the same names and labels.
 
-use super::gauges::{GaugeProvider, MemberGaugeProvider, SCAN_MEMORY, SHARD_GAUGES};
+use super::gauges::{GaugeProvider, MemberGaugeProvider, SCAN_MEMORY, SHARD_GAUGES, WRITE_MEMORY};
 use super::registry::{
     read, read_with_member, HistogramReading, Reading, BUCKETS, ERROR_CODES, SCAN_COUNTERS,
 };
@@ -156,6 +156,9 @@ fn scan_samples(reading: &Reading, samples: &mut Vec<MetricSample>) {
     ));
     for (name, kind, _, read) in SCAN_MEMORY {
         samples.push(scalar(name, kind, read(&reading.scan_memory)));
+    }
+    for (name, kind, _, read) in WRITE_MEMORY {
+        samples.push(scalar(name, kind, read(&reading.write_memory)));
     }
 }
 
