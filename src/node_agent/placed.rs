@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use crate::node::NodeServiceImpl;
 
-use super::files::{create_dir_durably, move_to, names_in, remove_dir};
+use super::files::{create_dir_durably, is_absent, move_to, names_in, remove_dir};
 use super::split::{end_split, restore_placed_fence};
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
@@ -52,7 +52,7 @@ impl NodeAgent {
     }
 
     /// Delete what removals have left in `rest`. A node can stop before it has
-    /// written down that the split of such a shard is over, too.
+    /// written down that it removed such a shard, and that its split is over.
     fn end_removals(&self, rest: &Path) -> Result<(), String> {
         let ended = names_in(rest)?.into_iter().map(|id| self.end_removal(&id));
         let failed: Vec<String> = ended.filter_map(Result::err).collect();
@@ -64,9 +64,10 @@ impl NodeAgent {
 
     fn end_removal(&self, shard_id: &str) -> Result<(), String> {
         // A later shard can have the name, and a split of its own.
-        if self.shard_dir(shard_id)?.exists() {
+        if !is_absent(&self.shard_dir(shard_id)?) {
             return Ok(());
         }
+        self.record_removal(shard_id)?;
         let config = &self.inner.config;
         end_split(&config.data_dir, &config.collection, shard_id, |_| true)
     }
@@ -92,6 +93,7 @@ impl NodeAgent {
         }
         let dir = self.shard_dir(&placed.shard_id)?;
         self.refuse_case_twins(&placed.shard_id)?;
+        self.forget_removal(&placed.shard_id)?;
         let node = self.open_placed_node(&placed, &dir)?;
         restore_placed_fence(&self.inner.config.data_dir, &placed, &node);
         let listener = self.bind_replica_listener(&placed).await?;
@@ -246,6 +248,7 @@ impl NodeAgent {
         shard_id: &str,
     ) -> Result<PathBuf, String> {
         let removed = self.move_away(shard, shard_id).await?;
+        self.record_removal(shard_id)?;
         remove_dir(&self.split_dir(shard_id)?)?;
         remove_dir(&removed)?;
         self.shard_dir(shard_id)
