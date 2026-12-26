@@ -365,3 +365,24 @@ async fn no_collapse_group_is_complete_without_a_lost_shard() {
     }
     assert!(proven > 0, "whole answers do prove some lists");
 }
+
+/// The error of a filtered request that lost every shard in the expansion
+/// says that they are away, not that the filter's column is unknown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_expansion_no_shard_answers_is_not_a_misspelled_filter() {
+    let fleet = fleet().await;
+    let mut ask = request(
+        "dense",
+        &fleet.qvec,
+        3,
+        Some(DocumentChunkOrder::Score),
+        true,
+    );
+    ask.selection = Some(crate::scenarios::filtered(&fleet.qvec, "year >= 9"));
+    query(&fleet.coordinator, ask.clone()).await.unwrap();
+    for faults in &fleet.faults {
+        faults.refuse("ExpandParents", Code::Unavailable);
+    }
+    let away = query(&fleet.coordinator, ask).await.unwrap_err();
+    assert_eq!(away.code(), Code::Unavailable, "{away:?}");
+}

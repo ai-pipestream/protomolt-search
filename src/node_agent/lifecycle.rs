@@ -5,6 +5,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use super::NodeAgent;
@@ -23,40 +24,44 @@ pub(super) fn renew_interval(lease_ms: u64) -> Duration {
 }
 
 impl NodeAgent {
-    /// Start the membership loops: register (retrying until the plane
-    /// grants a lease), renew a third of the granted lease after the
-    /// request that granted it, report on the timer and after every
-    /// flush, and run the worker every reconcile interval. Each loop
-    /// ends when `shutdown` turns true. A data directory in the layout
-    /// from before collection roots fails here, before the agent
-    /// registers ([`super::check_data_dir_layout`]).
-    pub fn start(
-        &self,
-        shutdown: watch::Receiver<bool>,
-    ) -> Result<Vec<tokio::task::JoinHandle<()>>, String> {
-        super::check_data_dir_layout(&self.inner.config.data_dir)?;
+    /// Open the placed shards, and register meanwhile (retrying until the
+    /// plane grants a lease). After both, start the membership loops: renew a
+    /// third of the granted lease after the request that granted it, report on
+    /// the timer and after every flush, and run the worker every reconcile
+    /// interval. Each loop ends when `shutdown` turns true.
+    ///
+    /// What concerns every placed shard fails here, before one opens: a data
+    /// directory in the layout from before collection roots, or one that
+    /// cannot be created or read. A shard that does not open leaves the others
+    /// serving, also while the plane is away, and the first report names it.
+    pub fn start(&self, shutdown: watch::Receiver<bool>) -> Result<Vec<JoinHandle<()>>, String> {
+        let shard_ids = self.placed_names()?;
         let agent = self.clone();
-        Ok(vec![tokio::spawn(async move { agent.run(shutdown).await })])
+        let run = async move {
+            let opening = tokio::spawn(agent.clone().open_at_start(shard_ids));
+            agent.run(opening, shutdown).await;
+            agent.stop();
+        };
+        Ok(vec![tokio::spawn(run)])
     }
 
-    async fn run(self, mut shutdown: watch::Receiver<bool>) {
-        // Registration first; the other loops wait for it.
-        let Some((sent, lease_ms)) = self.register_until_granted(&mut shutdown).await else {
+    async fn open_at_start(self, shard_ids: Vec<String>) {
+        let opened = self.open_each(shard_ids).await;
+        let template = &self.inner.config.template;
+        if template.vector_mmap && !opened.is_empty() {
+            eprintln!("{}", template.scan_memory.startup_report());
+        }
+    }
+
+    async fn run(&self, opening: JoinHandle<()>, mut shutdown: watch::Receiver<bool>) {
+        // The loops wait for both.
+        let granted = self.register_until_granted(&mut shutdown).await;
+        opening.await.expect("the placed shards are opened");
+        let Some((sent, lease_ms)) = granted else {
             return;
         };
-        let node_id = &self.inner.config.node_id;
-        match self.open_placed().await {
-            Ok(opened) if opened.is_empty() => {}
-            Ok(_) => {
-                let template = &self.inner.config.template;
-                if template.vector_mmap {
-                    eprintln!("{}", template.scan_memory.startup_report());
-                }
-            }
-            Err(error) => eprintln!("node {node_id:?}: {error}"),
-        }
         if let Err(error) = self.first_report().await {
-            eprintln!("node {node_id:?}: report: {error}");
+            eprintln!("node {:?}: report: {error}", self.inner.config.node_id);
         }
         let report_every = Duration::from_millis(self.inner.config.report_ms.max(100));
         let reconcile_every = Duration::from_millis(self.inner.config.reconcile_ms.max(100));
@@ -64,7 +69,6 @@ impl NodeAgent {
         let report_loop = self.spawn_report_loop(report_every, shutdown.clone());
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
         let _ = tokio::join!(lease_loop, report_loop, worker_loop);
-        self.stop();
     }
 
     /// End what splits left when the node stopped, and report every served
@@ -116,7 +120,7 @@ impl NodeAgent {
         sent: Instant,
         lease_ms: u64,
         shutdown: watch::Receiver<bool>,
-    ) -> tokio::task::JoinHandle<()> {
+    ) -> JoinHandle<()> {
         let agent = self.clone();
         tokio::spawn(async move { agent.renew_until(sent, lease_ms, shutdown).await })
     }
@@ -155,7 +159,7 @@ impl NodeAgent {
         &self,
         every: Duration,
         shutdown: watch::Receiver<bool>,
-    ) -> tokio::task::JoinHandle<()> {
+    ) -> JoinHandle<()> {
         let agent = self.clone();
         let notify = self.flush_notify();
         tokio::spawn(every_tick(every, shutdown, Some(notify), move || {
@@ -172,7 +176,7 @@ impl NodeAgent {
         &self,
         every: Duration,
         shutdown: watch::Receiver<bool>,
-    ) -> tokio::task::JoinHandle<()> {
+    ) -> JoinHandle<()> {
         let agent = self.clone();
         tokio::spawn(every_tick(every, shutdown, None, move || {
             let agent = agent.clone();

@@ -66,7 +66,7 @@ checking that files still represent the current state. Mutations, including
 provider configuration and raw vector appends, invalidate an internal
 `files_current` flag before changing state. A WAL must also be clean. A write arriving
 between flush and copy, or a new tail accumulated during sealing, causes a
-bounded retry; after eight attempts the export refuses. Holding both locks
+second flush, with the writes held off until the copy is done. Holding both locks
 through copy keeps catalog publication and state mutation out of the copied
 generation, including on shards with WAL disabled. This internal readiness
 flag is not a new accepted/searchable/durable receipt.

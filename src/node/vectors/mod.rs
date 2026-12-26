@@ -143,6 +143,9 @@ impl NodeServiceImpl {
             req.config
                 .ok_or_else(|| Status::invalid_argument("vector backend config is required"))?,
         )?;
+        self.config
+            .check_vector_backend(&config.backend_kind, "the requested setup")
+            .map_err(Status::failed_precondition)?;
         // The rows that a flush took out of the tail are in no segment until
         // it ends. An index that starts in between would never count them.
         let _no_flush = self.seal_lock.lock().expect("seal lock poisoned");
@@ -152,7 +155,7 @@ impl NodeServiceImpl {
         }
         let mut guard = write_shard(&self.state);
         self.check_ingest_fence()?;
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(&guard)?;
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {
             return check_same_config(index, dim, &config).map(|()| true);

@@ -208,9 +208,11 @@ protomolt-search --role=node --config /etc/protomolt-search/host-b.toml \
   replicas listen on (port 0, the default, lets the OS choose; the port a
   replica bound is remembered in `placed.toml` and reused after a
   restart). With a fixed port, a new placement takes the lowest port from
-  it up that no shard of its collection on the node holds and that binds,
-  so the port of a dropped copy is used again, and a port held by another
-  collection's shards on the node or by another process is passed over.
+  it up that binds and that belongs to no other shard of the node, so the
+  port of a dropped copy is used again. A port belongs to a shard that is
+  served, to one whose `placed.toml` names it (of any collection, open or
+  not), and to one that the plan lists there: a route can still lead to it.
+  The same holds for a port that the OS chooses.
   A dropped copy gives up both sockets of its port, the gRPC listener and
   the UDP signal lane. The choice looks at the TCP side only: on a port
   whose UDP side something else holds, the copy serves without the
@@ -258,13 +260,53 @@ node keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
 until the plane knows. When it starts, and on the same timer, it looks in the
 plan for a copy that it has removed and that the plane counts as ready. It
 reports such a copy as not ready, and the plane promotes another. It does so
-only while another active node has a ready copy. Otherwise the shard stays on
-the routes, and searches report it as lost.
+only while another active node has a ready copy. Otherwise it reports the copy
+as closed: the shard stays on the routes, and searches report it as lost.
 
 A copy whose files are missing without such a record is not reported as gone,
 nor is one that could not be opened. Its disk may not be mounted, and it can
 have writes that no other copy has yet. The plane goes on to count it as the
-node's copy.
+node's copy, as a closed one.
+
+### Shards that do not open
+
+A placed shard that does not open is closed by name, and the others of the
+node are served. Its record cannot be read or is of another shard or
+collection, its directory leads nowhere, something else has its port, or its
+files are damaged. A node refuses to start only for what concerns all of its
+placed shards: the old shared layout, or a `shards` directory that cannot be
+created or read. A configured shard that does not open still fails the start.
+
+The node logs the reason once and reports it (`ShardReplicaState.closed`), and
+the plan shows it for that copy. The node does the same for a copy that the
+plan has there and that is missing on its disk. Until the shard opens, the node
+neither replaces nor removes its files. It tries again in every worker round
+where the cause can pass: a record or directory that cannot be read, a wrong
+name, a port that is taken. A shard with damaged files is tried again at the
+next start of the node.
+
+For the plane, a closed copy is one that is lost:
+
+- A closed replica gets no searches, and another node is chosen for a new copy.
+  If no node can take one, `refused_actions` names the shard and the reason.
+- A closed primary stays the primary while its node holds a lease or drains.
+  Another copy can lack writes that the closed one has, and would be the one
+  that counts from then on. Searches go to the replica, with the warning that a
+  search gives when a primary does not answer, and without a replica the shard
+  is reported as lost. Writes to the shard fail. `refused_actions` names it as a
+  promotion that waits, with the reason. When the lease of the node ends, a
+  ready replica takes over as for every lost node.
+- No split, merge or copy is made from it.
+
+If the files of a missing or closed copy are lost for good, say so on its node,
+which can be running:
+
+    pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID
+
+The command fails while anything is in the shard's place
+(`<root>/shards/<shard_id>`); move that away first. It writes the same record as
+a removal, so a ready replica on another node takes over with the next report.
+What only this copy had is lost then.
 
 ### Upgrade order
 
@@ -273,11 +315,11 @@ node needs the lease length the plane states, and a plane built before
 leases stated it sends none. Against such a plane:
 
 - A registration is granted by the plane and not taken by the node. The
-  node logs that the lease states no length, starts nothing (it opens no
-  placed shard, sends no report and runs no worker) and registers again
-  each second. Each of those registrations is a durable write on the
-  plane with a new lease token, and the plane holds the node as active,
-  so placement can choose it, for as long as it keeps registering.
+  node logs that the lease states no length, serves the placed shards it
+  has, sends no report, runs no worker and registers again each second.
+  Each of those registrations is a durable write on the plane with a new
+  lease token, and the plane holds the node as active, so placement can
+  choose it, for as long as it keeps registering.
 - A renewal is extended by the plane and logged by the node as a
   failure. The node keeps the lease it holds, keeps serving, and goes on
   renewing on the last length a lease stated. This arises only when an
@@ -334,8 +376,9 @@ open by name.
 
 `COPY_REPLICA` on a target node runs this sequence, idempotent across a
 crash at any point (the durable `placed.toml` says where to resume:
-a half-installed shard installs again, a finished copy reports again
-and re-sends its completion, which the plane acknowledges):
+a half-installed shard installs again, and so does one with the image of
+another node; a finished copy reports again and re-sends its completion,
+which the plane acknowledges):
 
 1. Place: open a new shard under `<root>/shards/<shard_id>/` with the
    source's slot offset, hash range, and collection, on a fresh
@@ -343,7 +386,16 @@ and re-sends its completion, which the plane acknowledges):
 2. Install: `InstallSnapshotFrom{peer_addr}` against the source's
    listener (`docs/snapshots.md`): the source exports under its read
    lock, the copy stages, verifies, and installs the image, and learns
-   the WAL cutoff it contains.
+   the WAL cutoff it contains. No image goes over a copy that the plan
+   has as the primary: it has writes of its own. A ready copy that needs
+   another image stays ready while that comes, because the source can be
+   lost meanwhile. Once the image is there and checked, the copy refuses
+   the writes of clients, asks for the plan again, and takes the image
+   only if it is still a replica; a plane that doesn't answer leaves it
+   as it is. It has the old image or the new one at any time, also after
+   a stop, so it can take over at any time. Until it has caught up it is
+   reported with the generation it had, so no search is routed to it that
+   was not before.
 3. Catch up: `replication::sync_once` from that cutoff, repeatedly,
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
@@ -519,7 +571,8 @@ the same split:
    row waits for its other half is not fenced, and a fence that found one
    comes off again, because that half may never come; the next tick goes
    on when the row is whole. A document whose vector never comes holds the
-   split off.
+   split off. A `Flush` call on the source ends that, and with it the
+   ingest of vectors on this shard.
 
    The fence is in `split.toml` before the last drain. A node that restarts
    puts it up again before the source's listener accepts, so no write gets
@@ -676,6 +729,15 @@ ready output, SPLIT returns every child, and DROP returns no output. Completion
 validates the assigned node, target generation, scoring and analysis identity,
 row conservation, dense tombstone-free rewrite, and exact hash-range tiling.
 Invalid or partial output leaves the action and live topology unchanged.
+
+A copy, a split, a compaction and a merge start from the primary of the shard.
+When another copy has become the primary since, or the primary has another
+generation, the plane takes the action back, refuses its result and plans it
+again: the new primary can have writes that the old one lacks. A copy that
+has become the primary itself is still completed: when a node is being emptied,
+that happens as soon as the copy is reported. A copy that a lost node was to
+make stays listed for that node, and holds off no split, compaction or
+rebalance of the shard.
 
 Completion acknowledgements are retained so a crash-window retry does not
 repeat the mutation. The control state is written with fsync and atomic rename.

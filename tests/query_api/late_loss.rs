@@ -324,3 +324,38 @@ async fn a_text_search_leaves_out_the_rows_a_shard_streamed_before_it_was_lost()
     assert_eq!(partial.coverage, coverage(2, 1, 1));
     assert_eq!(rows(&partial), of_shard_0);
 }
+
+/// With every shard gone no column is known. The answer says that none
+/// answered, and does not call the caller's column misspelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projection_with_every_shard_lost_is_no_mistake_of_the_caller() {
+    let fleet = FaultyFleet::start().await;
+    let alone = fleet.coordinator_of(&[&fleet.primary]);
+    let exhaustive = DenseExecutionMode::Exhaustive as i32;
+    let request = QueryRequest {
+        k: 3,
+        selection: Some(common::dense_selection(
+            "vec",
+            fleet.qvec.clone(),
+            exhaustive,
+            0,
+        )),
+        projections: vec![pipestream_search::pb::NamedProjection {
+            name: "year".into(),
+            expression: "year".into(),
+        }],
+        allow_partial_results: Some(true),
+        ..Default::default()
+    };
+    for (streamed, scan) in [(false, "SearchShard"), (true, "StreamSearch")] {
+        let alone = alone.clone().with_stream_search(streamed);
+        let whole = query(&alone, request.clone()).await.unwrap();
+        assert_eq!(whole.hits.len(), 3, "{scan}");
+        fleet.faults.go_down_at(scan, tonic::Code::Unavailable);
+        let lost = query(&alone, request.clone()).await;
+        fleet.faults.heal();
+        let lost = lost.unwrap_err();
+        assert_eq!(lost.code(), tonic::Code::Unavailable, "{scan}: {lost}");
+        assert!(lost.message().contains("none of the 1 shards"), "{lost}");
+    }
+}

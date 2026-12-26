@@ -11,7 +11,7 @@ use crate::metrics::Route;
 use crate::pb::{Bm25RescoreRequest, Bm25RescoreResponse};
 
 use super::fanout::{fan_out, read_metadata, shares_only, Opened};
-use super::merge_util::{add_count, by_score_then_id, merge_known, route_ids};
+use super::merge_util::{add_count, by_score_then_id, merge_known};
 use super::{grpc_timeout, RelayService};
 
 /// The children opened for a routed route and the candidate ids sorted
@@ -30,31 +30,13 @@ impl RelayService {
         route: &str,
         visibility: Option<&crate::pb::DocumentVisibility>,
         claim: (u64, &[u8]),
+        left_out: &[String],
         timeout: Option<Duration>,
         ids: &[u64],
     ) -> Result<Routed, Status> {
-        let opened = self.open_children(route, visibility, claim.0, claim.1)?;
-        let ranges = self
-            .ranges_of(&opened.frozen, &opened.children, timeout)
-            .await?;
-        let by_child = route_ids(&ranges, ids)?;
+        let opened = self.open_children_without(route, visibility, claim, left_out)?;
+        let by_child = self.route_opened(&opened, ids, timeout).await?;
         Ok(Routed { opened, by_child })
-    }
-
-    /// The relay's receipt over the children's, under the parent's claim.
-    fn routed_receipt(
-        &self,
-        opened: &Opened,
-        visibility: Option<&crate::pb::DocumentVisibility>,
-        receipts: &[crate::pb::VectorReadReceipt],
-    ) -> Result<crate::pb::VectorReadReceipt, Status> {
-        self.read_receipt(
-            &opened.pinned,
-            opened.children.clone(),
-            visibility,
-            Some(&opened.claims),
-            receipts,
-        )
     }
 
     pub(super) async fn handle_vector_rescore(
@@ -74,25 +56,23 @@ impl RelayService {
                     "VectorRescore",
                     visibility,
                     claim,
+                    &req.left_out,
                     timeout,
                     &req.candidate_ids,
                 )
                 .await?;
-            let requests = by_child
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(candidate_ids, claim)| {
-                    Some(crate::pb::VectorRescoreRequest {
-                        vector: req.vector.clone(),
-                        candidate_ids,
-                        field: req.field.clone(),
-                        embedding_model: req.embedding_model.clone(),
-                        visibility: req.visibility.clone(),
-                        expected_stats_epoch: claim.epoch,
-                        expected_stats_incarnation: claim.incarnation(),
-                    })
-                })
-                .collect();
+            let requests = opened.requests(by_child, |candidate_ids, claim| {
+                crate::pb::VectorRescoreRequest {
+                    vector: req.vector.clone(),
+                    candidate_ids,
+                    field: req.field.clone(),
+                    embedding_model: req.embedding_model.clone(),
+                    visibility: req.visibility.clone(),
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    left_out: req.left_out.clone(),
+                }
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,
@@ -114,7 +94,7 @@ impl RelayService {
             // The order one node answers in, over the union of the children's.
             hits.sort_by(|a, b| by_score_then_id((a.score, a.doc_id), (b.score, b.doc_id)));
             self.still_current(&opened.pinned, "VectorRescore")?;
-            let receipt = self.routed_receipt(&opened, visibility, &receipts)?;
+            let receipt = self.opened_receipt(&opened, visibility, &receipts)?;
             Ok(Response::new(crate::pb::VectorRescoreResponse {
                 hits,
                 vector_binding: binding.flatten(),
@@ -150,26 +130,30 @@ impl RelayService {
             );
             let visibility = req.visibility.as_ref();
             let Routed { opened, by_child } = self
-                .open_routed("ExactVectorRescore", visibility, claim, timeout, &requested)
+                .open_routed(
+                    "ExactVectorRescore",
+                    visibility,
+                    claim,
+                    &req.left_out,
+                    timeout,
+                    &requested,
+                )
                 .await?;
-            let requests = by_child
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(mut candidate_ids, claim)| {
-                    candidate_ids.sort_unstable();
-                    candidate_ids.dedup();
-                    Some(crate::pb::ExactVectorRescoreRequest {
-                        vector: req.vector.clone(),
-                        candidate_ids,
-                        field: req.field.clone(),
-                        embedding_model: req.embedding_model.clone(),
-                        visibility: req.visibility.clone(),
-                        expected_stats_epoch: claim.epoch,
-                        expected_stats_incarnation: claim.incarnation(),
-                        max_logical_bytes: req.max_logical_bytes,
-                    })
-                })
-                .collect();
+            let requests = opened.requests(by_child, |mut candidate_ids, claim| {
+                candidate_ids.sort_unstable();
+                candidate_ids.dedup();
+                crate::pb::ExactVectorRescoreRequest {
+                    vector: req.vector.clone(),
+                    candidate_ids,
+                    field: req.field.clone(),
+                    embedding_model: req.embedding_model.clone(),
+                    visibility: req.visibility.clone(),
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    left_out: req.left_out.clone(),
+                    max_logical_bytes: req.max_logical_bytes,
+                }
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,
@@ -182,7 +166,7 @@ impl RelayService {
             let (mut merged, receipts, binding) =
                 merge_exact_shares(&req.field, &requested, shares)?;
             self.still_current(&opened.pinned, "ExactVectorRescore")?;
-            let receipt = self.routed_receipt(&opened, visibility, &receipts)?;
+            let receipt = self.opened_receipt(&opened, visibility, &receipts)?;
             merged.vector_binding = binding.flatten();
             merged.stats_epoch = receipt.stats_epoch;
             merged.stats_incarnation = receipt.stats_incarnation;
@@ -210,6 +194,7 @@ impl RelayService {
                     "Bm25Rescore",
                     visibility,
                     claim,
+                    &req.left_out,
                     timeout,
                     &req.candidate_ids,
                 )
@@ -218,17 +203,13 @@ impl RelayService {
                 .iter()
                 .map(|ids| ids.iter().copied().collect())
                 .collect();
-            let requests = by_child
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(candidate_ids, claim)| {
-                    let mut child_req = req.clone();
-                    child_req.candidate_ids = candidate_ids;
-                    child_req.expected_stats_epoch = claim.epoch;
-                    child_req.expected_stats_incarnation = claim.incarnation();
-                    Some(child_req)
-                })
-                .collect();
+            let requests = opened.requests(by_child, |candidate_ids, claim| {
+                let mut child_req = req.clone();
+                child_req.candidate_ids = candidate_ids;
+                child_req.expected_stats_epoch = claim.epoch;
+                child_req.expected_stats_incarnation = claim.incarnation();
+                child_req
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,
@@ -240,7 +221,7 @@ impl RelayService {
             .await?;
             let (hits, stage_known, receipts) = merge_bm25_rescores(&requested, shares)?;
             self.still_current(&opened.pinned, "Bm25Rescore")?;
-            let receipt = self.routed_receipt(&opened, visibility, &receipts)?;
+            let receipt = self.opened_receipt(&opened, visibility, &receipts)?;
             Ok(Response::new(Bm25RescoreResponse {
                 stats_epoch: receipt.stats_epoch,
                 stats_incarnation: receipt.stats_incarnation,

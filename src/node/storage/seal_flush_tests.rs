@@ -10,6 +10,8 @@ use crate::vector::EMBEDDED_TURBOVEC;
 
 #[path = "read_log_tests.rs"]
 mod read_log;
+#[path = "whole_row_tests.rs"]
+mod whole_rows;
 
 const DIM: usize = 64;
 
@@ -22,6 +24,20 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::sealing_at(NodeConfig::default().seal_tail_docs)
+    }
+
+    /// A shard that seals its tail once it holds `rows` rows.
+    fn sealing_at(rows: u32) -> Self {
+        Self::with(|config| config.seal_tail_docs = rows)
+    }
+
+    /// A shard with a log, or without one.
+    fn logging(wal: bool) -> Self {
+        Self::with(|config| config.wal = wal)
+    }
+
+    fn with(change: impl FnOnce(&mut NodeConfig)) -> Self {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -34,12 +50,13 @@ impl Fixture {
         let sample = crate::harness::unit_vectors(32, DIM, 19);
         let backend = VectorIndex::fit_backend_config(EMBEDDED_TURBOVEC, DIM, 4, &sample).unwrap();
         let index = VectorIndex::from_backend_config(DIM, &backend).unwrap();
-        let config = NodeConfig {
+        let mut config = NodeConfig {
             index_path: Some(directory.join("shard.vector")),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             wal: true,
             ..Default::default()
         };
+        change(&mut config);
         Self {
             node: NodeServiceImpl::new(Some(index), config.clone()),
             config,
@@ -214,8 +231,11 @@ async fn a_flush_refused_for_its_vector_index_seals_nothing() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn documents_wait_for_no_vector_once_one_is_sealed_alone() {
     let fixture = Fixture::new();
+    let slot_offset = fixture.node.config.slot_offset;
     fixture.append("sealed alone", None).await;
     assert_eq!(fixture.node.awaited_part(), Some(RowPart::Vector));
+    let open = fixture.node.open_rows().unwrap();
+    assert_eq!((open.first_id, open.rows), (slot_offset, 1));
     fixture.node.flush_index().unwrap();
     assert_eq!(fixture.node.awaited_part(), None);
     fixture.append("the next", None).await;

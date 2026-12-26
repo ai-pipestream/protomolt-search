@@ -50,6 +50,9 @@ use pipestream_search::security::ToolClient;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 
+#[path = "court_ingest/backend.rs"]
+mod backend;
+use backend::{check_held, check_reported, Backend};
 #[path = "court_ingest/corpus.rs"]
 mod corpus;
 use corpus::{report_totals, skip_list_arg};
@@ -489,34 +492,39 @@ fn document(chunk: Chunk, spec: &AnalysisSpec, columns: &Columns) -> AddDocument
 /// A running in-process node's task.
 type NodeHandle = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 
-/// Configure the vector backend on every node of `coordinator` with the
-/// calibration `shift`, `scale`. With `--resume`, a resumed shard's
-/// generation already carries its backend and refuses a second
-/// configuration by name; that refusal is the expected answer, not a
-/// failure.
+/// Set up `backend` on every node of `coordinator`, then check that each of
+/// `addrs` reports it. With `--resume`, a resumed shard's generation already
+/// carries its backend and refuses a second setup by name; that refusal is
+/// the expected answer, and the check then proves the kept setup is this
+/// run's.
 async fn configure_backends(
     coordinator: &CoordinatorServiceImpl,
+    security: &ToolClient,
+    addrs: &[String],
+    backend: &Backend,
     dim: usize,
-    shift: &[f32],
-    scale: &[f32],
-) {
-    let backend = harness::embedded_backend_request(dim, 4, shift, scale);
+) -> Result<(), Box<dyn std::error::Error>> {
+    let resume = std::env::args().any(|a| a == "--resume");
+    if resume {
+        check_held(security, addrs, backend).await?;
+    }
     let results = coordinator
         .fanout_vector_backend(&BroadcastVectorBackendRequest {
             collection: String::new(),
-            dim: backend.dim,
-            config: backend.config,
+            dim: dim as u32,
+            config: Some(backend.config()?),
         })
         .await;
-    let resume = std::env::args().any(|a| a == "--resume");
     for r in &results {
         if !r.ok && resume && r.error.contains("locked for the generation") {
             eprintln!("vector backend already configured on {} (resuming)", r.node);
             continue;
         }
-        assert!(r.ok, "vector backend rejected by {}: {}", r.node, r.error);
+        if !r.ok {
+            return Err(format!("vector backend rejected by {}: {}", r.node, r.error).into());
+        }
     }
-    eprintln!("vector backend broadcast to {} shards OK", results.len());
+    check_reported(security, addrs, backend).await
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 8)]

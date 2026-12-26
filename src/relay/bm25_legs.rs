@@ -6,7 +6,11 @@ use tokio::task::JoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Status};
 
-use crate::pb::{bm25_query_stream_request, Bm25QueryStreamRequest, FloorUpdate, StopBm25Query};
+use crate::pb::bm25_query_stream_response::Payload;
+use crate::pb::{
+    bm25_query_stream_request, Bm25QueryStreamRequest, Bm25QueryStreamResponse, FloorUpdate,
+    StopBm25Query,
+};
 
 use super::bm25_stream::{Bm25Args, ChildItem};
 use super::stream_search::child_error;
@@ -111,6 +115,17 @@ impl ChildLegs {
     }
 }
 
+/// Hear what a child that is a relay says at the end of its stream.
+fn heard(
+    link: &crate::link::NodeLink,
+    message: Bm25QueryStreamResponse,
+) -> Result<Bm25QueryStreamResponse, Status> {
+    if let Some(Payload::Completion(completion)) = &message.payload {
+        link.hear(completion.rows_coming_back)?;
+    }
+    Ok(message)
+}
+
 fn spawn_reader(
     mut link: crate::link::NodeLink,
     request: Request<ReceiverStream<Bm25QueryStreamRequest>>,
@@ -129,7 +144,10 @@ fn spawn_reader(
             }
         };
         loop {
-            let next = stream.message().await;
+            let next = match stream.message().await {
+                Ok(Some(message)) => heard(&link, message).map(Some),
+                other => other,
+            };
             let done = matches!(next, Ok(None) | Err(_));
             let item = next.map_err(|status| child_error(shard, &addr, "bm25 stream", status));
             if events.send((shard, item)).await.is_err() || done {

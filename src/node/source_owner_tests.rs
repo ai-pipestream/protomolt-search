@@ -119,6 +119,7 @@ fn index_only_snapshot_cannot_import_or_overwrite_source_ownership() {
         vector_rows: 0,
         document_rows: 0,
         live_rows: 0,
+        unsealed_rows: 0,
         analysis_fingerprints: vec![],
         wal_generation: 0,
         wal_high_watermark: 0,

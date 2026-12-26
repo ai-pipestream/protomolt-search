@@ -87,6 +87,7 @@ async fn native_streamed_ingest_and_query_share_term_identity() {
             visibility: None,
             terms: vec!["run".into(), "rodriguez".into()],
             fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()

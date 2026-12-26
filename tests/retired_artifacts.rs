@@ -68,6 +68,7 @@ fn repository_manifest_refuses_the_retired_layout() {
         vector_rows: 0,
         document_rows: 0,
         live_rows: 0,
+        unsealed_rows: 0,
         analysis_fingerprints: Vec::new(),
         wal_generation: 0,
         wal_high_watermark: 0,

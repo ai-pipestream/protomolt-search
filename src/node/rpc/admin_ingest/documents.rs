@@ -36,7 +36,7 @@ impl NodeServiceImpl {
     /// behind one that is a vector alone. The caller holds the single-writer
     /// ingest slot, so that row cannot move before the stream's first one
     /// applies.
-    fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
+    pub(in crate::node) fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
         let guard = read_shard(&self.state);
         let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
         let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
@@ -76,7 +76,7 @@ impl NodeServiceImpl {
         }
     }
 
-    async fn run_ingest_source<'a>(
+    pub(in crate::node) async fn run_ingest_source<'a>(
         &self,
         addr: &str,
         source: &mut IngestSource<'a>,
@@ -223,7 +223,7 @@ impl NodeServiceImpl {
             crate::metrics::add_ingested(added, added);
             let parents = match &source {
                 IngestSource::Mapped(mapped) => mapped.parents,
-                IngestSource::Plain { .. } | IngestSource::Prepared(_) => {
+                _ => {
                     unreachable!("this handler built a mapped source")
                 }
             };

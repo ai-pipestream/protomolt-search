@@ -1,6 +1,7 @@
 //! The durable shard flush: log before data, then each image in turn.
 
 use super::*;
+use crate::node::storage::vector_state::write_empty_image_of;
 
 #[cfg(test)]
 use crate::compaction::segment_staging_hook::{self, Point};
@@ -93,14 +94,31 @@ pub(super) fn adopt_sealed_exact_vectors(guard: &mut ShardState) -> Result<(), S
     Ok(())
 }
 
+/// Have the provider state of the unsealed vectors on disk, for a caller that
+/// goes on without them. A flush leaves it to the segment they seal into,
+/// and one with a vector in it says it already.
+pub(in crate::node) fn keep_state_of_unsealed_vectors(
+    guard: &ShardState,
+    vector_path: &Path,
+) -> Result<(), Status> {
+    let Some(provider) = persisted_provider(guard)? else {
+        return Ok(());
+    };
+    let set = provider.snapshot();
+    match (0..set.len()).any(|i| set.vector(i).is_some()) {
+        true => Ok(()),
+        false => write_empty_image_of(provider.tail(), vector_path),
+    }
+}
+
 /// Write the tombstones over the sealed prefix only. Sizing the file to
 /// every physical row would claim unsealed tail rows the catalog and the
 /// truncated WAL cannot recreate after a crash, and reopen would then
 /// refuse the overlay forever. Tail tombstones stay in memory (and in
 /// the WAL) until their rows seal, and so does a tombstone logged after
 /// the flush marker in force: a reopen would cut its record.
-fn persist_live_docs(
-    guard: &mut ShardState,
+pub(in crate::node) fn persist_live_docs(
+    guard: &ShardState,
     live_docs_path: &Path,
     slot_offset: u64,
 ) -> Result<(), Status> {
@@ -154,10 +172,12 @@ fn refuse_a_swapped_log(guard: &ShardState, synced: Option<u64>) -> Result<(), S
     Ok(())
 }
 
-/// Whether every row the shard holds is sealed: nothing in the tail and
-/// no frozen part waiting on its publication, on either leg.
+/// Whether every row the shard holds is sealed: nothing in the tail, no
+/// frozen part waiting on its publication, on either leg, and no row on
+/// its way back from the log.
 fn tail_is_clear(guard: &ShardState) -> bool {
-    !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
+    guard.rows_in_the_log().is_none()
+        && !matches!(guard.bm25.as_ref(), Some(Bm25Shard::Segmented(shard))
         if shard.tail().next_doc_id() != 0 || shard.frozen().is_some())
         && !guard
             .index
@@ -167,7 +187,9 @@ fn tail_is_clear(guard: &ShardState) -> bool {
 }
 
 impl NodeServiceImpl {
-    /// Persist the index to its configured path, if any. Shared by `Flush` and shutdown.
+    /// The `Flush` call: persist the index to its configured path, if any.
+    /// Its caller says that every row is as it is meant to be, so documents
+    /// that have no vectors by now are sealed without them.
     pub fn flush_index(&self) -> Result<FlushResponse, Status> {
         self.flush_index_with(TailSeal::Any)
     }
@@ -180,14 +202,25 @@ impl NodeServiceImpl {
         self.flush_index_with(TailSeal::Deferred)
     }
 
-    fn flush_index_with(&self, mode: TailSeal) -> Result<FlushResponse, Status> {
+    /// The flush a reader of the log starts, so that whole rows reach the
+    /// log's durable part, and the one ahead of a snapshot export. Nobody
+    /// asked for it on the shard's own behalf: a row that lacks its vector
+    /// stays open, and no delete is reported.
+    pub(in crate::node) fn flush_whole_rows(&self) -> Result<(), Status> {
+        self.flush_index_with(TailSeal::Deferred).map(|_| ())
+    }
+
+    pub(in crate::node) fn flush_index_with(
+        &self,
+        mode: TailSeal,
+    ) -> Result<FlushResponse, Status> {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
         let (generation, acknowledged) = self.sync_wal_before_images()?;
         #[cfg(test)]
         segment_staging_hook::run_in_call(Point::FlushSynced, self, &config_path)?;
-        // The seal writes its segment with the lock free (see `seal_tail`);
+        // The seal writes its segment with the lock free (see `seal_tail_with`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
         // A part a failed seal left frozen went first, under a marker older
@@ -216,7 +249,7 @@ impl NodeServiceImpl {
         super::seal_fence::mark_flushed(&mut guard, clear, rows)?;
         refuse_a_stranded_tombstone(&guard, mode, acknowledged)?;
         persist_live_docs(
-            &mut guard,
+            &guard,
             &live_docs_sidecar_path(&config_path),
             self.config.slot_offset,
         )?;

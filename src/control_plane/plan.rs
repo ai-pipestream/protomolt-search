@@ -122,6 +122,7 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint.clone(),
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                closed: replica.closed.clone(),
             })
             .collect()
     }

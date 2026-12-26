@@ -78,6 +78,8 @@ pub(super) struct ShardQueryCtx {
     /// tree with the clauses its placement leaf implies removed. A hedge
     /// leg reads the same entry as its primary.
     pub(super) shard_filters: Arc<Vec<Option<crate::pb::FilterExpr>>>,
+    /// Per shard, the nodes below it the request already goes on without.
+    pub(super) left_out: Arc<Vec<Vec<String>>>,
     /// Per shard, the proportional `floor_share_ppm`.
     pub(super) shard_floor_shares: Arc<Vec<Option<u32>>>,
     /// Merges every shard's published floor into the running global max.
@@ -110,6 +112,11 @@ pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
 fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequest, Status> {
     Ok(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            left_out: ctx
+                .left_out
+                .get(shard as usize)
+                .cloned()
+                .unwrap_or_default(),
             vector_field: ctx.vector_field.to_string(),
             embedding_model: ctx.embedding_model.to_string(),
             read_context: ctx

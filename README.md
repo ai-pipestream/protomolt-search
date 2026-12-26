@@ -1157,7 +1157,9 @@ search**:
 `index` path, original FP32 rows to `<index>.exact`, and the live-row overlay
 to `<index>.live`, then reopens the exact sidecar through mmap.
 `save_on_shutdown = true` (the
-default) flushes on SIGINT/SIGTERM. A shard whose index path does not
+default) flushes on SIGINT/SIGTERM. A row whose vector has not come by then
+stays in the write log with the unsealed rows beside it, and the next start
+brings them back ([docs/mutations.md](docs/mutations.md)). A shard whose index path does not
 exist at startup starts empty; after ingest + flush (or graceful
 shutdown), a restart with the same config comes back with all vectors
 and the provider configuration. An empty but configured shard also persists
@@ -1204,6 +1206,7 @@ hash-bucketed files per generation:
                         bucket geometry, format version
     bucket-<NNN>.wal    records routed by fnv1a64(id) >> (64 - bucket_bits)
     markers.wal         FlushMarker / SnapshotMarker records
+    kept-rows.toml      after a stop with a row that waits for its vector
 ```
 
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
@@ -1211,7 +1214,8 @@ sequence per file and a generation-wide logical clock, written after the mutatio
 lock. Writes are buffered; a seal, a Flush and a generation rotation fsync, and
 the log is never on the search path. A restarted node keeps the log through its
 last `FlushMarker` for the rows the catalog seals and cuts every later record, by
-the logical clock, from every file alike; with no such marker the log is emptied
+the logical clock, from every file alike, but for the rows that an orderly
+stop kept; with no such marker the log is emptied
 if it started over those rows, else refused ([docs/resharding.md](docs/resharding.md)).
 Replay ignores a torn tail frame, which the restart removes. Provider state starts incomplete on a from-scratch
 shard and the small manifest is rewritten atomically when it locks. A snapshot
