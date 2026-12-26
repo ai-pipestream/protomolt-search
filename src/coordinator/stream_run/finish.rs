@@ -20,6 +20,7 @@ impl StreamRun<'_> {
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamRunResult, Status> {
         self.known.refuse_unknown(self.query.filters)?;
+        self.refuse_short(coordinator)?;
         let shared_floor = self.shared_floor();
         self.collector.publish(
             coordinator,
