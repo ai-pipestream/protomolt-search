@@ -389,14 +389,7 @@ impl CoordinatorServiceImpl {
         }
         self.ensure_shard_vector_rows().await?;
         let Some(seeded) = self.stream_seed(query).await? else {
-            let mut run = self.start_stream_run(query, None, &KnownCopies::default())?;
-            run.collect(self).await?;
-            if run.short_by_a_broken_replica() {
-                let known = run.drop_answer(self);
-                run = self.start_stream_run(query, None, &known)?;
-                run.collect(self).await?;
-            }
-            return run.finish(self).await;
+            return self.run_unseeded(query, &KnownCopies::default()).await;
         };
         let known = KnownCopies {
             on_replica: seeded.on_replica(),
@@ -410,11 +403,27 @@ impl CoordinatorServiceImpl {
             return Ok(result);
         }
         let known = run.drop_answer(self);
-        let mut again = self.start_stream_run(query, None, &known)?;
-        again.collect(self).await?;
-        let mut result = again.finish(self).await?;
+        let mut result = self.run_unseeded(query, &known).await?;
         result.seeded_cap_dropped = true;
         Ok(result)
+    }
+
+    /// Run `query` without a seed pass. An answer left short because a copy
+    /// broke after its rows had raised the floor is asked for once more, of
+    /// the copies that answered: no floor of a dropped row prunes that pass.
+    async fn run_unseeded(
+        &self,
+        query: StreamQuery<'_>,
+        known: &KnownCopies,
+    ) -> Result<StreamRunResult, Status> {
+        let mut run = self.start_stream_run(query, None, known)?;
+        run.collect(self).await?;
+        if run.short_by_dropped_rows().is_some() {
+            let known = run.drop_answer(self);
+            run = self.start_stream_run(query, None, &known)?;
+            run.collect(self).await?;
+        }
+        run.finish(self).await
     }
 
     /// Open the streams of one run of `query`, whose collector starts with
