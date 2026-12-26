@@ -214,7 +214,13 @@ impl CoordinatorServiceImpl {
         }
         let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), initial_floor)
+            .open_clustered_stream(
+                request_id,
+                vector,
+                filters,
+                mask.as_ref(),
+                (QueryStage::Dense, initial_floor),
+            )
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -269,7 +275,13 @@ impl CoordinatorServiceImpl {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, mask, None)
+            .open_clustered_stream(
+                request_id,
+                vector,
+                filters,
+                mask,
+                (QueryStage::Hybrid, None),
+            )
             .await?;
         let mut legs = LocalLegs {
             cut,
@@ -277,7 +289,11 @@ impl CoordinatorServiceImpl {
                 .map(|_| BinaryHeap::with_capacity(cut.k + 1))
                 .collect(),
             tied: vec![Vec::new(); self.node_addrs.len()],
-            active: ranges.iter().map(|range| range.shard).collect(),
+            active: ranges
+                .iter()
+                .map(|range| range.shard)
+                .filter(|&shard| !self.shard_lost(shard as usize))
+                .collect(),
             labels: HashSet::new(),
             last_floor: f32::NEG_INFINITY,
         };
