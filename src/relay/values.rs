@@ -154,6 +154,7 @@ impl RelayService {
         crate::metrics::timed(Route::AggregateShard, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("AggregateShard", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "AggregateShard",
                 req.visibility.as_ref(),
@@ -197,6 +198,7 @@ impl RelayService {
         crate::metrics::timed(Route::QuantileCounts, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("QuantileCounts", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "QuantileCounts",
                 req.visibility.as_ref(),
@@ -267,6 +269,7 @@ impl RelayService {
             for sort in &req.sort {
                 crate::sortkeys::target_field(&sort.column)?;
             }
+            super::merge_lexical::refuse_as_of("BrowseShard", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "BrowseShard",
                 req.visibility.as_ref(),

@@ -13,7 +13,9 @@ use super::fanout::{
     claimed_requests, echo_known, fan_out, fan_out_claimed, same_requests, shares_only,
 };
 use super::merge_dictionary::{merge_prefix_expansions, merge_suggest_terms};
-use super::merge_lexical::{merge_bm25_responses, merge_term_stats, refuse_unmerged_bm25};
+use super::merge_lexical::{
+    merge_bm25_responses, merge_term_stats, refuse_as_of, refuse_unmerged_bm25,
+};
 use super::values::set_claim;
 use super::{grpc_timeout, RelayService};
 
@@ -26,6 +28,7 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             crate::visibility::validate_stats_request(&req)?;
+            refuse_as_of("TermStats", req.as_of.as_ref())?;
             let opened = self.open_children_without(
                 "TermStats",
                 req.visibility.as_ref(),

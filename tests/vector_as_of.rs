@@ -12,10 +12,14 @@ mod hybrid;
 mod hybrid_shards;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
+#[path = "vector_as_of/queries.rs"]
+mod queries;
 #[path = "vector_as_of/ruled_out_down.rs"]
 mod ruled_out_down;
 #[path = "vector_as_of/scanned_then_down.rs"]
 mod scanned_then_down;
+#[path = "vector_as_of/shard_reads.rs"]
+mod shard_reads;
 
 use std::sync::Arc;
 
@@ -48,6 +52,8 @@ async fn node(offset: u64, dir: Option<&std::path::Path>) -> Arc<NodeServiceImpl
             slot_offset: offset,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["color".into()],
+            integer_fields: vec!["size".into()],
+            position_fields: vec!["body".into()],
             wal: dir.is_some(),
             index_path: dir.map(|dir| dir.join("shard.tv")),
             ..stated_embedding(TEST_MODEL, DIM)
@@ -72,6 +78,10 @@ async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
             facets: vec![FacetValue {
                 field: "color".into(),
                 value: ["red", "blue"][row % 2].into(),
+            }],
+            integers: vec![IntegerValue {
+                field: "size".into(),
+                value: (key as i64 + 7 * row as i64) % 50,
             }],
             lineage: Some(DocLineage {
                 parent_id: key + row as u64 / 3,

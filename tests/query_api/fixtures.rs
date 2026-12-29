@@ -301,14 +301,14 @@ pub(crate) fn lexical_leaf(id: &str, text: &str) -> SelectionQuery {
     }
 }
 
-/// `request` with a column of every row: it reads more than one vector scan,
-/// so its versions are read again before it is answered.
-pub(crate) fn with_a_column(request: QueryRequest) -> QueryRequest {
+/// `request` with one row of each year. A collapse reads the shards as they
+/// stand, so their versions are read again before it is answered.
+pub(crate) fn one_per_year(request: QueryRequest) -> QueryRequest {
     QueryRequest {
-        projections: vec![pipestream_search::pb::NamedProjection {
-            name: "year".into(),
-            expression: "year".into(),
-        }],
+        collapse: Some(pipestream_search::pb::CollapseSpec {
+            column: "year".into(),
+            ..Default::default()
+        }),
         ..request
     }
 }

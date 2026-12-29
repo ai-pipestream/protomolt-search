@@ -244,8 +244,8 @@ impl Faults {
         let calls = plan.calls.get(rpc).copied().unwrap_or(0);
         let all: usize = plan.calls.values().sum();
         plan.change.take_if(|change| match change.rpc {
-            Some(named) => named == rpc && change.calls == calls,
             // Another call may have been counted since this one arrived.
+            Some(named) => named == rpc && change.calls <= calls,
             None => change.calls <= all,
         })
     }

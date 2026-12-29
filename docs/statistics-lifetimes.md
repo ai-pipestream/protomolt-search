@@ -48,10 +48,16 @@ writes.
 - `Bm25Query`, its streaming form and the phrase route read `as_of`, and so do
   the vector calls: `SearchShard`, `StreamSearch`, `VectorRescore`,
   `ExactVectorRescore` and `FetchValues`, and the hybrid ones: `ShardLegs`,
-  `HybridShard` and `Bm25Rescore`. A `HybridSearch` reads both of its legs, and
+  `HybridShard` and `Bm25Rescore`. So do `TermStats`, `AggregateShard`,
+  `QuantileCounts` and `BrowseShard`. A `HybridSearch` reads both of its legs, and
   scores its pool, at the rows its statistics counted, in every fusion mode.
-  [Query read versions](query-read-versions.md#vector-queries-under-writes) says
+  [Query read versions](query-read-versions.md#queries-under-writes) says
   which queries read as of their versions.
+- A `Query` pins the versions of its shards first, and its statistics are then
+  those of the pinned rows: `TermStatsRequest.as_of` counts the documents,
+  lengths and terms of that version. Cached statistics serve it only when they
+  are of the very version it pinned, and what it reads of an earlier version
+  does not replace newer statistics in the cache.
 - A relay sends no `rows`, because each child holds a version of its own, and
   refuses a request that names one. Searches through it use the claim.
 

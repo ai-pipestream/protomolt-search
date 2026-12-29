@@ -72,11 +72,9 @@ the text of a row deleted since. This holds for every fusion mode.
   provider, writes refuse a hybrid as before. Candidate scoring then asks every
   shard, also one without a candidate, whether it still stands at its claim,
   since its share is in every score.
-- A `HybridSearch` with a boost is the exception. The boost reads statistics of its
-  own after the hits, and scores the hits at those. A row deleted in between stays
-  in the answer but loses its boost.
-- A composite `Query` runs these legs too but still ends with its
-  [closing probe](query-read-versions.md), so a write under it refuses it.
+- A search with a boost reads two sets of statistics, the text's and the
+  boost's. It pins the versions of its shards first, and everything it reads is
+  of those. A composite `Query` does [the same](query-read-versions.md).
 
 `tests/vector_as_of/hybrid.rs` writes to a shard right before each call of each
 mode and compares the answers, scores included.

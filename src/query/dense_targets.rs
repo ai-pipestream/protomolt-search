@@ -5,9 +5,7 @@
 
 use tonic::Status;
 
-use crate::pb::{
-    search_query, selection_query, QueryRequest, SearchQuery, SelectionOperator, SelectionQuery,
-};
+use crate::pb::{search_query, selection_query, QueryRequest, SearchQuery, SelectionQuery};
 
 /// The selection tree's dense leaves and the boosts' dense queries.
 pub(crate) fn require_dense_targets(request: &QueryRequest) -> Result<(), Status> {
@@ -30,56 +28,6 @@ fn is_dense(node: &Option<selection_query::Node>) -> bool {
             ..
         }))
     )
-}
-
-/// Whether all the request reads is one dense leaf, filtered or not: the
-/// scan, the rescore of its pool and the identities of its page.
-pub(crate) fn reads_one_dense_leaf(request: &QueryRequest) -> bool {
-    let QueryRequest {
-        selection,
-        boosts,
-        scorer,
-        sort,
-        projections,
-        highlight,
-        collapse,
-        aggregate,
-        document,
-        // What names, bounds or describes the request reads nothing.
-        request_id: _,
-        k: _,
-        selection_k: _,
-        profile: _,
-        cursor: _,
-        required_topology_generation: _,
-        collection: _,
-        explain: _,
-        allow_partial_results: _,
-        shard_timeout_ms: _,
-        query_timeout_ms: _,
-        include_shard_stats: _,
-    } = request;
-    let reads_more = !boosts.is_empty()
-        || scorer.is_some()
-        || !sort.is_empty()
-        || !projections.is_empty()
-        || highlight.is_some()
-        || collapse.is_some()
-        || aggregate.is_some()
-        || document.is_some();
-    let Some(selection) = selection.as_ref().filter(|_| !reads_more) else {
-        return false;
-    };
-    let Some(selection_query::Node::Composite(composite)) = &selection.node else {
-        return is_dense(&selection.node);
-    };
-    let filter = |node: &Option<selection_query::Node>| {
-        matches!(node, Some(selection_query::Node::Filter(_)))
-    };
-    let clauses = || composite.clauses.iter().map(|clause| &clause.node);
-    composite.operator() == SelectionOperator::And
-        && clauses().all(|node| filter(node) || is_dense(node))
-        && clauses().filter(|node| is_dense(node)).count() == 1
 }
 
 /// Whether the request's plan needs to know the shards' vector backends: its

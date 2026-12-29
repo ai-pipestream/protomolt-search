@@ -5,6 +5,7 @@ use pipestream_search::harness;
 use pipestream_search::placement::{Placement, PlacementNodeConfig, PlacementTreeConfig};
 
 use super::hybrid::{ask, cold, cold_over, hybrid, Answer};
+use super::queries::answer;
 use super::*;
 
 /// Add one row with this text and vector.
@@ -227,4 +228,59 @@ async fn writes_to_a_shard_a_filter_rules_out_change_the_scores() {
     assert_ne!(now, before);
     assert_eq!(answer, now);
     assert_eq!(scored(), [0; 4], "the shard is not asked for scores");
+}
+
+/// The same of a `Query` with words and a filter, as a Boolean root and as a
+/// composite, also when a relay holds the shard and names no rows.
+#[tokio::test(flavor = "multi_thread")]
+async fn writes_to_a_shard_a_filter_rules_out_change_a_query() {
+    let words = || {
+        selection_query::Node::Search(SearchQuery {
+            id: "w".into(),
+            query: Some(search_query::Query::Lexical(LexicalQuery {
+                text: "row 5".into(),
+                analysis: Some(body_spec()),
+                ..Default::default()
+            })),
+        })
+    };
+    let blue = || {
+        selection_query::Node::Filter(FilterQuery {
+            id: "f".into(),
+            predicate: Some(filter_query::Predicate::Cel("color == 'blue'".into())),
+        })
+    };
+    let both = || [words(), blue()].map(|node| SelectionQuery { node: Some(node) });
+    let boolean = selection_query::Node::Boolean(BooleanQuery {
+        must: both().to_vec(),
+        ..Default::default()
+    });
+    let composite = selection_query::Node::Composite(CompositeSearchStrategy {
+        operator: SelectionOperator::And as i32,
+        clauses: both().to_vec(),
+        ..Default::default()
+    });
+    for (what, node) in [("boolean", boolean), ("composite", composite)] {
+        let query = QueryRequest {
+            selection: Some(SelectionQuery { node: Some(node) }),
+            k: K,
+            ..Default::default()
+        };
+        for relay in [false, true] {
+            let case = format!("{what}, relay {relay}");
+            let fleet = fleet().await;
+            let mut links = fleet.links.clone();
+            if relay {
+                links[0] = relayed(&links[0]).await;
+            }
+            let coordinator = placed_over(&links);
+            let before = answer(&coordinator, &query).await.expect(&case).hits;
+            assert!(!before.is_empty(), "{case}");
+            one(&fleet.nodes[0], "row 5", target()).await;
+            let after = answer(&coordinator, &query).await.expect(&case).hits;
+            let now = answer(&placed_over(&links), &query).await.unwrap().hits;
+            assert_ne!(now, before, "{case}");
+            assert_eq!(after, now, "{case}");
+        }
+    }
 }

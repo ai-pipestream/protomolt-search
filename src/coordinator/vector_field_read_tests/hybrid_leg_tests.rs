@@ -136,7 +136,8 @@ async fn decomposed_lexical_admission_matches_a_physically_restricted_corpus() {
 }
 
 /// A restricted search has pinned its versions before it reads statistics.
-/// What is written in between moves both legs on to the statistics' rows.
+/// Those count the pinned rows, whatever is written in between, and both legs
+/// read them.
 #[tokio::test]
 async fn a_write_between_the_pin_and_the_statistics_refuses_no_restricted_hybrid() {
     for mode in [
@@ -171,6 +172,9 @@ async fn a_write_between_the_pin_and_the_statistics_refuses_no_restricted_hybrid
             min_vector_score: 0.0,
         };
         let (pinned, _) = reader.pin_read_versions().await.unwrap();
+        let before = run_scoped_hybrid(&pinned, "before", 4, legs).await;
+        let before = before.unwrap().0;
+        pinned.invalidate_stats();
         let delete = DeleteDocumentsRequest {
             doc_ids: vec![0],
             ..Default::default()
@@ -181,8 +185,10 @@ async fn a_write_between_the_pin_and_the_statistics_refuses_no_restricted_hybrid
             .unwrap();
         let hits = run_scoped_hybrid(&pinned, "pinned", 4, legs).await;
         let hits = hits.unwrap_or_else(|error| panic!("{mode:?}: {error}")).0;
-        let rows: Vec<_> = hits.iter().map(|hit| hit.doc_id).collect();
-        assert_eq!(rows, vec![100], "{mode:?}");
+        assert_eq!(hits, before, "{mode:?}");
+        let mut rows: Vec<_> = hits.iter().map(|hit| hit.doc_id).collect();
+        rows.sort_unstable();
+        assert_eq!(rows, vec![0, 100], "{mode:?}");
     }
 }
 

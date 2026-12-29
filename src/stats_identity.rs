@@ -133,6 +133,16 @@ impl StatsClaim {
         }
     }
 
+    /// Whether `self` is a state of the same shard from before `other`.
+    /// Unknown, so false, when either tells no rows: a relay's numbers are
+    /// tokens, not a count.
+    pub(crate) fn is_before(self, other: Self) -> bool {
+        self.incarnation == other.incarnation
+            && self.rows.is_some()
+            && other.rows.is_some()
+            && self.epoch < other.epoch
+    }
+
     /// Responses used by a cache or planner must supply a complete version.
     pub fn required(epoch: u64, incarnation: &[u8]) -> Result<Self, Status> {
         let claim = Self::from_wire(epoch, incarnation)?;

@@ -25,21 +25,23 @@ Filter and vector membership now return versions as well as lexical membership.
 [Browse and aggregation](scoped-folds.md) use this same read set, including every
 percentile round. Standalone execution admits and validates its own read set.
 
-After execution, fresh probes must match all admitted versions. A scoring retry
-that obtains newer statistics cannot turn an earlier selection into a successful
+After execution, fresh probes must match all admitted versions, unless every
+read named the rows of its version ([below](#queries-under-writes)). A scoring
+retry that obtains newer statistics cannot turn an earlier selection into a successful
 mixed-generation result. Mutation, compaction or node replacement refuses the
 whole query with `FailedPrecondition`. On covered shards, the unchanged read
 intervals overlap between the two fan-outs. There is no historical image
 retention or MVCC: the caller starts again when data changes.
 
-## Vector queries under writes
+## Queries under writes
 
-A query that is one dense leaf, filtered or not, does not start again. Its
-admission probe also names the rows each shard held (`TermStatsResponse.rows`),
-and the scan, the FP32 rescore of its pool and the identity fetch each name them
-as `as_of`. A shard then reads exactly those rows: rows added since stay out,
-and rows deleted since stay in. Nothing can have moved under such a query, so
-there is no closing probe, and a shard that goes away once it has answered
+Most queries do not start again. The admission probe also names the rows each
+shard held (`TermStatsResponse.rows`), and every later call names them as
+`as_of`: the statistics, the text search or the scan, both legs of a composite,
+the rescore of a pool, boosts, aggregations with their percentile rounds, the
+walk of a column order, stored values and identities. A shard then reads exactly
+those rows: rows added since stay out, and rows deleted since stay in. Nothing
+can have moved under such a query, so there is no closing probe, and a shard that goes away once it has answered
 everything no longer fails it.
 
 - The shard keeps no copy of anything. A scan is cut at the last row of the
@@ -52,10 +54,14 @@ everything no longer fails it.
   between the two is refused the same way: the filter would judge those rows by
   values they did not have yet. Unfiltered scans are not affected. The identity
   and the parent of such a row are told as they stand now.
-- Every other shape still takes the closing probe: text, composite and boolean
-  selections, and a dense leaf with a collapse, document mode, boosts, a scorer,
-  projections or an aggregation. So does any query through a relay, which names
-  no rows because each child holds a version of its own.
+- Some shapes still take the closing probe: a boolean root, a collapse, document
+  mode, and a term prefix in the selection or a boost, since the dictionary is
+  read as it stands. So does any query through a relay, which names no rows
+  because each child holds a version of its own, and any query over a clustered
+  vector provider. The texts of a second-stage reranker are read under the
+  pinned claim, so a write before that read refuses the query.
+- `Aggregate`, and a `HybridSearch` with a boost, pin the versions of their
+  shards and read them the same way.
 - The next page of a cursor still needs unchanged data.
 - With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
   the planner first counts the rows the filter keeps. That count still checks

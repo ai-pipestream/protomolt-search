@@ -365,6 +365,7 @@ impl<'a> Evaluation<'a> {
                     percentiles: spec.percentiles.clone(),
                     doc_ids: Vec::new(),
                     restrict_doc_ids: false,
+                    as_of: None,
                 },
                 Some(&self.evaluated.members),
             )?)),

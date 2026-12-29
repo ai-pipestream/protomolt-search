@@ -60,7 +60,7 @@ impl CoordinatorServiceImpl {
             fields.browse(filters, sort, lexical_terms)?;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
+            let (pinned, reads) = self.pin_whole_read(None).await?;
             let result = Box::pin(pinned.fanout_browse(
                 k,
                 after,
@@ -167,6 +167,7 @@ impl CoordinatorServiceImpl {
             visibility: self.document_visibility.clone(),
             expected_stats_epoch: claim.epoch,
             expected_stats_incarnation: claim.incarnation(),
+            as_of: claim.as_of(),
             analysis_fingerprint,
             k,
             after: after.as_ref().map_or(0, |a| a.id),

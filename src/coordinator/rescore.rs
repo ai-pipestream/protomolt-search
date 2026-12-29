@@ -30,16 +30,18 @@ impl CoordinatorServiceImpl {
                 .await;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, _) = self.pin_read_versions().await?;
+            let (pinned, _) = self.pin_whole_read(self.ruled_out.as_deref()).await?;
             return Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
-        // An empty pool still asks every shard, so each checks the name.
+        let ruled_out = self.ruled_out.as_deref();
+        let skipped = |shard: usize| ruled_out.is_some_and(|mask| mask.skipped[shard]);
+        // An empty pool still asks every shard of the scan, so each checks the name.
         if self.scoped_vector_scan() || by_shard.is_empty() {
             let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-            for shard in asked {
+            for shard in asked.filter(|shard| !skipped(*shard)) {
                 by_shard.entry(shard as u32).or_default();
             }
         }

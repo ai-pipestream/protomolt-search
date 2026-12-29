@@ -149,7 +149,7 @@ async fn a_row_deleted_while_the_answer_is_certified_refuses_it() {
         fleet
             .faults
             .change_after(rpc, passed, delete_a_row(&fleet, row));
-        let request = with_a_column(asking(dense_leaf("vec", &fleet.qvec)));
+        let request = one_per_year(asking(dense_leaf("vec", &fleet.qvec)));
         let refused = query(&coordinator, request.clone()).await.unwrap_err();
         assert!(fleet.faults.changed(), "{rpc}");
         assert_eq!(

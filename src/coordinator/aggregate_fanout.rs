@@ -19,7 +19,7 @@ impl CoordinatorServiceImpl {
             fields.aggregate(filters, compiled)?;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
+            let (pinned, reads) = self.pin_whole_read(None).await?;
             let result = Box::pin(pinned.fanout_aggregate(filters, compiled, doc_ids)).await;
             pinned.validate_read_versions(&reads).await?;
             return result;
@@ -48,6 +48,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
                 geo_filters: filters.geo.clone(),
                 aggregations: aggregations.to_vec(),

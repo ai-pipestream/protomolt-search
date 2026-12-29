@@ -503,8 +503,8 @@ async fn the_servers_synonyms_reach_no_boost_and_no_hybrid_leg() {
 /// The statistics a boost's scores are made of are kept from search to
 /// search, and a write between two searches replaces them. When a write
 /// comes after the selection was ranked, the node refuses the boost's
-/// statistics and the boost is scored with new ones; but no version of the
-/// documents is left that the whole answer is true of, so the search is
+/// statistics. The terms of its prefix are those of the index as it stands,
+/// so no version is left that the whole answer is true of, and the search is
 /// refused rather than answered from two.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_boost_after_a_write_is_scored_with_the_statistics_after_it() {
@@ -557,7 +557,7 @@ async fn a_boost_after_a_write_is_scored_with_the_statistics_after_it() {
     let refused = ask(&known, york, boost).await.unwrap_err();
     assert!(faults.changed());
     let asked = faults.calls("Bm25Rescore") - asked;
-    assert_eq!(asked, 2, "scored again with the new statistics");
+    assert_eq!(asked, 1, "nothing is scored at a version not pinned");
     assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
     assert!(refused.message().contains("data changed"), "{refused}");
     handle.abort();

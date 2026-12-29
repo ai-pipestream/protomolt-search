@@ -213,32 +213,34 @@ async fn remembered_searches_miss_the_shard_they_want_when_it_is_down() {
 }
 
 /// No call names rows once a relay is in the fleet, so a shard that the filter
-/// rules out is asked for its version beside a cascade's scoring too: a write
+/// rules out is asked for its version beside the scoring too: a write
 /// there refuses the remembered counts, and one that is gone or frozen is done
 /// without. The relay stands before that shard, before the other, or both.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_cascade_beside_a_relay_checks_the_counts_of_a_ruled_out_shard() {
-    for behind in [&[0][..], &[1], &[0, 1]] {
+async fn a_search_beside_a_relay_checks_the_counts_of_a_ruled_out_shard() {
+    let behind = [&[0][..], &[1], &[0, 1]].into_iter();
+    let modes = [FusionMode::Cascade, FusionMode::Decomposed];
+    for (behind, mode) in behind.flat_map(|behind| modes.map(|mode| (behind, mode))) {
         let fleet = sorted_fleet().await;
         let mut links = fleet.links.clone();
         for shard in behind {
             links[*shard] = relayed(&links[*shard]).await;
         }
         let service = placed_over(&links);
-        let search = Search::Hybrid(FusionMode::Cascade);
+        let search = Search::Hybrid(mode);
         let whole = ask(&service, search, false).await.unwrap();
         fleet.faults[0].take_down(tonic::Code::Unavailable);
         let found = ask(&service, search, false).await;
-        assert_eq!(found.unwrap(), whole, "{behind:?}");
+        assert_eq!(found.unwrap(), whole, "{behind:?} {mode:?}");
         fleet.faults[0].freeze();
         let found = tokio::time::timeout(SOON, ask(&service, search, false)).await;
-        assert_eq!(found.unwrap().unwrap(), whole, "{behind:?}");
+        assert_eq!(found.unwrap().unwrap(), whole, "{behind:?} {mode:?}");
         fleet.faults[0].heal();
         one(&fleet.nodes[0], "row 5", target()).await;
         let found = ask(&service, search, false).await.unwrap();
-        assert_ne!(found, whole, "{behind:?}");
+        assert_ne!(found, whole, "{behind:?} {mode:?}");
         let now = ask(&placed_over(&links), search, false).await.unwrap();
-        assert_eq!(found, now, "{behind:?}");
+        assert_eq!(found, now, "{behind:?} {mode:?}");
     }
 }
 

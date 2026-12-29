@@ -177,6 +177,7 @@ impl<'a> DecomposedRun<'a> {
             ids.entry(shard).or_default().push(doc);
         }
         let scores = coordinator
+            .ruling_out(self.mask.clone())
             .fanout_vector_rescore(
                 self.round.query().input().vector(),
                 ids,

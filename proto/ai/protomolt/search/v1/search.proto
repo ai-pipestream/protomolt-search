@@ -985,6 +985,10 @@ message BrowseShardRequest {
   // Complete admitted read version. A standalone read may omit both fields.
   uint64 expected_stats_epoch = 12;
   bytes expected_stats_incarnation = 13;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 14;
 }
 
 // One key of a sorted row on the wire, in the form the merge compares:
@@ -3324,11 +3328,16 @@ message TermStatsRequest {
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
   repeated string left_out = 5;
-  // The version the caller holds of the relay: the children left out keep
-  // their part of it in the answer's version. Set exactly when `left_out`
-  // is; the children asked answer at their current version.
+  // The version the caller holds. With `left_out` it is the relay's: the
+  // children left out keep their part of it in the answer's version, and the
+  // children asked answer at their current one. With `as_of` it is the version
+  // that was given with those rows. Set exactly when one of the two is.
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
+  // Count the rows the shard held when it gave this, whatever was added or
+  // deleted since. The answer states the version named and these rows. Not
+  // with `left_out` or `version_only`; a relay refuses it.
+  RowsAsOf as_of = 8;
 }
 
 // A typed document membership restriction supplied by a trusted planner.
@@ -8787,6 +8796,10 @@ message AggregateShardRequest {
   // Complete admitted read version. A standalone read may omit both fields.
   uint64 expected_stats_epoch = 11;
   bytes expected_stats_incarnation = 12;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 13;
 }
 
 // One compiled percentile expression.
@@ -8924,6 +8937,10 @@ message QuantileCountsRequest {
   // Required complete read version admitted by the initial aggregate pass.
   uint64 expected_stats_epoch = 8;
   bytes expected_stats_incarnation = 9;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. Not with `boolean`; a relay refuses it.
+  RowsAsOf as_of = 11;
 }
 
 // One probe: an expression and a threshold in its order-bits domain.

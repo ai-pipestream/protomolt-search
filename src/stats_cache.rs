@@ -113,6 +113,12 @@ impl StatsCache {
         }
     }
 
+    /// The version whose statistics are held of this node.
+    pub fn claim(&self, node: usize) -> Option<StatsClaim> {
+        let guard = self.nodes.lock().expect("stats cache lock poisoned");
+        guard.get(node)?.values().next().map(|share| share.epoch)
+    }
+
     /// Body-channel lookup: `Some` only when EVERY requested term is
     /// cached for this node (a partial answer would force a fetch
     /// anyway, and the fetch replies with every term at once).
@@ -216,6 +222,11 @@ impl StatsCache {
         let Some(slot) = guard.get_mut(node) else {
             return Ok(());
         };
+        // A request that reads an earlier version leaves the current one to
+        // the requests after it.
+        if slot.values().any(|share| claim.is_before(share.epoch)) {
+            return Ok(());
+        }
         // A data mutation invalidates every view of that node. View churn is
         // bounded independently of the per-view term limits.
         if slot.values().any(|share| share.epoch != claim)

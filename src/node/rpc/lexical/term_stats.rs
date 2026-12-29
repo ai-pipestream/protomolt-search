@@ -13,15 +13,86 @@ fn unknown_field_stats(field: &crate::pb::FieldTerms) -> crate::pb::FieldStats {
     }
 }
 
+/// The document rows one answer counts.
+struct Counted<'a> {
+    read: &'a RowsRead,
+    /// The rows the shard holds, those past the read included.
+    held: u32,
+    visibility: Option<&'a crate::boolean_bits::Bits>,
+}
+
+impl Counted<'_> {
+    fn has(&self, slot: u32) -> bool {
+        self.in_read(slot)
+            && self
+                .visibility
+                .is_none_or(|allow| allow.test(slot as usize))
+    }
+
+    fn in_read(&self, slot: u32) -> bool {
+        self.read.end.is_none_or(|end| slot < end) && !self.read.is_deleted(slot as usize)
+    }
+
+    /// The held rows the read leaves out.
+    fn left_out(&self) -> impl Iterator<Item = u32> + '_ {
+        // Without deletes they are the rows past the read alone.
+        let from = match self.read.deleted {
+            Some(_) => 0,
+            None => self.read.end.unwrap_or(self.held),
+        };
+        (from..self.held).filter(|slot| !self.in_read(*slot))
+    }
+
+    /// One field's total length and document frequencies.
+    fn field(&self, index: &dyn Bm25Index, terms: &[String]) -> (u64, Vec<u32>) {
+        let length = |slot: u32| u64::from(index.doc_length(slot));
+        // What is left out is subtracted: summing the rest would read every
+        // mapped length page.
+        let total = match self.visibility {
+            Some(_) => (0..self.held)
+                .filter(|slot| self.has(*slot))
+                .map(length)
+                .sum(),
+            None => index
+                .total_doc_length()
+                .saturating_sub(self.left_out().map(length).sum()),
+        };
+        let whole = self.visibility.is_none() && self.read.all();
+        let df = |term: &String| {
+            if whole {
+                return index.df(term);
+            }
+            let mut df = 0;
+            index.for_each_doc_tf(term, &mut |doc, _| df += u32::from(self.has(doc)));
+            df
+        };
+        (total, terms.iter().map(df).collect())
+    }
+
+    /// The documents with a posting in any field.
+    fn documents(&self, store: &Bm25Shard) -> u64 {
+        let views: Vec<_> = (0..store.field_count())
+            .map(|field| store.field_view(field))
+            .collect();
+        let indexed = |slot: &u32| views.iter().any(|view| view.doc_length(*slot) > 0);
+        if self.visibility.is_none() && self.read.deleted.is_none() {
+            let past = self.left_out().filter(indexed).count() as u64;
+            return store.doc_count().saturating_sub(past);
+        }
+        (0..self.held)
+            .filter(|slot| self.has(*slot))
+            .filter(indexed)
+            .count() as u64
+    }
+}
+
 /// `(doc_count, total_doc_length, doc_frequencies, field_stats)` over the
-/// shard's live, visible documents.
+/// documents `counted`.
 fn store_term_stats(
     req: &TermStatsRequest,
-    guard: &ShardState,
     store: &Bm25Shard,
-    visibility: Option<&crate::boolean_bits::Bits>,
-) -> Result<(u64, u64, Vec<u32>, Vec<crate::pb::FieldStats>), Status> {
-    let index = store.as_index();
+    counted: &Counted<'_>,
+) -> (u64, u64, Vec<u32>, Vec<crate::pb::FieldStats>) {
     // Per-field shares: a shard without a named field
     // answers zeros — that IS its share of the globals.
     let field_stats = req
@@ -30,13 +101,7 @@ fn store_term_stats(
         .map(|ft| match store.field_index(&ft.field) {
             Some(fi) => {
                 let view = store.field_view(fi);
-                let (total_doc_length, doc_frequencies) = live_field_stats(
-                    view.as_ref(),
-                    &ft.terms,
-                    &guard.live_docs,
-                    store.next_doc_id(),
-                    visibility,
-                );
+                let (total_doc_length, doc_frequencies) = counted.field(view.as_ref(), &ft.terms);
                 crate::pb::FieldStats {
                     sentences: store.field_has_sentences(fi),
                     total_doc_length,
@@ -48,22 +113,34 @@ fn store_term_stats(
             None => unknown_field_stats(ft),
         })
         .collect();
-    let (total_doc_length, doc_frequencies) = live_field_stats(
-        index,
-        &req.terms,
-        &guard.live_docs,
-        store.next_doc_id(),
-        visibility,
-    );
-    Ok((
-        live_document_count(store, &guard.live_docs, visibility),
+    let (total_doc_length, doc_frequencies) = counted.field(store.as_index(), &req.terms);
+    (
+        counted.documents(store),
         total_doc_length,
         doc_frequencies,
         field_stats,
-    ))
+    )
 }
 
 impl NodeServiceImpl {
+    /// The document rows an authority filter admits, deleted ones among them.
+    fn visible_documents(
+        &self,
+        guard: &ShardState,
+        filter: &crate::pb::FilterExpr,
+    ) -> Result<Option<crate::boolean_bits::Bits>, Status> {
+        let store = guard.bm25.as_ref();
+        let slots = store.map_or(0, |store| store.next_doc_id() as usize);
+        let inputs = ShardFilterInputs {
+            geo: &[],
+            regions: &[],
+            tree: Some(filter),
+        };
+        let pruning = self.knobs.segment_pruning();
+        let (_, allow, _) = resolve_shard_filters(store, None, slots, inputs, pruning, None)?;
+        Ok(allow)
+    }
+
     fn live_term_stats(
         &self,
         req: &TermStatsRequest,
@@ -88,32 +165,31 @@ impl NodeServiceImpl {
                 ..Default::default()
             }));
         }
+        let as_of = AsOf::named(req.as_of.as_ref(), self.config.slot_offset);
+        let (read, stats_epoch) = match as_of {
+            Some(_) => guard.rows_and_epoch(
+                as_of,
+                req.expected_stats_epoch,
+                &req.expected_stats_incarnation,
+            )?,
+            None => (guard.rows_now(), guard.stats_epoch),
+        };
         let (_, visibility_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &[], visibility_filter);
-        let visibility = if visibility_filter.is_some() {
-            let slots = guard
-                .bm25
-                .as_ref()
-                .map_or(0, |store| store.next_doc_id() as usize);
-            let (_, allow, _) = resolve_shard_filters(
-                guard.bm25.as_ref(),
-                None,
-                slots,
-                ShardFilterInputs {
-                    geo: &[],
-                    regions: &[],
-                    tree: visibility_filter,
-                },
-                self.knobs.segment_pruning(),
-                None,
-            )?;
-            allow
-        } else {
-            None
-        };
+        let visibility = visibility_filter
+            .map(|filter| self.visible_documents(&guard, filter))
+            .transpose()?
+            .flatten();
         let (doc_count, total_doc_length, doc_frequencies, field_stats) = match guard.bm25.as_ref()
         {
-            Some(store) => store_term_stats(req, &guard, store, visibility.as_ref())?,
+            Some(store) => {
+                let counted = Counted {
+                    read: &read,
+                    held: store.next_doc_id(),
+                    visibility: visibility.as_ref(),
+                };
+                store_term_stats(req, store, &counted)
+            }
             None => (
                 0,
                 0,
@@ -129,11 +205,14 @@ impl NodeServiceImpl {
             total_doc_length,
             doc_frequencies,
             field_stats,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
-            rows: Some(guard.rows_as_of()?),
+            rows: Some(match &req.as_of {
+                Some(named) => named.clone(),
+                None => guard.rows_as_of()?,
+            }),
         }))
     }
 

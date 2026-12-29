@@ -95,6 +95,7 @@ impl CoordinatorServiceImpl {
     fn spawn_version_reads(
         &self,
         allow_replicas: bool,
+        remembered: &[Option<StatsClaim>],
     ) -> Result<tokio::task::JoinSet<VersionTask>, Status> {
         let mut tasks = tokio::task::JoinSet::new();
         let deadline = self.fanout_deadline();
@@ -119,15 +120,30 @@ impl CoordinatorServiceImpl {
             };
             let request = self.stats_request_of(shard, request);
             let hedge_delay = self.knobs.hedge_delay();
-            tasks.spawn(async move {
-                let started = std::time::Instant::now();
+            let started = std::time::Instant::now();
+            let read = async move {
                 // The shard's two copies have this one clock.
                 let failed = FailedCopy::default();
                 let pair = (shard, &failed);
                 let attempt = read_version_hedged(pair, primary, replica, request, hedge_delay);
                 let late = || failed.timed_out(shard as u32, version_read_timed_out());
-                let result = by_deadline(deadline, attempt, late).await;
-                (shard, started.elapsed(), result)
+                by_deadline(deadline, attempt, late).await
+            };
+            let Some(claim) = remembered.get(shard).copied().flatten() else {
+                tasks.spawn(async move {
+                    let read = read.await;
+                    (shard, started.elapsed(), read)
+                });
+                continue;
+            };
+            let heard = self.late_version(shard, claim);
+            let heard = move |read: Result<HedgedRead, Status>| {
+                heard(read.map(|((_, stats), _)| stats));
+            };
+            let read = self.version_in_time(node, None, read, heard);
+            tasks.spawn(async move {
+                let read = read.await.unwrap_or_else(|| Err(version_read_timed_out()));
+                (shard, started.elapsed(), read)
             });
         }
         Ok(tasks)
@@ -145,9 +161,21 @@ impl CoordinatorServiceImpl {
         &self,
         pinning: bool,
     ) -> Result<Vec<(String, StatsClaim)>, Status> {
+        self.read_versions_or(pinning, &[]).await
+    }
+
+    /// [`Self::read_query_versions`], where a shard that cannot be reached, or
+    /// says nothing within the version check timeout, is at the version
+    /// `remembered` holds for it, if any.
+    async fn read_versions_or(
+        &self,
+        pinning: bool,
+        remembered: &[Option<StatsClaim>],
+    ) -> Result<Vec<(String, StatsClaim)>, Status> {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut known = vec![false; scope.column_count()];
-        let mut tasks = self.spawn_version_reads(pinning)?;
+        let mut tasks = self.spawn_version_reads(pinning, remembered)?;
+        let held = |shard: usize| remembered.get(shard).copied().flatten();
         let mut versions: Vec<(String, StatsClaim)> = self
             .node_addrs
             .iter()
@@ -158,6 +186,10 @@ impl CoordinatorServiceImpl {
                 .map_err(|error| Status::internal(format!("query version task failed: {error}")))?;
             let ((address, response), primary_error) = match read {
                 Ok(read) => read,
+                Err(error) if may_degrade(shard_reason(&error)) && held(shard).is_some() => {
+                    versions[shard].1 = held(shard).unwrap_or_default();
+                    continue;
+                }
                 Err(error)
                     if pinning
                         && self.lose_shard(shard, QueryStage::Admission, &error, elapsed) =>
@@ -196,16 +228,52 @@ impl CoordinatorServiceImpl {
         self.query_read_versions.as_ref()?.get(shard)?.as_of()
     }
 
+    /// As [`Self::pinned_rows`], with the claim they came with.
+    pub(in crate::coordinator) fn pinned_version(
+        &self,
+        shard: usize,
+    ) -> Option<(StatsClaim, crate::pb::RowsAsOf)> {
+        let claim = *self.query_read_versions.as_ref()?.get(shard)?;
+        Some((claim, claim.as_of()?))
+    }
+
+    /// This request at versions pinned now, for a route whose every call can
+    /// read the rows of one, and what [`Self::validate_read_versions`] is to
+    /// check when a shard named none.
+    ///
+    /// The request takes no row from a shard that `mask` rules out, only its
+    /// counts. One that cannot be reached is pinned at the version of the
+    /// statistics remembered of it, so it is needed only without those.
+    pub(in crate::coordinator) async fn pin_whole_read(
+        &self,
+        mask: Option<&crate::placement::ShardMask>,
+    ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
+        let skipped = |shard: &usize| mask.is_some_and(|mask| mask.skipped[*shard]);
+        let held = |shard| self.stats_cache.claim(shard).map(StatsClaim::naming);
+        let shards = 0..self.node_addrs.len();
+        let remembered: Vec<_> = shards
+            .map(|shard| Some(shard).filter(skipped).and_then(held))
+            .collect();
+        let reads = self.read_versions_or(true, &remembered).await?;
+        let mut pinned = self.pinned_at(&reads);
+        pinned.reads_at_pin = pinned.names_pinned_rows();
+        Ok((pinned, reads))
+    }
+
     pub(in crate::coordinator) async fn pin_read_versions(
         &self,
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
         let reads = self.read_query_versions(true).await?;
+        Ok((self.pinned_at(&reads), reads))
+    }
+
+    fn pinned_at(&self, reads: &[(String, StatsClaim)]) -> Self {
         let mut pinned = self.clone();
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
         pinned.query_read_versions =
             Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
-        Ok((pinned, reads))
+        pinned
     }
 
     /// This request with every shard read at the rows its claim in `claims`
@@ -326,13 +394,7 @@ impl CoordinatorServiceImpl {
                 let call = client.term_stats(request);
                 asked.answer("statistics version", call).await
             };
-            let (claim, cache) = (claims[shard], Arc::clone(&self.stats_cache));
-            let heard = move |answer: Result<crate::pb::TermStatsResponse, Status>| {
-                let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
-                if now.is_ok_and(|now| now != claim) {
-                    cache.outdated(shard, claim);
-                }
-            };
+            let heard = self.late_version(shard, claims[shard]);
             let read = self.version_in_time(&self.node_addrs[shard], None, read, heard);
             reads.spawn(async move { (shard, read.await) });
         }
@@ -353,6 +415,22 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
+    }
+
+    /// What to do with the version of `shard` that comes too late for the
+    /// search under `claim`: drop the statistics it proves out of date.
+    fn late_version(
+        &self,
+        shard: usize,
+        claim: StatsClaim,
+    ) -> impl FnOnce(Result<crate::pb::TermStatsResponse, Status>) + Send + 'static {
+        let cache = Arc::clone(&self.stats_cache);
+        move |answer| {
+            let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
+            if now.is_ok_and(|now| now != claim) {
+                cache.outdated(shard, claim);
+            }
+        }
     }
 
     /// The answer of `read`, the version of the shard at `addr`, within the

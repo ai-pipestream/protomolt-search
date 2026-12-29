@@ -40,6 +40,9 @@ impl CoordinatorServiceImpl {
         &self,
         mut req: HybridSearchRequest,
     ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
+        if let Some(boosted) = self.boosted_hybrid_at_one_version(&req).await? {
+            return Ok(boosted);
+        }
         if !req.field.is_empty() {
             let named = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
@@ -112,6 +115,32 @@ impl CoordinatorServiceImpl {
             },
             exec,
         ))
+    }
+
+    /// A boosted search whose legs and boost all read the versions pinned
+    /// here: they read their statistics apart. None without a boost, within a
+    /// request that pinned them, and when a shard names no rows. Rows numbered
+    /// anew under the search are pinned again once.
+    async fn boosted_hybrid_at_one_version(
+        &self,
+        req: &HybridSearchRequest,
+    ) -> Result<Option<(HybridSearchResponse, DenseScanExecution)>, Status> {
+        if req.boost.is_none() || self.query_read_versions.is_some() {
+            return Ok(None);
+        }
+        let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
+        let mask = self.vector_scan_mask(filters.tree.as_ref());
+        let mut last = false;
+        loop {
+            let (pinned, _) = self.pin_whole_read(mask.as_ref()).await?;
+            if !pinned.reads_at_pin {
+                return Ok(None);
+            }
+            match Box::pin(pinned.execute_hybrid_with_evidence(req.clone())).await {
+                Err(error) if !last && is_stale_stats(&error) => last = true,
+                answered => return answered.map(Some),
+            }
+        }
     }
 
     async fn check_hybrid_raw_controls(

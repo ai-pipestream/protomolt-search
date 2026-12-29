@@ -45,6 +45,7 @@ mod document_scorer;
 mod entry;
 mod ids;
 mod lexical;
+mod one_version;
 mod pool;
 mod prepare;
 mod prepare_dense;
@@ -54,8 +55,9 @@ mod response;
 mod run;
 mod selection;
 
-pub(crate) use dense_targets::{plans_a_dense_leaf, reads_one_dense_leaf, require_dense_targets};
+pub(crate) use dense_targets::{plans_a_dense_leaf, require_dense_targets};
 pub(crate) use entry::execute;
+pub(crate) use one_version::reads_at_one_version;
 
 use tonic::Status;
 
