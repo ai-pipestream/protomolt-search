@@ -58,7 +58,9 @@ impl NodeServiceImpl {
             // validate the live generation and watermark before installing it.
             // Defer this result so a rotated generation, live-WAL error or
             // watermark retry retains the same precedence as before.
-            let commit = flush_shadow(shadow).and_then(|()| install::stage_commit(pre, shadow));
+            let commit = flush_shadow(shadow)
+                .and_then(|()| self.note_log_before(pre, shadow, watermark))
+                .and_then(|()| install::stage_commit(pre, shadow));
             #[cfg(test)]
             super::segment_staging_hook::run(
                 super::segment_staging_hook::Point::CommitStaged,

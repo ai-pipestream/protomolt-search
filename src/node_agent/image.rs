@@ -98,6 +98,7 @@ impl NodeAgent {
                 placed.cursor_clock,
                 placed.cursor_log,
             ) = cutoff.clone();
+            placed.cursor_log_made_from = None;
         })?;
         Ok(())
     }

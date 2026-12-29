@@ -29,6 +29,7 @@ fn copy_on(node_id: &str, role: ShardReplicaRole) -> ShardReplicaState {
             wal_generation: 1,
             clock: 10,
             log_id: "log-s0".into(),
+            ..Default::default()
         }),
         ..Default::default()
     }

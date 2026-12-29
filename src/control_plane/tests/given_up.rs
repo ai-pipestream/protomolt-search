@@ -22,6 +22,7 @@ fn copy(role: ShardReplicaRole, clock: u64, log: &str) -> ShardReplicaState {
             wal_generation: 1,
             clock,
             log_id: log.into(),
+            ..Default::default()
         }),
         ..replica_state("s0", role, clock, 1, 0..=u64::MAX)
     }

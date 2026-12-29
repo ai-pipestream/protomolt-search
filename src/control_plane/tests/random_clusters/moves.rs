@@ -3,6 +3,7 @@
 use super::late::Said;
 use super::*;
 use crate::node_agent::moves::closes_for;
+use crate::pb::LogOrigin;
 
 /// The writes that a copy has.
 #[derive(Clone, Default)]
@@ -50,14 +51,22 @@ impl Cluster {
             return;
         }
         let grown = &primaries[dice.below(primaries.len())];
+        self.named += 1;
         let mut nodes = self.nodes.iter_mut();
-        let node = nodes.find(|one| one.lease.node_id == grown.node_id);
-        if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
-            held.rows = SPLIT_ROWS + 1;
-            if let Some(position) = held.log_position.as_mut() {
-                position.clock += SPLIT_ROWS + 1;
-            }
+        let Some(node) = nodes.find(|one| one.lease.node_id == grown.node_id) else {
+            return;
+        };
+        let writes = node.writes.entry(grown.shard_id.clone()).or_default();
+        let held = node.disk.get_mut(&grown.shard_id);
+        let Some(held) = held.filter(|held| takes_a_write(held) && !writes.follows) else {
+            return;
+        };
+        held.rows = SPLIT_ROWS + 1;
+        if let Some(position) = held.log_position.as_mut() {
+            position.clock += SPLIT_ROWS + 1;
         }
+        writes.all.push(self.named);
+        self.had.note(&grown.node_id, &grown.shard_id, &writes.all);
     }
 
     /// A client writes to where a route leads, or has led once, if the node takes
@@ -102,6 +111,7 @@ impl Cluster {
         }
         let writes = node.writes.entry(shard_id.clone()).or_default();
         writes.all.push(written);
+        self.had.note(&node_id, &shard_id, &writes.all);
         self.tell(format!("{shard_id} of {node_id} takes a write,"));
         let is_late = !is_primary(&plan, &node_id, &shard_id);
         self.tally.late_writes += u64::from(is_late);
@@ -120,6 +130,12 @@ impl Cluster {
         // A compaction starts another log.
         let held = node.disk.get_mut(&shard_id).unwrap();
         if let Some(position) = held.log_position.as_mut() {
+            position.made_from = Some(LogOrigin {
+                wal_generation: position.wal_generation,
+                log_id: std::mem::take(&mut position.log_id),
+                end_clock: Some(position.clock),
+                clock: Some(0),
+            });
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
@@ -297,6 +313,7 @@ impl Cluster {
                 writes.log = fresh;
             }
         }
+        self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
         (writes.leads, writes.follows) = (false, true);
         (writes.all.len() == source.all.len()).then_some(copied)
@@ -414,25 +431,12 @@ impl Cluster {
         all.into_iter().flatten().collect()
     }
 
-    /// The writes of `shard_id` that the node took: those on it now, and those
-    /// that went when it was lost or came back with another disk.
+    /// The writes of `shard_id` that the node took: those on it now, and the
+    /// last it had, which went with it if it was lost or lost its disk.
     pub(super) fn acknowledged(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
         let mut writes = self.writes_on(node_id, shard_id);
-        let key = (node_id.to_string(), shard_id.to_string());
-        writes.extend(self.had.get(&key).into_iter().flatten().copied());
+        writes.extend(self.had.by_node(node_id, shard_id));
         writes
-    }
-
-    /// Note the writes of the node at `at`, which is lost or loses its disk.
-    pub(super) fn keep_what_it_had(&mut self, at: usize) {
-        let node = &self.nodes[at];
-        for (shard_id, writes) in &node.writes {
-            let key = (node.lease.node_id.clone(), shard_id.clone());
-            self.had
-                .entry(key)
-                .or_default()
-                .extend(writes.all.iter().copied());
-        }
     }
 
     /// Every shard that a node there can serve takes writes.

@@ -45,6 +45,7 @@ fn report_in_log_of(
         wal_generation: generation,
         clock,
         log_id: log.into(),
+        ..Default::default()
     });
     plane.report(
         ReportShardRequest {
@@ -58,7 +59,7 @@ fn report_in_log_of(
     )
 }
 
-fn renew(plane: &DurableControlPlane, lease: &NodeLease, now: u64) {
+pub(super) fn renew(plane: &DurableControlPlane, lease: &NodeLease, now: u64) {
     plane
         .renew(
             RenewNodeLeaseRequest {

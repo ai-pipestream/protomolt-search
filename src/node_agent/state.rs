@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::wal::MadeFrom;
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -51,6 +52,9 @@ pub struct PlacedShard {
     /// is copied again.
     #[serde(default)]
     pub cursor_log: String,
+    /// The log that a compaction made that one from, as the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_log_made_from: Option<MadeFrom>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
