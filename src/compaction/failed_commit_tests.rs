@@ -460,6 +460,10 @@ fn run_cutover_after_settle() {
     fixture.node.flush_index().unwrap();
     let settled = fixture.node.settle_log_for_copy().unwrap();
     let generation = generation_of(&settled);
+    // The log the settle step names: the request below is refused for its
+    // generation, not for a log it fails to name.
+    let log_id = crate::wal::read_manifest(&settled).unwrap().log_id;
+    assert!(!log_id.is_empty());
     fixture.append(0);
     fixture.append(0);
     compact_failing_the_removal(&fixture);
@@ -485,6 +489,7 @@ fn run_cutover_after_settle() {
     let request = crate::pb::ReadWalRequest {
         generation,
         after_clock: 0,
+        log_id,
     };
     let status = fixture
         .node
