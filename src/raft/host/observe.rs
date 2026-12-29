@@ -174,6 +174,23 @@ impl RaftHost {
             .map_err(|e| Status::internal(format!("raft election trigger: {e}")))
     }
 
+    /// Whether this member stands for election when it hears no leader. A test that
+    /// needs one named leader turns that off, so a machine that stands still for a
+    /// while elects nobody else. It still votes for others, and
+    /// [`trigger_election`](Self::trigger_election) works.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn stands_for_election(&self, stands: bool) {
+        self.raft.runtime_config().elect(stands);
+    }
+
+    /// The vote that this member's core has now, with all that it has begun before
+    /// this call. A report can still show the one before.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub async fn vote(&self) -> Result<openraft::Vote<NodeId>, Status> {
+        let vote = self.raft.with_raft_state(|state| *state.vote_ref()).await;
+        vote.map_err(|e| Status::internal(format!("raft vote: {e}")))
+    }
+
     /// Arm a pause in the next admission, once its interval has begun and before
     /// its read barrier. A member that does not lead asks the leader after it.
     #[cfg(any(test, feature = "fault-injection"))]
