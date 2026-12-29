@@ -9,7 +9,7 @@ use super::boosts::BoostPlan;
 use super::cursor::Cursor;
 use super::prepare_dense::DensePlan;
 use super::selection::Plan;
-use crate::coordinator::CoordinatorServiceImpl;
+use crate::coordinator::{CoordinatorServiceImpl, LeafClause};
 use crate::pb::{LexicalQuery, QueryRequest};
 use crate::turbo_bridge::query_plan::BoundOnePassQuery;
 use crate::turbo_bridge::query_reader::QueryMoment;
@@ -82,10 +82,10 @@ impl Run<'_> {
     /// The terms of the effective text, for a coordinator that has no
     /// analysis backend to ask; empty when the route is to ask its backend,
     /// whose terms are the ones the index holds. In-process analysis stands
-    /// in for a plain leaf only: no phrase, no prefixes, the body analysis.
+    /// in for a plain leaf only: no phrase, prefixes or synonym rules, the
+    /// body analysis.
     pub(super) fn residual_terms(&self, query: &LexicalQuery) -> Result<Vec<String>, Status> {
-        let plain = query.phrase.is_none()
-            && query.prefixes.is_empty()
+        let plain = !LeafClause::needed(query)
             && (query.analysis.is_none()
                 || query.analysis.as_ref() == Some(&crate::analyzer::body_spec()));
         match &self.one_pass {

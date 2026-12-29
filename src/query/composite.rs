@@ -118,6 +118,10 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     } else {
         composite_receipt(run.dense, exec.evidence, base.coordinator.answer_is_whole())?
     };
+    answer.prefix_expansions.extend(response.prefix_expansions);
+    answer
+        .synonym_expansions
+        .extend(response.synonym_expansions);
     if let Some(bound) = &run.one_pass {
         answer
             .synonym_expansions
@@ -171,6 +175,8 @@ fn hybrid_request(
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
         pre_analyzed_terms: run.residual_terms(legs.lexical)?,
         phrase: legs.lexical.phrase,
+        prefixes: legs.lexical.prefixes.clone(),
+        synonyms: legs.lexical.synonyms.clone(),
         ..Default::default()
     })
 }
