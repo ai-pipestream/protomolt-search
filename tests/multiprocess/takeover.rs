@@ -99,12 +99,8 @@ async fn write_when_open(addr: &str, rows: std::ops::Range<usize>, secs: u64) ->
 
 /// The plane, node a with s0 placed as a copy that leads, and node b, each a
 /// process. `ports` are the plane's, a's, b's and s0's.
-fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
-    spawn_cluster_with(dir, ports, &[])
-}
-
-/// [`spawn_cluster`], each process with the flags `extra` as well.
-fn spawn_cluster_with(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
+/// Each process gets the flags `extra` as well.
+fn spawn_cluster(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
     let [control, a_port, b_port, placed_port] = ports;
     let shard_map = dir.join("shards.toml");
     let map = format!(
@@ -184,7 +180,7 @@ async fn take_over<T>(tag: &str, extra: &[String], lose_a: impl FnOnce(Proc) -> 
     let dir = test_dir(tag);
     let held = [(); 4].map(|_| held_port::hold());
     let [control, a_port, b_port, placed_port] = held.each_ref().map(|held| held.addr.port());
-    let [_plane, a, _b] = spawn_cluster_with(&dir, [control, a_port, b_port, placed_port], extra);
+    let [_plane, a, _b] = spawn_cluster(&dir, [control, a_port, b_port, placed_port], extra);
     wait_ready(&format!("127.0.0.1:{placed_port}")).await;
     let mut control = loop {
         if let Ok(client) =
