@@ -32,6 +32,8 @@ mod layout;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
+mod lead_race_tests;
+#[cfg(test)]
 mod lead_tests;
 mod lifecycle;
 #[cfg(test)]
@@ -249,6 +251,9 @@ struct Inner {
     asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// Awaited right before an image is laid in, in tests.
+    #[cfg(test)]
+    before_install: Mutex<Option<Hook>>,
     /// The bytes of the disk and those in use, for a test in which a copy has to go
     /// to a certain node. All its nodes are on one disk, and others write there.
     #[cfg(any(test, feature = "test-disk"))]
@@ -297,6 +302,8 @@ impl NodeAgent {
                 plan_ports: Mutex::new(BTreeMap::new()),
                 asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
+                #[cfg(test)]
+                before_install: Mutex::new(None),
                 #[cfg(any(test, feature = "test-disk"))]
                 disk: std::sync::OnceLock::new(),
             }),
@@ -392,6 +399,20 @@ impl NodeAgent {
     fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
         let config = &self.inner.config;
         state::split_dir(&config.data_dir, &config.collection, shard_id)
+    }
+
+    /// Await the test hook installed before an image is laid in, if any.
+    #[cfg(test)]
+    pub(super) async fn before_install(&self) {
+        let hook = self.inner.before_install.lock().expect("hook lock").clone();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_before_install(&self, hook: Option<Hook>) {
+        *self.inner.before_install.lock().expect("hook lock") = hook;
     }
 
     /// Await the test hook installed before completions, if any.

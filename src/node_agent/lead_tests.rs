@@ -11,7 +11,7 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::{ClusterPlan, DrainNodeRequest, PlacementActionKind, ShardReplicaRole};
 
 /// `a` has the shard, and `c` a copy of it.
-async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
+pub(super) async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
     let it = Move::to_come(tag, Writes::AsRouted, 2).await;
     it.c.set_before_complete(None);
     it.a.report_all().await.unwrap();
@@ -21,7 +21,7 @@ async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
 }
 
 /// A client with an old route writes to the shard at `agent`.
-async fn refusal(agent: &NodeAgent) -> String {
+pub(super) async fn refusal(agent: &NodeAgent) -> String {
     let addr = agent.shard_addr("s0").unwrap();
     let refused = add_rows(&addr, &["by an old route".into()]).await;
     refused.unwrap_err().message().to_string()

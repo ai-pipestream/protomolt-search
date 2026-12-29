@@ -78,6 +78,8 @@ impl NodeAgent {
             image.manifest.wal_high_watermark,
             image.manifest.wal_log_id.clone(),
         );
+        #[cfg(test)]
+        self.before_install().await;
         node.install_image(image)
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
