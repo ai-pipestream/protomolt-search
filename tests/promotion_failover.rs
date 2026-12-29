@@ -554,7 +554,13 @@ async fn the_copy_with_the_rows_since_a_compaction_takes_over() {
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     let positions: Vec<_> = (plan.replicas.iter())
-        .map(|it| (&it.node_id, it.rows, it.log_position.as_ref().map(|at| at.clock)))
+        .map(|it| {
+            (
+                &it.node_id,
+                it.rows,
+                it.log_position.as_ref().map(|at| at.clock),
+            )
+        })
         .collect();
     let route = c.route(0);
     assert_eq!(
