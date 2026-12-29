@@ -6,6 +6,25 @@ use super::*;
 
 type CascadePool = Vec<(u64, u32, f64)>;
 
+/// The vector half of a cascade: its candidates, and the pool they make.
+struct CascadeScan {
+    candidates: FanoutResult,
+    exec: DenseScanExecution,
+    pool: CascadePool,
+    millis: f32,
+}
+
+impl CascadeScan {
+    /// The pool's rows by their shard.
+    fn by_shard(&self) -> HashMap<u32, Vec<u64>> {
+        let mut by_shard: HashMap<u32, Vec<u64>> = HashMap::new();
+        for (doc_id, shard, _) in &self.pool {
+            by_shard.entry(*shard).or_default().push(*doc_id);
+        }
+        by_shard
+    }
+}
+
 struct CascadeRescore {
     /// The terms the pool was scored with.
     terms: Vec<String>,
@@ -42,13 +61,15 @@ impl CoordinatorServiceImpl {
         }
         self.require_every_shard("cascade")?;
         let total = std::time::Instant::now();
-        let legs_started = std::time::Instant::now();
-        let (mut candidates, exec) = self.cascade_candidates(input).await?;
-        let phase1_ms = legs_started.elapsed().as_secs_f32() * 1e3;
-        let pool = cascade_pool(&candidates, query);
         let (text, analysis_ms) = self.analyze_hybrid_input(input, false).await?;
-        let rescore = self.cascade_rescore(&pool, &text).await?;
-        let legs_ms = phase1_ms + rescore.started.elapsed().as_secs_f32() * 1e3;
+        let (scan, rescore) = self.cascade_rounds(query, &text).await?;
+        let CascadeScan {
+            mut candidates,
+            exec,
+            pool,
+            millis,
+        } = scan;
+        let legs_ms = millis + rescore.started.elapsed().as_secs_f32() * 1e3;
         let fusion = std::time::Instant::now();
         let hits = rank_cascade(
             pool,
@@ -146,41 +167,67 @@ impl CoordinatorServiceImpl {
         Ok((result, exec))
     }
 
-    async fn cascade_rescore(
+    /// Read the statistics, scan for the pool and score it. Statistics just
+    /// read name their rows, and the scan and the scoring then read those.
+    /// Cached ones name none: when a shard was written to since, the scoring
+    /// refuses them and runs again under fresh ones, over the same pool unless
+    /// a row was deleted or numbered anew.
+    async fn cascade_rounds(
         &self,
-        pool: &[(u64, u32, f64)],
+        query: CascadeQuery<'_>,
         text: &HybridText,
-    ) -> Result<CascadeRescore, Status> {
-        let started = std::time::Instant::now();
-        let mut by_shard: HashMap<u32, Vec<u64>> = HashMap::new();
-        for (doc_id, shard, _) in pool {
-            by_shard.entry(*shard).or_default().push(*doc_id);
-        }
+    ) -> Result<(CascadeScan, CascadeRescore), Status> {
+        let mut stats_ms = 0.0;
+        let mut scanned: Option<(CascadeScan, Vec<StatsClaim>)> = None;
         let mut fresh = false;
         loop {
+            let started = std::time::Instant::now();
             let (lexical, claims) = text.resolve(self, fresh).await?;
-            let stats_ms = started.elapsed().as_secs_f32() * 1e3;
+            stats_ms += started.elapsed().as_secs_f32() * 1e3;
+            let (reader, claims) = self.reading_at(claims, false);
+            let kept = scanned.take().filter(|(_, before)| {
+                let mut shards = claims.iter().zip(before);
+                // A clustered provider's labels outlive a shard's row numbers.
+                self.has_clustered_vectors()
+                    || shards.all(|(now, before)| now.only_adds_to(*before))
+            });
+            let scan = match kept {
+                Some((scan, _)) => scan,
+                None => reader.cascade_scan(query).await?,
+            };
             let rescoring = std::time::Instant::now();
-            match self
-                .bm25_rescore_round(&lexical, &claims, &by_shard, &[])
-                .await
-            {
+            let by_shard = scan.by_shard();
+            let scored = reader.bm25_rescore_round(&lexical, &claims, &by_shard, &[]);
+            match scored.await {
                 Err(error) if !fresh && is_stale_stats(&error) => {
                     self.stats_cache.invalidate_all();
                     fresh = true;
+                    scanned = Some((scan, claims));
                 }
                 Err(error) => return Err(error),
                 Ok((scores, shards)) => {
-                    return Ok(CascadeRescore {
+                    let rescore = CascadeRescore {
                         terms: lexical.terms,
                         stats_ms,
                         started: rescoring,
                         scores,
                         shards,
-                    })
+                    };
+                    return Ok((scan, rescore));
                 }
             }
         }
+    }
+
+    async fn cascade_scan(&self, query: CascadeQuery<'_>) -> Result<CascadeScan, Status> {
+        let started = std::time::Instant::now();
+        let (candidates, exec) = self.cascade_candidates(query.input()).await?;
+        Ok(CascadeScan {
+            millis: started.elapsed().as_secs_f32() * 1e3,
+            pool: cascade_pool(&candidates, query),
+            candidates,
+            exec,
+        })
     }
 }
 

@@ -135,6 +135,57 @@ async fn decomposed_lexical_admission_matches_a_physically_restricted_corpus() {
     assert_eq!(actual, expected);
 }
 
+/// A restricted search has pinned its versions before it reads statistics.
+/// What is written in between moves both legs on to the statistics' rows.
+#[tokio::test]
+async fn a_write_between_the_pin_and_the_statistics_refuses_no_restricted_hybrid() {
+    for mode in [
+        FusionMode::GlobalRank,
+        FusionMode::TwoLevel,
+        FusionMode::Decomposed,
+    ] {
+        let mut decision = access("semantic", FieldAction::Use);
+        let fields = decision.field_permissions.as_mut().unwrap();
+        fields.grants.push(FieldGrant {
+            field: "body".into(),
+            actions: vec![FieldAction::Use as i32],
+        });
+        let nodes = vec![node(0, false), node(100, false)];
+        let reader = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
+            .with_bm25(
+                Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+                Default::default(),
+            )
+            .for_access(Some(&decision), "bm25_search")
+            .unwrap()
+            .for_vector_field("semantic", crate::harness::TEST_MODEL)
+            .unwrap();
+        let legs = HybridLegs {
+            leg_k: 4,
+            vector_weight: 1.0,
+            bm25_weight: 1.0,
+            rrf_k: 60.0,
+            fusion_mode: mode,
+            normalization: fusion::Normalization::MinMax,
+            combination: fusion::Combination::Arithmetic,
+            min_vector_score: 0.0,
+        };
+        let (pinned, _) = reader.pin_read_versions().await.unwrap();
+        let delete = DeleteDocumentsRequest {
+            doc_ids: vec![0],
+            ..Default::default()
+        };
+        nodes[0]
+            .delete_documents(Request::new(delete))
+            .await
+            .unwrap();
+        let hits = run_scoped_hybrid(&pinned, "pinned", 4, legs).await;
+        let hits = hits.unwrap_or_else(|error| panic!("{mode:?}: {error}")).0;
+        let rows: Vec<_> = hits.iter().map(|hit| hit.doc_id).collect();
+        assert_eq!(rows, vec![100], "{mode:?}");
+    }
+}
+
 #[tokio::test]
 async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions() {
     let nodes = vec![node(0, false), node(100, false)];
@@ -192,14 +243,14 @@ async fn lexical_candidate_round_enforces_views_fields_and_empty_read_versions()
         }))
         .await
         .unwrap();
-    assert_eq!(
-        reader
-            .bm25_rescore_round(&lexical, &claims, &HashMap::new(), &[])
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+    let pool = HashMap::from([(0, vec![0])]);
+    let named = reader.bm25_rescore_round(&lexical, &claims, &pool, &[]);
+    assert_eq!(named.await.unwrap().0.len(), 1, "the rows the claims name");
+    let claims: Vec<_> = claims.into_iter().map(StatsClaim::enforced).collect();
+    let none = HashMap::new();
+    let refused = reader.bm25_rescore_round(&lexical, &claims, &none, &[]);
+    let refused = refused.await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
 }
 
 /// A score stage over a column the caller cannot use is refused.

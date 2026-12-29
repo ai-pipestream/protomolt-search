@@ -199,7 +199,7 @@ impl StatsCache {
     ) -> Result<(), Status> {
         crate::visibility::validate_stats_mode(false, resp)?;
         scope.validate_response(resp)?;
-        let claim = StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?;
+        let claim = StatsClaim::just_read(resp)?.enforced();
         if resp.stats_epoch == 0
             || resp.doc_frequencies.len() != terms.len()
             || resp.field_stats.len() != fields.len()

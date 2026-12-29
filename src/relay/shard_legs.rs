@@ -37,6 +37,7 @@ impl RelayService {
         crate::metrics::timed(Route::ShardLegs, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "ShardLegs",
                 None,

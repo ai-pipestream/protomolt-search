@@ -209,6 +209,7 @@ impl CoordinatorServiceImpl {
                 b: self.bm25_params.b as f32,
                 expected_stats_epoch: claims[shard as usize].epoch,
                 expected_stats_incarnation: claims[shard as usize].incarnation(),
+                as_of: claims[shard as usize].as_of(),
                 score_stages: score_stages.to_vec(),
                 visibility: self.document_visibility.clone(),
                 left_out: self.left_out(shard as usize),

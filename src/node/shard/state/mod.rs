@@ -296,14 +296,12 @@ impl ShardState {
     /// Materializes a single-pass [`crate::pb::RerankCandidatePayload`] (stored
     /// document text, lineage, and stored sentence spans) for `local_slot` under
     /// the caller's existing shard read guard, avoiding any Stage-2
-    /// `GetDocuments` round-trip.
+    /// `GetDocuments` round-trip. The slot is one the caller's own read found:
+    /// a read of an earlier version may find a row deleted since.
     pub(crate) fn rerank_candidate_for(
         &self,
         local_slot: u32,
     ) -> Option<crate::pb::RerankCandidatePayload> {
-        if self.live_docs.is_deleted(local_slot as usize) {
-            return None;
-        }
         let store = self.bm25.as_ref()?.as_index();
         let text = store.text(local_slot)?;
         let lineage = store.lineage(local_slot).map(|l| crate::pb::DocLineage {

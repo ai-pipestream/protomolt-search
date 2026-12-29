@@ -5314,6 +5314,10 @@ message HybridShardRequest {
   // leg lists only documents that hold the window. Same contract as
   // Bm25FieldLeg.phrase.
   PhraseLeg phrase = 32;
+  // Both legs read the rows the shard held when it gave this, whatever was
+  // added or deleted since. The global statistics must be of the same version,
+  // and so must the claims beside it.
+  RowsAsOf as_of = 33;
 }
 
 // One fused hit in a shard's hybrid result, with per-leg provenance.
@@ -5654,6 +5658,10 @@ message ShardLegsRequest {
   // leg lists only documents that hold the window. Same contract as
   // Bm25FieldLeg.phrase.
   PhraseLeg phrase = 30;
+  // Both legs read the rows the shard held when it gave this, whatever was
+  // added or deleted since. The global statistics must be of the same version,
+  // and so must the claims beside it. A relay refuses it.
+  RowsAsOf as_of = 31;
 }
 
 // One raw leg hit.
@@ -5762,6 +5770,10 @@ message Bm25RescoreRequest {
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
   repeated string left_out = 15;
+  // Score the rows the shard held when it gave this, whatever was added or
+  // deleted since. The global statistics and the claim must be of the same
+  // version; it is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 16;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.

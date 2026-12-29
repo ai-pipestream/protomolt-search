@@ -24,6 +24,9 @@ pub(super) struct DecomposedRun<'a> {
     pub(super) summaries: Vec<Option<StreamSearchSummary>>,
     pub(super) clustered_counts: Vec<u32>,
     pub(super) identity: Option<IdentitySession>,
+    /// Per shard that sent a lexical leg, the state of its data under the
+    /// call.
+    pub(super) lexical_versions: Vec<(usize, Vec<u8>)>,
 }
 
 impl<'a> DecomposedRun<'a> {
@@ -58,6 +61,7 @@ impl<'a> DecomposedRun<'a> {
             summaries: vec![None; shards],
             clustered_counts: vec![0; shards],
             identity: None,
+            lexical_versions: Vec::new(),
         }
     }
 
@@ -119,6 +123,8 @@ impl<'a> DecomposedRun<'a> {
                     &response.geo_columns_known,
                     &response.filter_columns_known,
                 )?;
+                self.lexical_versions
+                    .push((shard as usize, response.data_version));
                 self.lexical_counts
                     .insert(shard, response.bm25_hits.len() as u32);
                 for hit in response.bm25_hits {

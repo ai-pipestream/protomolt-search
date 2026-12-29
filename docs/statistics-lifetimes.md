@@ -47,8 +47,9 @@ writes.
   They still go out under the claim alone, and a refusal reads them again.
 - `Bm25Query`, its streaming form and the phrase route read `as_of`, and so do
   the vector calls: `SearchShard`, `StreamSearch`, `VectorRescore`,
-  `ExactVectorRescore` and `FetchValues`. `Bm25Rescore`, `ShardLegs` and
-  `HybridShard` still enforce the claim, so the hybrid modes refuse as before.
+  `ExactVectorRescore` and `FetchValues`, and the hybrid ones: `ShardLegs`,
+  `HybridShard` and `Bm25Rescore`. A `HybridSearch` reads both of its legs, and
+  scores its pool, at the rows its statistics counted, in every fusion mode.
   [Query read versions](query-read-versions.md#vector-queries-under-writes) says
   which queries read as of their versions.
 - A relay sends no `rows`, because each child holds a version of its own, and

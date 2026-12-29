@@ -207,6 +207,46 @@ impl CoordinatorServiceImpl {
         Ok((pinned, reads))
     }
 
+    /// This request with every shard read at the rows its claim in `claims`
+    /// counted, and those claims. A claim equal to the pinned one is of the
+    /// same rows, so it names them too.
+    ///
+    /// Rows that cached statistics counted may be long out of date. They are
+    /// named only when `checked`: the caller then drops every answer unless
+    /// each shard also takes the claim itself, which tells that it stood there
+    /// during the request.
+    ///
+    /// Unless every shard's rows are known, no call names any: two calls of one
+    /// shard then read one state only if nothing is written between them, which
+    /// their answers tell.
+    pub(in crate::coordinator) fn reading_at(
+        &self,
+        mut claims: Vec<StatsClaim>,
+        checked: bool,
+    ) -> (Self, Vec<StatsClaim>) {
+        if let Some(pinned) = &self.query_read_versions {
+            for (claim, pinned) in claims.iter_mut().zip(pinned.iter()) {
+                if claim == pinned {
+                    *claim = *pinned;
+                }
+            }
+        }
+        let read = claims.iter().map(|claim| match checked {
+            true => claim.naming(),
+            false => *claim,
+        });
+        let mut reader = self.clone();
+        reader.query_read_versions = Some(Arc::new(read.collect()));
+        if reader.names_pinned_rows() {
+            // Each copy numbers its rows on its own.
+            reader.replica_addrs.clear();
+            reader.reads_at_pin = true;
+            return (reader, claims);
+        }
+        let claims = claims.into_iter().map(StatsClaim::enforced).collect();
+        (self.clone(), claims)
+    }
+
     /// Whether each shard of this request named the rows it held at the pin.
     pub(in crate::coordinator) fn names_pinned_rows(&self) -> bool {
         !self.has_clustered_vectors()

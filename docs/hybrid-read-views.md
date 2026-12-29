@@ -36,6 +36,35 @@ The four wire fields are additive: `ShardLegsRequest.read_context = 15`,
 receipt. The package remains `ai.protomolt.search.v1`; source and index formats
 are unchanged, so this protocol change alone needs no reindexing.
 
+## Hybrid searches under writes
+
+A hybrid search reads its statistics first. Statistics read for the search name
+the rows each shard counted, and every later call of the search names them back
+as `as_of` (`ShardLegsRequest` 31, `HybridShardRequest` 33,
+`Bm25RescoreRequest` 16, and the vector calls'). Both legs then rank the same
+rows with the same statistics, whatever is written meanwhile: rows added since
+stay out, rows deleted since stay in, and a returned rerank candidate still has
+the text of a row deleted since. This holds for every fusion mode.
+
+- Statistics from the coordinator's cache may count rows from long ago. Each
+  shard's lexical leg then takes their claim instead of naming rows. It refuses
+  if the shard was written to since, and the statistics are read again, once. If
+  it answers, the shard still stood there during the search, so the other calls
+  can name those rows and later writes change nothing.
+- A cascade whose scan ran under cached statistics keeps its pool for that second
+  try when rows were only added, and scans again when any were deleted.
+- `DECOMPOSED` also refuses a round whose lexical leg and vector scan read two
+  states of a shard without naming rows. Before, a row written between the two
+  could score as if it held none of the terms.
+- A relay names no rows, since each child holds a version of its own, and refuses
+  a request that names some. Through a relay, and with a clustered vector
+  provider, writes refuse a hybrid as before.
+- A composite `Query` runs these legs too but still ends with its
+  [closing probe](query-read-versions.md), so a write under it refuses it.
+
+`tests/vector_as_of/hybrid.rs` writes to a shard right before each call of each
+mode and compares the answers, scores included.
+
 ## Authorization scope and remaining work
 
 Private public Query execution with field grants covers RRF, score blend,

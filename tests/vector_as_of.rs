@@ -6,6 +6,8 @@
 mod common;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "vector_as_of/hybrid.rs"]
+mod hybrid;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
 
@@ -100,6 +102,7 @@ async fn overtake(node: Arc<NodeServiceImpl>, gone: u64) {
 struct Fleet {
     nodes: Vec<Arc<NodeServiceImpl>>,
     faults: Vec<Faults>,
+    links: Vec<NodeLink>,
     coordinator: CoordinatorServiceImpl,
     _served: Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 }
@@ -109,6 +112,7 @@ async fn fleet() -> Fleet {
     let mut fleet = Fleet {
         nodes: Vec::new(),
         faults: Vec::new(),
+        links: Vec::new(),
         coordinator: CoordinatorServiceImpl::new(names.clone()),
         _served: Vec::new(),
     };
@@ -116,7 +120,8 @@ async fn fleet() -> Fleet {
         let node = node(shard as u64 * 1000, None).await;
         let faults = Faults::default();
         let (link, served) = serve_faulty_in_process(node.as_ref().clone(), faults.clone());
-        fleet.coordinator = fleet.coordinator.with_link(name, link);
+        fleet.coordinator = fleet.coordinator.with_link(name, link.clone());
+        fleet.links.push(link);
         fleet.nodes.push(node);
         fleet.faults.push(faults);
         fleet._served.push(served);
