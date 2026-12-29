@@ -16,7 +16,8 @@ fn compacted(dir: &Path) -> WalWriter {
     for id in 0..3 {
         log.append(add_op(id)).unwrap();
     }
-    log.takes_over_from(4, "the log before".into(), 9).unwrap();
+    log.takes_over_from(from_the_log_before(0).unwrap())
+        .unwrap();
     log
 }
 
@@ -50,6 +51,26 @@ fn a_compacted_log_has_the_rows_of_the_one_before_until_it_takes_another() {
     log.flush().unwrap();
     drop(log);
     assert_eq!(reopened(&generation).made_from(), from_the_log_before(3));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A copy that read the log before to its end has every row of the third, until
+/// the second takes another one.
+#[test]
+fn a_log_compacted_twice_names_the_one_before_as_long_as_no_row_came_between() {
+    let dir = tempdir("origin-twice");
+    let mut second = compacted(&dir.join("second"));
+    second.append(flush_marker(3)).unwrap();
+    let mut third = WalWriter::create(&dir.join("third"), manifest(4)).unwrap();
+    third.append(add_op(0)).unwrap();
+    third.takes_over_from(second.origin_at(4)).unwrap();
+    assert_eq!(third.made_from(), from_the_log_before(1));
+
+    second.append(add_op(3)).unwrap();
+    third.takes_over_from(second.origin_at(5)).unwrap();
+    let from = third.made_from().unwrap();
+    assert_eq!((&*from.log_id, from.end_clock), (second.log_id(), 5));
+    assert_eq!(from.clock, 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

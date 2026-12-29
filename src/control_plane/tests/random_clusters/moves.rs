@@ -119,6 +119,7 @@ impl Cluster {
 
     /// Someone compacts a shard on the node that takes writes.
     pub(super) fn compact(&mut self, at: usize, dice: &mut Dice) {
+        let plan = self.plan();
         let node = &mut self.nodes[at];
         let mut open: Vec<_> = node.disk.values().filter(|it| takes_a_write(it)).collect();
         if open.is_empty() {
@@ -126,16 +127,26 @@ impl Cluster {
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
         self.named += 1;
-        node.writes.entry(shard_id.clone()).or_default().log = self.named;
-        // A compaction starts another log.
+        // A compaction of the primary starts another log. A replica's node
+        // reports its cursor in the primary's log (`log_position_of` in the node
+        // agent), and a copy made from an image does not compact at all: its log
+        // lacks the rows of the image, so the compaction preflight turns it down.
+        let leads = is_primary(&plan, &node.lease.node_id, &shard_id);
+        if leads {
+            node.writes.entry(shard_id.clone()).or_default().log = self.named;
+        }
         let held = node.disk.get_mut(&shard_id).unwrap();
-        if let Some(position) = held.log_position.as_mut() {
-            position.made_from = Some(LogOrigin {
+        if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
+            // One that has taken nothing since the last one keeps where that is
+            // from, as `WalWriter::origin_at` does.
+            let unchanged = position.made_from.clone();
+            let unchanged = unchanged.filter(|from| from.clock == Some(position.clock));
+            position.made_from = unchanged.or(Some(LogOrigin {
                 wal_generation: position.wal_generation,
                 log_id: std::mem::take(&mut position.log_id),
                 end_clock: Some(position.clock),
                 clock: Some(0),
-            });
+            }));
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);

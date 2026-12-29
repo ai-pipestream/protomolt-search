@@ -47,6 +47,21 @@ async fn a_copy_that_was_behind_at_a_compaction_does_not_take_over() {
     scene.end();
 }
 
+/// Nothing was written since the copy read the first log to its end, however often
+/// that was compacted.
+#[tokio::test]
+async fn a_complete_copy_takes_over_after_two_compactions_in_a_row() {
+    let scene = Scene::begun("compacted-twice", nothing).await;
+    scene.is_copied().await;
+    scene.compact().await;
+    scene.begin_a_new_log().await;
+    scene.b.report_all().await.unwrap();
+    scene.b_can_take_over().await;
+    scene.lose_a().await;
+    scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
 /// The copy is made from a log that the plane has never heard of, because its
 /// node was lost before it could say so.
 #[tokio::test]
@@ -99,5 +114,36 @@ async fn a_copy_does_not_take_the_origin_of_a_log_that_it_does_not_read() {
     assert!(source.wal_made_from.is_some());
     scene.b.note_origin_of_log("s0", &source).unwrap();
     assert_eq!(scene.b.placed("s0").unwrap(), placed);
+    scene.end();
+}
+
+/// The copy of `b` came from an image, so its log lacks the rows of that image
+/// and its node does not compact it. Its report stays where it has read the log
+/// of `a`, and it follows on and takes over with all the rows.
+#[tokio::test]
+async fn a_copy_from_an_image_is_not_compacted_on_its_node() {
+    let scene = Scene::begun("copy-not-compacted", nothing).await;
+    scene.is_copied().await;
+    let addr = scene.b.served("s0").unwrap().addr;
+    let mut copy = NodeServiceClient::connect(addr).await.unwrap();
+    let compacted = copy.compact_shard(CompactShardRequest::default()).await;
+    let why = compacted.unwrap_err();
+    assert_eq!(why.code(), tonic::Code::FailedPrecondition, "{why:?}");
+    assert!(why.message().contains("preexisting"), "{why:?}");
+    add(&scene.a_addr, LATER).await;
+    scene.a.report_all().await.unwrap();
+    scene.b.run_once().await.unwrap();
+    scene.b.report_all().await.unwrap();
+    let plan = scene.plan().await;
+    let log_of = |node_id: &str| {
+        let copy = plan.replicas.iter().find(|it| it.node_id == node_id);
+        copy.unwrap().log_position.clone().unwrap()
+    };
+    assert_eq!(log_of("b"), log_of("a"));
+    scene.b_can_take_over().await;
+    scene.lose_a().await;
+    let mut texts = [FIRST, LATER].concat();
+    texts.sort();
+    scene.b_has_taken_over(&texts).await;
     scene.end();
 }

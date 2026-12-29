@@ -32,8 +32,25 @@ impl StoredLogPosition {
         (from.log_id == other.log_id && from.wal_generation == other.wal_generation).then_some(from)
     }
 
+    /// Whether compactions made the logs of both positions from one, and this
+    /// one had every record then that the other one had.
+    fn made_from_as_much_as(&self, other: &Self) -> bool {
+        let (Some(from), Some(others)) = (&self.made_from, &other.made_from) else {
+            return false;
+        };
+        (&from.log_id, from.wal_generation) == (&others.log_id, others.wal_generation)
+            && from.end_clock >= others.end_clock
+    }
+
+    /// Whether fewer rows here can hold as much as more of them at `other`: a
+    /// compaction drops the rows deleted before it.
+    pub(super) fn can_have_fewer_rows(&self, other: &Self) -> bool {
+        self.compaction_of(other).is_some() || self.made_from_as_much_as(other)
+    }
+
     /// Whether a copy here has every record that one at `other` has. Two logs
-    /// compare only over a compaction that made the one from the other.
+    /// compare only over a compaction that made the one from the other, or over
+    /// two that made them from one log.
     pub(super) fn has_all_of(&self, other: &Self) -> bool {
         if self.same_log(other) {
             return self.clock >= other.clock;
@@ -45,8 +62,15 @@ impl StoredLogPosition {
         // This copy is in the compacted log, and has read there what came from
         // the log before, which the other one is still in.
         let took_over = |from: &MadeFrom| self.clock >= from.clock && other.clock <= from.end_clock;
+        // This copy has read what came from the log that both were made from, and
+        // the other one has taken nothing since.
+        let is_past = |from: &MadeFrom| self.clock >= from.clock;
+        let is_unchanged = |from: &MadeFrom| other.clock <= from.clock;
         other.compaction_of(self).is_some_and(was_complete)
             || self.compaction_of(other).is_some_and(took_over)
+            || (self.made_from_as_much_as(other)
+                && self.made_from.as_ref().is_some_and(is_past)
+                && other.made_from.as_ref().is_some_and(is_unchanged))
     }
 }
 
