@@ -1,8 +1,9 @@
 //! `Query` with texts, facets, a column order and boosts while a shard is
 //! written to.
 
-use super::hybrid::cold;
+use super::hybrid::{cold, cold_over};
 use super::*;
+use std::sync::OnceLock;
 
 fn search(query: search_query::Query) -> SelectionQuery {
     let id = match &query {
@@ -224,6 +225,23 @@ pub(super) async fn answer(
     })
 }
 
+/// The steps of [`overtake`]: a version may be read between any two.
+const STEPS: usize = 4;
+
+async fn take_step(node: &Arc<NodeServiceImpl>, gone: u64, step: usize) {
+    match step {
+        0 | 1 => add_documents(node, step..step + 1, 1 << 40).await,
+        2 => add_vectors(node, [target(), target()].concat()).await,
+        _ => delete(node, vec![gone]).await,
+    }
+}
+
+/// A coordinator whose calls no fault counts or changes.
+fn beside(fleet: &Fleet, streams: bool) -> CoordinatorServiceImpl {
+    let links = fleet.nodes.iter().cloned().map(NodeLink::local);
+    cold_over(&links.collect::<Vec<_>>(), streams)
+}
+
 /// Each query is asked again for every call shard 0 gets after its first, with
 /// the shard written to right before that call: once of a coordinator that has
 /// cached nothing, once of one whose statistics are of the version it pins, and
@@ -244,10 +262,16 @@ async fn check(queries: Vec<(&'static str, QueryRequest)>) {
                     "the version" => coordinator,
                     _ => cold(&fleet, passed % 2 == 0),
                 };
-                let write = overtake(fleet.nodes[0].clone(), gone);
-                let (other, same) = (asked.clone(), query.clone());
+                let still = beside(&fleet, passed % 2 == 0);
+                let (node, steps) = (fleet.nodes[0].clone(), Arc::new(OnceLock::new()));
+                let (other, same, told) = (asked.clone(), query.clone(), steps.clone());
                 fleet.faults[0].change_after_any(passed, async move {
-                    write.await;
+                    let mut states = Vec::new();
+                    for step in 0..STEPS {
+                        take_step(&node, gone, step).await;
+                        states.push(answer(&still, &same).await.unwrap());
+                    }
+                    let _ = told.set(states);
                     if cached == "a newer version" {
                         answer(&other, &same).await.unwrap();
                     }
@@ -260,11 +284,12 @@ async fn check(queries: Vec<(&'static str, QueryRequest)>) {
                 let read = read.expect(&case);
                 let now = answer(&asked, &query).await.unwrap();
                 // A plan of vectors asks for the backend beside the version,
-                // so the version may be named after the second call's write.
-                let whole = read == expected || passed == 1 && read == now;
+                // so that may be read while the second call's write runs.
+                let steps = steps.get().expect(&case);
+                let whole = read == expected || passed == 1 && steps.contains(&read);
                 assert!(
                     whole,
-                    "{case}: {read:?}\nbefore {expected:?}\nafter {now:?}"
+                    "{case}: {read:?}\nbefore {expected:?}\nthen {steps:?}"
                 );
                 assert_ne!(now, expected, "{case}: the write is seen afterwards");
             }
@@ -282,6 +307,29 @@ async fn writes_do_not_refuse_or_change_a_query_with_facets_or_boosts() {
     check(of_vectors_and_filters()).await;
 }
 
+/// The answer of a hybrid with a boost, or of an aggregation, and the best row
+/// of shard 0 if it names rows.
+async fn boosted_or_folded(
+    coordinator: &CoordinatorServiceImpl,
+    mode: Option<FusionMode>,
+) -> Result<(String, Option<u64>), Status> {
+    let Some(mode) = mode else {
+        let folds = coordinator.aggregate(Request::new(facets().unwrap()));
+        return Ok((format!("{:?}", folds.await?.into_inner()), None));
+    };
+    let search = HybridSearchRequest {
+        boost: Some(BoostRescore {
+            text: "1".into(),
+            boost_weight: 3.0,
+            ..Default::default()
+        }),
+        ..super::hybrid::hybrid(mode)
+    };
+    let hits = super::hybrid::ask(coordinator, &search).await?;
+    let best = hits.iter().map(|hit| hit.0).find(|row| *row < 1000);
+    Ok((format!("{hits:?}"), best))
+}
+
 /// These name no version before their first call as a `Query` does, so they
 /// pin one for themselves: a boost and a percentile are read apart from the
 /// rows they belong to.
@@ -296,42 +344,34 @@ async fn a_boosted_hybrid_and_an_aggregation_read_one_version() {
         let fleet = fleet().await;
         for passed in 1.. {
             let case = format!("{mode:?}, a write before call {passed}");
-            let read = async || {
-                let coordinator = cold(&fleet, passed % 2 == 0);
-                let Some(mode) = mode else {
-                    let folds = coordinator.aggregate(Request::new(facets().unwrap()));
-                    let folds = folds.await?.into_inner();
-                    return Ok((format!("{folds:?}"), passed as u64));
-                };
-                let search = HybridSearchRequest {
-                    boost: Some(BoostRescore {
-                        text: "1".into(),
-                        boost_weight: 3.0,
-                        ..Default::default()
-                    }),
-                    ..super::hybrid::hybrid(mode)
-                };
-                let hits = super::hybrid::ask(&coordinator, &search).await?;
-                let best = hits.iter().map(|hit| hit.0).find(|row| *row < 1000);
-                Ok::<_, Status>((format!("{hits:?}"), best.expect(&case)))
-            };
-            let before = read().await.expect(&case);
-            let write = overtake(fleet.nodes[0].clone(), before.1);
-            fleet.faults[0].change_after_any(passed, write);
+            let read = || async { boosted_or_folded(&cold(&fleet, passed % 2 == 0), mode).await };
+            let (before, best) = read().await.expect(&case);
+            assert_eq!(best.is_some(), mode.is_some(), "{case}");
+            let gone = best.unwrap_or(passed as u64);
+            let (node, steps) = (fleet.nodes[0].clone(), Arc::new(OnceLock::new()));
+            let (still, told) = (beside(&fleet, passed % 2 == 0), steps.clone());
+            fleet.faults[0].change_after_any(passed, async move {
+                let mut states = Vec::new();
+                for step in 0..STEPS {
+                    take_step(&node, gone, step).await;
+                    states.push(boosted_or_folded(&still, mode).await.unwrap().0);
+                }
+                let _ = told.set(states);
+            });
             let answer = read().await;
             if !fleet.faults[0].changed() {
                 assert!(passed > 2, "{case}: the shard got too few calls");
                 break;
             }
-            let after = read().await.unwrap();
+            let (after, _) = read().await.unwrap();
             assert_ne!(after, before, "{case}");
-            let answer = answer.expect(&case);
-            // Hybrid searches ask for the vector backend before they pin.
-            let whole = answer == before || mode.is_some() && passed <= 2 && answer == after;
-            assert!(
-                whole,
-                "{case}: {answer:?}\nbefore {before:?}\nafter {after:?}"
-            );
+            let (answer, _) = answer.expect(&case);
+            // Hybrid searches ask for the vector backend before they pin, and
+            // may pin while that write runs.
+            let steps = steps.get().expect(&case);
+            let early = mode.is_some() && passed <= 2;
+            let whole = answer == before || early && steps.contains(&answer);
+            assert!(whole, "{case}: {answer}\nbefore {before}\nthen {steps:?}");
         }
     }
 }

@@ -71,7 +71,12 @@ async fn node(offset: u64, dir: Option<&std::path::Path>) -> Arc<NodeServiceImpl
 }
 
 async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
-    let rows: Vec<_> = (0..vectors.len() / DIM)
+    add_documents(node, 0..vectors.len() / DIM, key).await;
+    add_vectors(node, vectors).await;
+}
+
+async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>, key: u64) {
+    let rows: Vec<_> = rows
         .map(|row| AddDocumentsRequest {
             text: format!("row {row}"),
             analysis: Some(body_spec()),
@@ -92,6 +97,10 @@ async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
         .collect();
     let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter(rows)).await.unwrap();
+}
+
+async fn add_vectors(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>) {
+    let mut link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     link.add_vectors(tokio_stream::iter([vectors]))
         .await
