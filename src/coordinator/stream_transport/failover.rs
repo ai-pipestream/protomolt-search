@@ -29,6 +29,7 @@ type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 /// Where one copy of a shard is served.
 #[derive(Clone)]
 pub(super) struct CopyAt {
+    addr: String,
     client: crate::link::NodeLink,
     /// Where the copy's node listens for floors and cancels.
     floor_target: Option<std::net::SocketAddr>,
@@ -73,6 +74,7 @@ impl CoordinatorServiceImpl {
         let (merged, terms, receipt_by) = reads;
         let at = |addr: &str| {
             Ok::<_, Status>(CopyAt {
+                addr: addr.to_string(),
                 client: self.node_client(addr)?,
                 floor_target: self.floor_target(addr),
             })
@@ -131,6 +133,7 @@ impl StreamFanout {
         let tag = self.new_copy(shard);
         let reader = StreamReader {
             tag,
+            addr: failover.to.addr,
             client: failover.to.client,
             requests,
             merged: failover.merged,

@@ -213,6 +213,9 @@ mod tests {
         let leg = Some(DenseTransport::Unary(DenseUnaryReason::CompositeLeg));
         assert_eq!(unary.fixed_transport(DenseRouteMode::SingleLeaf), disabled);
         assert_eq!(streaming.fixed_transport(DenseRouteMode::SingleLeaf), None);
+        let composite = DenseRouteMode::CompositeStreamed;
+        assert_eq!(unary.fixed_transport(composite), disabled);
+        assert_eq!(streaming.fixed_transport(composite), None);
         for coordinator in [&unary, &streaming] {
             assert_eq!(
                 coordinator.fixed_transport(DenseRouteMode::CompositeUnary),

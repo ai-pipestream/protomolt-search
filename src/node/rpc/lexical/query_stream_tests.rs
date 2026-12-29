@@ -4,8 +4,11 @@
 //! is read while the scan is held open.
 
 use super::*;
+use crate::live_docs::LiveDocs;
 use crate::pb::{FloorUpdate, StopBm25Query, TermStatsRequest};
 use crate::postings::{AnalyzedDoc, Bm25Store};
+use crate::segmented::SegmentedShard;
+use crate::segments::SegmentSource;
 use bm25_query_stream_request::Payload as Inbound;
 use bm25_query_stream_response::Payload as Outbound;
 
@@ -467,4 +470,89 @@ async fn a_client_that_stopped_reading_loses_its_answer_when_memory_is_short() {
     let error = rx.recv().await.unwrap().unwrap_err();
     assert_eq!(error.code(), tonic::Code::ResourceExhausted, "{error}");
     assert!(rx.recv().await.is_none());
+}
+
+/// A shard whose rows are all in one segment of `dir`. Only a segment's scan
+/// gives its k-th best to the hook.
+fn sealed(store: &Bm25Store, dir: &std::path::Path) -> Bm25Shard {
+    let (words, live) = (dir.join("rows.bm25"), dir.join("rows.live"));
+    store.save(&words).unwrap();
+    let rows = u64::from(store.next_doc_id());
+    LiveDocs::default().write(&live, rows).unwrap();
+    let open = || SegmentedShard::open(dir.join("catalog"), Bm25Store::new()).unwrap();
+    let segment = SegmentSource {
+        multi_res_path: None,
+        segment_id: "rows",
+        generation: 1,
+        base_label: 0,
+        backend_kind: "",
+        vector_path: None,
+        exact_vector_path: None,
+        bm25_path: &words,
+        live_docs_path: &live,
+        partition_column: None,
+        parents_colocated: false,
+    };
+    open().catalog().append(segment).unwrap();
+    Bm25Shard::Segmented(open())
+}
+
+/// A scan that runs for longer than a short one does reports a raise of its
+/// own, with the wait that the handler gives it.
+#[tokio::test]
+async fn a_scan_that_takes_longer_reports_its_own_raise() {
+    let mut store = Bm25Store::new();
+    for row in 0..1_000 {
+        // The first row is the shortest and the best, so no other goes out.
+        let terms = vec![("rust".to_string(), 1, Vec::new())];
+        store.add_document(row, "text".into(), AnalyzedDoc::body(terms, row + 1));
+    }
+    let dir = std::env::temp_dir().join(format!("own-raise-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let service = NodeServiceImpl::new(None, Default::default());
+    let service = service.with_bm25(Some(sealed(&store, &dir)));
+    let start = Bm25Start::Query(rust_query(&service, 1).await);
+    let (tx, mut rx) = backlog(&StreamBacklog::default());
+    let (_floor_tx, floor_rx) = watch::channel(f32::NEG_INFINITY);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    std::thread::scope(|threads| {
+        // The scan needs the shard, so it runs until the shard is let go.
+        let held = write_shard(&service.state);
+        let scan = threads.spawn(|| scan_candidates(&service, start, &tx, &cancelled, floor_rx).0);
+        while Arc::strong_count(&cancelled) == 1 {
+            std::thread::yield_now();
+        }
+        std::thread::sleep(100 * FIRST_RAISE_AFTER);
+        drop(held);
+        assert_eq!(scan.join().unwrap().unwrap().hits.len(), 1);
+    });
+    let first = rx.try_recv().expect("a message").unwrap().payload;
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(matches!(first, Some(Outbound::FloorUpdate(_))), "{first:?}");
+}
+
+/// The response to a scan under way opens with its first message, so the
+/// client wakes once for both.
+#[tokio::test]
+async fn the_response_opens_with_the_first_message_of_the_scan() {
+    let service = shard(3);
+    let request = Bm25Start::Query(rust_query(&service, 2).await).into_message();
+    let mut link = crate::link::NodeLink::local(Arc::new(service.clone()));
+    let mut call = Box::pin(link.bm25_query_stream(tokio_stream::iter([request])));
+    {
+        let _held = write_shard(&service.state);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        let opened = call.as_mut().poll(&mut context);
+        assert!(
+            opened.is_pending(),
+            "a response before the scan's first word"
+        );
+    }
+    let opened = tokio::time::timeout(PUMP_WAIT, call).await;
+    let mut answer = opened.expect("the scan went on").unwrap().into_inner();
+    let first = answer.message().await.unwrap().expect("a message").payload;
+    assert!(
+        matches!(first, Some(Outbound::CandidateBatch(_))),
+        "{first:?}"
+    );
 }

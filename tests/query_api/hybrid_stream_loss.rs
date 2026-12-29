@@ -192,6 +192,41 @@ async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
     }
 }
 
+/// The one call that follows a write starts with new statistics and has the
+/// two tries of any search, also when the streamed rounds had used theirs up:
+/// a second write before it goes out is survived.
+#[tokio::test(start_paused = true)]
+async fn the_call_after_a_write_survives_one_more() {
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        let fleet = FaultyFleet::start().await;
+        let request = request(&fleet, mode, 8);
+        let coordinator = fleet.coordinator().with_stream_search(true);
+        ask(&coordinator, &request).await.unwrap();
+        // The statistics the coordinator holds are stale from here on.
+        let row = SHARD_DOCS as u64;
+        super::round_trips::delete_a_row(&fleet, row).await;
+        let first = super::round_trips::delete_a_row(&fleet, row + 1);
+        let second = super::round_trips::delete_a_row(&fleet, row + 2);
+        let [streams, writes, calls] = [(); 3].map(|()| fleet.faults.clone());
+        // The first write spoils the streamed round with the new ones. The
+        // second lands when they are fetched once more and the one call is
+        // on its way.
+        fleet.faults.change_after("TermStats", 0, async move {
+            streams.change_after("StreamSearch", 0, async move {
+                first.await;
+                writes.change_after("TermStats", 0, async move {
+                    calls.change_after("ShardLegs", 0, second);
+                });
+            });
+        });
+        let got = ask(&coordinator, &request).await.unwrap();
+        assert!(fleet.faults.changed(), "{mode:?}: both writes were made");
+        let unary = fleet.coordinator().with_stream_search(false);
+        let want = ask(&unary, &request).await.unwrap();
+        assert_eq!(told(&got.hits), told(&want.hits), "{mode:?}");
+    }
+}
+
 /// A row added between a shard's two calls is in both legs or in neither.
 #[tokio::test(start_paused = true)]
 async fn a_row_added_between_the_two_calls_is_in_both_legs() {

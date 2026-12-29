@@ -1,10 +1,15 @@
 //! Both raw hybrid legs must share the admitted field and document view,
 //! including when a relay composes multiple levels of physical claims.
+mod common;
+
+use common::faulty_node::{serve_faulty, Faults};
 use pipestream_search::{
-    harness::{serve_node, start_relay},
+    coordinator::CoordinatorServiceImpl,
+    harness::{serve_node, start_relay, start_relay_over},
     mapping::derive_plan,
     node::{Bm25Shard, NodeConfig, NodeServiceImpl},
     pb::{node_service_client::NodeServiceClient, node_service_server::NodeService, *},
+    placement::{Placement, PlacementNodeConfig, PlacementTreeConfig},
     postings::{AnalyzedDoc, Bm25Store, StoredBinding},
     vector::{embedded_turbovec_config, VectorIndex},
     visibility::VisibilityScope,
@@ -373,6 +378,65 @@ async fn candidate_lexical_scores_filter_before_scoring_and_compose_full_read_re
         Code::FailedPrecondition
     );
     for handle in handles {
+        handle.abort();
+    }
+}
+
+/// A relay whose first child holds no `staff` rows by its placement, and
+/// says nothing of the second.
+async fn placed_relay(children: Vec<String>) -> String {
+    let node = |name: &str, cel: Option<&str>| PlacementNodeConfig {
+        name: name.into(),
+        cel: cel.map(str::to_string),
+        shards: 1,
+        ..Default::default()
+    };
+    let known = node("known", Some("audience in ['public', 'private']"));
+    let tree = PlacementTreeConfig {
+        column: "placement".into(),
+        level_bits: 0,
+        nodes: vec![known, node("rest", None)],
+    };
+    let placement = Placement::validate(&tree).unwrap();
+    let codes = ["known", "rest"].map(|name| Some(placement.leaf_by_name(name).unwrap().code));
+    let coordinator = CoordinatorServiceImpl::new(children)
+        .with_topology_generation(1)
+        .with_shard_pruning(true)
+        .with_hot_topology_placed(vec![Some((0, u64::MAX)); 2], Some((tree, codes.to_vec())));
+    start_relay_over(coordinator.unwrap()).await.0
+}
+
+/// A read receipt is every child's, so a relay asks also the child whose
+/// rows the filter rules out. Without a receipt to give, it doesn't.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_owes_a_receipt_asks_a_child_its_filter_rules_out() {
+    let first_faults = Faults::default();
+    let (first, a) = serve_faulty(leaf(0, false, false).await, first_faults.clone()).await;
+    let (second, b) = serve_node(leaf(100, false, false).await).await;
+    let relay = placed_relay(vec![first, second]).await;
+    let mut client = NodeServiceClient::connect(relay).await.unwrap();
+    let request = ShardLegsRequest {
+        filter: pipestream_search::cel::compile_filter("audience == 'staff'").unwrap(),
+        ..request_for(&mut client).await
+    };
+    let scoped = client.shard_legs(request.clone()).await.unwrap();
+    let scoped = scoped.into_inner();
+    assert!(scoped.vector_hits.is_empty() && scoped.bm25_hits.is_empty());
+    let receipt = scoped.read_receipt.expect("a receipt of both children");
+    assert_eq!(receipt.stats_epoch, request.expected_stats_epoch);
+
+    // The first child refuses. A search without a receipt needs only the
+    // second, and one with a receipt fails.
+    first_faults.refuse("ShardLegs", Code::Unavailable);
+    let open = ShardLegsRequest {
+        read_context: None,
+        ..request.clone()
+    };
+    let error = client.shard_legs(request).await.unwrap_err();
+    assert_eq!(error.code(), Code::Unavailable, "{error}");
+    let answer = client.shard_legs(open).await.unwrap().into_inner();
+    assert!(answer.vector_hits.is_empty() && answer.read_receipt.is_none());
+    for handle in [a, b] {
         handle.abort();
     }
 }

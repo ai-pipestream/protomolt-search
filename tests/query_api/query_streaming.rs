@@ -145,6 +145,29 @@ fn assert_revisions<'a>(
     final_revision
 }
 
+/// The rows of one leg are no preview of a fused answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fused_query_never_shows_its_vector_leg_as_a_preview() {
+    let (coordinator, qvec, _handles) = start_fleet().await;
+    let leaves = vec![dense_leaf("vec", &qvec), lexical_leaf("lex", "zebra")];
+    let rrf = selection_score_strategy::Strategy::Rrf(RrfScore::default());
+    let request = QueryRequest {
+        k: 5,
+        selection: Some(composite(SelectionOperator::Or, leaves, Some(rrf))),
+        ..Default::default()
+    };
+    let events = streamed_query(&coordinator, Some(request)).await;
+    let (revisions, completion) = stream_parts(&events);
+    let answer = completion.response.as_ref().expect("an answer");
+    assert_eq!(
+        answer.dense_execution.as_ref().unwrap().shape(),
+        pipestream_search::pb::DenseExecutionShape::Streaming
+    );
+    for revision in revisions {
+        assert_ne!(revision.phase(), QueryStreamPhase::Dense);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn public_query_stream_errors_are_terminal_not_partial_success() {
     let (coordinator, _qvec, _handles) = start_fleet().await;

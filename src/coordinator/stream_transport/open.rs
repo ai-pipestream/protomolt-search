@@ -304,6 +304,7 @@ impl CoordinatorServiceImpl {
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
             tag: super::CopyTag::first(shard),
+            addr: addr.to_string(),
             client: self.node_client(addr)?,
             requests: requests_rx,
             merged: open.merged.clone(),

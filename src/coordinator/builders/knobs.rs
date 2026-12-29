@@ -1,6 +1,8 @@
 //! Live and fixed diagnostic knobs, fan-out limits, and shard layout diagnostics.
 
 use super::*;
+use crate::diagnostics::FixedKnob;
+use crate::pb::KnobKind;
 
 impl CoordinatorServiceImpl {
     /// Builders run before the coordinator is shared, so a knob change
@@ -26,9 +28,7 @@ impl CoordinatorServiceImpl {
 
     /// The read-at-startup settings listed beside the live knobs.
     pub(in crate::coordinator) fn refresh_fixed_knobs(&self) {
-        use crate::diagnostics::FixedKnob;
-        use crate::pb::KnobKind;
-        self.knobs.set_fixed(vec![
+        let mut fixed = vec![
             FixedKnob {
                 name: "collection",
                 kind: KnobKind::String,
@@ -71,6 +71,34 @@ impl CoordinatorServiceImpl {
                 description: "Lexical legs over the streaming BM25 query (--bm25-stream).",
             },
             FixedKnob {
+                name: "allow_partial_results",
+                kind: KnobKind::Bool,
+                value: self.allow_partial_results.to_string(),
+                description: "A shard that cannot answer leaves a WARN answer, not a failed \
+                              query, unless the request says otherwise (--allow-partial-results).",
+            },
+            FixedKnob {
+                name: "dense_execution_policy",
+                kind: KnobKind::Bool,
+                value: self.dense_execution_policy.current().is_some().to_string(),
+                description: "A dense execution policy is installed (--dense-execution-policy).",
+            },
+        ];
+        fixed.extend(self.limit_knobs());
+        self.knobs.set_fixed(fixed);
+    }
+
+    /// What a search may take: memory and time.
+    fn limit_knobs(&self) -> [FixedKnob; 4] {
+        [
+            FixedKnob {
+                name: "result_memory_bytes",
+                kind: KnobKind::Int,
+                value: self.result_memory.limit().to_string(),
+                description: "Identities and texts that streamed searches hold together \
+                              (--result-memory-mib).",
+            },
+            FixedKnob {
                 name: "max_rerank_bytes",
                 kind: KnobKind::Int,
                 value: self.max_rerank_bytes.to_string(),
@@ -88,20 +116,7 @@ impl CoordinatorServiceImpl {
                 value: self.limits.query_timeout.as_millis().to_string(),
                 description: "Safety timeout on a whole query (--query-timeout-ms).",
             },
-            FixedKnob {
-                name: "allow_partial_results",
-                kind: KnobKind::Bool,
-                value: self.allow_partial_results.to_string(),
-                description: "A shard that cannot answer leaves a WARN answer, not a failed \
-                              query, unless the request says otherwise (--allow-partial-results).",
-            },
-            FixedKnob {
-                name: "dense_execution_policy",
-                kind: KnobKind::Bool,
-                value: self.dense_execution_policy.current().is_some().to_string(),
-                description: "A dense execution policy is installed (--dense-execution-policy).",
-            },
-        ]);
+        ]
     }
 
     /// The knobs this coordinator reads at request time.

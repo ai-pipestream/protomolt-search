@@ -40,6 +40,8 @@ mod lexical_round;
 mod lexical_round_tests;
 mod lexical_stats;
 mod lexical_stream;
+#[cfg(test)]
+mod lexical_stream_tests;
 mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
@@ -98,7 +100,7 @@ pub(crate) use leaf_clause::{Expansions, LeafClause};
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 pub(crate) use result_memory::ResultHold;
-pub use result_memory::{ResultMemory, DEFAULT_RESULT_MEMORY_BYTES};
+pub use result_memory::{ResultMemory, ResultMemoryUse, DEFAULT_RESULT_MEMORY_BYTES};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]

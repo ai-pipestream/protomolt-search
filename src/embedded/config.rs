@@ -73,6 +73,10 @@ pub struct EmbeddedSearchConfig {
     pub bm25_stream: bool,
     pub max_k: u32,
     pub max_rerank_bytes: u64,
+    /// What all streamed searches of the engine may hold together for the
+    /// document identities and texts of the rows they collect, past the first
+    /// MiB of each. A search that finds no room is refused.
+    pub result_memory_bytes: u64,
     pub fanout_limits: FanoutLimits,
     /// Whether a request that does not say accepts a `QUERY_STATUS_WARN`
     /// answer without a shard its safety timeout ended.
@@ -93,6 +97,7 @@ impl EmbeddedSearchConfig {
             bm25_stream: crate::coordinator::BM25_STREAM_BY_DEFAULT,
             max_k: DEFAULT_MAX_K,
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
+            result_memory_bytes: crate::coordinator::DEFAULT_RESULT_MEMORY_BYTES,
             fanout_limits: FanoutLimits::default(),
             allow_partial_results: true,
             phrase_index: None,

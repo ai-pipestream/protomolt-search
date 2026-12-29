@@ -211,6 +211,7 @@ impl CoordinatorServiceImpl {
     /// searches hold. The coordinators of one process share one.
     pub fn with_result_memory(mut self, memory: ResultMemory) -> Self {
         self.result_memory = memory;
+        self.refresh_fixed_knobs();
         self
     }
 
