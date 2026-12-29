@@ -472,6 +472,9 @@ async fn three_with_s0_on_b(dir: &Path) -> (ClusterControlClient<Channel>, [Node
         let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
         over(plane.clone(), agent.inner.config.clone())
     });
+    for agent in &agents {
+        agent.inner.disk.set((1 << 40, 1 << 30)).unwrap();
+    }
     let [a, b, c] = &agents;
     let placed = PlacedShard {
         shard_id: "s0".into(),
