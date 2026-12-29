@@ -266,7 +266,6 @@ async fn the_balance_dry_run_plans_in_row_bytes_and_excludes_the_device() {
             Some((0, u64::MAX)),
         )],
     );
-    common::fixed_disk(&agent);
     agent.register().await.unwrap();
     scan_a_few_times(&coordinator, &corpus).await;
     agent.renew().await.unwrap();

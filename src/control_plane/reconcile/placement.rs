@@ -515,6 +515,17 @@ fn caught_up_replica<'a>(
             primary.node_id
         ));
     }
+    Err(none_caught_up(shard, primary, target, candidates))
+}
+
+/// Why no copy of `shard` can take over from `primary`, whose last reported
+/// position is `target`: where each candidate stands, and the way out.
+fn none_caught_up(
+    shard: &str,
+    primary: &StoredReplica,
+    target: &StoredLogPosition,
+    candidates: &[&StoredReplica],
+) -> String {
     let positions: Vec<String> = candidates
         .iter()
         .map(|replica| describe_lag(replica, target, primary.rows))
@@ -532,7 +543,7 @@ fn caught_up_replica<'a>(
             primary.node_id
         ),
     };
-    Err(format!(
+    format!(
         "shard {shard:?} has no primary: the primary on node {:?} last reported log generation \
          {} clock {} with {} rows, and no ready replica on an active node has applied through \
          it ({}); {way_out}",
@@ -541,7 +552,7 @@ fn caught_up_replica<'a>(
         target.clock,
         primary.rows,
         positions.join("; "),
-    ))
+    )
 }
 
 /// One replica's position against the primary's last reported one.

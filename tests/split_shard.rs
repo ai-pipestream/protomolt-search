@@ -284,7 +284,6 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
             Some((0, u64::MAX)),
         )],
     );
-    common::fixed_disk(&agent);
     agent.register().await.unwrap();
     assert_eq!(agent.report_all().await.unwrap(), 1);
     let plan = reconcile(&control_addr).await;
@@ -421,7 +420,6 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
             Some((0, u64::MAX)),
         )],
     );
-    common::fixed_disk(&agent);
     assert!(
         agent.shard_ids().is_empty(),
         "the retired source is filtered"

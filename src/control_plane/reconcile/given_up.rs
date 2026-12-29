@@ -43,9 +43,9 @@ impl DurableControlPlane {
                 // A node that is emptied takes no primary, and no force.
                 (false, true) => format!(
                     "shard {shard_id:?}: its primary on node {:?} was given up, and only the \
-                     copy on node {complete:?} has all that it last reported, but that node is \
-                     being emptied and takes no primary; restart its agent, which registers it \
-                     as active again, or force another copy with ForcePromoteReplica",
+                     copy on node {complete:?} has all that it last reported, but node \
+                     {complete:?} is being emptied and takes no primary; restart its agent, which \
+                     registers it as active again, or force another copy with ForcePromoteReplica",
                     given_up.node_id
                 ),
                 (false, false) => format!(
