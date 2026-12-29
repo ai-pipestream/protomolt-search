@@ -13,6 +13,30 @@ pub(in crate::node) use swap::end_interrupted_install;
 
 use segment_prepare::{PreparedSegments, SegmentPaths};
 
+/// What the shard is once it has the rows of an image.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Becomes {
+    /// A copy of the shard that the image is from.
+    #[cfg(feature = "net")]
+    ACopy,
+    /// The shard that it was, with the rows that somebody wants it to have from now
+    /// on, unless it had none: then it is that of the image, as after a disk was
+    /// lost and the image is its backup.
+    TheSame,
+}
+
+impl Becomes {
+    /// The first log that the shard names from now on (`WalManifest::first_log_id`).
+    fn first_log_id(self, guard: &ShardState, image: &RepositoryManifest) -> String {
+        match (self, guard.wal.as_ref()) {
+            (Becomes::TheSame, Some(wal)) if physical_rows(guard) > 0 => {
+                wal.first_log_id().to_string()
+            }
+            _ => image.wal_first_log_id.clone(),
+        }
+    }
+}
+
 fn check_pending_compaction(guard: &ShardState) -> Result<(), Status> {
     if guard.pending_compaction.is_some() {
         return Err(Status::failed_precondition(
@@ -70,7 +94,7 @@ impl NodeServiceImpl {
         manifest: &RepositoryManifest,
     ) -> Result<InstallSnapshotResponse, Status> {
         self.check_staged_repository(tmp_dir, manifest)?;
-        self.apply_segment_snapshot(tmp_dir, manifest)
+        self.apply_segment_snapshot(tmp_dir, manifest, Becomes::TheSame)
     }
 
     /// Refuse a staged repository with a size or digest mismatch, or one of
@@ -105,8 +129,9 @@ impl NodeServiceImpl {
         &self,
         tmp_dir: &Path,
         manifest: &RepositoryManifest,
+        becomes: Becomes,
     ) -> Result<InstallSnapshotResponse, Status> {
-        self.apply_image_of(tmp_dir, manifest, Brings::Image(None))
+        self.apply_image_of(tmp_dir, manifest, becomes, Brings::Image(None))
     }
 
     /// [`Self::apply_segment_snapshot`] of an image that `brings`: the fence
@@ -115,6 +140,7 @@ impl NodeServiceImpl {
         &self,
         tmp_dir: &Path,
         manifest: &RepositoryManifest,
+        becomes: Becomes,
         brings: Brings,
     ) -> Result<InstallSnapshotResponse, Status> {
         let _seal = self.seal_lock.lock().expect("seal lock poisoned");
@@ -142,10 +168,16 @@ impl NodeServiceImpl {
         check_pending_compaction(&guard)?;
         self.check_no_stranded_marker(&guard)?;
         prepared.check_provider(&guard)?;
+        let first_log_id = becomes.first_log_id(&guard, manifest);
         let root = segments_root(path);
         let (num_vectors, num_documents) =
             crate::segments::SegmentCatalog::with_generation_lock(&root, || {
-                segment_cutover::install(self, &mut guard, prepared, tmp_dir, path)
+                let image = segment_cutover::Image {
+                    prepared,
+                    first_log_id,
+                    staged: tmp_dir,
+                };
+                segment_cutover::install(self, &mut guard, image, path)
             })
             .map_err(Status::failed_precondition)??;
         Ok(InstallSnapshotResponse {

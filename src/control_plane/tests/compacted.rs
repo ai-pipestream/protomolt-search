@@ -21,6 +21,7 @@ fn before(clock: u64) -> LogPosition {
         clock,
         log_id: "before".into(),
         made_from: None,
+        first_log_id: String::new(),
     }
 }
 
@@ -30,6 +31,7 @@ fn after(clock: u64, made_from: Option<LogOrigin>) -> LogPosition {
         clock,
         log_id: "after".into(),
         made_from,
+        first_log_id: String::new(),
     }
 }
 
@@ -256,6 +258,7 @@ fn copies_in_logs_that_do_not_compare_are_named_and_not_chosen() {
             end_clock: Some(8),
             clock: Some(3),
         }),
+        ..Default::default()
     };
     let plan = lost_primary(after(8, Some(ORIGIN())), [("c", before(15)), ("d", d)], &[]);
     let wanted = PlacementActionKind::PromoteReplica as i32;

@@ -201,6 +201,21 @@ impl NodeServiceImpl {
         }
     }
 
+    /// The first log of the shard, or nothing if nobody knows it
+    /// (`WalManifest::first_log_id`).
+    pub fn first_log_id(&self) -> String {
+        let guard = read_shard(&self.state);
+        let wal = guard.wal.as_ref();
+        wal.map_or_else(String::new, |wal| wal.first_log_id().to_string())
+    }
+
+    /// Whether the shard has only just begun, without a row and with an empty log.
+    pub fn is_new(&self) -> bool {
+        let guard = read_shard(&self.state);
+        let begins = |wal: &WalWriter| !wal.first_log_id().is_empty() && wal.high_watermark() == 0;
+        guard.wal.as_ref().is_some_and(begins) && physical_rows(&guard) == 0
+    }
+
     /// Export a consistent snapshot: flush, copy the sealed rows into
     /// `directory` under the seal mutex and shard read lock, and write the
     /// snapshot manifest. A row that waits for its vector stays in the shard
@@ -323,10 +338,12 @@ impl NodeServiceImpl {
             guard.wal.as_ref().map_or((0, 0, false), |wal| {
                 (wal.generation(), wal.durable_clock(), true)
             });
-        let wal_log_id = guard
-            .wal
-            .as_ref()
-            .map_or_else(String::new, |wal| wal.log_id().to_string());
+        let of_log = |id: fn(&WalWriter) -> &str| {
+            let wal = guard.wal.as_ref();
+            wal.map_or_else(String::new, |wal| id(wal).to_string())
+        };
+        let wal_log_id = of_log(WalWriter::log_id);
+        let wal_first_log_id = of_log(WalWriter::first_log_id);
         Ok((
             RepositoryManifest {
                 format_version: if artifacts.iter().any(|artifact| {
@@ -351,6 +368,7 @@ impl NodeServiceImpl {
                 wal_high_watermark,
                 wal_clocked,
                 wal_log_id,
+                wal_first_log_id,
                 artifacts,
             },
             bytes,

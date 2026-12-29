@@ -292,9 +292,7 @@ impl WalWriter {
                             manifest.preexisting_documents
                         );
                     }
-                    manifest.log_id = new_log_id()?;
-                    manifest.earlier.clear();
-                    manifest.made_from = None;
+                    manifest.begins(new_log_id()?);
                     write_manifest(&dir, &manifest)?;
                     return Ok(Self {
                         markers: BucketWriter::create(&markers_path(&dir))?,

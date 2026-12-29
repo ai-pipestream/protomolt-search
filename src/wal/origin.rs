@@ -50,6 +50,20 @@ impl MadeFrom {
 }
 
 impl WalManifest {
+    /// This is the first log that the node has of the shard, under `log_id`. It is
+    /// the first one that there ever was if the shard has no row yet. Of rows from
+    /// before it nobody knows where they come from.
+    pub(super) fn begins(&mut self, log_id: String) {
+        let is_empty = self.preexisting_vectors == 0 && self.preexisting_documents == 0;
+        self.first_log_id = match is_empty {
+            true => log_id.clone(),
+            false => String::new(),
+        };
+        self.log_id = log_id;
+        self.earlier.clear();
+        self.made_from = None;
+    }
+
     /// A log cut back to before the place where the one before it ended has
     /// lost some of its rows, so it says nothing about that one any more.
     pub(super) fn drop_origin_past(&mut self, end_clock: u64) {
@@ -58,6 +72,12 @@ impl WalManifest {
 }
 
 impl WalWriter {
+    /// The first log of the shard, or nothing if nobody knows it
+    /// ([`WalManifest::first_log_id`]).
+    pub fn first_log_id(&self) -> &str {
+        &self.manifest.first_log_id
+    }
+
     /// Where a log that takes over from this one at `end_clock` comes from. While
     /// this one has the rows of the one before it, that is the one before: a copy
     /// may have read that to its end, and has everything then.

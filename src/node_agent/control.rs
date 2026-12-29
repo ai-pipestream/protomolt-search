@@ -141,6 +141,9 @@ impl NodeAgent {
             .replicas
             .iter()
             .find(|record| record.shard_id == shard.shard_id && &record.node_id == node_id);
+        if self.close_if_begun_anew(shard, plan, &health)? {
+            return Ok(record.map(|record| self.without_its_rows(shard, record)));
+        }
         // The plane owns roles: a shard it has a record of reports the
         // role that record holds (a promotion or demotion happened
         // there); one it has never seen is a primary if configured, a
@@ -231,6 +234,7 @@ pub(super) fn log_position_of(
             clock: health.wal_high_watermark,
             log_id: health.wal_log_id.clone(),
             made_from: health.wal_made_from.clone(),
+            first_log_id: health.wal_first_log_id.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
@@ -239,5 +243,6 @@ pub(super) fn log_position_of(
         clock: placed.cursor_clock,
         log_id: placed.cursor_log.clone(),
         made_from: placed.cursor_log_made_from.clone().map(Into::into),
+        first_log_id: health.wal_first_log_id.clone(),
     })
 }

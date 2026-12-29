@@ -18,6 +18,7 @@ fn manifest() -> RepositoryManifest {
         wal_high_watermark: 9,
         wal_clocked: true,
         wal_log_id: "log-1".into(),
+        wal_first_log_id: "log-0".into(),
         artifacts: vec![Artifact {
             file: "vector.index".into(),
             bytes: 3,

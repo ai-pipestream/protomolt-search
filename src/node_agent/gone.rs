@@ -132,11 +132,12 @@ fn record_removal_in(root: &Path, shard_id: &str) -> Result<(), String> {
     recorded.map_err(|error| format!("record the removal: {error}"))
 }
 
-/// State that the files of a placed copy are lost, as with a disk that was
-/// replaced, which the agent cannot tell from one that is not mounted. It then
-/// reports the copy as gone, and another one takes its place, without the
-/// writes that only the lost one had. Refused while something is in the shard's
-/// place. The agent can be running.
+/// State that the files of a copy are lost, as with a disk that was replaced,
+/// which the agent cannot tell from one that is not mounted. It then reports a
+/// placed copy as gone, and another one takes its place, without the writes that
+/// only the lost one had. A shard from the node's configuration that began anew
+/// goes on as an empty one if no other node has a copy. Refused while something is
+/// in the place of a placed one. The agent can be running.
 pub fn give_up_copy(data_dir: &Path, collection: &str, shard_id: &str) -> Result<(), String> {
     super::check_data_dir_layout(data_dir)?;
     check_path_component("shard id", shard_id)?;

@@ -38,6 +38,9 @@ format 1) records:
   clock is in the image, none after it, and `wal_log_id`, the random
   identity of the log that clock counts in (empty exactly when
   `wal_clocked` is false);
+- `wal_first_log_id`, when it is known: the first log of the exported shard.
+  A shard without rows that gets the image names it from then on, and one that
+  has rows keeps its own;
 - `unsealed_rows`, when there are any: how many rows of the shard the image
   lacks, because one of them has a document and still waits for its vector;
 - `artifacts`: each file's repository-relative path, byte size, and

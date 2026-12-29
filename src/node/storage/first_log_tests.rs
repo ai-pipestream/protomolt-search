@@ -1,0 +1,55 @@
+//! Which first log a shard names once it has the rows of an image.
+
+use super::*;
+
+/// The image of `source`, installed on a shard with `rows` rows of its own. Returns
+/// what that shard named before and names now, also after another start.
+fn names(source: &NodeServiceImpl, rows: u64, becomes: Becomes) -> (String, String) {
+    let config = shard_config("first-log", 0);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    if rows > 0 {
+        append_rows(&node, "its own", rows);
+        node.flush_index().unwrap();
+    }
+    let before = node.first_log_id();
+    let staged = generation_tmp_dir(config.index_path.as_ref().unwrap());
+    let exported = source.export_snapshot_blocking(&staged).unwrap();
+    let manifest = RepositoryManifest::from_pb(&exported.manifest.unwrap()).unwrap();
+    assert_eq!(manifest.wal_first_log_id, source.first_log_id());
+    node.check_staged_repository(&staged, &manifest).unwrap();
+    node.apply_segment_snapshot(&staged, &manifest, becomes)
+        .unwrap();
+    let after = node.first_log_id();
+    drop(node);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(node.first_log_id(), after);
+    drop(node);
+    remove_shard(&config);
+    (before, after)
+}
+
+/// A copy is the shard whose rows it has. Rows that somebody gives a shard do not make
+/// it another one, or its good copies would refuse them. But a shard without rows,
+/// like one whose disk was lost, is that of the image.
+#[test]
+fn a_shard_names_the_first_log_of_its_image() {
+    let config = shard_config("first-log-source", 0);
+    let source = NodeServiceImpl::open(config.clone(), None).unwrap();
+    append_rows(&source, "of the image", 3);
+    source.flush_index().unwrap();
+    let of_the_image = source.first_log_id();
+    assert!(!of_the_image.is_empty());
+    for (rows, becomes, takes_it) in [
+        (0, Becomes::ACopy, true),
+        (2, Becomes::ACopy, true),
+        (0, Becomes::TheSame, true),
+        (2, Becomes::TheSame, false),
+    ] {
+        let (before, after) = names(&source, rows, becomes);
+        assert!(!before.is_empty() && before != of_the_image);
+        let expected = if takes_it { &of_the_image } else { &before };
+        assert_eq!(&after, expected, "{rows} {becomes:?}");
+    }
+    drop(source);
+    remove_shard(&config);
+}

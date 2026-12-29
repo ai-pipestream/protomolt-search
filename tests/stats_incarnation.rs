@@ -2,7 +2,7 @@ use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
     link::NodeLink,
-    node::{NodeConfig, NodeServiceImpl},
+    node::{NodeConfig, NodeServiceImpl, WhileOpen},
     pb::{node_service_server::NodeServiceServer, AddDocumentsRequest},
 };
 use std::collections::VecDeque;
@@ -37,7 +37,7 @@ impl Drop for RouteWait {
     }
 }
 
-type NodeServer = NodeServiceServer<NodeServiceImpl>;
+type NodeServer = WhileOpen<NodeServiceServer<NodeServiceImpl>>;
 
 /// Keep the TCP listener and pooled connection fixed while replacing the
 /// complete handler. This isolates address reuse from transport retry timing.

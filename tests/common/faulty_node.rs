@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use super::in_process_node::serve_in_process;
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
-use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::node::{NodeServiceImpl, WhileOpen};
 use pipestream_search::pb::{
     node_service_server::NodeServiceServer, search_shard_response, FloorUpdate, SearchShardResponse,
 };
@@ -83,7 +83,7 @@ struct Plan {
     calls: HashMap<String, usize>,
     windows: Vec<Option<u32>>,
     change: Option<Change>,
-    restarted: Option<NodeServiceServer<NodeServiceImpl>>,
+    restarted: Option<WhileOpen<NodeServiceServer<NodeServiceImpl>>>,
 }
 
 /// Work to finish before the call that brings the calls of `rpc`, or of any

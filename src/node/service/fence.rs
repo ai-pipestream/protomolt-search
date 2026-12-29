@@ -68,6 +68,8 @@ enum LetsIn {
     Nothing,
     /// What the last row still waits for.
     OpenRow,
+    /// A whole shard for the place of this one.
+    Image,
 }
 
 /// What a write brings, as far as a fence goes by it.
@@ -133,6 +135,17 @@ impl IngestFences {
             "{reason}. This node holds a copy of the shard now, or will when the shard has moved. \
              A copy takes only what its primary has, from a sender that may replay a log"
         )))
+    }
+
+    /// Refuse all but an image for a shard that lacks the rows it should have. This
+    /// also ends a stream that was open before: its rows would be in a shard that is
+    /// not the real one.
+    fn check_as_closed(&self, brings: Brings) -> Result<(), Status> {
+        let is_closed = |fence: &&IngestFence| matches!(fence.lets_in, LetsIn::Image);
+        match (self.raised.as_ref().filter(is_closed), brings) {
+            (None, _) | (_, Brings::Image(_)) => Ok(()),
+            (Some(fence), _) => Err(refusal(&fence.reason)),
+        }
     }
 }
 
@@ -231,6 +244,12 @@ impl NodeServiceImpl {
     /// brings moves the log's clock.
     pub fn fence_new_rows(&self, reason: String) {
         self.raise_fence(reason, LetsIn::OpenRow);
+    }
+
+    /// [`Self::fence_ingest`] for a shard that lacks rows which an image can bring. A
+    /// stream that is open ends, too.
+    pub(super) fn fence_all_but_images(&self, reason: String) {
+        self.raise_fence(reason, LetsIn::Image);
     }
 
     /// Keep a shard closed for `reason` that is a replica now, or will be one
@@ -409,6 +428,7 @@ impl NodeServiceImpl {
         };
         let passes = match (fence.lets_in, brings) {
             (LetsIn::OpenRow, Brings::Part(part)) => self.awaited_part() == Some(part),
+            (LetsIn::Image, Brings::Image(_)) => true,
             _ => false,
         };
         match passes {
@@ -460,6 +480,7 @@ impl NodeServiceImpl {
     fn check_right_to(&self, brings: Brings) -> Result<(), Status> {
         let plane = {
             let fences = self.ingest_fence.borrow();
+            fences.check_as_closed(brings)?;
             fences.check_as_copy(brings)?;
             fences.plane.clone()
         };
@@ -501,8 +522,9 @@ impl NodeServiceImpl {
             refused = self.end_of_stream() => Err(refused),
             answer = served => answer,
         }?;
-        // The shard can have become a copy while `served` came to its end. One that
-        // has only closed to move has all that the stream brought, and takes it along.
+        // The shard can have become a copy while `served` came to its end, or turned out
+        // to lack its rows. One that has only closed to move has all that the stream
+        // brought, and takes it along.
         self.confirmed(self.stream_brings, answer)
     }
 

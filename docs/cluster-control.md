@@ -324,6 +324,39 @@ node again. After a lost plane state the new plane has no record of the copy, so
 the node drops the mark: run `give-up-copy` again once the node has registered
 with the new plane, if the shard still waits.
 
+### A configured shard that begins anew
+
+A node opens a configured shard with what is on its disk. When the disk is new,
+or not mounted, that is nothing, and the shard begins anew. It must not stand
+for the one that the cluster has: searches would find nothing, and the good
+copies would take their rows from it. So every shard names the first log that
+it ever had (`wal_first_log_id` in health, `LogPosition.first_log_id` in a
+report), which a restart and a compaction leave as it is and which a copy takes
+over with the image.
+
+- When no copy on the plane's record names the log that a configured shard began
+  with, its node closes the shard and reports that (`closed`). Every call to it
+  fails with `UNAVAILABLE` and the reason, and a stream of rows that is open ends
+  with `FAILED_PRECONDITION`. The rules above hold: a primary stays the primary,
+  because its files can be on a disk that is not mounted. Searches go to a copy
+  on another node, and writes fail.
+- A copy refuses the image of a shard that began with another log than its own.
+
+If the disk was not mounted, mount it and start the node again. If the files are
+lost, there are two ways:
+
+- Call `InstallSnapshotFrom` on the closed shard with another copy or a backup. The
+  image brings the name of the first log with it, and the shard opens with the next
+  report.
+- Run `give-up-copy` for it on its node. A copy on another node that has every row
+  takes over, and the shard here stays closed until it gets an image. When no other
+  node has a copy, it goes on as an empty shard.
+
+A shard that had rows before its first log, like one that was built from files,
+names none. When such a shard comes back without its files it does name one, and
+is closed as well. A node cannot tell when only the log of a shard is lost, or when
+an old backup is in its place.
+
 ### Upgrade order
 
 Upgrade the control plane before its nodes, or together with them. A
@@ -1026,6 +1059,9 @@ its records from 1: a compaction or a snapshot install starts a new
 one, a new primary writes its own, and a node replaced under the same
 name and address starts from the beginning again. Equal numbers in two
 logs say nothing about each other, so a position names its log.
+
+Every log also names the first one that its shard ever had (`first_log_id` in
+its manifest, see [A configured shard that begins anew](#a-configured-shard-that-begins-anew)).
 
 A log that a compaction wrote also names the one it took over from
 (`made_from` in its manifest, `wal_made_from` in health): that log's

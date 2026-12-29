@@ -100,7 +100,8 @@ impl NodeServiceImpl {
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
             let image = self.stage_image(request.into_inner()).await?;
-            self.install_image(image, None).await.map(Response::new)
+            let installed = self.install_image(image, Becomes::TheSame, None).await;
+            installed.map(Response::new)
         })
         .await
     }
@@ -180,12 +181,13 @@ impl NodeServiceImpl {
     pub(crate) async fn install_image(
         &self,
         image: StagedImage,
+        becomes: Becomes,
         turn: Option<u64>,
     ) -> Result<InstallSnapshotResponse, Status> {
-        let service = self.clone();
+        let (service, brings) = (self.clone(), Brings::Image(turn));
         let (image, installed) = tokio::task::spawn_blocking(move || {
             let installed =
-                service.apply_image_of(&image.directory, &image.manifest, Brings::Image(turn));
+                service.apply_image_of(&image.directory, &image.manifest, becomes, brings);
             (image, installed)
         })
         .await

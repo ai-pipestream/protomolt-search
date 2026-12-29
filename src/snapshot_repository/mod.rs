@@ -75,6 +75,10 @@ pub struct RepositoryManifest {
     /// when `wal_clocked` is false.
     #[serde(default)]
     pub wal_log_id: String,
+    /// The first log of the shard (`WalManifest::first_log_id`), or nothing if
+    /// nobody knows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wal_first_log_id: String,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -167,6 +171,7 @@ impl RepositoryManifest {
             wal_high_watermark: self.wal_high_watermark,
             wal_clocked: self.wal_clocked,
             wal_log_id: self.wal_log_id.clone(),
+            wal_first_log_id: self.wal_first_log_id.clone(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -197,6 +202,7 @@ impl RepositoryManifest {
             wal_high_watermark: manifest.wal_high_watermark,
             wal_clocked: manifest.wal_clocked,
             wal_log_id: manifest.wal_log_id.clone(),
+            wal_first_log_id: manifest.wal_first_log_id.clone(),
             artifacts: manifest
                 .artifacts
                 .iter()

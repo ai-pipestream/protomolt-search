@@ -1516,6 +1516,12 @@ message HealthResponse {
   // that a catch-up sent before the shard's role changed gets in. Zero while
   // the shard is the primary or was not placed by a control plane.
   uint64 follow_turn = 34;
+  // The first log of the shard: the identity of the one that it began with when
+  // it had no row. A compaction and a restart leave it as it is, and a copy
+  // names that of the shard whose rows it has. So a shard that names another
+  // one began anew and has none of those rows. Empty when the shard had rows
+  // before its first log, as one that was built from files has.
+  string wal_first_log_id = 35;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -2599,6 +2605,8 @@ message SnapshotRepositoryManifest {
   // The identity of the log `wal_generation` names (HealthResponse
   // wal_log_id); empty when wal_clocked is false.
   string wal_log_id = 17;
+  // The first log of the shard (HealthResponse wal_first_log_id).
+  string wal_first_log_id = 18;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
 }
@@ -8176,6 +8184,8 @@ message LogPosition {
   // wal_made_from). With it a position in the one shows whether it lacks a
   // row that a position in the other has.
   LogOrigin made_from = 4;
+  // The first log of the shard (HealthResponse wal_first_log_id).
+  string first_log_id = 5;
 }
 
 message ReportShardRequest {
