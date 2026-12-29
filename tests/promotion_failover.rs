@@ -18,6 +18,7 @@ mod ingest;
 mod support;
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use pipestream_search::control_plane::{ClusterControlService, DurableControlPlane};
@@ -591,4 +592,63 @@ async fn the_copy_with_the_rows_since_a_compaction_takes_over() {
         "{positions:?} {}",
         refusals(&plan)
     );
+}
+
+/// a was compacted, so b's copy carries a's note on where its log came from. a
+/// restarts and takes a write, which renames its log. b reads that log and a
+/// dies before b asks how the renamed log came about: b reports the new name
+/// with no note, and takes the note once a answers again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renamed_log_carries_no_note_until_its_source_states_one() {
+    let c = cluster("renamed-note", 1, 2, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
+    let b = c.placed_agent("b", 60_000).await;
+    let addr = c.addrs_a[0].clone();
+    delete(&addr, 0..2).await;
+    flush(&addr).await;
+    client(&addr)
+        .await
+        .compact_shard(CompactShardRequest::default())
+        .await
+        .unwrap();
+    c.a.report_all().await.unwrap();
+    c.copies(&b, 1).await;
+    b.run_once().await.unwrap();
+    b.report_all().await.unwrap();
+    let note_of = |plan: &pipestream_search::pb::ClusterPlan, node_id: &str| {
+        let copy = plan.replicas.iter().find(|it| it.node_id == node_id);
+        copy.unwrap().log_position.clone().unwrap()
+    };
+    let plan = reconcile(&c.control).await;
+    let before = note_of(&plan, "b");
+    assert!(before.made_from.is_some(), "{before:?}");
+
+    beat.stop().await;
+    c.kill_a();
+    let node = NodeServiceImpl::open(shard_config(c.dir.join("a0").join("shard")), None).unwrap();
+    let dying = DiesAfterARead::default();
+    let server = serve_node_dying_after_a_read(node.clone(), &addr, dying.clone()).await;
+    let served = ServedShard::configured("s0", node, addr.clone(), Some((0, u64::MAX)));
+    let config = agent_config("a", c.dir.join("a-data"), &c.control, &addr, 4_000);
+    let a = NodeAgent::new(config, vec![served]);
+    a.report_disk(DISK.0, DISK.1);
+    a.register().await.unwrap();
+    let beat_a = Heartbeat::start(&a);
+    ingest_documents(&addr, DOCS..DOCS + 5).await;
+    flush(&addr).await;
+    let renamed = health(&addr).await.wal_log_id;
+    assert_ne!(renamed, before.log_id);
+    a.report_all().await.unwrap();
+
+    dying.armed.store(true, Ordering::SeqCst);
+    let follow = b.run_once().await;
+    assert!(follow.is_err(), "{follow:?}");
+    b.report_all().await.unwrap();
+    let plan = reconcile(&c.control).await;
+    let after = note_of(&plan, "b");
+    assert_eq!(after.log_id, renamed);
+    assert_eq!(after.made_from, None, "a note read for another name");
+
+    beat_a.stop().await;
+    server.abort();
 }

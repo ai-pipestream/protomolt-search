@@ -202,6 +202,79 @@ pub async fn serve_node_at(node: NodeServiceImpl, addr: &str) -> tokio::task::Jo
     })
 }
 
+/// Whether the node behind [`serve_node_dying_after_a_read`] still answers: once
+/// `armed`, it reads out one log and then stops answering `Health`.
+#[derive(Clone, Default)]
+pub struct DiesAfterARead {
+    pub armed: Arc<AtomicBool>,
+    read: Arc<AtomicBool>,
+}
+
+#[derive(Clone)]
+struct Dying<S> {
+    inner: S,
+    state: DiesAfterARead,
+}
+
+impl<S: tonic::server::NamedService> tonic::server::NamedService for Dying<S> {
+    const NAME: &'static str = S::NAME;
+}
+
+impl<S, B> tonic::codegen::Service<tonic::codegen::http::Request<B>> for Dying<S>
+where
+    S: tonic::codegen::Service<
+            tonic::codegen::http::Request<B>,
+            Response = tonic::codegen::http::Response<tonic::body::Body>,
+        > + Clone
+        + Send
+        + 'static,
+    S::Future: Send,
+    B: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = tonic::codegen::BoxFuture<S::Response, S::Error>;
+
+    fn poll_ready(
+        &mut self,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), S::Error>> {
+        self.inner.poll_ready(context)
+    }
+
+    fn call(&mut self, request: tonic::codegen::http::Request<B>) -> Self::Future {
+        let path = request.uri().path();
+        let state = &self.state;
+        if state.armed.load(Ordering::SeqCst) && path.ends_with("/ReadWal") {
+            state.read.store(true, Ordering::SeqCst);
+        }
+        if state.read.load(Ordering::SeqCst) && path.ends_with("/Health") {
+            let gone = tonic::Status::unavailable("the node is gone");
+            return Box::pin(async move { Ok(gone.into_http()) });
+        }
+        let mut inner = self.inner.clone();
+        Box::pin(async move { inner.call(request).await })
+    }
+}
+
+/// [`serve_node_at`], with a node that dies when `state` says so: right after a
+/// copy has read its log, before the copy asks how that log came about.
+pub async fn serve_node_dying_after_a_read(
+    node: NodeServiceImpl,
+    addr: &str,
+    state: DiesAfterARead,
+) -> tokio::task::JoinHandle<()> {
+    let host = addr.strip_prefix("http://").expect("an http:// address");
+    let listener = TcpListener::bind(host).await.unwrap();
+    let inner = NodeServiceImpl::into_server(node, pipestream_search::MAX_MESSAGE_BYTES);
+    tokio::spawn(async move {
+        let _ = tonic::transport::Server::builder()
+            .add_service(Dying { inner, state })
+            .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener))
+            .await;
+    })
+}
+
 pub async fn serve_control(control: ClusterControlService) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
