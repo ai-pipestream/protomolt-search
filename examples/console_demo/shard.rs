@@ -76,6 +76,7 @@ pub(super) async fn start_shard(
     vtx.send(AddVectorsRequest::vectors_only(
         vectors[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
         DIM as u32,
+        DEMO_MODEL,
     ))
     .await?;
     drop(vtx);

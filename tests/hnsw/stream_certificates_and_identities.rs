@@ -2,6 +2,7 @@
 //! its own end, and no request frame ends a scan early.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// `StreamSearchRequest` field 5 with an empty body. The field is reserved,
 /// so it decodes to a request with no payload, and that is what this test
@@ -70,6 +71,7 @@ async fn start_graph_shard(
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus[start..end].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -109,7 +111,7 @@ async fn exhaustive_shard_ignores_a_reserved_frame(
     ftx.send(StreamSearchRequest {
         payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
             vector_field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             request_id: "exhaustive-ignores-finish".into(),
             vector: query_vector.to_vec(),
             ..Default::default()
@@ -171,7 +173,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         )
         .with_topology_generation(GENERATION)
         .with_stream_search(true)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
 
     // 1. Both shards walk until they converge, and the identity exchange
     //    resolves the planted hit.

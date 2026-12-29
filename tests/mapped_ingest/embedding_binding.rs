@@ -185,9 +185,17 @@ async fn a_bind_the_shards_vector_store_cannot_hold_is_refused() {
     send(&addr, bind(), vec![doc(0).encode()]).await.unwrap();
 }
 
-async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: u32) -> Result<(), tonic::Status> {
+/// The model `case_embedding` names.
+const CASE_MODEL: &str = "case-model";
+
+async fn add_vectors(
+    addr: &str,
+    model: &str,
+    vectors: Vec<f32>,
+    dim: u32,
+) -> Result<(), tonic::Status> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
-    let batch = pipestream_search::pb::AddVectorsRequest::vectors_only(vectors, dim);
+    let batch = pipestream_search::pb::AddVectorsRequest::vectors_only(vectors, dim, model);
     client
         .add_vectors(tokio_stream::iter([batch]))
         .await
@@ -207,10 +215,14 @@ async fn vectors_written_outside_a_mapped_stream_are_held_to_the_embedding() {
         .await
         .unwrap();
     let doubled: Vec<f32> = doc(1).embedding.iter().map(|value| value * 2.0).collect();
-    let refused = add_vectors(&addr, doubled, DIM as u32).await.unwrap_err();
+    let refused = add_vectors(&addr, CASE_MODEL, doubled, DIM as u32)
+        .await
+        .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
     assert!(refused.message().contains("unit length"), "{refused}");
-    let refused = add_vectors(&addr, vec![0.5; 4], 4).await.unwrap_err();
+    let refused = add_vectors(&addr, CASE_MODEL, vec![0.5; 4], 4)
+        .await
+        .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::InvalidArgument);
     let needle = "batch dim 4 is not the 8 dimensions of the embedding the shard holds";
     assert!(refused.message().contains(needle), "{refused}");
@@ -259,7 +271,9 @@ async fn a_matryoshka_shard_stores_the_bound_embedding_at_its_active_prefix() {
         (8, 2)
     );
     // Neither the model's width nor the stored prefix: refused by name.
-    let refused = add_vectors(&addr, vec![0.5; 6], 6).await.unwrap_err();
+    let refused = add_vectors(&addr, "wide-model", vec![0.5; 6], 6)
+        .await
+        .unwrap_err();
     let needle = "batch dim 6 is not the 16 dimensions of the embedding the shard holds";
     assert!(refused.message().contains(needle), "{refused}");
 }
@@ -296,16 +310,24 @@ async fn an_unbound_node_holds_its_vectors_to_the_embedding_it_states_and_report
     };
     let (addr, _node) = start_empty_node(stating(analysis, stated.clone())).await;
     seed_calibration(&addr).await;
-    let wide = add_vectors(&addr, unit_vectors(1, 2 * DIM, 3), 2 * DIM as u32).await;
+    let wide = add_vectors(
+        &addr,
+        CASE_MODEL,
+        unit_vectors(1, 2 * DIM, 3),
+        2 * DIM as u32,
+    )
+    .await;
     let refused = wide.unwrap_err();
     assert!(
         refused.message().contains("is not the 8 dimensions"),
         "{refused}"
     );
     let long: Vec<f32> = unit_vectors(1, DIM, 3).iter().map(|v| v * 2.0).collect();
-    let refused = add_vectors(&addr, long, DIM as u32).await.unwrap_err();
+    let refused = add_vectors(&addr, CASE_MODEL, long, DIM as u32)
+        .await
+        .unwrap_err();
     assert!(refused.message().contains("unit length"), "{refused}");
-    add_vectors(&addr, unit_vectors(1, DIM, 3), DIM as u32)
+    add_vectors(&addr, CASE_MODEL, unit_vectors(1, DIM, 3), DIM as u32)
         .await
         .unwrap();
     let mut client = NodeServiceClient::connect(addr).await.unwrap();

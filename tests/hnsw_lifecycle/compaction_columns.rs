@@ -1,6 +1,7 @@
 //! Multi-segment HNSW compaction with concurrent readers and fresh facet/numeric rows.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::{
     filter_query, CompositeSearchStrategy, FacetValue, FilterQuery, IntegerValue, NumericValue,
     SelectionOperator,
@@ -73,7 +74,7 @@ async fn write_four_segments_and_a_tail(addr: &str) -> BTreeMap<u64, TypedRow> {
             .into_inner();
         let v_res = cli
             .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-                vecs, DIM as u32,
+                vecs, DIM as u32, TEST_MODEL,
             )]))
             .await
             .unwrap()

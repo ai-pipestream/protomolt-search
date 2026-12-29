@@ -42,7 +42,11 @@ async fn write(shard: &mut Client, at: usize, with_document: bool) {
         };
         add_document(shard, document).await.unwrap();
     }
-    let vector = AddVectorsRequest::vectors_only(row.vector, DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(
+        row.vector,
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let vectors = tokio_stream::iter([vector]);
     shard.add_vectors(vectors).await.unwrap();
 }

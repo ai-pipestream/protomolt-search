@@ -4,6 +4,7 @@
 mod common;
 
 use common::{fit_calibration, unit_vectors};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     collections::CollectionSet,
@@ -68,7 +69,11 @@ async fn setup_fixture() -> Fixture {
         .unwrap();
     let (vec_tx, vec_rx) = mpsc::channel(2);
     vec_tx
-        .send(AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32))
+        .send(AddVectorsRequest::vectors_only(
+            corpus.clone(),
+            DIM as u32,
+            TEST_MODEL,
+        ))
         .await
         .unwrap();
     drop(vec_tx);
@@ -141,7 +146,7 @@ fn rrf_legs(leg_k: u32, rrf_k: f32) -> HybridLegOptions {
 fn hybrid_req(qvec: &[f32], k: u32, legs: Option<HybridLegOptions>) -> HybridSearchRequest {
     HybridSearchRequest {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         text: "court opinion".into(),
         vector: qvec.to_vec(),
         k,
