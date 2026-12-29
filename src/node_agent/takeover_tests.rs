@@ -122,11 +122,18 @@ async fn a_question_about_one_shard_does_not_hold_up_the_opening_of_another() {
     let _ = it.a.run_once().await;
     let _ = it.a.report_all().await;
     let asked = Arc::new(AtomicBool::new(false));
-    let flag = Arc::clone(&asked);
+    let role_free = Arc::new(AtomicBool::new(false));
+    let (flag, free, agent) = (
+        Arc::clone(&asked),
+        Arc::clone(&role_free),
+        Arc::downgrade(&it),
+    );
     it.c.set_at_point(
         TestPoint::BeforeTheQuestion,
         Arc::new(move || {
             flag.store(true, Ordering::SeqCst);
+            let it = agent.upgrade().unwrap();
+            free.store(it.c.try_role_of("s0").is_some(), Ordering::SeqCst);
             Box::pin(tokio::time::sleep(Duration::from_secs(8)))
         }),
     );
@@ -136,6 +143,8 @@ async fn a_question_about_one_shard_does_not_hold_up_the_opening_of_another() {
     });
     tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(asked.load(Ordering::SeqCst), "c does not ask a");
+    let free = role_free.load(Ordering::SeqCst);
+    assert!(free, "c asks a while it holds the role of s0");
     let mut plan = it.plan().await;
     let copy = plan.replicas.iter().find(|it| it.node_id == "c");
     let mut copy = copy.unwrap().clone();

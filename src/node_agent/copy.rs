@@ -170,7 +170,13 @@ impl NodeAgent {
         plan: &ClusterPlan,
     ) -> Result<NodeServiceImpl, String> {
         if self.awaits_its_split(&action.shard_id, plan) {
-            self.drop_placed(&action.shard_id).await?;
+            let mut role = self.role_of(&action.shard_id).await;
+            if !role.admits(plan, self) {
+                return Err(super::worker::not_admitted(action, plan));
+            }
+            let dropped = self.drop_placed(&action.shard_id).await;
+            role.decided(plan);
+            dropped?;
         }
         let placed = match self.placed(&action.shard_id) {
             Some(placed) => placed,
@@ -339,7 +345,16 @@ impl NodeAgent {
                 ));
             }
         }
-        if let Some(dir) = self.drop_placed(&action.shard_id).await? {
+        // Held until the files are gone, so the lead loop does not open the copy
+        // meanwhile.
+        let mut role = self.role_of(&action.shard_id).await;
+        if !role.admits(plan, self) {
+            return Err(super::worker::not_admitted(action, plan));
+        }
+        let dropped = self.drop_placed(&action.shard_id).await;
+        role.decided(plan);
+        drop(role);
+        if let Some(dir) = dropped? {
             eprintln!(
                 "node {node_id:?}: dropped shard {:?} ({})",
                 action.shard_id,

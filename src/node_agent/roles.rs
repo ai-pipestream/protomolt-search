@@ -184,7 +184,7 @@ impl NodeAgent {
     }
 
     /// [`Self::role_of`] when no one decides it now.
-    fn try_role_of(&self, shard_id: &str) -> Option<Role> {
+    pub(super) fn try_role_of(&self, shard_id: &str) -> Option<Role> {
         let set_by = self.role_record(shard_id).try_lock_owned().ok()?;
         Some(Role {
             shard_id: shard_id.to_string(),

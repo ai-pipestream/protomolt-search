@@ -92,6 +92,12 @@ impl NodeAgent {
         if self.waits_for_a_move(action, plan) {
             return Ok(());
         }
+        // A plan that may not decide the role of the copy here orders nothing
+        // for it: after a restore of the plane from a backup, its actions can be
+        // undone already. The steps that decide check again when they do.
+        if !self.role_of(&action.shard_id).await.admits(plan, self) {
+            return Err(not_admitted(action, plan));
+        }
         if can_take_long(action, plan) {
             // Nobody looks after them for as long as that.
             self.let_new_rows_in();
@@ -202,6 +208,11 @@ impl NodeAgent {
             }) else {
                 continue;
             };
+            // The primary of a plan that may not decide the role here is no
+            // source to follow: after a restore it can be the old one.
+            if !self.role_of(&shard_id).await.admits(plan, self) {
+                continue;
+            }
             let goes_on = placed.goes_on_from(&primary.node_id);
             following.push(Box::pin(async move {
                 let followed =
@@ -324,4 +335,13 @@ impl NodeAgent {
         })?;
         Ok(())
     }
+}
+
+/// Why `action` of `plan` is not carried out here.
+pub(super) fn not_admitted(action: &PlacementAction, plan: &ClusterPlan) -> String {
+    format!(
+        "action {} on shard {:?} is not carried out: plan {} may not decide the role of the copy \
+         here (the health of the shard says why)",
+        action.action_id, action.shard_id, plan.control_revision
+    )
 }

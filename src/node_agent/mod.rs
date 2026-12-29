@@ -40,6 +40,8 @@ mod old_log_tests;
 #[cfg(test)]
 mod plane_restart_tests;
 #[cfg(test)]
+mod restored_plane_tests;
+#[cfg(test)]
 mod takeover_tests;
 
 /// The control state of hand-made test plans.
