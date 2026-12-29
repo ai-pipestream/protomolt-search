@@ -174,6 +174,15 @@ impl RaftHost {
             .map_err(|e| Status::internal(format!("raft election trigger: {e}")))
     }
 
+    /// Arm a pause in the next admission, once its interval has begun and before
+    /// its read barrier. A member that does not lead asks the leader after it.
+    #[cfg(any(test, feature = "fault-injection"))]
+    pub fn arm_barrier_gate(&self) -> Arc<GrantGate> {
+        let gate = Arc::new(GrantGate::new());
+        *self.barrier_gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
+    }
+
     /// Arm a pause between the next admission's read barrier and its grant.
     #[cfg(any(test, feature = "fault-injection"))]
     pub fn arm_grant_gate(&self) -> Arc<GrantGate> {
