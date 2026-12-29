@@ -386,7 +386,12 @@ mod tests {
             std::fs::read_link(format!("/proc/self/fd/{}", socket.as_raw_fd())).unwrap()
         });
         let output = Command::new("/bin/sh")
-            .args(["-c", "readlink /proc/$$/fd/*; exit 0"])
+            // One call for each: the shell's own look at the folder is gone by then,
+            // and not every `readlink` goes on after a name that it can't read.
+            .args([
+                "-c",
+                "for f in /proc/$$/fd/*; do readlink \"$f\"; done; exit 0",
+            ])
             .output_guarded()
             .unwrap();
         let listed = String::from_utf8(output.stdout).unwrap();
