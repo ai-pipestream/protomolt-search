@@ -36,11 +36,15 @@ mod lead_race_tests;
 #[cfg(test)]
 mod log_position_tests;
 #[cfg(test)]
+mod merged_name_tests;
+#[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
 mod plane_restart_tests;
 #[cfg(test)]
 mod replaced_copy_tests;
+#[cfg(test)]
+mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]

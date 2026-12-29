@@ -2,7 +2,8 @@
 //! takes no more rows, so none is confirmed that no search reads, and goes
 //! when the plan lists its removal. A plan with no record of the shard (an
 //! empty control state, a backup older than the shard) is no such proof: the
-//! copy goes on taking rows and keeps them.
+//! copy keeps its rows, and takes rows again once it is forced to be the
+//! primary.
 
 use serde_json::{json, Value};
 
@@ -227,6 +228,84 @@ async fn an_empty_control_state_leaves_the_only_copy_be() {
     keeps_its_rows_and_is_promoted(&it, ClusterControlClient::new(plane)).await;
     it.a.stop();
     it.ended();
+}
+
+/// `c` takes over and a row, is lost, and `a`, forced to be the primary again,
+/// splits `s0`. `c` is back and closed as replaced. The plane is restored from
+/// before the split, `a` is lost, and an operator forces `c` to be the
+/// primary: `c` takes rows again, also after a start.
+async fn a_replaced_copy_forced_to_lead(restarts: bool) {
+    let it = two_copies(&format!("early-forced-{restarts}")).await;
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    add_rows(&it.c.shard_addr("s0").unwrap(), &["by c".into()])
+        .await
+        .unwrap();
+    it.c.report_all().await.unwrap();
+    it.lose(&it.c).await;
+    it.a.register().await.unwrap();
+    let _ = it.a.report_all().await;
+    on_record_as_primary(&mut it.control(), "s0", "a").await;
+    it.a.run_once().await.unwrap();
+    let _ = it.a.report_all().await;
+    let backup = it.clock.backup();
+    it.clock.restore(&with_a_split(&backup, "a"));
+    for _ in 0..3 {
+        let _ = it.a.run_once().await;
+        let _ = it.a.report_all().await;
+    }
+    it.c.register().await.unwrap();
+    it.c.run_once().await.unwrap();
+    assert!(
+        it.c.placed("s0").unwrap().replaced,
+        "c is not closed as replaced"
+    );
+    it.clock.restore(&backup);
+    it.a.register().await.unwrap();
+    let _ = it.a.run_once().await;
+    let _ = it.a.report_all().await;
+    it.lose(&it.a).await;
+    let c = match restarts {
+        true => started_again(&it, &it.c).await,
+        false => it.c.clone(),
+    };
+    c.register().await.unwrap();
+    let _ = c.report_all().await;
+    // The restored plane's revision passes the one that made `c` lead.
+    for _ in 0..40 {
+        c.register().await.unwrap();
+    }
+    on_record_as_primary(&mut it.control(), "s0", "c").await;
+    for _ in 0..2 {
+        let _ = c.register().await;
+        let _ = c.lead_once().await;
+        let _ = c.run_once().await;
+    }
+    assert!(!c.placed("s0").unwrap().replaced, "the note stayed");
+    let added = add_rows(&c.shard_addr("s0").unwrap(), &["after".into()]).await;
+    let why = added.err().map(|status| status.message().to_string());
+    assert_eq!(why, None, "the forced primary takes no rows");
+    let c = started_again(&it, &c).await;
+    let _ = c.lead_once().await;
+    let added = add_rows(&c.shard_addr("s0").unwrap(), &["later".into()]).await;
+    let why = added.err().map(|status| status.message().to_string());
+    assert!(
+        why.as_deref().is_none_or(|why| !why.contains(REPLACED)),
+        "{why:?}"
+    );
+    c.stop();
+    it.a.stop();
+    it.ended();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_copy_forced_to_lead_takes_rows_again() {
+    a_replaced_copy_forced_to_lead(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_replaced_copy_forced_to_lead_after_a_start_takes_rows_again() {
+    a_replaced_copy_forced_to_lead(true).await;
 }
 
 /// A replaced shard of the name of the copy here is its own only with the same
