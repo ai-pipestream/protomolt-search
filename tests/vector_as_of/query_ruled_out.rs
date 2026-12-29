@@ -159,3 +159,61 @@ async fn a_query_that_needs_the_shard_that_is_down_is_refused() {
         );
     }
 }
+
+/// A shard whose rows the query wants and that goes away while it runs: no
+/// answer without them passes for a whole one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wanted_shard_that_goes_away_during_a_query_is_missed() {
+    // A row meets a tree without its SHOULD, and never its MUST NOT.
+    let clause = |should: Vec<SelectionQuery>, must_not: Vec<SelectionQuery>| {
+        let node = selection_query::Node::Boolean(BooleanQuery {
+            should,
+            must_not,
+            ..Default::default()
+        });
+        QueryRequest {
+            selection_k: 0,
+            shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+            allow_partial_results: Some(false),
+            ..of(SelectionQuery { node: Some(node) })
+        }
+    };
+    let trees = [
+        (
+            "blue is one way in",
+            clause(vec![blue(), vectors()], vec![]),
+        ),
+        ("blue is out", clause(vec![vectors()], vec![blue()])),
+    ];
+    let of_shard_1 = shapes().into_iter().map(|(name, query)| (1, name, query));
+    let of_shard_0 = trees.into_iter().map(|(name, query)| (0, name, query));
+    let fleet = sorted_fleet().await;
+    for (shard, name, query) in of_shard_1.chain(of_shard_0) {
+        let service = placed_over(&fleet.links);
+        let whole = answer(&service, &query).await.expect(name);
+        let faults = &fleet.faults[shard];
+        let mut refused = 0;
+        for passed in 0.. {
+            let case = format!("{name}, down before call {passed}");
+            let gone = faults.clone();
+            faults.change_after_any(passed, async move {
+                gone.take_down(tonic::Code::Unavailable);
+            });
+            let found = answer(&service, &query).await;
+            if !faults.changed() {
+                // Nor may it go down in the next query.
+                faults.change_after_any(1_000_000, async {});
+                break;
+            }
+            faults.heal();
+            match found {
+                Ok(found) => assert_eq!(found, whole, "{case}"),
+                Err(error) => {
+                    assert_eq!(error.code(), tonic::Code::Unavailable, "{case}: {error}");
+                    refused += 1;
+                }
+            }
+        }
+        assert!(refused > 1, "{name}: {refused} calls were missed");
+    }
+}

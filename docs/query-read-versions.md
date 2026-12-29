@@ -47,14 +47,15 @@ can have moved under such a query, so there is no closing probe, and a shard tha
 everything no longer fails it.
 
 - A shard that the filter of the query rules out gives no row, so the query goes
-  on without it: when it is down, or silent for the
-  [version check timeout](query-status.md#version-check-timeout), its version
-  and its counts are those remembered of it, and the answer is the one it would
-  have been. The filter is what every row must pass: one in the `must` of the
-  root, or beside the selection. The query needs the shard while its version, or
-  the counts of a word it ranks by, are not remembered yet, for the words that
-  begin with a prefix, under a mandatory view, and to say that a column it names
-  exists on no shard.
+  on without it when it is down, or silent for the
+  [version check timeout](query-status.md#version-check-timeout). Its version is
+  then the one of the counts remembered of it, or else the last one read, and the
+  answer is the one it had there: what was written to it since, and only a query
+  without words has seen, is in no score. The filter is what every row must pass:
+  one in the `must` of the root, or beside the selection. The query needs the
+  shard while its version, or the counts of a word it ranks by, are not
+  remembered yet, for the words that begin with a prefix, under a mandatory view,
+  and to say that a column it names exists on no shard.
 - The shard keeps no copy of anything. A scan is cut at the last row of the
   version, with one bit per row while it runs, and rows deleted since come from
   the [history of deletes](statistics-lifetimes.md#the-rows-the-statistics-counted)
