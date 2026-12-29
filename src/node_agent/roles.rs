@@ -227,29 +227,17 @@ impl NodeAgent {
     /// [`Self::lead_once`] by `plan`, which can be older than the one that
     /// decided a role here last: that shard is left as it is.
     ///
-    /// A shard whose role someone else decides now does not hold up the others:
-    /// it waits for the end of the pass, and one that leads already is left to
-    /// the next pass.
+    /// A shard whose role someone else decides now is left to the next pass, so
+    /// it holds up no other: the holder can take long, as an image swap does.
     pub(super) async fn lead_by(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
         let mut failed = Vec::new();
-        let mut busy = Vec::new();
         for shard_id in self.shard_ids() {
             let closes = closes_for(node_id, &shard_id, plan).is_some();
             if closes || !self.is_primary_of(&shard_id, plan) {
                 continue;
             }
-            match self.try_role_of(&shard_id) {
-                Some(role) => self.lead_one(role, plan, &mut failed).await,
-                None => busy.push(shard_id),
-            }
-        }
-        for shard_id in busy {
-            let leads = self
-                .served(&shard_id)
-                .is_some_and(|shard| shard.node.leads_now());
-            if !leads {
-                let role = self.role_of(&shard_id).await;
+            if let Some(role) = self.try_role_of(&shard_id) {
                 self.lead_one(role, plan, &mut failed).await;
             }
         }

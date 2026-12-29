@@ -288,11 +288,6 @@ impl NodeServiceImpl {
         }
     }
 
-    /// Whether the copy is the primary and takes rows from clients.
-    pub fn leads_now(&self) -> bool {
-        matches!(self.role(), Role::Leads(_))
-    }
-
     /// The turn of the copy's catch-up, while it follows.
     pub fn follow_turn(&self) -> Option<u64> {
         match self.role() {
