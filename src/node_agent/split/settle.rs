@@ -39,7 +39,7 @@ pub(in crate::node_agent) fn restore_placed_fences(
 ) {
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
     if !placed.leads {
-        node.follow_a_primary();
+        node.follow_a_primary(None);
     }
     restore_move_fence(data_dir, collection, shard_id, node);
     fence_open_split(data_dir, collection, shard_id, Some(placed), node);

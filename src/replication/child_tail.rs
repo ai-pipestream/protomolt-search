@@ -18,7 +18,9 @@ use crate::pb::wal::LoggedBinding;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthResponse};
 
 use super::binding::apply_logged_binding;
-use super::{client, health_of, keyed_request, require_fresh_ingest_replay, LiveChild};
+use super::{
+    as_a_replay, client, health_of, keyed_request, require_fresh_ingest_replay, LiveChild,
+};
 
 /// The most rows without a document that are held back for one child. A
 /// longer run of them costs the child one segment more.
@@ -218,7 +220,7 @@ impl ChildTail {
             return Ok(());
         }
         self.client
-            .add_vectors(keyed_request(row.vector, &row.key)?)
+            .add_vectors(as_a_replay(keyed_request(row.vector, &row.key)?))
             .await
             .map_err(|error| format!("append child vector: {error}"))?;
         self.indexes_vectors = true;
@@ -234,7 +236,7 @@ impl ChildTail {
         let required = crate::document_contract::required_version(&row.document);
         let response = self
             .client
-            .add_documents(keyed_request(row.document, &row.key)?)
+            .add_documents(as_a_replay(keyed_request(row.document, &row.key)?))
             .await
             .map_err(|error| format!("append child document: {error}"))?
             .into_inner();

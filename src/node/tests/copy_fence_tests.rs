@@ -89,7 +89,7 @@ fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
         ("a vector", Brings::Part(RowPart::Vector)),
         ("another write", Brings::Other),
     ];
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     for (sent, brings) in let_in {
         node.check_fence_for(brings).expect(sent);
     }
@@ -103,7 +103,11 @@ fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
     assert!(refused.message().contains("another node has the primary"));
     // The searches that come later would wait each time that the agent asks.
     install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
-    node.follow_a_primary();
+    for known in [Some("http://c"), None] {
+        node.follow_a_primary(known);
+        let refused = node.check_fence_for(Brings::Other).unwrap_err();
+        assert!(refused.message().contains("\"http://c\""), "{refused}");
+    }
     node.lead();
     for (sent, brings) in let_in.into_iter().chain(kept_out) {
         node.check_fence_for(brings).expect(sent);
@@ -115,7 +119,7 @@ fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
 #[test]
 fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
     let (node, _) = node("closed-as-a-copy");
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     node.check_ingest_fence().unwrap();
     node.fence_clients(REASON.to_string());
     let refused = node.check_ingest_fence().unwrap_err();

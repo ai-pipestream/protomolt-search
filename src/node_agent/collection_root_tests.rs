@@ -121,6 +121,7 @@ async fn document_slots(agent: &NodeAgent, shard_id: &str) -> u64 {
 /// acknowledged and in its log but not flushed (each over the log's
 /// write buffer, so their records are on disk).
 async fn books_with_an_unflushed_tail(books: &NodeAgent) {
+    books.takes_writes_for(&["s0"]);
     let addr = books.serve_placed(placement("s0", "books")).await.unwrap();
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let flushed = (0..2).map(|i| format!("alpha {i}")).collect();
@@ -152,6 +153,7 @@ async fn two_collections_place_a_shard_of_one_id_on_one_node() {
     );
 
     let addr = films.serve_placed(placement("s0", "films")).await.unwrap();
+    films.takes_writes_for(&["s0"]);
     let films_dir = films.shard_dir("s0").unwrap();
     assert_ne!(books_dir, films_dir);
     let mut client = NodeServiceClient::connect(addr).await.unwrap();

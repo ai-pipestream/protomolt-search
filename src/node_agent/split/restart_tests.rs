@@ -125,6 +125,7 @@ pub(super) async fn before_the_split(dir: &Path, home: Home, plane: &mut Plane) 
         // A placed copy the plane never saw reports as a replica, and with
         // no primary on record the plane promotes nothing by itself.
         plane.force_primary("s0", "a").await;
+        running.agent.renew().await.unwrap();
     }
     let plan = plane.reconcile().await;
     assert_eq!(plan.actions.len(), 1, "the split of the source");

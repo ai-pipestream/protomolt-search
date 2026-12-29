@@ -7981,6 +7981,10 @@ message RegisterNodeRequest {
   uint64 lease_ms = 4;
   // The collection the node serves (docs/collections.md).
   string collection = 5;
+  // As in RenewNodeLeaseRequest. Zero when the node has just started, which
+  // takes nothing back: the call can be a late one, from before the node got the
+  // lease that it goes by.
+  uint64 grants_revision = 6;
 }
 
 message RenewNodeLeaseRequest {
@@ -7990,6 +7994,19 @@ message RenewNodeLeaseRequest {
   uint64 lease_ms = 4;
   // The collection the lease belongs to (docs/collections.md).
   string collection = 5;
+  // The control_revision of the lease whose write_grants the node goes by, which
+  // is the last that it has received. The authority takes back with this what it
+  // had granted before that lease.
+  uint64 grants_revision = 6;
+}
+
+// The right to take the writes of clients for one shard.
+message WriteGrant {
+  string shard_id = 1;
+  // The node has the only copy, and can go on after the lease ends. The
+  // authority gives the shard to no other node before this node has answered to
+  // a later lease that does not say so.
+  bool outlasts_lease = 2;
 }
 
 message NodeLease {
@@ -8005,6 +8022,11 @@ message NodeLease {
   // renewal from this, measured from when it sent the request this lease
   // answers.
   uint64 lease_ms = 5;
+  // The shards for which the node takes the writes of clients. They replace those
+  // of the lease before, and end with this one, unless they outlast it. A node
+  // that has lost its authority stops taking writes with that, because another
+  // node can have the shard by then.
+  repeated WriteGrant write_grants = 6;
 }
 
 message DrainNodeRequest {

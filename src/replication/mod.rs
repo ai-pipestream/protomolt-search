@@ -280,7 +280,12 @@ async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
 
 /// A write that brings a replica what its primary has logged.
 fn to_replica<T>(write: T) -> tonic::Request<T> {
-    let mut request = tonic::Request::new(write);
+    as_a_replay(tonic::Request::new(write))
+}
+
+/// The write as one of a shard's rows from its log. A copy, and the child of a split
+/// that is not done, take these alone.
+fn as_a_replay<T>(mut request: tonic::Request<T>) -> tonic::Request<T> {
     let says_so = tonic::metadata::MetadataValue::from_static("1");
     let metadata = request.metadata_mut();
     metadata.insert(REPLICA_WRITE_METADATA, says_so);

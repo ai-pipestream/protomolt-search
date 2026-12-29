@@ -144,6 +144,7 @@ impl NodeAgent {
     /// Close each shard that another node is ready to take over, and open one
     /// again whose move was called off. A copy takes writes while it is the primary.
     pub(super) async fn settle_moves(&self, plan: &ClusterPlan) -> Result<(), String> {
+        self.take_what_is_due(plan).await;
         let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
             if let Some(shard) = self.served(&shard_id) {
@@ -179,7 +180,12 @@ impl NodeAgent {
             return self.lead(shard);
         }
         if self.record_here(shard_id, plan).is_some() {
-            shard.node.follow_a_primary();
+            let mut copies = plan.replicas.iter();
+            let primary = copies.find(|copy| {
+                copy.shard_id == *shard_id && copy.role() == ShardReplicaRole::Primary
+            });
+            let addr = primary.map(|primary| primary.addr.as_str());
+            shard.node.follow_a_primary(addr);
         }
         Ok(())
     }

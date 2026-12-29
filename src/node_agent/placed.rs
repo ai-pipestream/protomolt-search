@@ -49,6 +49,7 @@ impl NodeAgent {
         }
         let node = self.open_placed_node(&placed, &dir)?;
         restore_placed_fences(&self.inner.config.data_dir, &placed, &node);
+        node.go_by_grants(&placed.shard_id, &self.inner.grants);
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
             .local_addr()

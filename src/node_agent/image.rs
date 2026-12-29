@@ -53,7 +53,7 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
-        node.follow_a_primary();
+        node.follow_a_primary(Some(&source.addr));
         let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary

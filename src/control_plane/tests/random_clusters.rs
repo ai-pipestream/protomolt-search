@@ -26,8 +26,8 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod closed;
 mod disk;
+mod grants;
 mod late;
-mod lease;
 mod moves;
 mod nightly;
 mod refused;
@@ -81,7 +81,9 @@ enum Reach {
 }
 
 struct Node {
+    /// The last lease that it has the answer of, and when it asked for that.
     lease: NodeLease,
+    asked: u64,
     /// How often the plane has taken it for lost before.
     losses: usize,
     reach: Reach,
@@ -180,6 +182,7 @@ impl Cluster {
         self.tell(format!("{id} joins,"));
         self.nodes.push(Node {
             lease,
+            asked: self.now,
             losses: 0,
             reach: Reach::Everyone,
             disk: BTreeMap::new(),
@@ -205,12 +208,13 @@ impl Cluster {
         self.now += after;
         for at in 0..self.nodes.len() {
             if self.nodes[at].reach == Reach::Everyone {
-                self.renew(at);
+                self.renew(at, None);
             }
         }
         self.plane.reconcile(false, self.now).unwrap();
         self.mend_new_primaries();
         self.assert_routed();
+        self.assert_one_writer();
         self.a_late_one_arrives();
     }
 
@@ -356,7 +360,9 @@ impl Cluster {
             let holding = plan.nodes.iter().filter(has_it).map(|node| &node.node_id);
             let holding: Vec<_> = holding.collect();
             assert!(
-                holding.is_empty() || holding.contains(&&primary.node_id),
+                holding.is_empty()
+                    || holding.contains(&&primary.node_id)
+                    || self.waits_for_a_lost_writer(primary, &plan),
                 "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}",
                 primary.shard_id,
                 primary.node_id,
@@ -437,6 +443,7 @@ fn play(seed: u64) -> Tally {
     for _ in 0..EVENTS {
         cluster.something_happens(&mut dice);
         cluster.assert_one_primary();
+        cluster.assert_one_writer();
         cluster.assert_closed_primaries_stay();
         cluster.assert_new_primaries_are_there();
     }

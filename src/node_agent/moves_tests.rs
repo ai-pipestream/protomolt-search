@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tonic::transport::Channel;
 
@@ -20,7 +21,7 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
     ClusterNode, ClusterNodeState, ClusterPlan, DrainNodeRequest, FlushRequest,
     GetClusterPlanRequest, GetDocumentsRequest, PlacementAction, PlacementActionKind,
-    ReconcileClusterRequest, RenewNodeLeaseRequest, ShardReplicaRole,
+    ReconcileClusterRequest, ShardReplicaRole,
 };
 use crate::replication::{is_behind, ReplicaCursor};
 
@@ -38,7 +39,7 @@ pub(super) enum Writes {
 pub(super) struct Move {
     dir: PathBuf,
     pub(super) plane: Channel,
-    clock: DurableControlPlane,
+    pub(super) record_of_the_plane: DurableControlPlane,
     pub(super) a: NodeAgent,
     pub(super) old_addr: String,
     pub(super) c: NodeAgent,
@@ -58,6 +59,19 @@ impl Move {
 
     /// `a` is not to be emptied yet, and the shard is to have so many copies.
     pub(super) async fn to_come(tag: &str, writes: Writes, copies: usize) -> Arc<Self> {
+        let it = Self::before_c(tag, writes, copies).await;
+        it.c.register().await.unwrap();
+        it
+    }
+
+    /// Two copies are wanted, and there is only the node `a`.
+    pub(super) async fn alone(tag: &str) -> Arc<Self> {
+        let it = Self::before_c(tag, Writes::AsRouted, 2).await;
+        it.c.set_before_complete(None);
+        it
+    }
+
+    async fn before_c(tag: &str, writes: Writes, copies: usize) -> Arc<Self> {
         let dir = directory(tag);
         let plane = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: copies,
@@ -67,7 +81,7 @@ impl Move {
             ..Default::default()
         })
         .with_a_still_clock();
-        let clock = plane.clone();
+        let record_of_the_plane = plane.clone();
         let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
         let [a, c] = ["a", "c"].map(|node_id| {
             let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
@@ -82,16 +96,18 @@ impl Move {
             ..Default::default()
         };
         let old_addr = a.serve_placed(placed).await.unwrap();
+        a.takes_writes_for(&["s0"]);
         fill(&old_addr).await;
         a.register().await.unwrap();
         assert_eq!(a.report_all().await, Ok(1));
+        // A plane without a primary on record takes a placed copy for a replica.
         on_record_as_primary(&mut ClusterControlClient::new(plane.clone()), "s0", "a").await;
         assert_eq!(a.report_all().await, Ok(1));
-        c.register().await.unwrap();
+        a.renew().await.unwrap();
         let it = Arc::new(Self {
             dir,
             plane,
-            clock,
+            record_of_the_plane,
             a,
             old_addr,
             c,
@@ -130,6 +146,13 @@ impl Move {
     async fn a_is_back(&self) {
         self.a.register().await.unwrap();
         self.empty_a().await;
+    }
+
+    /// The plane goes over its record, as it does on its timer.
+    pub(super) async fn reconcile(&self) {
+        let mut control = self.control();
+        let look = control.reconcile_cluster(ReconcileClusterRequest::default());
+        look.await.unwrap();
     }
 
     pub(super) async fn plan(&self) -> ClusterPlan {
@@ -171,8 +194,20 @@ impl Move {
         panic!("the shard is still to move: {:?}", self.plan().await);
     }
 
+    /// So much time passes for all, and nobody does anything in it.
+    pub(super) fn let_pass(&self, time: Duration) {
+        for agent in [&self.a, &self.c] {
+            agent.inner.grants.let_pass(time);
+        }
+        self.record_of_the_plane.let_pass(time.as_millis() as u64);
+    }
+
     pub(super) async fn lose(&self, node: &NodeAgent) {
-        lose(&self.clock, node).await;
+        let others = [&self.a, &self.c].into_iter();
+        let others: Vec<_> = others
+            .filter(|it| it.node_id() != node.node_id() && it.lease().is_some())
+            .collect();
+        lose(&self.record_of_the_plane, node, &others).await;
     }
 
     /// What says that the shard of `a` is closed.
@@ -216,22 +251,24 @@ impl Move {
     }
 }
 
-/// The plane hears nothing from `node` any more, and takes it for lost.
-pub(super) async fn lose(clock: &DurableControlPlane, node: &NodeAgent) {
-    let mut control = node.control().await.unwrap();
-    let last = RenewNodeLeaseRequest {
-        node_id: node.node_id().into(),
-        lease_token: node.lease().unwrap().lease_token,
-        // The shortest that there is.
-        lease_ms: 1_000,
-        ..Default::default()
-    };
-    let lease = control.renew_node_lease(last).await.unwrap().into_inner();
-    clock.let_pass(lease.lease_ms);
+/// `lost` is cut off for longer than its lease, once it has heard all that the plane
+/// has to say. The `others` renew theirs.
+pub(super) async fn lose(plane: &DurableControlPlane, lost: &NodeAgent, others: &[&NodeAgent]) {
+    let half = lost.renew().await.unwrap().lease_ms.div_ceil(2);
+    for _ in 0..2 {
+        plane.let_pass(half);
+        for agent in others.iter().chain([&lost]) {
+            agent.inner.grants.let_pass(Duration::from_millis(half));
+        }
+        for agent in others {
+            agent.renew().await.unwrap();
+        }
+    }
+    let mut control = lost.control().await.unwrap();
     let request = ReconcileClusterRequest::default();
     let plan = control.reconcile_cluster(request).await.unwrap();
     let is_lost =
-        |it: &ClusterNode| it.node_id == node.node_id() && it.state() == ClusterNodeState::Expired;
+        |it: &ClusterNode| it.node_id == lost.node_id() && it.state() == ClusterNodeState::Expired;
     assert!(plan.into_inner().nodes.iter().any(is_lost));
 }
 
@@ -259,12 +296,12 @@ async fn a_moved_shard_has_the_rows_of_a_client_with_the_old_routes() {
 }
 
 /// The plane loses `a` while `c` waits for the last rows, so `c` takes over and
-/// gets the writes. Clients with the first routes can still write to `a`, until
-/// that is back and closes the shard. `c` completes the copy then, unless `a` has
-/// a row that it lacks. That one is on `a` alone, which keeps its copy.
+/// gets the writes. `a` takes no more of them since its lease has ended. It closes
+/// the shard when it is back, and `c` completes the copy then, unless `a` has a row
+/// that it lacks. That one is on `a` alone, which keeps its copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
-    for (nth, last_row) in ["none", "before", "after"].into_iter().enumerate() {
+    for last_row in ["none", "before", "after"] {
         let it = Move::begun(&format!("lost-{last_row}"), Writes::AsRouted).await;
         // The second row comes with the log, after the image.
         for _ in 0..2 {
@@ -282,7 +319,7 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
         assert_eq!(it.c.stats().copies_completed.load(Ordering::Relaxed), 0);
         if last_row == "after" {
             let row = ["later".to_string()];
-            add_rows(&it.old_addr, &row).await.unwrap();
+            add_rows(&it.old_addr, &row).await.unwrap_err();
         }
         it.a_is_back().await;
         it.a.run_once().await.unwrap();
@@ -291,7 +328,7 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
 
         let completed = it.c.run_once().await;
         it.a.run_once().await.unwrap();
-        if nth == 0 {
+        if last_row != "before" {
             completed.unwrap();
             assert!(it.a.shard_ids().is_empty());
             assert_eq!(it.moved().await, *it.taken.lock().unwrap());

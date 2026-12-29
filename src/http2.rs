@@ -1,19 +1,21 @@
-//! HTTP/2 settings of the listeners a process serves.
+//! HTTP/2 settings of the listeners a process serves, and of its connection to
+//! the control plane.
 
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use tonic::transport::Server;
+use tonic::transport::{Endpoint, Server};
 
-/// How a listener finds out that a client's machine is gone. A client that
-/// closes its connection is noticed at once; one that lost its power or its
+/// How a process finds out that the machine at the other end of a connection is
+/// gone. A client that closes its connection is noticed at once; one that lost its power or its
 /// network says nothing, and its streams would stay open, with everything
 /// that waits for them, until the operating system gives the connection up.
 ///
 /// The server pings each connection every `interval` and closes it when a
 /// ping is not answered within `timeout`. The client's HTTP/2 stack answers
 /// pings by itself, so a client that is alive and reads slowly, or not at
-/// all, keeps its connection.
+/// all, keeps its connection. A node does the same with its connection to the
+/// control plane ([`calling`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keepalive {
     pub interval: Duration,
@@ -39,6 +41,17 @@ impl Default for Keepalive {
     fn default() -> Self {
         Self::from_millis(DEFAULT_KEEPALIVE_MS, DEFAULT_KEEPALIVE_TIMEOUT_MS)
     }
+}
+
+/// `endpoint` with the same keepalive. A call whose server is gone fails then, and
+/// would wait for its answer for good without it.
+#[cfg(feature = "net")]
+pub fn calling(endpoint: Endpoint, keepalive: Keepalive) -> Endpoint {
+    endpoint
+        .connect_timeout(keepalive.timeout)
+        .http2_keep_alive_interval(keepalive.interval)
+        .keep_alive_timeout(keepalive.timeout)
+        .keep_alive_while_idle(true)
 }
 
 /// `server` with the process's flow-control windows and keepalive.

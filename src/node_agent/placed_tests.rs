@@ -68,7 +68,9 @@ pub(super) fn agent_with(
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
         keepalive: Default::default(),
     };
-    NodeAgent::new(config, configured)
+    let agent = NodeAgent::new(config, configured);
+    agent.inner.grants.stand_still();
+    agent
 }
 
 /// Place a new shard and return the port its listener bound.
@@ -456,6 +458,7 @@ async fn a_call_in_flight_at_shutdown_finishes() {
     };
     let agent = agent_with(&dir, base, Vec::new(), template);
     assert_eq!(place(&agent, "r0").await, Ok(base));
+    agent.takes_writes_for(&["r0"]);
     let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{base}"))
         .await
         .unwrap();

@@ -1,7 +1,6 @@
 //! The durable control state as stored: nodes, replicas, routes, and actions.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -80,12 +79,40 @@ pub(super) struct StoredNode {
     pub(super) addr: String,
     pub(super) state: StoredNodeState,
     pub(super) lease_token: u64,
+    /// When the last lease ends that the node can go by. A shorter one after it does
+    /// not end earlier, because its answer can be lost.
     pub(super) expires_unix_ms: u64,
     pub(super) capacity: StoredCapacity,
     /// The number of the last report or completed action that the plane took
     /// under this lease.
     #[serde(default)]
     pub(super) heard: u64,
+    /// The longest that the node can go by a lease from when it asked for the last
+    /// one. A state from before this was noted does not say it, and the node can have
+    /// asked for the longest one that there is.
+    #[serde(default = "longest_lease_ms")]
+    pub(super) lease_ms: u64,
+    /// What the node can go by for the writes of each shard.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) grants: BTreeMap<String, StoredGrant>,
+}
+
+/// The longest lease that the plane grants.
+pub(super) const LONGEST_LEASE_MS: u64 = 300_000;
+
+fn longest_lease_ms() -> u64 {
+    LONGEST_LEASE_MS
+}
+
+/// The right of a node to the writes of one shard ([`super::grants`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredGrant {
+    /// The revision of the last lease that has it.
+    pub(super) revision: u64,
+    /// That of the last one that lets it outlast the lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) outlasting: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -341,14 +368,6 @@ impl Default for StoredState {
             replaced: Vec::new(),
         }
     }
-}
-
-pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
 }
 
 pub(super) fn replica_key(shard_id: &str, node_id: &str) -> String {

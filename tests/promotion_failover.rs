@@ -29,9 +29,7 @@ use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::serve_node;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::node_agent::{NodeAgent, ServedShard};
-use pipestream_search::pb::{
-    ClusterNodeState, CompactShardRequest, ReadWalRequest, RenewNodeLeaseRequest,
-};
+use pipestream_search::pb::{ClusterNodeState, CompactShardRequest, ReadWalRequest};
 use support::*;
 use tokio::task::JoinHandle;
 
@@ -103,7 +101,8 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     let beat = Heartbeat::start(&c.a);
-    let b = c.placed_agent("b", 60_000).await;
+    let b = c.placed_agent("b", 10_000).await;
+    let beat_b = Heartbeat::start(&b);
     c.copies(&b, 1).await;
     let cc = c.placed_agent("c", 60_000).await;
     c.copies(&cc, 1).await;
@@ -134,15 +133,8 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     b.report_all().await.unwrap();
     let _ = cc.run_once().await;
     cc.report_all().await.unwrap();
-    // b is lost: its last renewal asks for the shortest lease, and it ends.
-    let last = RenewNodeLeaseRequest {
-        node_id: "b".into(),
-        lease_token: b.lease().unwrap().lease_token,
-        lease_ms: 1_000,
-        ..Default::default()
-    };
-    let mut control = control_client(&c.control).await;
-    control.renew_node_lease(last).await.unwrap();
+    // b is lost, and its lease ends.
+    beat_b.stop().await;
     let plan = loop {
         let plan = reconcile(&c.control).await;
         let lost = plan.nodes.iter().find(|node| node.node_id == "b").unwrap();
