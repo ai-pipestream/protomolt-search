@@ -298,6 +298,11 @@ async fn a_shard_lost_after_its_floor_pruned_the_others_has_them_asked_again() {
         );
         assert_eq!(asked() - before, passes * one_pass, "floor {floor}");
 
+        // Shard 1 fails once shard 0 is asked, so no call of this query reaches
+        // shard 0 after it has ended, where the next round would count it.
+        fleet
+            .faults
+            .floor_then_refuse(floor, refused, &fleet.shard_0_calls, asked() + 1);
         let error = query(&coordinator, request(Some(false)))
             .await
             .expect_err("no partial answer was accepted");
