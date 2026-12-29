@@ -199,20 +199,12 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
 }
 
 pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) -> StreamScanResult {
-    let parents = if ctx.start.collapse_parents {
-        let n = exact_row_span(&read_shard(&ctx.state));
-        Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
-    } else {
-        None
-    };
+    let collapse = ctx.start.collapse_parents;
     let guard = read_shard(&ctx.state);
     let rows = exact_row_span(&guard);
-    if let Some(p) = parents.as_ref() {
-        guard.check_stats_epoch(p.claim.epoch, &p.claim.incarnation())?;
-        if p.rows.len() != rows {
-            return Err(Status::aborted("shard grew between setup and scan; retry"));
-        }
-    }
+    let parents = collapse
+        .then(|| guard.parent_map(ctx.slot_offset, rows))
+        .transpose()?;
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, ctx.slot_offset, Some(rows))?;
     validate_query_dim(&ctx.start.vector, dim)?;
     let scoring_fingerprint = scoring_fingerprint_for(&guard, dim);
@@ -221,7 +213,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead::of_stream(&ctx.start),
+        VectorRead::of_stream(&ctx.start, ctx.slot_offset),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
@@ -271,6 +263,6 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
-    terminal.data_version = guard.data_version()?;
+    terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
     Ok((terminal, identities))
 }

@@ -2,7 +2,8 @@
 //! no write a primary acknowledged is lost to a promotion, across two
 //! shards on one node, a chain of failovers, a restarted control plane,
 //! a node replaced under the same name, a restarted copy, restarts of the
-//! primary with its copy caught up or behind, and a restored backup. A log
+//! primary with its copy caught up or behind, a restored backup, and a
+//! primary that stops answering without going away. A log
 //! position names the log it is in by a random identity; positions in two
 //! logs are never compared.
 
@@ -19,6 +20,9 @@ mod support;
 
 #[path = "promotion_failover/restarts.rs"]
 mod restarts;
+
+#[path = "promotion_failover/stalls.rs"]
+mod stalls;
 
 use std::path::Path;
 use std::sync::atomic::Ordering;

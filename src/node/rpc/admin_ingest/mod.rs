@@ -135,6 +135,8 @@ impl NodeServiceImpl {
             document_slots,
             shard: Some(self.shard_identity()),
             open_rows,
+            plan_refused: self.plan_refused().unwrap_or_default(),
+            follow_turn: self.follow_turn().unwrap_or(0),
         }))
     }
 
@@ -262,8 +264,11 @@ impl NodeServiceImpl {
 
     pub(super) async fn handle_flush(
         &self,
-        _request: Request<FlushRequest>,
+        request: Request<FlushRequest>,
     ) -> Result<Response<FlushResponse>, Status> {
+        // A catch-up flushes before it moves its cursor: one of a turn that
+        // has ended learns so here.
+        self.check_replay_turn(self.brought_by(&request, Brings::Other))?;
         let service = self.clone();
         let mutation = self.mutation_gate.clone().read_owned().await;
         let resp = tokio::task::spawn_blocking(move || {

@@ -14,7 +14,6 @@ use crate::pb::{
 };
 
 use super::balance::{bare_addr, BalancePool};
-use super::state::now_ms;
 use super::{cluster_membership, DurableControlPlane};
 
 #[derive(Clone)]
@@ -372,9 +371,9 @@ impl ClusterControl for ClusterControlService {
             let pool_of = |addr: &str| -> BalancePool {
                 pools.get(bare_addr(addr)).cloned().unwrap_or_default()
             };
-            let response = self
-                .plane
-                .plan_balance(&request, row_bytes, &pool_of, now_ms())?;
+            let response =
+                self.plane
+                    .plan_balance(&request, row_bytes, &pool_of, self.plane.now_ms())?;
             Ok(Response::new(response))
         })
         .await
@@ -387,8 +386,9 @@ impl ClusterControl for ClusterControlService {
         crate::metrics::timed(Route::ForcePromoteReplica, request, |request| async move {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
-            self.plane.force_promote(request.into_inner(), now_ms())?;
-            let (plan, _changed) = self.plane.reconcile(false, now_ms())?;
+            self.plane
+                .force_promote(request.into_inner(), self.plane.now_ms())?;
+            let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
             self.publish_if_needed()?;
             Ok(Response::new(plan))
         })

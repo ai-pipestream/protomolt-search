@@ -91,6 +91,7 @@ impl<'a> StreamOpen<'a> {
         &self,
         target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
+        as_of: Option<crate::pb::RowsAsOf>,
         floor_token: u64,
         asked: ShardAsk,
         allow_partial_results: bool,
@@ -102,6 +103,7 @@ impl<'a> StreamOpen<'a> {
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
+                as_of,
                 request_id: self.request_id.to_string(),
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
@@ -272,6 +274,7 @@ impl CoordinatorServiceImpl {
             Ok::<_, Status>(query.start(
                 self.read_target()?,
                 read_context.clone(),
+                self.pinned_rows(shard),
                 token,
                 ShardAsk {
                     left_out: self.left_out(shard),

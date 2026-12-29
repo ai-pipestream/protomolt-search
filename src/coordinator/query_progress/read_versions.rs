@@ -173,13 +173,10 @@ impl CoordinatorServiceImpl {
             }
             scope.validate_response(&response)?;
             crate::visibility::validate_stats_mode(true, &response)?;
-            for (known, present) in known.iter_mut().zip(response.visibility_columns_known) {
+            for (known, present) in known.iter_mut().zip(&response.visibility_columns_known) {
                 *known |= present;
             }
-            versions[shard] = (
-                address,
-                StatsClaim::required(response.stats_epoch, &response.stats_incarnation)?,
-            );
+            versions[shard] = (address, StatsClaim::just_read(&response)?);
         }
         self.check_visibility_columns(&known)?;
         Ok(versions)
@@ -190,6 +187,12 @@ impl CoordinatorServiceImpl {
             .as_ref()
             .map(|claims| claims.as_ref().clone())
             .ok_or_else(|| Status::failed_precondition("query has no admitted physical read set"))
+    }
+
+    /// The rows shard `shard` held when this request pinned its versions, for
+    /// a call to read; none for a request that pinned none, and for a relay.
+    pub(in crate::coordinator) fn pinned_rows(&self, shard: usize) -> Option<crate::pb::RowsAsOf> {
+        self.query_read_versions.as_ref()?.get(shard)?.as_of()
     }
 
     pub(in crate::coordinator) async fn pin_read_versions(
@@ -204,14 +207,25 @@ impl CoordinatorServiceImpl {
         Ok((pinned, reads))
     }
 
+    /// Whether each shard of this request named the rows it held at the pin.
+    pub(in crate::coordinator) fn names_pinned_rows(&self) -> bool {
+        !self.has_clustered_vectors()
+            && (0..self.node_addrs.len())
+                .all(|shard| self.shard_lost(shard) || self.pinned_rows(shard).is_some())
+    }
+
     /// Read every shard again and refuse an answer whose data moved under
-    /// it. A shard the request went on without holds nothing to compare; a
-    /// shard that answered the query and cannot be read now fails it, since
-    /// its rows can no longer be certified.
+    /// it, unless every read was of the pinned versions. A shard the request
+    /// went on without holds nothing to compare; a shard that answered the
+    /// query and cannot be read now fails it, since its rows can no longer be
+    /// certified.
     pub(in crate::coordinator) async fn validate_read_versions(
         &self,
         reads: &[(String, StatsClaim)],
     ) -> Result<(), Status> {
+        if self.reads_at_pin {
+            return Ok(());
+        }
         let now = self.read_query_versions(false).await?;
         let unchanged = now.len() == reads.len()
             && now

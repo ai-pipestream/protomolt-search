@@ -414,10 +414,8 @@ impl CoordinatorServiceImpl {
     ) -> Result<StreamRunResult, Status> {
         self.check_vector_scan(query.filters, query.collect.parents())?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.run_stream_query(query)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.run_stream_query(query)).await;
         }
         self.validate_stream_query(query)?;
         if query.k == 0 {

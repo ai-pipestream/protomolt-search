@@ -1,6 +1,7 @@
 //! The durable control state as stored: nodes, replicas, routes, and actions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -301,6 +302,11 @@ pub(super) struct StoredState {
     /// a named collection.
     #[serde(default)]
     pub(super) collection: String,
+    /// The identity of this state ([`crate::pb::ClusterPlan::control_history`]),
+    /// drawn once, when the plane makes a new, empty state. A file without one
+    /// is refused: giving an old backup a new identity would make every node
+    /// follow it as a newer state.
+    pub(super) state_id: String,
     pub(super) revision: u64,
     pub(super) next_token: u64,
     pub(super) next_action: u64,
@@ -329,6 +335,7 @@ impl Default for StoredState {
         Self {
             format: 1,
             collection: String::new(),
+            state_id: String::new(),
             revision: 1,
             next_token: 1,
             next_action: 1,
@@ -346,6 +353,32 @@ impl Default for StoredState {
             replaced: Vec::new(),
         }
     }
+}
+
+/// Why a control state file does not open, naming the way out when it was
+/// written before state ids.
+pub(super) fn parse_error(path: &Path, bytes: &[u8], error: &serde_json::Error) -> String {
+    let value: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
+    match value.as_ref().and_then(serde_json::Value::as_object) {
+        Some(fields) if !fields.contains_key("state_id") => without_id(path),
+        _ => format!("parse control state {}: {error}", path.display()),
+    }
+}
+
+/// The refusal of a state file that names no state id.
+pub(super) fn without_id(path: &Path) -> String {
+    format!(
+        "control state {} names no state_id: it was written before control states had \
+         identities. With every control service stopped, add \"state_id\" with a new random \
+         value (32 hex digits) to the file, then start the service; the node agents follow \
+         that state from then on",
+        path.display()
+    )
+}
+
+/// A new state's identity: 16 random bytes in hex.
+pub(super) fn new_state_id() -> Result<String, String> {
+    crate::wal::new_log_id().map_err(|error| format!("draw a control state id: {error}"))
 }
 
 pub(super) fn now_ms() -> u64 {

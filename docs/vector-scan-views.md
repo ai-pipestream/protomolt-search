@@ -37,15 +37,14 @@ for a replacement in between. A same-sized replacement could therefore reuse
 or publish old lineage. A scan could also obtain a parent map, release its lock,
 and then scan a different generation of the same size.
 
-Parent maps now carry a `StatsClaim`. A cached map must match both that claim
-and the requested row count. Publishing a newly built map verifies the claim
-under the write lock; taking the scan's final read lock verifies it again.
-A concurrent change refuses the scan, including an unscoped scan, rather
-than returning parent groups from a different generation. This fixes cache
+A parent map now names the version of the rows it was read from: the shard's
+lifetime, the count of changes that removed or renumbered rows, and the number
+of documents. Every scan takes its map under the lock it scans under. A kept map
+of the same lifetime and count is still right about the rows it covers, so only
+the rows added since are read; any other is read anew. An append can therefore
+neither refuse a collapse nor mix two generations into it. This fixes cache
 consistency; it does not make the existing fallback parent IDs stable public
-document keys. The shared mutation version conservatively invalidates this cache
-even when a mutation does not change lineage, so the next collapse may rebuild
-it. No fleet performance claim is made for that cost.
+document keys.
 
 ## Consumers and compatibility
 

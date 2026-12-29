@@ -89,11 +89,8 @@ impl CoordinatorServiceImpl {
             filters.floor_clamp_min = req.floor_clamp_min;
             filters.exact_fp32_scan = exact_fp32_scan;
             self.check_vector_scan(&filters, req.collapse_parents)?;
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.search_with_evidence(req, exact_fp32_scan, transport)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.search_with_evidence(req, exact_fp32_scan, transport)).await;
         }
         self.search_vectors(req, exact_fp32_scan, transport).await
     }

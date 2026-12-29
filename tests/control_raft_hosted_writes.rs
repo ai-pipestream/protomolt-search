@@ -54,6 +54,8 @@ mod inflight_permits_and_cas;
 mod leader_and_follower_admission;
 #[path = "control_raft_hosted_writes/lease_expiry_and_isolation.rs"]
 mod lease_expiry_and_isolation;
+#[path = "control_raft_hosted_writes/served.rs"]
+mod served;
 #[path = "control_raft_hosted_writes/settlement_and_fencing.rs"]
 mod settlement_and_fencing;
 #[path = "control_raft_hosted_writes/status_and_reconcile.rs"]

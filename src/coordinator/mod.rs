@@ -378,6 +378,9 @@ pub struct CoordinatorServiceImpl {
     /// delegate. Final disclosure verifies them again; value fetches require
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
+    /// Every read of the request names the rows of its pinned versions, or
+    /// is refused when they moved: nothing is left to validate at the end.
+    reads_at_pin: bool,
     /// What the shards said of their vector backends at those versions, for
     /// a query that asked beside the version reads.
     backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,

@@ -180,6 +180,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 left_out: self.left_out(shard),
             };
             let mut client = self.node_client(node)?;

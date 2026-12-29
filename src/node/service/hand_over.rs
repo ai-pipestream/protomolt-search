@@ -66,7 +66,7 @@ impl HandsOver {
         awaited: impl FnOnce() -> Option<RowPart>,
     ) -> Result<(), Status> {
         match brings {
-            Brings::Replay | Brings::Image => return Ok(()),
+            Brings::Replay(_) | Brings::Image(_) | Brings::OwnLog => return Ok(()),
             Brings::Part(part) if !self.is_closed() && awaited() == Some(part) => return Ok(()),
             _ => {}
         }
@@ -79,7 +79,12 @@ impl HandsOver {
 
     /// Cut a stream off that is still open when the shard closes.
     pub(super) fn check_goes_on(&self, brings: Brings) -> Result<(), Status> {
-        if !self.is_closed() || matches!(brings, Brings::Replay | Brings::Image) {
+        if !self.is_closed()
+            || matches!(
+                brings,
+                Brings::Replay(_) | Brings::Image(_) | Brings::OwnLog
+            )
+        {
             return Ok(());
         }
         Err(Status::failed_precondition(format!(

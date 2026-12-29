@@ -97,12 +97,12 @@ async fn the_driver_settles_unconfirmed_writes_after_failover() {
         .unwrap()
         .into_inner();
     catalog.arm_postcommit_pause(lease * 3);
-    let request = network_write(target.history_id, b"hosted-driver", b"driver-op", 0);
+    let request = network_write(target.history_id.clone(), b"hosted-driver", b"driver-op", 0);
     let call = {
         let mut client = client.clone();
         tokio::spawn(async move { client.accept_document(auth(request, "alice")).await })
     };
-    tokio::task::yield_now().await;
+    wait_for_accepted_sequence(&host, &catalog, target.history_id, 2).await;
     host.isolate(others.iter().copied());
     for other in &others {
         let rest: Vec<u64> = cluster.nodes().into_iter().filter(|n| n != other).collect();
@@ -216,7 +216,7 @@ async fn unsettled_retry_waits_for_bounded_delay() {
         let mut client = client.clone();
         tokio::spawn(async move { client.accept_document(auth(request, "alice")).await })
     };
-    wait_for_accepted_sequence(&host, &catalog, target.history_id.clone(), 1).await;
+    wait_for_accepted_sequence(&host, &catalog, target.history_id.clone(), 2).await;
     host.isolate(others.iter().copied());
     for other in &others {
         let rest: Vec<u64> = cluster.nodes().into_iter().filter(|n| n != other).collect();
@@ -261,33 +261,4 @@ fn spawn_lease_traffic(host: Arc<RaftHost>) -> tokio::task::JoinHandle<()> {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
-}
-
-async fn wait_for_accepted_sequence(
-    host: &RaftHost,
-    catalog: &ActiveManagedCatalog,
-    history_id: Vec<u8>,
-    sequence: u64,
-) {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let request = history_request(history_id.clone());
-            let history = host
-                .with_admission("alice", |admission| {
-                    catalog.read_accepted(admission, &request)
-                })
-                .await
-                .unwrap();
-            if history
-                .documents
-                .iter()
-                .any(|document| document.accepted_sequence == sequence)
-            {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
 }

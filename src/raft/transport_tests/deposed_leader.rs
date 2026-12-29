@@ -53,21 +53,6 @@ async fn depose(cluster: &Cluster, leader: NodeId) -> NodeId {
     successor
 }
 
-/// Drive `join` until `reached` resolves; a join that ends first, or a
-/// gate not reached inside 30 s, fails the test by name.
-async fn until_gate<J: Future<Output = Result<(), tonic::Status>>>(
-    join: std::pin::Pin<&mut J>,
-    reached: impl Future<Output = ()>,
-    gate: &str,
-) {
-    tokio::select! {
-        outcome = join => panic!("the join ended before the {gate} gate: {outcome:?}"),
-        reached = tokio::time::timeout(Duration::from_secs(30), reached) => {
-            reached.unwrap_or_else(|_| panic!("the {gate} gate was not reached inside 30 s"))
-        }
-    }
-}
-
 /// The refusal a deposed leader answers once its join is let go.
 async fn refusal<J: Future<Output = Result<(), tonic::Status>>>(join: J) -> tonic::Status {
     let error = tokio::time::timeout(Duration::from_secs(30), join)

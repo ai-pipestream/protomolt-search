@@ -106,6 +106,7 @@ pub(super) async fn stored_source(dir: &Path, home: Home) {
             installed: true,
             ready: true,
             leads: true,
+            open: true,
             completed_action: 9,
             ..Default::default()
         };

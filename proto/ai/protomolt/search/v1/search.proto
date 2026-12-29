@@ -1530,6 +1530,17 @@ message HealthResponse {
   // The log that a compaction made the live one from. Unset for a log that
   // starts in any other way.
   LogOrigin wal_made_from = 32;
+  // Set while this node's agent takes no plan for the shard, because each
+  // plan it gets has a lower control revision than the one it last acted
+  // on: the control plane was restored from an older backup, or its
+  // revision went back in another way. The text names both revisions and
+  // what to do; acting on such a plan could open a second primary.
+  string plan_refused = 33;
+  // While the shard follows a primary: the turn its catch-up writes in. A
+  // write of the primary's log that names another turn is refused, so none
+  // that a catch-up sent before the shard's role changed gets in. Zero while
+  // the shard is the primary or was not placed by a control plane.
+  uint64 follow_turn = 34;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -1799,6 +1810,10 @@ message StartShardSearch {
   repeated string left_out = 28;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. A read_context beside it must claim the version it was
+  // given with, and the receipt then states that version. A relay refuses it.
+  RowsAsOf as_of = 29;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -2092,6 +2107,10 @@ message StartStreamSearch {
   // shard goes by the caller's floor alone. At least 1, and refused without
   // `collapse_parents`.
   optional uint32 keep_parents = 32;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. A read_context beside it must claim the version it was
+  // given with, and the receipt then states that version. A relay refuses it.
+  RowsAsOf as_of = 34;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2296,7 +2315,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
-  // As `ShardLegsResponse.data_version`, read under this scan's lock.
+  // As `ShardLegsResponse.data_version`, read under this scan's lock. Empty
+  // when the scan read an earlier version of the rows than the current one.
   bytes data_version = 60;
 }
 
@@ -3467,18 +3487,19 @@ message TermStatsResponse {
   // True only for a version-only probe: counts are zero and shares are empty,
   // not measurements of an empty corpus. Ordinary stats consumers refuse it.
   bool version_only = 9;
-  // The rows these statistics count, to echo as Bm25QueryRequest.as_of.
-  // Absent from a version-only probe and from a relay, whose children each
-  // hold a version of their own.
+  // The rows the shard held as it answered, which these statistics count, to
+  // echo as the `as_of` of a later call. Absent from a relay, whose children
+  // each hold a version of their own.
   RowsAsOf rows = 10;
 }
 
-// The document rows one copy of a shard held at one moment. The shard keeps
-// nothing for it. A row belongs to it when it is below `documents` and was
-// not retired by `revision`, so rows added later stay out and rows deleted
-// later stay in. It ends, and a call that names it is refused as a stale
-// statistics claim is, once rows are numbered anew (a compaction, a load, a
-// snapshot install) or more were deleted since than the shard remembers.
+// The rows one copy of a shard held at one moment. The shard keeps nothing
+// for it. A document row belongs to it when it is below `documents` and was
+// not retired by `revision`, and a vector row when it is below `vectors` and
+// was not, so rows added later stay out and rows deleted later stay in. It
+// ends, and a call that names it is refused as a stale statistics claim is,
+// once rows are numbered anew (a compaction, a load, a snapshot install) or
+// more were deleted since than the shard remembers.
 message RowsAsOf {
   // The copy's 32-byte lifetime identity, as TermStatsResponse.stats_incarnation.
   bytes lifetime = 1;
@@ -3486,6 +3507,8 @@ message RowsAsOf {
   uint64 revision = 2;
   // The document rows it held, deleted ones included.
   uint32 documents = 3;
+  // The vector rows it held, deleted ones included.
+  uint32 vectors = 4;
 }
 
 // Phase (c) of the distributed BM25 flow: score with GLOBAL stats.
@@ -5865,6 +5888,10 @@ message FetchValuesRequest {
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
   repeated string left_out = 8;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 9;
 }
 
 // One candidate's evaluated values.
@@ -5942,6 +5969,10 @@ message VectorRescoreRequest {
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
   repeated string left_out = 8;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 9;
 }
 
 // Scores for the requested candidates present on this shard, score
@@ -5979,6 +6010,10 @@ message ExactVectorRescoreRequest {
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
   repeated string left_out = 9;
+  // Read the rows the shard held when it gave this, whatever was added or
+  // deleted since. The claim must then be of the version it was given with; it
+  // is what the answer states. A relay refuses it.
+  RowsAsOf as_of = 10;
 }
 
 message ExactVectorRescoreResponse {
@@ -8373,6 +8408,16 @@ message ClusterPlan {
   repeated RefusedPlacementAction refused_actions = 9;
   // Every promotion forced with ForcePromoteReplica, oldest first.
   repeated ForcedPromotion forced_promotions = 10;
+  // The identity of the control state this plan comes from: a random id
+  // drawn when the state is created. `control_revision` counts within it
+  // alone. A node agent takes no plan without one; it follows a plan of a
+  // new state from its first revision on, and never again one of a state
+  // it has left, so a plane that starts over empty is followed at once
+  // and a late answer of the one before changes nothing. A state restored
+  // from a backup keeps its id and its older revisions, which agents do
+  // not follow (docs/cluster-control.md). Number 11 is taken on another
+  // branch.
+  string control_history = 12;
 }
 
 // ---------------------------------------------------------------------------

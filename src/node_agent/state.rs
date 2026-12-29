@@ -43,6 +43,17 @@ pub struct PlacedShard {
     /// image it can't go on from the cursor.
     #[serde(default)]
     pub leads: bool,
+    /// The copy takes rows from clients: it is the primary as far as this node
+    /// knows. Written before it is let take them, and taken back before it
+    /// follows another, so a node that starts again lets clients in only when
+    /// they were let in when it stopped. A former primary has rows of its own
+    /// (`leads`) and takes none.
+    #[serde(default)]
+    pub open: bool,
+    /// What the copy held when it began to take rows from clients, after it had
+    /// followed the node of its image: see `OpenedWith`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_with: Option<OpenedWith>,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
@@ -74,6 +85,25 @@ pub struct PlacedShard {
     /// the same source, and its children have these names and other ids.
     #[serde(default)]
     pub split_action: u64,
+}
+
+/// The log a copy followed and what it held from it as it opened.
+///
+/// The copy held a prefix of that log then. Within one log identity and
+/// generation the source only appends: every record that holds data adds a
+/// vector slot or a document slot, or deletes a live row, so each count grows
+/// with it, and a binding is logged only before the first row. So when the
+/// copy held a row, and the source still writes the same log with the same
+/// three counts, the source has nothing that the copy lacks. A compaction, a
+/// restart that cut records, a restore and a promotion each start another log
+/// identity or generation, and the counts then say nothing.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenedWith {
+    pub log: String,
+    pub generation: u64,
+    pub vector_slots: u64,
+    pub document_slots: u64,
+    pub deleted: u64,
 }
 
 impl PlacedShard {

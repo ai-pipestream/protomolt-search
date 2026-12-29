@@ -26,12 +26,19 @@ impl NodeAgent {
             tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(&addr))
                 .map_err(|e| format!("control address {addr}: {e}"))?
                 .tcp_nodelay(true);
+        let endpoint = crate::http2::calling(endpoint, self.inner.config.keepalive);
         let endpoint = crate::security::secure_endpoint(endpoint)?;
         let client = ClusterControlClient::new(endpoint.connect_lazy())
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
             .max_encoding_message_size(crate::MAX_MESSAGE_BYTES);
         *self.inner.control.lock().expect("control lock") = Some(client.clone());
         Ok(client)
+    }
+
+    /// How long a call to another node or to the plane may go unanswered
+    /// ([`crate::http2::Keepalive`]).
+    pub(super) fn keepalive(&self) -> crate::http2::Keepalive {
+        self.inner.config.keepalive
     }
 
     /// The bytes of the disk that the node's shards are on, and those in use.
@@ -149,12 +156,12 @@ impl NodeAgent {
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
-        let plan = control
-            .get_cluster_plan(GetClusterPlanRequest {
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map_err(|e| format!("get cluster plan: {e}"))?
+        let request = GetClusterPlanRequest {
+            collection: self.inner.config.collection.clone(),
+        };
+        let plan = control.get_cluster_plan(request);
+        let plan = crate::http2::within(self.keepalive(), "get cluster plan", plan)
+            .await?
             .into_inner();
         self.remember_plan_ports(&plan);
         Ok(plan)

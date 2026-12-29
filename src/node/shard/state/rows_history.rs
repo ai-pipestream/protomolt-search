@@ -2,8 +2,8 @@
 
 use std::collections::VecDeque;
 
-/// The most memory one shard's history takes: about 260,000 rows retired one
-/// at a time, or one change that retired many rows out of 25 million.
+/// The most memory one shard's history takes: 262,144 rows retired one at a
+/// time, or one change that retired many rows out of 33 million.
 const KEPT_BYTES: usize = 4 << 20;
 /// What one row retired by itself takes: its revision and its id.
 const ROW_BYTES: usize = std::mem::size_of::<(u64, u64)>();
@@ -16,8 +16,14 @@ struct RetiredBits {
 }
 
 impl RetiredBits {
+    fn bytes_of(words: u64) -> u64 {
+        words
+            .saturating_mul(8)
+            .saturating_add(std::mem::size_of::<Self>() as u64)
+    }
+
     fn bytes(&self) -> usize {
-        std::mem::size_of::<Self>() + self.words.len() * 8
+        Self::bytes_of(self.words.len() as u64) as usize
     }
 
     fn ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -73,7 +79,7 @@ impl RowsHistory {
         };
         let (first_word, last_word) = (first / 64, last / 64);
         let as_rows = ids.len().saturating_mul(ROW_BYTES);
-        let as_bits = (last_word - first_word + 1).saturating_mul(8);
+        let as_bits = RetiredBits::bytes_of(last_word - first_word + 1);
         if as_rows.min(usize::try_from(as_bits).unwrap_or(usize::MAX)) > KEPT_BYTES {
             // It would push out everything, itself included.
             self.forget_before(next);
@@ -200,6 +206,21 @@ mod tests {
         assert_eq!(since(&history, 2), None);
         assert_eq!(since(&history, 3), Some(vec![]));
         assert_eq!(history.bytes, 0);
+    }
+
+    /// Deletes that come one at a time are kept as rows, wherever they fall.
+    #[test]
+    fn keeps_as_many_single_deletes_as_its_memory_holds_rows() {
+        let mut history = RowsHistory::default();
+        let kept = KEPT_BYTES / ROW_BYTES;
+        for row in 0..kept as u64 {
+            assert!(history.retire(&[row]));
+        }
+        assert_eq!(history.bytes, KEPT_BYTES);
+        assert_eq!(since(&history, 0).unwrap().len(), kept);
+        assert!(history.retire(&[0]));
+        assert_eq!(since(&history, 0), None);
+        assert_eq!(since(&history, 1).unwrap().len(), kept);
     }
 
     #[test]

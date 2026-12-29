@@ -127,7 +127,7 @@ impl DurableControlPlane {
         let state = match storage::read(&path) {
             Ok(bytes) => {
                 let state: StoredState = serde_json::from_slice(&bytes)
-                    .map_err(|error| format!("parse control state {}: {error}", path.display()))?;
+                    .map_err(|error| state::parse_error(&path, &bytes, &error))?;
                 if state.format != 1 {
                     return Err(format!(
                         "control state {} has format {}, expected 1",
@@ -138,7 +138,10 @@ impl DurableControlPlane {
                 state
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && allow_create => {
-                StoredState::default()
+                StoredState {
+                    state_id: state::new_state_id()?,
+                    ..StoredState::default()
+                }
             }
             Err(error) => {
                 return Err(format!(
@@ -147,6 +150,9 @@ impl DurableControlPlane {
                 ))
             }
         };
+        if state.state_id.is_empty() {
+            return Err(state::without_id(&path));
+        }
         let earlier_leases = EarlierLeases {
             next_token: state.next_token,
             held_until_unix_ms: state::now_ms().saturating_add(policy.lease_ms),
@@ -168,7 +174,10 @@ impl DurableControlPlane {
 
     pub fn in_memory(policy: ControlPolicy) -> Self {
         Self {
-            state: Arc::new(Mutex::new(StoredState::default())),
+            state: Arc::new(Mutex::new(StoredState {
+                state_id: state::new_state_id().expect("draw a control state id"),
+                ..StoredState::default()
+            })),
             path: None,
             policy,
             earlier_leases: None,

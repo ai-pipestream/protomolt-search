@@ -338,43 +338,6 @@ impl NodeServiceImpl {
             .max_encoding_message_size(max_message_bytes)
     }
 
-    /// Capture lineage with its physical version. The cache publication and
-    /// each scan's final read guard must both still match that version.
-    pub(in crate::node) fn parent_map(
-        state: &Arc<std::sync::RwLock<ShardState>>,
-        slot_offset: u64,
-        n: usize,
-    ) -> Result<ParentMap, Status> {
-        const SELF_PARENT_TAG: u64 = 1 << 63;
-        let built = {
-            let guard = read_shard(state);
-            let claim = crate::stats_identity::StatsClaim::required(
-                guard.stats_epoch,
-                &guard.stats_incarnation.bytes()?,
-            )?;
-            if let Some(cached) = &guard.parents {
-                if cached.claim == claim && cached.rows.len() == n {
-                    return Ok(cached.clone());
-                }
-            }
-            let store = guard.bm25.as_ref().map(Bm25Shard::as_index);
-            let rows = (0..n)
-                .map(|slot| {
-                    store
-                        .and_then(|s| s.lineage(slot as u32))
-                        .map(|l| l.parent_id)
-                        .unwrap_or(SELF_PARENT_TAG | (slot_offset + slot as u64))
-                })
-                .collect();
-            ParentMap {
-                claim,
-                rows: Arc::new(rows),
-            }
-        };
-        write_shard(state).publish_parent_map(&built)?;
-        Ok(built)
-    }
-
     /// A new provider image for `dim`: wrapped as the tail of a
     /// segmented provider when the shard is segmented, so every row the
     /// node adds joins the catalog's positional space.

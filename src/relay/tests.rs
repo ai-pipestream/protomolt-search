@@ -221,6 +221,41 @@ fn a_version_of_one_childs_rows_is_not_forwarded() {
     assert!(refused.message().contains("as_of"), "{refused}");
 }
 
+#[tokio::test]
+async fn vector_reads_of_one_childs_version_are_not_forwarded() {
+    let relay = fixed_relay();
+    let rescore = crate::pb::VectorRescoreRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let exact = crate::pb::ExactVectorRescoreRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let fetch = crate::pb::FetchValuesRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    for refused in [
+        relay
+            .handle_vector_rescore(tonic::Request::new(rescore))
+            .await
+            .err(),
+        relay
+            .handle_exact_vector_rescore(tonic::Request::new(exact))
+            .await
+            .err(),
+        relay
+            .handle_fetch_values(tonic::Request::new(fetch))
+            .await
+            .err(),
+    ] {
+        let refused = refused.expect("a relay names no rows");
+        assert_eq!(refused.code(), tonic::Code::Unimplemented);
+        assert!(refused.message().contains("as_of"), "{refused}");
+    }
+}
+
 fn share(doc_count: u64, dfs: &[u32], known: bool, positions: bool) -> TermStatsResponse {
     TermStatsResponse {
         rows: None,

@@ -494,6 +494,7 @@ async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
         hash_hi: u64::MAX,
         ready: true,
         leads: true,
+        open: true,
         ..Default::default()
     };
     report_as_primary(control, configured, port).await;

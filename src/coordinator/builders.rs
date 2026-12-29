@@ -64,6 +64,7 @@ impl CoordinatorServiceImpl {
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,
+            reads_at_pin: false,
             backends_at_pin: None,
             vector_read_field: None,
             vector_read_model: None,
