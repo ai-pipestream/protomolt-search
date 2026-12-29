@@ -26,6 +26,7 @@
 // Public server and SDK facades.
 pub mod analyzer;
 pub mod authorization;
+pub mod backend_rows;
 mod best_rows;
 pub mod bm25;
 pub(crate) mod bm25_start;

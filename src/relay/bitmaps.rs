@@ -168,6 +168,7 @@ fn filter_bitmap_requests(
                 visibility: req.visibility.clone(),
                 geo_filters: filters.geo.clone(),
                 filter: CoordinatorServiceImpl::shard_filter_tree(filters, mask, shard),
+                built_from: req.built_from.clone(),
             })
         })
         .collect()

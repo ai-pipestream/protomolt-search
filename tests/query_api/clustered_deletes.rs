@@ -18,11 +18,11 @@ const MODES: [FusionMode; 5] = [
 ];
 
 async fn clustered(fleet: &FaultyFleet) -> CoordinatorServiceImpl {
-    fleet.coordinator().with_clustered_turbovec(
-        ClusteredTurboVecBackend::in_process(clustered_service().await),
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    )
+    fleet
+        .over(ClusteredTurboVecBackend::in_process(
+            clustered_service().await,
+        ))
+        .await
 }
 
 async fn delete(mut node: NodeLink, doc_ids: Vec<u64>) {

@@ -132,15 +132,15 @@ fn every_shard_names_its_vector_field_itself_or_through_the_process() {
     assert!(load("pipestream_search_vector_field_empty", empty, &[]).is_err());
     let cli = ["--role=node", "--allow-plaintext", "--demo-vectors=10"].map(String::from);
     assert!(parse(&cli).unwrap_err().contains("--vector-field"));
+    let built_from = format!("--turbovec-cluster-built-from=0 1 {}", "0a".repeat(32));
     let clustered = [
         "--role=coordinator",
         "--allow-plaintext",
         "--nodes=10.0.0.1:1",
+        "--turbovec-coordinator=10.0.0.2:1",
+        &built_from,
     ]
-    .into_iter()
-    .chain(["--turbovec-coordinator=10.0.0.2:1"])
-    .map(String::from)
-    .collect::<Vec<_>>();
+    .map(String::from);
     assert!(parse(&clustered).unwrap_err().contains("--vector-field"));
 }
 

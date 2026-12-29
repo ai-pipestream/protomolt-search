@@ -38,6 +38,7 @@ mod open;
 mod opened;
 pub(crate) mod rewrite_proof;
 mod row_update;
+mod sealed_rows;
 mod search;
 mod stage;
 mod summary;
@@ -169,6 +170,7 @@ pub struct OpenedSegmentSet {
     /// Shared with the set this one was published from: a segment that
     /// is already open and verified stays open across a publish.
     segments: Vec<Arc<OpenedSegment>>,
+    sealed: sealed_rows::SealedDigests,
 }
 
 impl std::fmt::Debug for OpenedSegmentSet {

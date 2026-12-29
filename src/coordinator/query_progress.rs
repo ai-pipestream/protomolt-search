@@ -122,6 +122,8 @@ impl CoordinatorServiceImpl {
         }
         let result = crate::query::execute(&scoped, request, cursor.moment()).await;
         let mut response = scoped.certify_reads(result, &reads).await?;
+        #[cfg(feature = "net")]
+        self.recheck_pinned_backend_rows().await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
