@@ -40,6 +40,8 @@ mod lexical_round;
 mod lexical_round_tests;
 mod lexical_stats;
 mod lexical_stream;
+#[cfg(test)]
+mod lexical_stream_tests;
 mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
