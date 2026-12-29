@@ -39,6 +39,8 @@ mod log_position_tests;
 mod old_log_tests;
 #[cfg(test)]
 mod plane_restart_tests;
+#[cfg(test)]
+mod takeover_tests;
 
 /// The control state of hand-made test plans.
 #[cfg(test)]
@@ -244,6 +246,16 @@ pub struct AgentStats {
 }
 
 /// A hook a test installs to interleave work with the worker.
+/// A point of a step where a test can wait or act, once.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestPoint {
+    /// Right after an image is swapped in, before that is written down.
+    AfterSwap,
+    /// Before the new primary asks the old one whether it has rows of its own.
+    BeforeTheQuestion,
+}
+
 pub type Hook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 struct Inner {
@@ -275,6 +287,9 @@ struct Inner {
     /// Awaited right before an image is laid in, in tests.
     #[cfg(test)]
     before_install: Mutex<Option<Hook>>,
+    /// Awaited at named points of a step, in tests: `TestPoint`.
+    #[cfg(test)]
+    at_points: Mutex<BTreeMap<TestPoint, Hook>>,
     /// The bytes of the disk and those in use, for a test in which a copy has to go
     /// to a certain node. All its nodes are on one disk, and others write there.
     #[cfg(any(test, feature = "test-disk"))]
@@ -326,6 +341,8 @@ impl NodeAgent {
                 before_complete: Mutex::new(None),
                 #[cfg(test)]
                 before_install: Mutex::new(None),
+                #[cfg(test)]
+                at_points: Mutex::new(BTreeMap::new()),
                 #[cfg(any(test, feature = "test-disk"))]
                 disk: std::sync::OnceLock::new(),
             }),
@@ -435,6 +452,29 @@ impl NodeAgent {
     #[cfg(test)]
     pub(super) fn set_before_install(&self, hook: Option<Hook>) {
         *self.inner.before_install.lock().expect("hook lock") = hook;
+    }
+
+    /// Await, once, the test hook set at `point`, if any.
+    #[cfg(test)]
+    pub(super) async fn at_point(&self, point: TestPoint) {
+        let hook = self
+            .inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .remove(&point);
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_at_point(&self, point: TestPoint, hook: Hook) {
+        self.inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .insert(point, hook);
     }
 
     /// Await the test hook installed before completions, if any.

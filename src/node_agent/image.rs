@@ -91,6 +91,8 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
         self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.at_point(super::TestPoint::AfterSwap).await;
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;

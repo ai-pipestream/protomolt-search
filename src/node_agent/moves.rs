@@ -418,6 +418,8 @@ impl NodeAgent {
         // The old primary is asked before the role is taken: it may answer late
         // or not at all, and the lead loop waits for no one's role.
         let role_turn = shard.node.role_turn();
+        #[cfg(test)]
+        self.at_point(super::TestPoint::BeforeTheQuestion).await;
         let behind = is_behind_within(&cursor, self.keepalive()).await?;
         if behind {
             if let Some(why) = self.why_the_source_has_more(&placed, addr).await? {
