@@ -48,7 +48,9 @@ impl Ready {
             self.addr.clone(),
             Some((0, u64::MAX)),
         );
-        NodeAgent::new(self.config.clone(), vec![source])
+        let agent = NodeAgent::new(self.config.clone(), vec![source]);
+        crate::common::fixed_disk(&agent);
+        agent
     }
 }
 
@@ -93,6 +95,7 @@ pub(super) async fn split_ready(
     };
     let source = ServedShard::configured("s0", node.clone(), addr.clone(), Some((0, u64::MAX)));
     let agent = NodeAgent::new(config.clone(), vec![source]);
+    crate::common::fixed_disk(&agent);
     agent.register().await.unwrap();
     assert_eq!(agent.report_all().await.unwrap(), 1);
     let plan = reconcile_collection(&control, collection).await;

@@ -44,6 +44,12 @@ pub use harness::{
     start_opened_node, unit_vectors,
 };
 
+/// The disk a test agent reports: a terabyte with a gigabyte used, the same on
+/// every agent, so what the plane plans never depends on the host's disk.
+pub fn fixed_disk(agent: &pipestream_search::node_agent::NodeAgent) {
+    agent.report_disk(1 << 40, 1 << 30);
+}
+
 pub const DIM: usize = 128;
 pub const BIT_WIDTH: usize = 4;
 

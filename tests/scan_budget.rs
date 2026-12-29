@@ -209,6 +209,7 @@ async fn the_observed_rate_reaches_the_authority_on_renewal() {
             Some((0, u64::MAX)),
         )],
     );
+    common::fixed_disk(&agent);
     agent.register().await.unwrap();
 
     let (bytes_before, nanos_before) = pipestream_search::metrics::scan_pass_totals();
@@ -265,6 +266,7 @@ async fn the_balance_dry_run_plans_in_row_bytes_and_excludes_the_device() {
             Some((0, u64::MAX)),
         )],
     );
+    common::fixed_disk(&agent);
     agent.register().await.unwrap();
     scan_a_few_times(&coordinator, &corpus).await;
     agent.renew().await.unwrap();
