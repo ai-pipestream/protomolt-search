@@ -188,6 +188,16 @@ fn the_copy_with_more_records_takes_over_before_one_that_stays() {
     assert_eq!(primary_of(&plan).as_deref(), Some("d"));
 }
 
+/// `c` and `d` have the same records, and the node id order would choose `c`;
+/// `c` is to go, so `d`, which stays, takes over.
+#[test]
+fn of_copies_alike_the_one_that_stays_takes_over() {
+    for (to_go, chosen) in [("c", "d"), ("d", "c")] {
+        let plan = lost_primary(before(10), [("c", before(12)), ("d", before(12))], &[to_go]);
+        assert_eq!(primary_of(&plan).as_deref(), Some(chosen), "{to_go} to go");
+    }
+}
+
 /// `c` has read the log before to its end. `d` is in a log that a second
 /// compaction made from the one after it. Both have all that the primary
 /// reported, and neither shows that it has all the other has: no copy is

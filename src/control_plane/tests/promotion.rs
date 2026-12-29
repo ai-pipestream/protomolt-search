@@ -445,6 +445,24 @@ fn a_forced_promotion_records_the_records_it_gave_up() {
     assert_old_primary_stays_a_replica(&plane, "b");
 }
 
+/// The primary is lost and `b` is ready, but its node is emptied: it takes
+/// nothing over, forced or not.
+#[test]
+fn a_forced_promotion_to_a_node_that_is_not_active_is_refused() {
+    let (plane, _) = primary_lost(&[("b", 10, (1, 10))]);
+    let mut state = plane.lock_state().unwrap();
+    state.nodes.get_mut("b").unwrap().state =
+        crate::control_plane::state::StoredNodeState::Draining;
+    drop(state);
+    let refused = force(&plane, "b", true).expect_err("b is not active");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        refused.message().contains("on an active node"),
+        "{refused:?}"
+    );
+    assert!(plane.plan().unwrap().forced_promotions.is_empty());
+}
+
 #[test]
 fn a_forced_promotion_across_generations_gives_up_an_unknown_count() {
     let (plane, _) = primary_lost(&[("e", 40, (2, 40))]);

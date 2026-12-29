@@ -4,6 +4,7 @@
 use crate::control_plane::state::StoredAction;
 use crate::pb::ClusterPlan;
 
+use super::needed_copies::{moved_away, queue_removal, removals_at};
 use super::*;
 
 fn plane() -> DurableControlPlane {
@@ -166,4 +167,70 @@ fn a_given_up_primary_with_no_replica_in_its_log_is_not_replaced() {
           ForcePromoteReplica"
         ]
     );
+}
+
+fn state_of(role: ShardReplicaRole, rows: u64) -> ShardReplicaState {
+    replica_state("s0", role, rows, 1, 0..=u64::MAX)
+}
+
+/// From the first review: s0 moved from a to b, and a's node was told to remove
+/// its copy and did. b is lost before the plan is made again, so a is the
+/// primary once more and its removal is off the list. Nobody ran give-up-copy:
+/// c, 3 records behind, does not take over, and b does when it is back.
+#[test]
+fn the_planes_own_removal_is_not_an_operators() {
+    let (plane, [_, b]) = moved_away();
+    let lost = b.expires_unix_ms;
+    let [a, c] = ["a", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, lost - 1));
+    report_replica(
+        &plane,
+        &a,
+        state_of(ShardReplicaRole::Replica, 10),
+        lost - 1,
+    );
+    report_replica(&plane, &c, state_of(ShardReplicaRole::Replica, 7), lost - 1);
+    assert_eq!(
+        removals_at(&plane, lost - 1),
+        (vec!["a".into()], "b".into())
+    );
+    assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
+    let gone = ShardReplicaState {
+        ready: false,
+        removed: true,
+        ..state_of(ShardReplicaRole::Replica, 10)
+    };
+    report_replica(&plane, &a, gone, lost + 1);
+    let (plan, _) = plane.reconcile(false, lost + 1).unwrap();
+    assert_eq!(plan.forced_promotions, []);
+    assert_ne!(primary_of(&plan).map(|it| it.0), Some("c".into()));
+    let b = register(&plane, "b", "http://b", "b", lost + 2);
+    report_replica(
+        &plane,
+        &b,
+        state_of(ShardReplicaRole::Replica, 10),
+        lost + 2,
+    );
+    let (plan, _) = plane.reconcile(false, lost + 2).unwrap();
+    assert_eq!(primary_of(&plan), Some(("b".into(), 10)));
+    assert_eq!(plan.forced_promotions, []);
+}
+
+/// From the first review: b, with every record, was to go and took over; its
+/// node removed it. That gives up none of its 40 records to c.
+#[test]
+fn a_replica_to_go_that_took_over_is_not_given_up() {
+    let (plane, _) = three((100, "log-a"), (60, "log-a"));
+    let [b, c] = ["b", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, 5_000));
+    report_replica(&plane, &b, state_of(ShardReplicaRole::Replica, 100), 5_000);
+    report_replica(&plane, &c, state_of(ShardReplicaRole::Replica, 60), 5_000);
+    queue_removal(&plane, &b, "s0");
+    assert_eq!(removals_at(&plane, 10_001), (vec![], "b".into()));
+    let gone = ShardReplicaState {
+        ready: false,
+        removed: true,
+        ..state_of(ShardReplicaRole::Replica, 100)
+    };
+    report_replica(&plane, &b, gone, 10_002);
+    let (plan, _) = plane.reconcile(false, 10_002).unwrap();
+    assert_eq!(plan.forced_promotions, [], "{:?}", primary_of(&plan));
 }

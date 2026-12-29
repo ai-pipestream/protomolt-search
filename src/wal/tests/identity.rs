@@ -10,6 +10,23 @@ fn reopened(generation: &Path) -> WalWriter {
     WalWriter::resume(generation, read_manifest(generation).unwrap()).unwrap()
 }
 
+/// The log lost its tail past clock 6 and was reopened there: no earlier
+/// identity answers for a position past 6 any more, also one that ended later.
+#[test]
+fn a_log_that_lost_its_tail_answers_only_up_to_where_it_ends() {
+    let mut held = manifest(4);
+    held.renew_log_id(10).unwrap();
+    let first = held.earlier[0].log_id.clone();
+    let second = held.log_id.clone();
+    held.renew_log_id(6).unwrap();
+    for log_id in [&first, &second] {
+        assert!(held.holds_position(log_id, 6), "{log_id}");
+        assert!(!held.holds_position(log_id, 7), "{log_id}");
+    }
+    let ends: Vec<_> = held.earlier.iter().map(|it| it.end_clock).collect();
+    assert_eq!(ends, [6, 6]);
+}
+
 /// A log and a copy of its folder that both go on share the records up to
 /// the copy, and neither answers for a position past them in the other.
 #[test]
