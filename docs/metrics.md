@@ -204,7 +204,12 @@ Folded in once per completed scan on every route through the scheduler
     turbovec_scan_memory_needed_bytes        what every open sealed image would take
     turbovec_scan_memory_kept_total          pieces arranged once and kept
     turbovec_scan_memory_repeated_total      pieces arranged for one scan, for want of room
+    turbovec_result_memory_limit_bytes       limit on what streamed searches hold for their rows
+    turbovec_result_memory_used_bytes        identities and texts held now, past 1 MiB a search
+    turbovec_result_memory_refused_total     searches refused for want of room
 
+The `result_memory` series cover the coordinator or relay of the process
+(`--result-memory-mib`, `docs/manual/11-operating-a-cluster.md`).
 The `scan_memory` series cover the whole process, whichever shards it
 serves. A rising `scan_memory_repeated_total` means that full scans pay for
 arranging the same vectors over and over: the images need more than

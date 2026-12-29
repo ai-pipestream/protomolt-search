@@ -162,3 +162,75 @@ async fn a_shard_that_breaks_its_dense_scan_after_certifying_it_is_refused() {
         }
     }
 }
+
+/// One shard with two rows of 2 MiB of text each.
+fn long_texts() -> crate::node::NodeServiceImpl {
+    const DIM: usize = 16;
+    let mut store = crate::postings::Bm25Store::new();
+    for row in 0..2 {
+        let words = vec![("word".into(), 1, vec![(0, 4)])];
+        let body = crate::postings::AnalyzedDoc::body(words, 1);
+        store.add_document(row, format!("word{}", " ".repeat(2 << 20)), body);
+    }
+    let backend = crate::vector::embedded_turbovec_config(4, &[0.0; DIM], &[1.0; DIM]).unwrap();
+    let mut index = crate::vector::VectorIndex::from_backend_config(DIM, &backend).unwrap();
+    index.add(&[0.25; 2 * DIM], DIM).unwrap();
+    let config = crate::node::NodeConfig {
+        vector_embedding: crate::harness::test_embedding(DIM),
+        ..Default::default()
+    };
+    crate::node::NodeServiceImpl::new(Some(index), config)
+        .with_bm25(Some(crate::node::Bm25Shard::Building(store)))
+}
+
+/// The texts of the answer count against the process's limit until the
+/// request has its answer, not only until the stream that brought them ends.
+/// The query's word is in no row: those it finds bring their texts along.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_texts_of_the_answer_are_held_until_the_request_ends() {
+    let memory = ResultMemory::new(8 << 20);
+    let coordinator = CoordinatorServiceImpl::with_local_nodes(vec![Arc::new(long_texts())])
+        .with_bm25(
+            Some(crate::analyzer::NATIVE_ANALYSIS_BACKEND.into()),
+            Default::default(),
+        )
+        .with_result_memory(memory.clone())
+        .for_vector_field("vector", crate::harness::TEST_MODEL)
+        .unwrap();
+    let request = crate::pb::HybridSearchRequest {
+        field: "vector".into(),
+        embedding_model: crate::harness::TEST_MODEL.into(),
+        text: "absent".into(),
+        vector: vec![0.25; 16],
+        analysis: Some(crate::analyzer::body_spec()),
+        ..Default::default()
+    };
+    let legs = HybridLegs {
+        leg_k: 2,
+        vector_weight: 1.0,
+        bm25_weight: 1.0,
+        rrf_k: 60.0,
+        fusion_mode: FusionMode::Decomposed,
+        normalization: fusion::Normalization::MinMax,
+        combination: fusion::Combination::Arithmetic,
+        min_vector_score: 0.0,
+    };
+    let filters = RequestFilters {
+        include_rerank_candidate: true,
+        ..Default::default()
+    };
+    let entered = coordinator.enter_request(Default::default(), None);
+    let entered = entered.unwrap().unwrap();
+    let scope = Arc::clone(entered.request_scope.as_ref().unwrap());
+    let answered = scope.until_answered();
+    let query = HybridQuery::from_request("texts", &request, 2, legs, &filters).unwrap();
+    let hits = entered.fanout_hybrid_with_terms(query).await.unwrap().hits;
+    let texts = hits.iter().flat_map(|hit| &hit.rerank_candidate);
+    assert_eq!(
+        texts.map(|text| text.text.len()).sum::<usize>(),
+        (4 << 20) + 8
+    );
+    assert!(memory.used() >= 3 << 20, "{}", memory.used());
+    drop(answered);
+    assert_eq!(memory.used(), 0);
+}

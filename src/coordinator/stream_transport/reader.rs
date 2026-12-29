@@ -7,6 +7,8 @@ type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
 pub(super) struct StreamReader {
     pub(super) tag: super::CopyTag,
+    /// Where the copy is served.
+    pub(super) addr: String,
     pub(super) client: crate::link::NodeLink,
     pub(super) requests: mpsc::Receiver<StreamSearchRequest>,
     pub(super) merged: StreamInboundSender,
@@ -20,6 +22,7 @@ impl StreamReader {
     pub(super) async fn run(self) {
         let Self {
             tag,
+            addr,
             mut client,
             requests,
             merged,
@@ -33,9 +36,23 @@ impl StreamReader {
             if let Some(admission) = &admission {
                 terms.settle(admission, tag.shard(), &error);
             }
-            let _ = merged.send((tag, Err(error))).await;
+            let _ = merged.send((tag, Err(naming(&addr, error)))).await;
         }
     }
+}
+
+/// A refusal for want of memory names the process that has to be given more:
+/// its caller has limits of the same names.
+fn naming(addr: &str, error: Status) -> Status {
+    if error.code() != tonic::Code::ResourceExhausted {
+        return error;
+    }
+    Status::with_details_and_metadata(
+        error.code(),
+        format!("node {addr}: {}", error.message()),
+        error.details().to_vec().into(),
+        error.metadata().clone(),
+    )
 }
 
 /// Open the stream and hand every message to the merged lane. An admitted

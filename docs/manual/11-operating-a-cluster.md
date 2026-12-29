@@ -38,10 +38,15 @@ Useful settings:
   vector searches collect. One search may hold up to 256 MiB of each. All
   searches of the process share this limit, from the moment the coordinator
   reads the rows until the request is answered, and one that finds no room is
-  refused with RESOURCE_EXHAUSTED, naming the flag. The first MiB of each
-  search is not counted, so ordinary searches are answered even while large
-  ones hold it all. Not counted: messages that are still arriving, answers on
-  their way to the client, and searches that get one answer per shard.
+  refused with RESOURCE_EXHAUSTED, naming the flag, and the address when it is
+  a relay that has no room. The first MiB of each vector search is not counted,
+  so ordinary searches are answered even while large ones hold it all. A
+  request with several vector parts gets one free MiB for each. Not counted: messages that are still arriving, answers on
+  their way to the client, and searches that get one answer per shard. Bytes
+  are counted as they are encoded. In memory a row with a short document key
+  takes some 60 bytes for its identity where about 25 are counted. The
+  `turbovec_result_memory_*` metrics show the limit, what is held and how many
+  searches were refused.
 - `--stream-backlog-mib` (256) is what one node process keeps in memory for
   results that clients have not read yet. A scan never waits for its client,
   because it holds its shard's lock and every write would wait with it. What

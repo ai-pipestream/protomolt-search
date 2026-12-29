@@ -427,3 +427,27 @@ async fn texts_past_the_memory_of_the_coordinator_are_refused_by_name() {
     }
     server.abort();
 }
+
+/// The caller of a relay has a limit under the same flag, so the refusal says
+/// whose is too small.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_without_the_memory_for_the_texts_is_refused_by_its_address() {
+    let (rows, bytes) = (10, 1 << 20);
+    let (addr, server, vectors) = texts_node(rows, bytes).await;
+    let memory = ResultMemory::new(4 << 20);
+    let below = CoordinatorServiceImpl::new(vec![addr]).with_result_memory(memory.clone());
+    let (relay, _, relay_server) = harness::start_relay_over(below).await;
+    let over = CoordinatorServiceImpl::new(vec![relay.clone()]);
+    let asked = SearchRequest {
+        include_rerank_candidate: true,
+        ..request(&vectors[..64], rows as u32)
+    };
+    let refused = search(&over, asked).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::ResourceExhausted);
+    let named = format!("node {relay}: the relay has no memory for ");
+    assert!(refused.message().contains(&named), "{refused}");
+    assert!(refused.message().contains("--result-memory-mib"));
+    assert_eq!(memory.used(), 0);
+    relay_server.abort();
+    server.abort();
+}

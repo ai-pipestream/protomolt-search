@@ -153,6 +153,9 @@ pub(super) fn embedded_config(
     if let Some(value) = request.max_rerank_bytes {
         config.max_rerank_bytes = value;
     }
+    if let Some(value) = request.result_memory_bytes {
+        config.result_memory_bytes = value;
+    }
     config.topology_generation = request.topology_generation;
     Ok(config)
 }

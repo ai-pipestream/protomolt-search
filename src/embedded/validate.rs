@@ -65,6 +65,11 @@ fn validate_limits(config: &EmbeddedSearchConfig) -> Result<(), EmbeddedError> {
             "embedded max_rerank_bytes must be positive".to_string(),
         ));
     }
+    if config.result_memory_bytes == 0 {
+        return Err(EmbeddedError::InvalidConfig(
+            "embedded result_memory_bytes must be positive".to_string(),
+        ));
+    }
     let limits = config.fanout_limits;
     validate_safety_timeout("shard_timeout", limits.shard_timeout)?;
     validate_safety_timeout("query_timeout", limits.query_timeout)
@@ -211,6 +216,23 @@ mod tests {
         }
         for mut config in [limits(1, 1), limits(max, max)] {
             validate_config(&mut config).expect("within range");
+        }
+    }
+
+    #[test]
+    fn a_limit_of_no_bytes_is_refused() {
+        let empty: [fn(&mut EmbeddedSearchConfig); 2] = [
+            |config| config.max_rerank_bytes = 0,
+            |config| config.result_memory_bytes = 0,
+        ];
+        for (empty, named) in empty
+            .into_iter()
+            .zip(["max_rerank_bytes", "result_memory_bytes"])
+        {
+            let mut config = limits(1, 1);
+            empty(&mut config);
+            let error = validate_config(&mut config).expect_err("no bytes at all");
+            assert!(error.to_string().contains(named), "{error}");
         }
     }
 
