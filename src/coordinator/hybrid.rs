@@ -17,7 +17,7 @@ type FusedRound = (Vec<HybridHit>, Option<HybridDebug>, DenseScanExecution);
 
 /// How a round of raw legs ended.
 enum RawRound {
-    Fused(FusedRound),
+    Fused(Box<FusedRound>),
     /// A shard was lost while the vector leg streamed.
     LostShard,
     /// A shard's data changed between its two calls.
@@ -270,7 +270,7 @@ impl CoordinatorServiceImpl {
         };
         loop {
             match self.raw_legs_round(round, vector_leg).await? {
-                RawRound::Fused(answer) => return Ok(answer),
+                RawRound::Fused(answer) => return Ok(*answer),
                 RawRound::LostShard => {}
                 RawRound::Written => vector_leg = VectorLeg::WithLexical,
             }
@@ -338,7 +338,7 @@ impl CoordinatorServiceImpl {
         let fusion_started = std::time::Instant::now();
         let hits = legs.merged.finish(query);
         let debug = hybrid_debug(query, legs.debug, legs_ms, fusion_started);
-        Ok(RawRound::Fused((hits, debug, exec)))
+        Ok(RawRound::Fused(Box::new((hits, debug, exec))))
     }
 
     /// The shards the request goes on without.
