@@ -25,6 +25,7 @@ use super::retry_tests::{
 pub(super) struct Plane {
     pub(super) addr: String,
     pub(super) client: ClusterControlClient<Channel>,
+    pub(super) clock: DurableControlPlane,
 }
 
 impl Plane {
@@ -39,14 +40,19 @@ impl Plane {
             history_limit: 8,
         };
         let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
-        let service = ClusterControlService::new(plane.with_a_still_clock())
-            .into_server(crate::MAX_MESSAGE_BYTES);
+        let clock = plane.with_a_still_clock();
+        let service =
+            ClusterControlService::new(clock.clone()).into_server(crate::MAX_MESSAGE_BYTES);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let server = tonic::transport::Server::builder().add_service(service);
         tokio::spawn(server.serve_with_incoming(nodelay_incoming(listener)));
         let client = ClusterControlClient::connect(addr.clone()).await.unwrap();
-        Self { addr, client }
+        Self {
+            addr,
+            client,
+            clock,
+        }
     }
 
     pub(super) async fn reconcile(&mut self) -> ClusterPlan {
@@ -164,6 +170,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: b.turn().await.next_number(),
         replica: Some(primary.clone()),
         ..Default::default()
     };

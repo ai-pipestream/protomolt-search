@@ -27,6 +27,7 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
         lease_token: u64::MAX - 2,
         expires_unix_ms: (1u64 << 53) + 900_000,
         capacity: capacity.clone(),
+        heard: (1u64 << 53) + 3,
     };
     let node_b = StoredNode {
         node_id: "node z".into(),
@@ -38,6 +39,7 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
             residency: NodeResidency::Device as i32,
             ..capacity
         },
+        heard: 0,
     };
     (node_a, node_b)
 }
@@ -62,6 +64,10 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         tombstones: (1u64 << 53) + 5,
         confirmed: true,
         closed: String::new(),
+        closed_for: 1,
+        asks_to_close_for: 2,
+        removed: false,
+        configured: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -82,6 +88,10 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         tombstones: (1u64 << 53) + 3,
         confirmed: false,
         closed: "the log is damaged".into(),
+        closed_for: 0,
+        asks_to_close_for: 0,
+        removed: true,
+        configured: true,
     };
     (replica_a, replica_b)
 }

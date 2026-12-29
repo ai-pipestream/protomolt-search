@@ -1,0 +1,447 @@
+//! Shards that move to another node while clients write to them.
+
+use super::late::Said;
+use super::*;
+use crate::node_agent::moves::closes_for;
+
+/// The writes that a copy has.
+#[derive(Clone, Default)]
+pub(super) struct Writes {
+    /// Each under the id that it has as a row.
+    all: Vec<usize>,
+    /// The number of its log. An image and a compaction begin the next one.
+    log: usize,
+    /// How far it has read which log of which node.
+    from: Option<(String, usize, usize)>,
+    /// It was the primary since its last image.
+    leads: bool,
+    /// Its node knows that another one has the primary, and takes nothing from
+    /// clients.
+    follows: bool,
+}
+
+impl Writes {
+    fn goes_on_from(&self, node_id: &str, log: usize) -> bool {
+        let from = self.from.as_ref();
+        !self.leads && from.is_some_and(|(node, read, _)| node == node_id && *read == log)
+    }
+
+    /// What the log of `source` has since is played again. A row whose id is
+    /// taken here is taken for one that came before.
+    fn play(&mut self, source: &Writes) {
+        let read = self.from.as_ref().map_or(0, |(_, _, read)| *read);
+        let next = read.max(self.all.len());
+        self.all.extend(source.all.iter().skip(next));
+    }
+
+    pub(super) fn lead(&mut self) {
+        (self.leads, self.follows) = (true, false);
+    }
+}
+
+impl Cluster {
+    /// A primary has more rows now than one shard may have.
+    pub(super) fn grow(&mut self, dice: &mut Dice) {
+        let primary = ShardReplicaRole::Primary as i32;
+        let mut primaries = self.plan().replicas;
+        primaries.retain(|one| one.role == primary);
+        if self.tally.splits >= SPLITS || primaries.is_empty() {
+            return;
+        }
+        let grown = &primaries[dice.below(primaries.len())];
+        let mut nodes = self.nodes.iter_mut();
+        let node = nodes.find(|one| one.lease.node_id == grown.node_id);
+        if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
+            held.rows = SPLIT_ROWS + 1;
+        }
+    }
+
+    /// A client writes to where a route leads, or has led once, if the node takes
+    /// it.
+    pub(super) fn write(&mut self, dice: &mut Dice) {
+        let plan = self.plan();
+        for route in &plan.topology {
+            let leads = |one: &&ShardReplicaState| {
+                one.addr == route.addr
+                    && (one.hash_lo, one.hash_hi) == (route.hash_lo, route.hash_hi)
+            };
+            let copy = plan.replicas.iter().find(leads);
+            let led_to = copy.map(|copy| (copy.node_id.clone(), copy.shard_id.clone()));
+            self.led_to.extend(led_to);
+        }
+        let led_to = self.led_to.iter().filter(|(node_id, shard_id)| {
+            let mut nodes = self.nodes.iter();
+            let node = nodes.find(|one| one.lease.node_id == *node_id);
+            node.is_some_and(|node| {
+                let held = node.disk.get(shard_id);
+                let writes = node.writes.get(shard_id);
+                node.reach != Reach::Nobody
+                    && held.is_some_and(takes_a_write)
+                    && !writes.is_some_and(|writes| writes.follows)
+            })
+        });
+        let mut led_to: Vec<_> = led_to.cloned().collect();
+        if led_to.is_empty() {
+            return;
+        }
+        let (node_id, shard_id) = led_to.remove(dice.below(led_to.len()));
+        self.named += 1;
+        let written = self.named;
+        let mut nodes = self.nodes.iter_mut();
+        let node = nodes.find(|one| one.lease.node_id == node_id).unwrap();
+        // One that the plane counts without a split.
+        node.disk.get_mut(&shard_id).unwrap().tombstones += 1;
+        let writes = node.writes.entry(shard_id.clone()).or_default();
+        writes.all.push(written);
+        self.tell(format!("{shard_id} of {node_id} takes a write,"));
+        let is_late = !is_primary(&plan, &node_id, &shard_id);
+        self.tally.late_writes += u64::from(is_late);
+    }
+
+    /// Someone compacts a shard on the node that takes writes.
+    pub(super) fn compact(&mut self, at: usize, dice: &mut Dice) {
+        let node = &mut self.nodes[at];
+        let mut open: Vec<_> = node.disk.values().filter(|it| takes_a_write(it)).collect();
+        if open.is_empty() {
+            return;
+        }
+        let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
+        node.writes.entry(shard_id.clone()).or_default().log += 1;
+        let told = format!("{} compacts {shard_id},", node.lease.node_id);
+        self.tell(told);
+    }
+
+    /// The disk of the node is nearly full, or it has room again.
+    pub(super) fn fill_the_disk(&mut self, at: usize) {
+        let lease = &self.nodes[at].lease;
+        let plan = self.plan();
+        let mut nodes = plan.nodes.iter();
+        let node = nodes.find(|node| node.node_id == lease.node_id);
+        let capacity = node.and_then(|node| node.capacity.clone()).unwrap();
+        let used_disk_bytes = capacity.disk_bytes * 9 / 10 - capacity.used_disk_bytes;
+        let request = RenewNodeLeaseRequest {
+            node_id: lease.node_id.clone(),
+            lease_token: lease.lease_token,
+            capacity: Some(NodeCapacity {
+                used_disk_bytes,
+                ..capacity
+            }),
+            lease_ms: 10_000,
+            ..Default::default()
+        };
+        let told = format!("{} has {used_disk_bytes} bytes,", lease.node_id);
+        if self.plane.renew(request, self.now).is_ok() {
+            self.tell(told);
+        }
+    }
+
+    /// The node stops taking writes for each shard that another one has caught up
+    /// with, or taken over, as far as `plan` knows. It takes them again when the
+    /// plane agrees that nobody does.
+    pub(super) fn settle_moves(&mut self, at: usize, plan: &ClusterPlan) {
+        let lease = self.nodes[at].lease.clone();
+        let node_id = &lease.node_id;
+        let shard_ids: Vec<String> = self.nodes[at].disk.keys().cloned().collect();
+        for shard_id in shard_ids {
+            let held = self.nodes[at].disk.get_mut(&shard_id).unwrap();
+            if !held.closed.is_empty() {
+                continue;
+            }
+            if let Some(action) = closes_for(node_id, &shard_id, plan) {
+                held.closed_for = action.action_id;
+                let told = format!(
+                    "{shard_id} of {node_id} is closed for {},",
+                    action.action_id
+                );
+                self.tell(told);
+                if action.kind() == PlacementActionKind::CopyReplica {
+                    self.report(at);
+                }
+                continue;
+            }
+            let closed_for = held.closed_for;
+            let writes = self.nodes[at].writes.entry(shard_id.clone()).or_default();
+            if !is_primary(plan, node_id, &shard_id) {
+                writes.follows = on_record(plan, node_id, &shard_id).is_some();
+                continue;
+            }
+            if closed_for == 0 {
+                writes.lead();
+                continue;
+            }
+            let opened = ReportShardRequest {
+                collection: String::new(),
+                node_id: node_id.clone(),
+                lease_token: lease.lease_token,
+                number: next_number(),
+                replica: Some(ShardReplicaState {
+                    closed_for: 0,
+                    role: ShardReplicaRole::Primary as i32,
+                    ..self.nodes[at].disk[&shard_id].clone()
+                }),
+            };
+            match self.say(Said::Report(Box::new(opened))) {
+                Ok(()) => {
+                    let node = &mut self.nodes[at];
+                    node.disk.get_mut(&shard_id).unwrap().closed_for = 0;
+                    node.writes.entry(shard_id.clone()).or_default().lead();
+                    self.tell(format!("{shard_id} of {node_id} is open again,"));
+                    self.tally.opened_again += 1;
+                }
+                Err(error) => {
+                    self.tell(format!("[{}],", error.message()));
+                    let has_moved = error.message().contains("has moved away");
+                    self.tally.stayed_closed += u64::from(has_moved);
+                }
+            }
+        }
+    }
+
+    /// The node that takes a shard over from this one is away until its lease has
+    /// ended. It is back and goes on before this one goes by the plan of then.
+    pub(super) fn the_new_node_is_away(&mut self, at: usize, dice: &mut Dice) {
+        let plan = self.plan();
+        let closed = self.nodes[at].disk.values().map(|held| held.closed_for);
+        let closed: BTreeSet<_> = closed.filter(|&action| action != 0).collect();
+        let mut moves = plan.actions.iter();
+        let Some(under_way) = moves.find(|one| closed.contains(&one.action_id)) else {
+            return;
+        };
+        let mut nodes = self.nodes.iter();
+        let is_new = |one: &Node| one.lease.node_id == under_way.target_node_id;
+        let Some(new) = nodes.position(is_new).filter(|&new| new != at) else {
+            return;
+        };
+        self.reach(new, Reach::Nodes);
+        self.pass(LONG);
+        while self.nodes[at].reach == Reach::Everyone && self.nodes[at].seen.is_none() {
+            self.work(at, dice);
+        }
+        self.the_others_go_on(at, dice);
+        self.work(at, dice);
+    }
+
+    /// The copy that a node is to go by, while anybody can read it.
+    fn source_of(&self, action: &PlacementAction) -> Option<(&ShardReplicaState, Writes)> {
+        let mut nodes = self.nodes.iter();
+        let source = nodes.find(|one| one.lease.node_id == action.source_node_id)?;
+        let held = source.disk.get(&action.shard_id);
+        let held = held.filter(|held| held.ready && source.reach != Reach::Nobody)?;
+        let writes = source.writes.get(&action.shard_id).cloned();
+        Some((held, writes.unwrap_or_default()))
+    }
+
+    /// Whether the node needs another image, because the log that its copy goes by
+    /// has ended. It says so before it gets that, which can take long. `None` when
+    /// it can't ask the source.
+    pub(super) fn begins_anew(&mut self, at: usize, action: &PlacementAction) -> Option<bool> {
+        let (from, shard_id) = (&action.source_node_id, &action.shard_id);
+        let log = self.source_of(action)?.1.log;
+        let node = &mut self.nodes[at];
+        let writes = node.writes.get(shard_id);
+        let goes_on = writes.is_some_and(|writes| writes.goes_on_from(from, log));
+        let held = node.disk.get_mut(shard_id);
+        let Some(held) = held.filter(|held| held.asks_to_close_for != 0 && !goes_on) else {
+            return Some(false);
+        };
+        held.asks_to_close_for = 0;
+        self.report(at);
+        self.tally.began_anew += 1;
+        Some(true)
+    }
+
+    /// The copy on the node has what the source of `action` has now, or cannot get
+    /// it with the log alone.
+    pub(super) fn catch_up(
+        &mut self,
+        at: usize,
+        action: &PlacementAction,
+    ) -> Option<ShardReplicaState> {
+        let (from, shard_id) = (&action.source_node_id, &action.shard_id);
+        let (held, source) = self.source_of(action)?;
+        let copied = ShardReplicaState {
+            addr: work::addr(&self.nodes[at].lease.node_id, shard_id),
+            role: ShardReplicaRole::Replica as i32,
+            closed_for: 0,
+            asks_to_close_for: action.action_id,
+            configured: false,
+            ..held.clone()
+        };
+        let node = &mut self.nodes[at];
+        node.removed.remove(shard_id);
+        node.disk.insert(shard_id.clone(), copied.clone());
+        let writes = node.writes.entry(shard_id.clone()).or_default();
+        self.tally.led += u64::from(writes.leads);
+        match writes.goes_on_from(from, source.log) {
+            true => writes.play(&source),
+            false => {
+                writes.all.clone_from(&source.all);
+                writes.log += 1;
+            }
+        }
+        writes.from = Some((from.clone(), source.log, source.all.len()));
+        (writes.leads, writes.follows) = (false, true);
+        (writes.all.len() == source.all.len()).then_some(copied)
+    }
+
+    /// The plane has heard that the copy has caught up.
+    pub(super) fn with_the_last_rows(
+        &mut self,
+        at: usize,
+        action: &PlacementAction,
+    ) -> Option<Vec<ShardReplicaState>> {
+        let plan = self.plan();
+        let mut actions = plan.actions.iter();
+        let action = actions.find(|one| one.action_id == action.action_id)?;
+        if is_primary(&plan, &self.nodes[at].lease.node_id, &action.shard_id) {
+            return self.complete_as_primary(at, action);
+        }
+        if !is_let_go(action, &plan) {
+            return None;
+        }
+        self.catch_up(at, action).map(|copied| vec![copied])
+    }
+
+    /// What the node completes `action` with when its copy is the primary by now:
+    /// nothing while the old one has a write that it lacks.
+    pub(super) fn complete_as_primary(
+        &self,
+        at: usize,
+        action: &PlacementAction,
+    ) -> Option<Vec<ShardReplicaState>> {
+        if !is_let_go(action, &self.plan()) {
+            return None;
+        }
+        let (_, source) = self.source_of(action)?;
+        let node = &self.nodes[at];
+        let held = node.disk.get(&action.shard_id).filter(|held| held.ready)?;
+        let read = node.writes.get(&action.shard_id)?.from.clone();
+        let all = (action.source_node_id.clone(), source.log, source.all.len());
+        (read == Some(all)).then(|| {
+            vec![ShardReplicaState {
+                role: ShardReplicaRole::Replica as i32,
+                ..held.clone()
+            }]
+        })
+    }
+
+    /// The plane has taken the copy of `action` for complete.
+    pub(super) fn check_the_move(&mut self, by: &str, action: &PlacementAction) {
+        if action.kind() != PlacementActionKind::CopyReplica || !action.hands_over {
+            return;
+        }
+        let (from, shard_id) = (action.source_node_id.clone(), action.shard_id.clone());
+        if is_primary(&self.plan(), by, &shard_id) {
+            self.tell(format!("{by} takes {shard_id} over from {from},"));
+            let old = (shard_id.clone(), from.clone());
+            self.moved.insert(old, by.to_string());
+            self.is_not_missed(&from, &shard_id);
+            self.tally.moved += 1;
+            self.assert_moved_with_all(&from, &shard_id);
+        }
+    }
+
+    /// The node that took the shard over from `from` has every write that was
+    /// there, unless another one has taken it over since.
+    pub(super) fn assert_moved_with_all(&self, from: &str, shard_id: &str) {
+        let Some(to) = self.moved.get(&(shard_id.to_string(), from.to_string())) else {
+            return;
+        };
+        let writes_on = |node_id: &str| {
+            let mut nodes = self.nodes.iter();
+            let node = nodes.find(|one| one.lease.node_id == node_id);
+            let writes = node.and_then(|one| one.writes.get(shard_id));
+            let all = writes.map(|writes| writes.all.iter().copied());
+            all.into_iter().flatten().collect::<BTreeSet<_>>()
+        };
+        let is_open = |one: &&Node| one.lease.node_id == *to && one.disk.contains_key(shard_id);
+        if !is_primary(&self.plan(), to, shard_id) || !self.nodes.iter().any(|it| is_open(&it)) {
+            return;
+        }
+        assert!(
+            writes_on(to).is_superset(&writes_on(from)),
+            "{to} lacks a write of {shard_id} that {from} took\n{}",
+            self.told
+        );
+    }
+
+    /// A node that is to be emptied has the primary of a shard only while no other
+    /// one can take it.
+    pub(super) fn assert_emptied(&self) {
+        let plan = self.plan();
+        let with = |state: ClusterNodeState| {
+            let nodes = plan.nodes.iter().filter(move |node| node.state() == state);
+            nodes.map(|node| &node.node_id)
+        };
+        for primary in plan.replicas.iter().filter(|it| it.ready) {
+            let is_left = with(ClusterNodeState::Draining).any(|node| *node == primary.node_id)
+                && primary.role() == ShardReplicaRole::Primary;
+            let is_free = |node_id: &&String| {
+                let copy = on_record(&plan, node_id, &primary.shard_id);
+                copy.is_none_or(|copy| copy.closed.is_empty() && !copy.configured)
+            };
+            let free = with(ClusterNodeState::Active).find(is_free);
+            assert!(
+                !is_left || free.is_none(),
+                "{} is still on {}, and {free:?} is free\n{}\n{:?}\n{:?}",
+                primary.shard_id,
+                primary.node_id,
+                self.told,
+                plan.actions,
+                plan.refused_actions
+            );
+        }
+    }
+
+    /// Every shard that a node there can serve takes writes.
+    pub(super) fn assert_writes_go_on(&self) {
+        let plan = self.plan();
+        let is_active = |copy: &ShardReplicaState| {
+            let mut nodes = plan.nodes.iter();
+            let node = nodes.find(|node| node.node_id == copy.node_id);
+            node.is_some_and(|node| node.state() == ClusterNodeState::Active)
+        };
+        for copy in plan.replicas.iter().filter(|it| it.ready && is_active(it)) {
+            let mut copies = plan.replicas.iter();
+            let primary = copies
+                .find(|it| it.shard_id == copy.shard_id && it.role() == ShardReplicaRole::Primary);
+            assert!(
+                primary.is_some_and(|it| !it.closed.is_empty() || it.ready && it.closed_for == 0),
+                "nobody can write to {}, although {} has it: {primary:?}\n{}",
+                copy.shard_id,
+                copy.node_id,
+                self.told
+            );
+        }
+    }
+}
+
+/// The plane's record of the copy on that node.
+fn on_record<'a>(
+    plan: &'a ClusterPlan,
+    node_id: &str,
+    shard_id: &str,
+) -> Option<&'a ShardReplicaState> {
+    let mut copies = plan.replicas.iter();
+    copies.find(|one| one.shard_id == shard_id && one.node_id == node_id)
+}
+
+pub(super) fn is_primary(plan: &ClusterPlan, node_id: &str, shard_id: &str) -> bool {
+    let record = on_record(plan, node_id, shard_id);
+    record.is_some_and(|one| one.role() == ShardReplicaRole::Primary)
+}
+
+fn takes_a_write(held: &ShardReplicaState) -> bool {
+    held.ready && held.closed_for == 0 && held.tombstones < held.rows
+}
+
+/// Whether the copy on the source of `action` stays, or takes no more writes.
+fn is_let_go(action: &PlacementAction, plan: &ClusterPlan) -> bool {
+    let mut copies = plan.replicas.iter();
+    !action.hands_over
+        || copies.any(|copy| {
+            copy.shard_id == action.shard_id
+                && copy.node_id == action.source_node_id
+                && copy.closed_for == action.action_id
+        })
+}

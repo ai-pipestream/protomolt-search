@@ -94,6 +94,30 @@ impl Cluster {
     }
 }
 
+/// `b` has started again when `a` is lost, maybe with another disk. The plane goes by
+/// what its node says of the copy since, and not by what it said before.
+#[test]
+fn a_copy_takes_over_once_its_node_has_reported_it_since_its_start() {
+    for lost_files in ["", "its files are not here"] {
+        let cluster = Cluster::new(ControlPolicy {
+            replication_factor: 2,
+            ..Default::default()
+        });
+        let b = register(&cluster.plane, "b", "http://b", "b", 200);
+        let cluster = Cluster { b, ..cluster };
+        cluster.lose(&cluster.a);
+        assert_eq!(cluster.primary(EXPIRED).0, "a");
+        let copy = ShardReplicaState {
+            ready: lost_files.is_empty(),
+            closed: lost_files.into(),
+            ..copy_of("s0", ShardReplicaRole::Replica, 100)
+        };
+        report_replica(&cluster.plane, &cluster.b, copy, EXPIRED);
+        let leads = if lost_files.is_empty() { "b" } else { "a" };
+        assert_eq!(cluster.primary(EXPIRED).0, leads, "{lost_files:?}");
+    }
+}
+
 /// `c` has all that `a` had, and reaches the plane after `b` has taken over.
 #[test]
 fn a_copy_of_a_lost_primary_does_not_take_over() {
@@ -118,7 +142,7 @@ fn a_copy_of_a_lost_primary_does_not_take_over() {
 }
 
 /// Two nodes were to have a copy of `a`, which is being emptied. The first one
-/// that has it takes over at once, before the plane plans again.
+/// that completes it takes over at once, before the plane plans again.
 #[test]
 fn a_second_copy_of_an_emptied_primary_does_not_take_over() {
     let cluster = Cluster::new(ControlPolicy {
@@ -145,39 +169,11 @@ fn a_second_copy_of_an_emptied_primary_does_not_take_over() {
     });
     drop(state);
     let copied = || vec![copy_of("s0", ShardReplicaRole::Replica, 100)];
+    stops_writes(plane, "a", first);
     complete(plane, b, first, copied(), 200).unwrap();
+    stops_writes(plane, "a", second);
     complete(plane, c, second, copied(), 200).unwrap_err();
     assert_eq!(cluster.primary(200), ("b".into(), 100));
-}
-
-/// `b` reports its copy of `a`, which is being emptied, and is the primary from
-/// then on. It completes the copy after that, and `a` can remove its own.
-#[test]
-fn a_copy_that_took_over_with_its_report_is_completed() {
-    let cluster = Cluster::new(ControlPolicy {
-        replication_factor: 1,
-        ..Default::default()
-    });
-    let Cluster { plane, a, b, .. } = &cluster;
-    let mut state = plane.lock_state().unwrap();
-    state.replicas.retain(|_, held| held.node_id == "a");
-    drop(state);
-    drain(plane, a);
-    let copy = cluster.planned(200);
-    assert_eq!(
-        (copy.kind(), &*copy.target_node_id),
-        (PlacementActionKind::CopyReplica, "b")
-    );
-    let copied = copy_of("s0", ShardReplicaRole::Replica, 100);
-    report_replica(plane, b, copied.clone(), 200);
-    assert_eq!(cluster.planned(200), copy);
-    assert_eq!(cluster.primary(200), ("b".into(), 100));
-    complete(plane, b, copy.action_id, vec![copied], 200).unwrap();
-    let removal = cluster.planned(200);
-    assert_eq!(
-        (removal.kind(), &*removal.target_node_id),
-        (PlacementActionKind::DropReplica, "a")
-    );
 }
 
 /// The generation of the primary can change while a copy is queued.

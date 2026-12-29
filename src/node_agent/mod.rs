@@ -25,12 +25,26 @@ pub(crate) mod gone;
 mod gone_tests;
 mod host;
 mod image;
+mod last_rows;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod lead_tests;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+pub(crate) mod moves;
+#[cfg(test)]
+mod moves_given_up_tests;
+#[cfg(test)]
+mod moves_open_row_tests;
+#[cfg(test)]
+mod moves_order_tests;
+#[cfg(test)]
+mod moves_plan_tests;
+#[cfg(test)]
+mod moves_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
@@ -40,10 +54,13 @@ mod ports_tests;
 mod reopen;
 #[cfg(test)]
 mod report_tests;
+mod reports;
 mod split;
 mod state;
 #[cfg(test)]
 mod stop_tests;
+#[cfg(test)]
+mod turn_tests;
 mod worker;
 #[cfg(test)]
 mod worker_tests;
@@ -66,8 +83,9 @@ use crate::pb::NodeLease;
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
-pub use self::split::restore_split_fence;
+pub use self::split::restore_fences;
 use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
@@ -207,6 +225,8 @@ struct Inner {
     shards: Mutex<BTreeMap<String, ServedShard>>,
     lease: Mutex<Option<NodeLease>>,
     control: Mutex<Option<ClusterControlClient<Channel>>>,
+    /// The number of what the plane was told last ([`reports::Turn`]).
+    told: tokio::sync::Mutex<u64>,
     stats: AgentStats,
     flush_notify: Arc<Notify>,
     /// Actions logged as unhandled, by id, so the log says it once.
@@ -217,6 +237,8 @@ struct Inner {
     closed: Mutex<BTreeMap<String, ClosedShard>>,
     /// The ports that the plan last read lists for this node's shards.
     plan_ports: Mutex<BTreeMap<u16, String>>,
+    /// How the copy of each shard that moves here has asked for the last rows.
+    asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
 }
@@ -236,11 +258,11 @@ const COMPLETION_ROUNDS: u32 = 4;
 impl NodeAgent {
     /// An agent over the configured shards. Placed shards under
     /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
-    /// whose shards serve already has called [`restore_split_fence`] first.
+    /// whose shards serve already has called [`restore_fences`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
         for shard in &shards {
             let (data_dir, collection) = (&config.data_dir, &config.collection);
-            restore_split_fence(data_dir, collection, &shard.shard_id, &shard.node);
+            restore_fences(data_dir, collection, &shard.shard_id, &shard.node);
         }
         let shards = shards
             .into_iter()
@@ -253,12 +275,14 @@ impl NodeAgent {
                 shards: Mutex::new(shards),
                 lease: Mutex::new(None),
                 control: Mutex::new(None),
+                told: tokio::sync::Mutex::new(0),
                 stats: AgentStats::default(),
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),
                 unranged: Mutex::new(BTreeSet::new()),
                 closed: Mutex::new(BTreeMap::new()),
                 plan_ports: Mutex::new(BTreeMap::new()),
+                asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
             }),
         }

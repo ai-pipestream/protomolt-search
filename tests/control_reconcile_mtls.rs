@@ -207,6 +207,7 @@ async fn join(
         .report_shard(ReportShardRequest {
             node_id: node_id.into(),
             lease_token: lease.lease_token,
+            number: 1,
             replica: Some(ShardReplicaState {
                 shard_id: "s0".into(),
                 generation: 7,

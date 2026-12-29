@@ -71,15 +71,16 @@ impl NodeAgent {
         let _ = tokio::join!(lease_loop, report_loop, worker_loop);
     }
 
-    /// End what splits left when the node stopped, and report every served
-    /// shard after it: a source that its children have replaced is none of
-    /// them any more.
-    async fn first_report(&self) -> Result<usize, String> {
+    /// End what splits and moves left when the node stopped, and report every
+    /// served shard after it: a source that its children have replaced is none
+    /// of them any more.
+    pub(super) async fn first_report(&self) -> Result<usize, String> {
         let served = self.shard_ids();
         let plan = self.plan().await?;
-        let settled = self.settle_splits(&plan).await;
+        let splits = self.settle_splits(&plan).await;
+        let moves = self.settle_moves(&plan).await;
         let reported = self.report_all_with(&served, &plan).await;
-        settled.and(reported)
+        splits.and(moves).and(reported)
     }
 
     /// Register, retrying every second until the plane grants a lease.

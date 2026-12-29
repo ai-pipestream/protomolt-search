@@ -3,7 +3,9 @@
 use super::*;
 use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
-use crate::node_agent::split::retry_tests::{agent_with, directory, filled, keyed, DIM, ROWS};
+use crate::node_agent::split::retry_tests::{
+    add_rows, agent_with, directory, filled, keyed, DIM, ROWS,
+};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest, GetDocumentsRequest, StoredDocument};
@@ -89,7 +91,8 @@ async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
         // The second time goes on with what is there.
         for _ in 0..2 {
             let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-            assert_eq!(agent.catch_up("s0", &source.addr, 3).await, Ok(0));
+            let caught_up = agent.catch_up("s0", &source.addr, 3, Duration::ZERO);
+            assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
             copied.push(documents_of(&node).await);
         }
     }
@@ -124,12 +127,6 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
     let (action, source) = copy_from("a", &a_addr);
     let before = ClusterPlan::default();
     let node = agent.install_copy(&action, &source, &before).await.unwrap();
-    add(&agent.shard_addr("s0").unwrap(), ["one of c", "two of c"]).await;
-    let rows = documents_of(&node).await;
-    assert_eq!(rows.len(), ROWS as usize + 2);
-    let forget = |placed: &mut PlacedShard| placed.image_of.clear();
-    agent.update_placed("s0", forget).unwrap();
-
     let primary = ShardReplicaState {
         node_id: "c".into(),
         role: ShardReplicaRole::Primary as i32,
@@ -139,8 +136,40 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
         replicas: vec![source.clone(), primary],
         ..Default::default()
     };
+    agent.settle_moves(&plan).await.unwrap();
+    add(&agent.shard_addr("s0").unwrap(), ["one of c", "two of c"]).await;
+    let rows = documents_of(&node).await;
+    assert_eq!(rows.len(), ROWS as usize + 2);
+    let forget = |placed: &mut PlacedShard| placed.image_of.clear();
+    agent.update_placed("s0", forget).unwrap();
+
     let node = agent.install_copy(&action, &source, &plan).await.unwrap();
     assert_eq!(documents_of(&node).await, rows);
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `c` was the primary for a while, and the plane has no record of its copy any
+/// more. It says nothing of who has the primary before the next copy is there.
+#[tokio::test]
+async fn a_copy_that_has_led_begins_anew_with_an_image() {
+    let dir = directory("image-that-follows");
+    let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
+    let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
+    let (action, source) = copy_from("a", &a_addr);
+    let none = ClusterPlan::default();
+    agent.install_copy(&action, &source, &none).await.unwrap();
+    agent.lead(&agent.served("s0").unwrap()).unwrap();
+    let addr = agent.shard_addr("s0").unwrap();
+    add(&addr, ["one of c", "two of c"]).await;
+    assert!(!agent.placed("s0").unwrap().goes_on_from("a"));
+
+    let node = agent.install_copy(&action, &source, &none).await.unwrap();
+    assert_eq!(documents_of(&node).await.len(), ROWS as usize);
+    assert!(agent.placed("s0").unwrap().goes_on_from("a"));
+    let refused = add_rows(&addr, &["another of c".to_string()]).await;
+    let refused = refused.unwrap_err();
+    assert!(refused.message().contains("another node has the primary"));
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

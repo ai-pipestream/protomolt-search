@@ -2,6 +2,7 @@
 
 use tonic::Status;
 
+use crate::control_plane::moves::REBALANCE;
 use crate::control_plane::state::{
     ActionSpec, StoredNode, StoredNodeState, StoredReplica, StoredRole, StoredState,
 };
@@ -63,8 +64,8 @@ impl DurableControlPlane {
     }
 
     /// Rebalance one primary at a time when active-node disk utilization
-    /// differs by more than 15 percentage points. Copy first; the ready
-    /// report promotes the target and emits a drop action for the source.
+    /// differs by more than 15 percentage points. Copy first; the finished
+    /// copy becomes the primary, and the source's copy is removed.
     pub(super) fn queue_rebalance(state: &mut StoredState) -> Result<(), Status> {
         let Some((high, low)) = Self::utilization_extremes(state) else {
             return Ok(());
@@ -99,7 +100,7 @@ impl DurableControlPlane {
                     peer_source_generation: 0,
                     target_node_id: low,
                     target_generation: candidate.generation,
-                    reason: "capacity rebalance",
+                    reason: REBALANCE,
                     child_slot_ranges: Vec::new(),
                 },
             )?;

@@ -88,6 +88,7 @@ async fn a_copy_that_is_gone_is_reported_when_another_can_take_over() {
         plan.replicas[0].role = role as i32;
         let gone = ShardReplicaState {
             ready: false,
+            removed: true,
             role: ShardReplicaRole::Replica as i32,
             ..plan.replicas[0].clone()
         };
@@ -402,6 +403,7 @@ async fn the_plane_routes_to_the_other_copy_once_it_hears_that_one_is_gone() {
         let report = ReportShardRequest {
             node_id: lease.node_id,
             lease_token: lease.lease_token,
+            number: agent.turn().await.next_number(),
             replica: Some(replica),
             ..Default::default()
         };

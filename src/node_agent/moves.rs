@@ -1,0 +1,347 @@
+//! A shard that this node hands over to another one. It stops taking writes
+//! from clients once the copy there has caught up, so that the last catch-up of
+//! the copy has every row, and it takes none after the move.
+//!
+//! It stops for one action, by its number, and the plane completes that action
+//! only then. To take writes again it asks the plane, which gives the action
+//! another number or says that the shard has moved. So whatever the two nodes
+//! and their reports do at the same time, no row comes after what the new
+//! primary has gone by.
+//!
+//! The agent writes the number down, `<root>/moves/<shard_id>`, because the node
+//! can start again in between, and clients with the old routes can be there
+//! before the plane.
+//!
+//! When the old node is lost before that, the copy takes over with the rows that
+//! it has, and takes nothing more from the old one. That one closes its copy when
+//! it is back, and gives it up if the new primary lacks none of its rows.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::node::{Closing, NodeServiceImpl};
+use crate::pb::{
+    ClusterNodeState, ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole,
+    ShardReplicaState,
+};
+use crate::replication::{is_behind, ReplicaCursor};
+
+use super::files::{is_absent, remove_mark};
+use super::reports::Turn;
+use super::state::{check_path_component, collection_root, load_toml, publish_toml, MOVES_DIR};
+use super::{NodeAgent, ServedShard};
+
+/// Why such a shard takes no writes.
+pub(super) const MOVES: &str = "the shard moves to another node";
+
+/// The record of a closed shard.
+#[derive(Serialize, Deserialize)]
+struct Closed {
+    /// The action that it is closed for.
+    action: u64,
+}
+
+/// The file that says so of the shard.
+pub(super) fn record_of_move(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+) -> Result<PathBuf, String> {
+    check_path_component("shard id", shard_id)?;
+    Ok(collection_root(data_dir, collection)?
+        .join(MOVES_DIR)
+        .join(shard_id))
+}
+
+/// Close a shard again that was closed for a move. Call it before the shard's
+/// listener accepts.
+pub(super) fn restore_move_fence(
+    data_dir: &Path,
+    collection: &str,
+    shard_id: &str,
+    node: &NodeServiceImpl,
+) {
+    let record = record_of_move(data_dir, collection, shard_id);
+    // One that cannot be read counts as well.
+    if record.is_ok_and(|record| !is_absent(&record)) {
+        node.close_for_a_move(MOVES);
+    }
+}
+
+/// Whether the target of `action` has caught up and waits for the last rows.
+pub(crate) fn is_awaited(action: &PlacementAction, plan: &ClusterPlan) -> bool {
+    let mut nodes = plan.nodes.iter();
+    let is_there = nodes.any(|node| {
+        node.node_id == action.target_node_id && node.state() == ClusterNodeState::Active
+    });
+    let mut copies = plan.replicas.iter();
+    action.hands_over
+        && is_there
+        && copies.any(|copy| {
+            copy.shard_id == action.shard_id
+                && copy.node_id == action.target_node_id
+                && copy.asks_to_close_for == action.action_id
+        })
+}
+
+/// The action for which node `node_id` takes no writes for its copy of `shard_id`,
+/// if `plan` has one: the target of a move waits for the last rows, another node
+/// has taken the shard over while this one was lost, or the copy is to go.
+pub(crate) fn closes_for<'a>(
+    node_id: &str,
+    shard_id: &str,
+    plan: &'a ClusterPlan,
+) -> Option<&'a PlacementAction> {
+    let mut copies = plan.replicas.iter();
+    let record = copies.find(|copy| copy.shard_id == shard_id && copy.node_id == node_id);
+    let is_replaced = record.is_some_and(|copy| copy.role() != ShardReplicaRole::Primary);
+    let gives_up = |action: &&PlacementAction| match action.kind() {
+        PlacementActionKind::DropReplica => action.target_node_id == node_id,
+        _ => {
+            action.hands_over
+                && action.source_node_id == node_id
+                && (is_replaced || is_awaited(action, plan))
+        }
+    };
+    let mut actions = plan.actions.iter();
+    actions.find(|action| action.shard_id == shard_id && gives_up(action))
+}
+
+/// Whether nobody can write to the shard of `action` until its target has the
+/// last rows.
+fn holds_up_writes(action: &PlacementAction, plan: &ClusterPlan) -> bool {
+    let mut copies = plan.replicas.iter();
+    let is_from_the_primary = copies.any(|copy| {
+        copy.shard_id == action.shard_id
+            && copy.node_id == action.source_node_id
+            && copy.role() == ShardReplicaRole::Primary
+    });
+    is_from_the_primary && is_awaited(action, plan)
+}
+
+/// Whether a node can be busy with `action` for longer than a round.
+pub(super) fn can_take_long(action: &PlacementAction, plan: &ClusterPlan) -> bool {
+    match action.kind() {
+        PlacementActionKind::CopyReplica => !holds_up_writes(action, plan),
+        PlacementActionKind::SplitShard => true,
+        _ => false,
+    }
+}
+
+impl NodeAgent {
+    /// Whether `action` can take long, and a shard that moves to or from this
+    /// node waits for its last rows by now. That shard takes no writes until
+    /// this node has done its part, so the action has to wait.
+    pub(super) fn waits_for_a_move(&self, action: &PlacementAction, plan: &ClusterPlan) -> bool {
+        let node_id = &self.inner.config.node_id;
+        let is_here =
+            |it: &PlacementAction| [&it.source_node_id, &it.target_node_id].contains(&node_id);
+        let mut actions = plan.actions.iter();
+        can_take_long(action, plan) && actions.any(|it| is_here(it) && holds_up_writes(it, plan))
+    }
+
+    /// Close each shard that another node is ready to take over, and open one
+    /// again whose move was called off. A copy takes writes while it is the primary.
+    pub(super) async fn settle_moves(&self, plan: &ClusterPlan) -> Result<(), String> {
+        let mut failed = Vec::new();
+        for shard_id in self.shard_ids() {
+            if let Some(shard) = self.served(&shard_id) {
+                if let Err(error) = self.settle_move(&shard, plan).await {
+                    failed.push(format!("move of {shard_id:?}: {error}"));
+                }
+            }
+        }
+        match failed.is_empty() {
+            true => Ok(()),
+            false => Err(failed.join("; ")),
+        }
+    }
+
+    async fn settle_move(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
+        let (node_id, shard_id) = (&self.inner.config.node_id, &shard.shard_id);
+        if let Some(action) = closes_for(node_id, shard_id, plan) {
+            if self.is_primary_of(shard_id, plan) && !self.closes_behind_whole_rows(shard)? {
+                return Ok(());
+            }
+            self.close(shard, action.action_id)?;
+            return match action.kind() {
+                PlacementActionKind::DropReplica => Ok(()),
+                // The move waits for this report.
+                _ => self.report_shard_with(shard_id, plan).await.map(drop),
+            };
+        }
+        if self.is_primary_of(shard_id, plan) {
+            shard.node.let_new_rows_in();
+            if shard.node.keeps_clients_out(MOVES) {
+                self.open_again(shard, plan).await?;
+            }
+            return self.lead(shard);
+        }
+        if self.record_here(shard_id, plan).is_some() {
+            shard.node.follow_a_primary();
+        }
+        Ok(())
+    }
+
+    /// Whether the primary is closed for clients now. While a row lacks its vector
+    /// or its document, or a call is under way, they bring that and begin nothing
+    /// new. When nothing comes for a row, they are let in again, and this fails.
+    fn closes_behind_whole_rows(&self, shard: &ServedShard) -> Result<bool, String> {
+        match shard.node.close_after_open_rows(MOVES) {
+            Closing::Closed => Ok(true),
+            Closing::WaitsForClients => Ok(false),
+            Closing::WaitsForItsRows => {
+                Err("its rows are on their way back from its log".to_string())
+            }
+            Closing::GivenUp => Err(
+                "a row lacks its vector or its document, and none has become whole for a round. \
+                 So the shard takes new rows again, and does not move yet"
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Let clients begin new rows wherever a shard still waited for open ones. The
+    /// plane has not heard of that and does not have to.
+    pub(super) fn let_new_rows_in(&self) {
+        for shard_id in self.shard_ids() {
+            if let Some(shard) = self.served(&shard_id) {
+                shard.node.let_new_rows_in();
+            }
+        }
+    }
+
+    /// The copy here is the primary one. From now on it can have rows that no other
+    /// has, so its node writes that down before it lets clients in.
+    pub(super) fn lead(&self, shard: &ServedShard) -> Result<(), String> {
+        if shard.placed.as_ref().is_some_and(|placed| !placed.leads) {
+            self.update_placed(&shard.shard_id, |placed| placed.leads = true)?;
+        }
+        shard.node.lead();
+        Ok(())
+    }
+
+    /// The plane hears of it first, and refuses when the shard has moved: `plan`
+    /// can be older than that.
+    async fn open_again(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
+        let mut turn = self.turn().await;
+        let opened = || async {
+            let replica = self.replica_state(shard, plan).await?;
+            Ok(replica.map(|replica| ShardReplicaState {
+                closed_for: 0,
+                ..replica
+            }))
+        };
+        self.send_report(&mut turn, opened).await?;
+        self.lift(turn, shard)
+    }
+
+    /// The turn ends after it, so the next one who tells the plane of the shard
+    /// finds it open.
+    fn lift(&self, _turn: Turn<'_>, shard: &ServedShard) -> Result<(), String> {
+        self.forget_move(&shard.shard_id)?;
+        shard.node.lift_ingest_fence(MOVES);
+        Ok(())
+    }
+
+    /// Every row that a client has written is in the shard after this, or
+    /// refused.
+    pub(super) fn close(&self, shard: &ServedShard, action: u64) -> Result<(), String> {
+        if self.closed_for(shard) == action {
+            return Ok(());
+        }
+        let record = self.record_of_move(&shard.shard_id)?;
+        let dir = record.parent().expect("it is in the folder of the moves");
+        let text = toml::to_string(&Closed { action });
+        let text = text.map_err(|error| format!("encode {}: {error}", record.display()))?;
+        publish_toml(dir, &record, &text)?;
+        shard.node.close_for_a_move(MOVES);
+        Ok(())
+    }
+
+    /// The action that `shard` is closed for, and 0 when clients can write to it
+    /// or nobody knows any more.
+    pub(super) fn closed_for(&self, shard: &ServedShard) -> u64 {
+        if !shard.node.keeps_clients_out(MOVES) {
+            return 0;
+        }
+        let record = self.record_of_move(&shard.shard_id);
+        let closed = record.and_then(|record| load_toml::<Closed>(&record));
+        closed.ok().flatten().map_or(0, |closed| closed.action)
+    }
+
+    /// The shard takes writes again, or is no longer here.
+    pub(super) fn forget_move(&self, shard_id: &str) -> Result<(), String> {
+        remove_mark(&self.record_of_move(shard_id)?)
+    }
+
+    fn record_of_move(&self, shard_id: &str) -> Result<PathBuf, String> {
+        let config = &self.inner.config;
+        record_of_move(&config.data_dir, &config.collection, shard_id)
+    }
+
+    /// Whether the plan has `source` as closed for `action`, or its copy stays.
+    /// Its node closes it when it sees that this copy waits, so a later plan says
+    /// so. However old that plan is: the plane does not take the end of an action
+    /// for which the source has let clients in again.
+    pub(super) fn has_the_last_rows(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+    ) -> bool {
+        if !action.hands_over || source.closed_for == action.action_id {
+            return true;
+        }
+        eprintln!(
+            "node {:?}: the copy of shard {:?} waits until node {:?} takes no more writes for it \
+             (action {})",
+            self.inner.config.node_id, action.shard_id, source.node_id, action.action_id
+        );
+        false
+    }
+
+    /// Complete the copy that `action` asked for before it became the primary.
+    /// Clients write to it since, so it takes neither the image nor the log of
+    /// `source` any more. The plane can have the old copy removed after this, so
+    /// it fails while that one has a row that this one lacks.
+    pub(super) async fn complete_as_primary(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        let shard_id = &action.shard_id;
+        let shard = self.served(shard_id);
+        let shard = shard.ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
+        let (from, addr) = (&source.node_id, &source.addr);
+        if !self.has_the_last_rows(action, source) {
+            return Ok(());
+        }
+        let placed = shard.placed.clone().unwrap_or_default();
+        if !placed.installed || &placed.image_of != from {
+            return Err(format!(
+                "the primary of shard {shard_id:?} is not known to have the rows of node {from:?}, \
+                 so the old copy there is not given up"
+            ));
+        }
+        let cursor = ReplicaCursor {
+            primary: addr.clone(),
+            replica: shard.addr.clone(),
+            wal_generation: placed.cursor_generation,
+            clock: placed.cursor_clock,
+        };
+        if is_behind(&cursor).await? {
+            return Err(format!(
+                "node {from:?} has taken writes for shard {shard_id:?} that the primary lacks, so \
+                 the old copy there is not given up"
+            ));
+        }
+        let mut turn = self.turn().await;
+        let Some(mut output) = self.replica_state(&shard, plan).await? else {
+            return Err(format!("shard {shard_id:?} has no hash range"));
+        };
+        output.role = ShardReplicaRole::Replica as i32;
+        self.finish_copy(&mut turn, action, output, addr).await
+    }
+}

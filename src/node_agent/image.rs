@@ -36,8 +36,9 @@ impl Drop for ClientsOut<'_> {
 impl NodeAgent {
     /// Give the copy the image of `source`. One that is ready stays ready
     /// throughout: the plane can make it the primary at any time, and it has
-    /// one of the two images as a whole then. One that has become the primary
-    /// before the image is in its place keeps what it has.
+    /// one of the two images as a whole then. It keeps what it has when it has
+    /// become the primary before the image is in its place, or when the plane
+    /// does not want the image any more: `source` can lack rows by now.
     pub(super) async fn take_image(
         &self,
         action: &PlacementAction,
@@ -52,6 +53,7 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
+        node.follow_a_primary();
         let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
@@ -61,7 +63,7 @@ impl NodeAgent {
                     "the copy of shard {shard_id:?} here has become the primary; it keeps what it \
                      has"
                 )),
-                Ok(_) => None,
+                Ok(now) => is_taken_back(action, &now),
                 Err(error) => Some(error),
             };
             if let Some(refused) = refused {
@@ -88,11 +90,24 @@ impl NodeAgent {
             placed.ready = is_ready;
             placed.installed = true;
             placed.image_of = source.node_id.clone();
+            placed.leads = false;
             placed.source_generation = action.target_generation;
             (placed.cursor_generation, placed.cursor_clock) = cutoff;
         })?;
         Ok(())
     }
+}
+
+/// Why no image has to come for `action`, if `plan` does not have it any more.
+fn is_taken_back(action: &PlacementAction, plan: &ClusterPlan) -> Option<String> {
+    let mut listed = plan.actions.iter();
+    let is_listed = listed.any(|it| it.action_id == action.action_id);
+    (!is_listed).then(|| {
+        format!(
+            "the plane has taken action {} back; the copy of shard {:?} here keeps what it has",
+            action.action_id, action.shard_id
+        )
+    })
 }
 
 /// The image of `source`, beside the shard of `node`, whole and checked.

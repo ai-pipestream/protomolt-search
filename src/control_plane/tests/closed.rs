@@ -150,7 +150,9 @@ fn a_replica_takes_over_when_the_node_of_a_closed_primary_is_lost() {
             primary.unwrap().node_id
         };
         let lost = pair.a.expires_unix_ms;
-        register(&pair.plane, "b", "http://b", "b", lost - 1);
+        let b = register(&pair.plane, "b", "http://b", "b", lost - 1);
+        let copy = copy_of("s0", ShardReplicaRole::Replica);
+        report_replica(&pair.plane, &b, copy, lost - 1);
         assert_eq!(primary(lost - 1), "a", "{is_draining}");
         assert_eq!(primary(lost), "b", "{is_draining}");
         // It comes back, and its copy is still closed.
@@ -264,6 +266,65 @@ fn a_copy_that_is_closed_before_it_is_done_is_made_elsewhere() {
     assert_eq!(targets(), ["c"]);
 }
 
+/// The node says that its configuration has the shard when the plane wants to make
+/// a copy there. It would refuse that each time.
+#[test]
+fn a_node_that_is_configured_for_a_shard_gets_no_copy() {
+    let pair = Pair::new(ControlPolicy::default());
+    let on_b = |ready: bool| {
+        let copy = ShardReplicaState {
+            configured: true,
+            ready,
+            ..copy_of("s0", ShardReplicaRole::Replica)
+        };
+        report_replica(&pair.plane, &pair.b, copy, NOW);
+        let copies = pair.plan().replicas;
+        let is_named = |it: &ShardReplicaState| it.node_id == "b" && it.configured;
+        assert!(copies.iter().any(is_named), "{copies:?}");
+    };
+    let to = |node_id: &str| [(PlacementActionKind::CopyReplica, node_id.to_string())];
+    let emptied = DrainNodeRequest {
+        collection: String::new(),
+        node_id: "a".into(),
+        lease_token: pair.a.lease_token,
+    };
+    pair.plane.drain(emptied, NOW).unwrap();
+    assert_eq!(pair.queued(), to("b"));
+    for ready in [true, false] {
+        on_b(ready);
+        assert_eq!(pair.queued(), []);
+        let [(kind, reason)] = &pair.refusals()[..] else {
+            panic!("{:?}", pair.refusals());
+        };
+        assert_eq!(*kind, PlacementActionKind::CopyReplica);
+        for named in ["\"s0\"", "\"a\"", "\"b\" is in its configuration"] {
+            assert!(reason.contains(named), "{reason}");
+        }
+    }
+    join(&pair.plane, "c");
+    assert_eq!(pair.queued(), to("c"));
+    on_b(true);
+    assert_eq!(pair.queued(), to("c"));
+    assert_eq!(pair.refusals(), []);
+}
+
+/// The plan names no copy that stands in the way when a node is alone.
+#[test]
+fn a_primary_from_a_configuration_does_not_stand_in_its_own_way() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy::default());
+    let a = join(&plane, "a");
+    let copy = ShardReplicaState {
+        configured: true,
+        ..copy_of("s0", ShardReplicaRole::Primary)
+    };
+    report_replica(&plane, &a, copy, NOW);
+    let plan = plane.reconcile(false, NOW).unwrap().0;
+    assert_eq!(plan.refused_actions, []);
+    join(&plane, "b");
+    let plan = plane.reconcile(false, NOW).unwrap().0;
+    assert_eq!(plan.actions[0].target_node_id, "b");
+}
+
 /// A shard has three copies, and that on `c` is to go. The others are no
 /// reason to remove it while they are closed.
 #[test]
@@ -288,13 +349,14 @@ fn a_removal_waits_while_the_other_copies_are_closed() {
 }
 
 #[test]
-fn a_report_of_a_copy_that_is_ready_and_closed_is_refused() {
+fn a_report_of_a_copy_in_two_states_is_refused() {
     let pair = Pair::new(ControlPolicy::default());
     let report = |replica: ShardReplicaState| {
         let request = ReportShardRequest {
             collection: String::new(),
             node_id: "a".into(),
             lease_token: pair.a.lease_token,
+            number: next_number(),
             replica: Some(replica),
         };
         pair.plane.report(request, NOW)
@@ -303,9 +365,21 @@ fn a_report_of_a_copy_that_is_ready_and_closed_is_refused() {
         ready: true,
         ..closed(&copy_of("s0", ShardReplicaRole::Primary))
     };
-    let error = report(both.clone()).unwrap_err();
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert!(error.message().contains("ready and closed"), "{error:?}");
+    let ready_and_removed = ShardReplicaState {
+        removed: true,
+        closed: String::new(),
+        ..both.clone()
+    };
+    let closed_and_removed = ShardReplicaState {
+        removed: true,
+        ready: false,
+        ..both.clone()
+    };
+    for copy in [both.clone(), ready_and_removed, closed_and_removed] {
+        let error = report(copy).unwrap_err();
+        assert_eq!(error.code(), tonic::Code::InvalidArgument);
+        assert!(error.message().contains("more than one of"), "{error:?}");
+    }
     let state = pair.plane.lock_state().unwrap();
     let error = DurableControlPlane::checked_output(&state, "a", both).unwrap_err();
     assert!(error.message().contains("no closed reason"), "{error:?}");
@@ -322,6 +396,7 @@ fn a_report_of_a_closed_copy_that_the_plane_does_not_have_is_refused() {
         collection: String::new(),
         node_id: "c".into(),
         lease_token: c.lease_token,
+        number: next_number(),
         replica: Some(copy),
     };
     let error = pair.plane.report(request, NOW).unwrap_err();

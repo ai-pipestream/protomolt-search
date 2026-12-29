@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::RwLockWriteGuard;
 
+use tonic::Code;
+
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 
@@ -70,6 +72,54 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
     install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
     node.fence_clients(REASON.to_string());
     assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
+}
+
+/// It takes what its primary has, and may write its own rows anew. Nothing else
+/// comes in before it is the primary itself.
+#[test]
+fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
+    let (node, path) = node("follows");
+    let let_in = [
+        ("a replay", Brings::Replay),
+        ("an image", Brings::Image),
+        ("a compaction", Brings::Rewrite),
+    ];
+    let kept_out = [
+        ("a document", Brings::Part(RowPart::Document)),
+        ("a vector", Brings::Part(RowPart::Vector)),
+        ("another write", Brings::Other),
+    ];
+    node.follow_a_primary();
+    for (sent, brings) in let_in {
+        node.check_fence_for(brings).expect(sent);
+    }
+    for (sent, brings) in kept_out {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{sent}");
+        assert!(refused.message().contains("another node has the primary"));
+    }
+    let calibration = crate::harness::embedded_backend_request(8, 4, &[0.0; 8], &[1.0; 8]);
+    let refused = node.apply_backend_config(calibration.clone()).unwrap_err();
+    assert!(refused.message().contains("another node has the primary"));
+    // The searches that come later would wait each time that the agent asks.
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    node.follow_a_primary();
+    node.lead();
+    for (sent, brings) in let_in.into_iter().chain(kept_out) {
+        node.check_fence_for(brings).expect(sent);
+    }
+    assert!(!node.apply_backend_config(calibration).unwrap());
+}
+
+/// A compaction starts the log anew, and what catches up with that begins anew.
+#[test]
+fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
+    let (node, _) = node("closed-as-a-copy");
+    node.follow_a_primary();
+    node.check_ingest_fence().unwrap();
+    node.fence_clients(REASON.to_string());
+    let refused = node.check_ingest_fence().unwrap_err();
+    assert!(refused.message().contains(REASON), "{refused}");
 }
 
 /// Who takes the write lock of a shard without asking for the fence on the
@@ -150,6 +200,41 @@ fn a_shard_that_is_the_primary_again_is_no_copy() {
     for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
         let refused = node.check_fence_for(brings).expect_err(sent);
         assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
+/// Its client hears what the shard has, also when the shard closes as the call comes to
+/// its end. A call that goes on for longer is cut off, because the shard would never
+/// move, and a new one can be sent again.
+#[tokio::test]
+async fn a_call_has_a_round_to_end_before_its_shard_closes() {
+    let (node, _) = node("last-call");
+    let close = || node.close_after_open_rows(REASON);
+    let begin = || node.for_stream(Brings::Part(RowPart::Document));
+    for (closes, ends) in [(false, true), (true, true), (true, false)] {
+        let served = async {
+            let _call = node.claim_ingest().unwrap();
+            assert_eq!(close(), crate::node::Closing::WaitsForClients);
+            let too_late = begin().unless_fenced(async { Ok(()) }).await;
+            assert_eq!(too_late.unwrap_err().code(), Code::Unavailable);
+            if closes {
+                assert_eq!(close(), crate::node::Closing::Closed);
+            }
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        match begin().unless_fenced(served).await {
+            Ok(()) => assert!(ends),
+            Err(cut_off) => {
+                assert!(!ends, "{cut_off}");
+                assert_eq!(cut_off.code(), Code::FailedPrecondition);
+                assert!(cut_off.message().contains("so far is in the shard"));
+            }
+        }
+        assert_eq!(close(), crate::node::Closing::Closed);
+        node.lift_ingest_fence(REASON);
     }
 }
 

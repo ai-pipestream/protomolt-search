@@ -132,15 +132,17 @@ impl Scene {
         scene.a.register().await.unwrap();
         scene.b.register().await.unwrap();
         scene.is_copied().await;
-        let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
-            .await
-            .unwrap();
-        primary
-            .compact_shard(CompactShardRequest::default())
-            .await
-            .unwrap();
-        assert_eq!(scene.a.report_all().await, Ok(1));
+        scene.begin_a_new_log().await;
         scene
+    }
+
+    /// `a` compacts the shard and tells the plane.
+    async fn begin_a_new_log(&self) {
+        let primary = NodeServiceClient::connect(self.a_addr.clone()).await;
+        let mut primary = primary.unwrap();
+        let compacted = primary.compact_shard(CompactShardRequest::default());
+        compacted.await.unwrap();
+        assert_eq!(self.a.report_all().await, Ok(1));
     }
 
     fn copy(&self) -> Option<NodeServiceImpl> {
@@ -202,7 +204,7 @@ impl Scene {
     }
 
     /// `b` is the primary, the route leads there, and it takes a write on top
-    /// of `texts`.
+    /// of `texts` once it knows.
     async fn b_has_taken_over(&self, texts: &[&str]) {
         let copy = self.copy().unwrap();
         assert_eq!(copy.fence_of_clients(), None);
@@ -213,6 +215,7 @@ impl Scene {
         assert!(b.ready && b.role() == ShardReplicaRole::Primary, "{plan:?}");
         assert_eq!(b.generation, self.b.placed("s0").unwrap().source_generation);
         assert_eq!(plan.topology[0].addr, b.addr);
+        self.b.settle_moves(&plan).await.unwrap();
         add(&b.addr, ["one after", "two after"]).await;
         assert_eq!(texts_of(&copy).await.len(), texts.len() + 2);
     }
@@ -370,6 +373,32 @@ async fn no_image_goes_over_a_copy_that_has_just_taken_over() {
     assert!(failed.contains("has become the primary"), "{failed}");
     assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
     scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// The log of `a` starts anew once more while the image is on its way, so the
+/// plane plans another copy in place of this one.
+#[tokio::test]
+async fn no_image_goes_over_a_ready_copy_once_the_plane_wants_another() {
+    let scene = Scene::new("taken-back", |scene| async move {
+        if scene.b.inner.stats.installs.load(Ordering::Relaxed) > 1 {
+            return;
+        }
+        scene.begin_a_new_log().await;
+    })
+    .await;
+    let before = scene.b.placed("s0").unwrap();
+    let failed = scene.b.run_once().await.unwrap_err();
+    assert!(failed.contains("has taken action"), "{failed}");
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
+    let after = scene.b.placed("s0").unwrap();
+    // Its log goes on from nowhere, so it can take no shard over for now.
+    let kept = PlacedShard {
+        asks_to_close_for: 0,
+        ..before
+    };
+    assert_eq!(after, kept);
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
     scene.end();
 }
 
