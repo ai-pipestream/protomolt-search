@@ -40,6 +40,8 @@ mod old_log_tests;
 #[cfg(test)]
 mod plane_restart_tests;
 #[cfg(test)]
+mod replaced_copy_tests;
+#[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
 mod takeover_tests;
@@ -81,6 +83,7 @@ mod ports;
 #[cfg(test)]
 mod ports_tests;
 mod reopen;
+mod replaced;
 #[cfg(test)]
 mod report_tests;
 mod reports;

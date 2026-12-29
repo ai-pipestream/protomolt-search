@@ -8382,9 +8382,32 @@ message ClusterPlan {
   // it has left, so a plane that starts over empty is followed at once
   // and a late answer of the one before changes nothing. A state restored
   // from a backup keeps its id and its older revisions, which agents do
-  // not follow (docs/cluster-control.md). Number 11 is taken on another
-  // branch.
+  // not follow until its revision has passed the last they took; then they
+  // do, and a backup from before a takeover gives up the rows the new
+  // primary took since, unless that copy is forced to be the primary
+  // first (docs/cluster-control.md, "Control states"; issue #355).
+  // Number 11 is taken on another branch.
   string control_history = 12;
+  // The shards that splits and merges have replaced, as the plane keeps them
+  // in mind (the latest ones, and each that still has a copy to remove). A
+  // node whose copy matches one by name, hash range and first document id,
+  // at that generation or below, takes no more rows from clients into it,
+  // since no search reads them, and removes it when the plan lists the
+  // removal. A shard that is not on record is no such proof: a plane
+  // restored from a backup older than the shard, or one started over empty,
+  // has none either (docs/cluster-control.md, "Shard split").
+  repeated ReplacedShard replaced_shards = 13;
+}
+
+// A shard that a split or a merge has replaced, as it was then.
+message ReplacedShard {
+  string shard_id = 1;
+  // The generation it was replaced at. Every output has a higher one.
+  uint64 generation = 2;
+  uint64 hash_lo = 3;
+  uint64 hash_hi = 4;
+  // The first document id of the shard.
+  uint64 slot_offset = 5;
 }
 
 // ---------------------------------------------------------------------------

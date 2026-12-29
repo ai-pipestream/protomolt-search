@@ -18,7 +18,7 @@ use crate::pb::{
 };
 
 /// The texts of the first rows of the shard at `addr`.
-async fn texts_at(addr: &str) -> Vec<String> {
+pub(super) async fn texts_at(addr: &str) -> Vec<String> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let request = GetDocumentsRequest {
         doc_ids: (0..40).collect(),

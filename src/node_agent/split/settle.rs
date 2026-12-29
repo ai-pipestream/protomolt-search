@@ -42,6 +42,9 @@ pub(in crate::node_agent) fn restore_placed_fences(
         true => node.lead(),
         false => node.follow_a_primary(),
     };
+    if placed.replaced {
+        node.fence_clients(super::super::replaced::REPLACED.to_string());
+    }
     restore_move_fence(data_dir, collection, shard_id, node);
     fence_open_split(data_dir, collection, shard_id, Some(placed), node);
 }
