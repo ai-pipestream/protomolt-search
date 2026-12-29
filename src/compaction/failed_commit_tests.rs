@@ -480,7 +480,6 @@ fn run_cutover_after_settle() {
     let request = crate::pb::ReadWalRequest {
         generation,
         after_clock: 0,
-        ..Default::default()
     };
     let status = fixture
         .node
