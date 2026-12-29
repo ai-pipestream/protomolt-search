@@ -8,7 +8,7 @@ use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::harness;
 
 use super::hybrid::{cold_over, hybrid};
-use super::hybrid_shards::{one, placed_over};
+use super::hybrid_shards::{one, placed_over, relayed};
 use super::*;
 
 const SHARD_TIMEOUT_MS: u32 = 20_000;
@@ -88,8 +88,14 @@ async fn sorted_fleet() -> Fleet {
 
 /// The fleet as the children of one relay, which knows the placement.
 async fn below_a_relay(fleet: &Fleet) -> CoordinatorServiceImpl {
+    below_a_patient_relay(fleet, FanoutLimits::default().version_check_timeout).await
+}
+
+/// The same with a relay that gives the version check `wait`.
+async fn below_a_patient_relay(fleet: &Fleet, wait: Duration) -> CoordinatorServiceImpl {
     let limits = FanoutLimits {
         shard_timeout: Duration::from_millis(SHARD_TIMEOUT_MS.into()),
+        version_check_timeout: wait,
         ..Default::default()
     };
     let below = placed_over(&fleet.links).with_limits(limits);
@@ -203,5 +209,57 @@ async fn remembered_searches_miss_the_shard_they_want_when_it_is_down() {
             partial.is_err() || partial.as_ref().unwrap().1 != QueryStatus::Success,
             "{search:?}: {partial:?}"
         );
+    }
+}
+
+/// No call names rows once a relay is in the fleet, so a shard that the filter
+/// rules out is asked for its version beside a cascade's scoring too: a write
+/// there refuses the remembered counts, and one that is gone or frozen is done
+/// without. The relay stands before that shard, before the other, or both.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cascade_beside_a_relay_checks_the_counts_of_a_ruled_out_shard() {
+    for behind in [&[0][..], &[1], &[0, 1]] {
+        let fleet = sorted_fleet().await;
+        let mut links = fleet.links.clone();
+        for shard in behind {
+            links[*shard] = relayed(&links[*shard]).await;
+        }
+        let service = placed_over(&links);
+        let search = Search::Hybrid(FusionMode::Cascade);
+        let whole = ask(&service, search, false).await.unwrap();
+        fleet.faults[0].take_down(tonic::Code::Unavailable);
+        let found = ask(&service, search, false).await;
+        assert_eq!(found.unwrap(), whole, "{behind:?}");
+        fleet.faults[0].freeze();
+        let found = tokio::time::timeout(SOON, ask(&service, search, false)).await;
+        assert_eq!(found.unwrap().unwrap(), whole, "{behind:?}");
+        fleet.faults[0].heal();
+        one(&fleet.nodes[0], "row 5", target()).await;
+        let found = ask(&service, search, false).await.unwrap();
+        assert_ne!(found, whole, "{behind:?}");
+        let now = ask(&placed_over(&links), search, false).await.unwrap();
+        assert_eq!(found, now, "{behind:?}");
+    }
+}
+
+/// A relay whose version check may take longer than its caller waits still
+/// answers in time without a frozen child that the filter rules out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_answers_within_its_callers_time_beside_a_frozen_child() {
+    let fleet = sorted_fleet().await;
+    let service = below_a_patient_relay(&fleet, 4 * SOON).await;
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        let search = HybridSearchRequest {
+            filter: BLUE.into(),
+            allow_partial_results: Some(false),
+            shard_timeout_ms: Some(2_000),
+            ..hybrid(mode)
+        };
+        let found = || service.hybrid_search(Request::new(search.clone()));
+        let whole = found().await.unwrap().into_inner();
+        fleet.faults[0].hang("TermStats");
+        let beside = found().await;
+        fleet.faults[0].heal();
+        assert_eq!(beside.unwrap().into_inner().hits, whole.hits, "{mode:?}");
     }
 }

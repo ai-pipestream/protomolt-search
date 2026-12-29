@@ -349,6 +349,8 @@ impl<'a> HybridRound<'a> {
             floor_clamp_min: self.query.input.filters.floor_clamp_min,
             tie_complete: self.query.legs.cut_is_tie_complete(),
             as_of: self.claims[shard].as_of(),
+            // Told by the fan-out that sends it.
+            caller_timeout_ms: None,
         }
     }
 }

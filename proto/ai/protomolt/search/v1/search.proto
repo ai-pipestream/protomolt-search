@@ -5662,6 +5662,10 @@ message ShardLegsRequest {
   // added or deleted since. The global statistics must be of the same version,
   // and so must the claims beside it. A relay refuses it.
   RowsAsOf as_of = 31;
+  // How long the caller waits for this answer, in milliseconds. A relay waits
+  // at most half of it for a child that the filter rules out, so that it still
+  // answers in time without that child. Unset: the caller did not say.
+  optional uint32 caller_timeout_ms = 32;
 }
 
 // One raw leg hit.

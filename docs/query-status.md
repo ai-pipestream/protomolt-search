@@ -365,7 +365,9 @@ search takes no row from it, so it does not wait the shard timeout for it.
 It takes 1 to 3600000 ms. The check runs beside the scoring calls. A shard that
 says nothing in this time is treated like one that can't be reached: its cached
 counts stay in use, it is not counted as lost, and the answer is whole. Relays use
-the same setting for their children.
+the same setting for their children, but wait no longer than half of the shard
+timeout their caller has (`ShardLegsRequest.caller_timeout_ms`), so that a frozen
+child the search does not need never costs the caller the whole relay.
 
 The default is far above what a healthy shard needs, since the check does no
 search work, and far below what a user would notice as a hang. A shard slower than

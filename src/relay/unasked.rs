@@ -20,12 +20,18 @@ impl RelayService {
     /// says nothing within the version check timeout, stay in use, so the
     /// parent does not lose this relay over a child whose rows it does not
     /// want. A later answer with another version forgets the parent's claim.
+    ///
+    /// `patience` is how long the parent waits for this relay, if it said so. A
+    /// child it does not want is given at most half of that.
     pub(super) async fn check_unasked_children(
         &self,
         opened: &Opened,
         mask: Option<&ShardMask>,
         timeout: Option<Duration>,
+        patience: Option<Duration>,
     ) -> Result<(), Status> {
+        let spared = patience.into_iter().chain(timeout).min();
+        let spared = spared.map(|patience| patience / 2);
         let deadline = opened.frozen.fanout_deadline();
         let mut reads = tokio::task::JoinSet::new();
         for (shard, (addr, claim)) in opened.children.iter().zip(&opened.claims).enumerate() {
@@ -53,7 +59,7 @@ impl RelayService {
                     tokens.outdated(&child, claim);
                 }
             };
-            let read = opened.frozen.version_in_time(addr, read, heard);
+            let read = opened.frozen.version_in_time(addr, spared, read, heard);
             reads.spawn(async move { (shard, read.await) });
         }
         while let Some(read) = reads.join_next().await {

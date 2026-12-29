@@ -76,7 +76,7 @@ impl<'a> DecomposedRun<'a> {
             if self.mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
                 continue;
             }
-            let request = self.round.shard_request(
+            let mut request = self.round.shard_request(
                 coordinator.bm25_params,
                 shard,
                 ShardVectorRead {
@@ -91,6 +91,7 @@ impl<'a> DecomposedRun<'a> {
                 true,
                 true,
             );
+            request.caller_timeout_ms = Some(coordinator.fanout_timeout_ms());
             let mut client = coordinator.node_client(node)?;
             let asked = coordinator.shard_call(shard, coordinator.fanout_deadline());
             tasks.push(tokio::spawn(async move {
