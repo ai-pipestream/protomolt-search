@@ -154,3 +154,24 @@ async fn a_version_from_before_a_compaction_is_refused_at_the_same_count_of_chan
     let refused = answers(&node, &versions[0]).await.unwrap_err();
     assert!(is_stale_stats_epoch(&refused), "{refused}");
 }
+
+/// Whichever call of a query finds that its shard has started anew, the
+/// refusal carries the mark that tells a caller why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_refused_for_a_version_that_ended_says_so() {
+    let ways = queries();
+    let pool = &ways[4].1;
+    for rpc in ["StreamSearch", "FetchValues"] {
+        let fleet = fleet().await;
+        ask(&fleet.coordinator, pool.clone(), false).await.unwrap();
+        let faults = fleet.faults[0].clone();
+        fleet.faults[0].change_after(rpc, 0, async move {
+            let anew = node(0, None).await;
+            faults.restart_as(anew.as_ref().clone());
+        });
+        let refused = ask(&fleet.coordinator, pool.clone(), false).await;
+        assert!(fleet.faults[0].changed(), "{rpc}");
+        let refused = refused.unwrap_err();
+        assert!(is_stale_stats_epoch(&refused), "{rpc}: {refused}");
+    }
+}
