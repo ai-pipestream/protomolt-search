@@ -115,7 +115,8 @@ async fn a_shard_whose_port_is_taken_is_named_and_opens_once_it_is_free() {
         replication_factor: 1,
         merge_rows: 0,
         ..Default::default()
-    });
+    })
+    .with_a_still_clock();
     let channel = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
     let config = stopped_with_three(&dir, base).await;
     let first = over(channel.clone(), config.clone());

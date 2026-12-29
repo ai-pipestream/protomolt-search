@@ -19,7 +19,13 @@ use crate::pb::{DrainNodeRequest, ShardReplicaRole};
 /// plane's record names `b` the primary. No placement action made this copy, so
 /// the record is set with ForcePromoteReplica; there is no other copy to lose
 /// records to.
-async fn three_with_s0_on_b(dir: &Path) -> (ClusterControlClient<Channel>, [NodeAgent; 3]) {
+type Three = (
+    ClusterControlClient<Channel>,
+    DurableControlPlane,
+    [NodeAgent; 3],
+);
+
+async fn three_with_s0_on_b(dir: &Path) -> Three {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 3,
         split_rows: u64::MAX,
@@ -27,7 +33,8 @@ async fn three_with_s0_on_b(dir: &Path) -> (ClusterControlClient<Channel>, [Node
         merge_rows: 0,
         ..Default::default()
     });
-    let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
+    let clock = plane.with_a_still_clock();
+    let plane = channel_to(ClusterControlService::new(clock.clone()).into_server(1 << 20));
     let mut control = ClusterControlClient::new(plane.clone());
     let agents = ["a", "b", "c"].map(|node_id| {
         let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
@@ -51,7 +58,7 @@ async fn three_with_s0_on_b(dir: &Path) -> (ClusterControlClient<Channel>, [Node
     on_record_as_primary(&mut control, "s0", "b").await;
     a.register().await.unwrap();
     c.register().await.unwrap();
-    (control, agents)
+    (control, clock, agents)
 }
 
 /// What each node holds of s0 after step `nth`.
@@ -85,7 +92,7 @@ async fn print_copies(nth: usize, agents: &[NodeAgent]) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shard_goes_round_nodes_that_are_emptied_in_turn() {
     let dir = directory("in-turn");
-    let (mut control, agents) = three_with_s0_on_b(&dir).await;
+    let (mut control, clock, agents) = three_with_s0_on_b(&dir).await;
     let [a, b, c] = &agents;
     let rounds = async |nodes: &[&NodeAgent]| {
         let mut said = Vec::new();
@@ -116,7 +123,7 @@ async fn a_shard_goes_round_nodes_that_are_emptied_in_turn() {
     ];
     for (nth, (emptied, to, others, is_b_lost)) in steps.into_iter().enumerate() {
         if is_b_lost {
-            lose(&mut control, b).await;
+            lose(&clock, b).await;
         }
         for row in 0..2 {
             let addr = primary().await.addr;

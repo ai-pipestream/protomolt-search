@@ -233,6 +233,7 @@ pub(in crate::node) fn resolve_shard_filters(
         return Ok((None, Some(Bits::empty(n)), total(bm25)));
     };
     let doc_filter = crate::filter::DocFilter {
+        end: None,
         deleted,
         geo: store.resolve_geo_filters(geo_filters, geo_regions),
         pred: filter.map(|f| store.resolve_filter(f)).transpose()?,

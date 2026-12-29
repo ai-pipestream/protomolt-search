@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use tonic::codegen::{http, Service};
 use tonic::server::NamedService;
@@ -64,6 +63,7 @@ where
 struct Scene {
     dir: std::path::PathBuf,
     plane: Channel,
+    clock: DurableControlPlane,
     a: NodeAgent,
     a_addr: String,
     a_server: Mutex<Option<Server>>,
@@ -107,7 +107,9 @@ impl Scene {
             compact_segments: u32::MAX,
             merge_rows: 0,
             ..Default::default()
-        });
+        })
+        .with_a_still_clock();
+        let clock = plane.clone();
         let plane = ClusterControlService::new(plane).into_server(1 << 20);
         let a = agent_with(&dir.join("a-node"), "a", "http://plane", vec![shard]);
         let b = agent_with(&dir.join("b-node"), "b", "http://plane", Vec::new());
@@ -137,6 +139,7 @@ impl Scene {
             Self {
                 dir,
                 plane: channel_to(plane),
+                clock,
                 a,
                 a_addr,
                 a_server: Mutex::new(Some(server)),
@@ -195,17 +198,13 @@ impl Scene {
             lease_ms: 1_000,
             ..Default::default()
         };
-        control.renew_node_lease(last).await.unwrap();
+        let lease = control.renew_node_lease(last).await.unwrap().into_inner();
+        self.clock.let_pass(lease.lease_ms);
+        let request = ReconcileClusterRequest::default();
+        let plan = control.reconcile_cluster(request).await.unwrap();
         let is_lost =
             |it: &ClusterNode| it.node_id == "a" && it.state() == ClusterNodeState::Expired;
-        loop {
-            let request = ReconcileClusterRequest::default();
-            let plan = control.reconcile_cluster(request).await.unwrap();
-            if plan.into_inner().nodes.iter().any(is_lost) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(plan.into_inner().nodes.iter().any(is_lost));
     }
 
     async fn stop_a(&self) {

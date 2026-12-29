@@ -225,6 +225,7 @@ fn search_segment_bm25(
 ) -> Vec<bm25::ScoredDoc> {
     let columns = NoColumns;
     let filter = crate::filter::DocFilter {
+        end: None,
         deleted: live_docs.words(),
         ..Default::default()
     };
