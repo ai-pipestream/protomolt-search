@@ -39,8 +39,9 @@ impl CoordinatorServiceImpl {
     }
 }
 
-/// The most identity bytes the collector holds for the rows in its heap.
-const MAX_HELD_IDENTITY_BYTES: usize = 32 * 1024 * 1024;
+/// The most identity bytes a collector holds for the rows it keeps: no answer
+/// that goes out in one message carries more.
+const MAX_HELD_IDENTITY_BYTES: usize = crate::MAX_MESSAGE_BYTES;
 
 /// A collected row, with the imported identity it arrived with, if any.
 pub(super) struct HeldRow {
@@ -98,17 +99,7 @@ impl RowCollector {
                 bytes.len()
             )));
         }
-        let expected = if self.inline_identities {
-            bytes.len() / 12
-        } else {
-            0
-        };
-        if batch.identities.len() != expected {
-            return Err(Status::internal(format!(
-                "shard {shard} sent {} identities with a batch that requires {expected}",
-                batch.identities.len()
-            )));
-        }
+        check_identity_count(shard, &batch, bytes.len() / 12, self.inline_identities)?;
         let mut identities = batch.identities.into_iter();
         for rec in bytes.as_chunks::<12>().0 {
             let hit = MergedHit {
@@ -123,11 +114,7 @@ impl RowCollector {
         let bytes_of = |row: &HeldRow| identity_bytes(row.identity.as_deref());
         let dropped = self.best.select();
         self.identity_bytes -= dropped.map(|row| bytes_of(&row)).sum::<usize>();
-        if self.identity_bytes > MAX_HELD_IDENTITY_BYTES {
-            return Err(Status::resource_exhausted(
-                "the identities of the collected rows exceed 32 MiB",
-            ));
-        }
+        check_held_identities(self.identity_bytes)?;
         let kth = self.best.last().map(|row| row.hit.score);
         Ok(super::stream_run::BatchUpdate {
             full: kth.is_some(),
@@ -149,17 +136,7 @@ impl RowCollector {
         if !self.best.admits(&row) || !self.seen.insert((hit.shard, hit.vector_id)) {
             return Ok(());
         }
-        if let Some(identity) = &identity {
-            crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(
-                |_| {
-                    Status::failed_precondition(format!(
-                        "shard {} sent an invalid identity for row {}",
-                        hit.shard, hit.vector_id
-                    ))
-                },
-            )?;
-            self.identity_bytes += identity_bytes(Some(identity));
-        }
+        self.identity_bytes += arrived_identity(&hit, identity.as_ref())?;
         self.best.push(HeldRow {
             identity: identity.map(Box::new),
             ..row
@@ -207,7 +184,51 @@ impl RowCollector {
     }
 }
 
-fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
+/// Refuse a batch that does not carry one identity per row where the stream
+/// asked for them, or carries any where it did not.
+pub(super) fn check_identity_count(
+    shard: usize,
+    batch: &crate::pb::StreamSearchBatch,
+    rows: usize,
+    inline_identities: bool,
+) -> Result<(), Status> {
+    let expected = if inline_identities { rows } else { 0 };
+    if batch.identities.len() == expected {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "shard {shard} sent {} identities with a batch that requires {expected}",
+        batch.identities.len()
+    )))
+}
+
+/// Check the identity `hit` arrived with; returns its bytes.
+pub(super) fn arrived_identity(
+    hit: &MergedHit,
+    identity: Option<&crate::pb::DocumentIdentity>,
+) -> Result<usize, Status> {
+    let Some(identity) = identity else {
+        return Ok(0);
+    };
+    crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(|_| {
+        Status::failed_precondition(format!(
+            "shard {} sent an invalid identity for row {}",
+            hit.shard, hit.vector_id
+        ))
+    })?;
+    Ok(identity_bytes(Some(identity)))
+}
+
+pub(super) fn check_held_identities(bytes: usize) -> Result<(), Status> {
+    if bytes > MAX_HELD_IDENTITY_BYTES {
+        return Err(Status::resource_exhausted(
+            "the identities of the collected rows exceed 256 MiB",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
     identity.map_or(0, prost::Message::encoded_len)
 }
 

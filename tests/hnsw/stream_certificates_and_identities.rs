@@ -171,6 +171,7 @@ async fn every_shard_scans_to_its_own_end_and_the_top_hit_resolves_its_identity(
         )
         .with_topology_generation(GENERATION)
         .with_stream_search(true)
+        .with_stream_hnsw(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     // 1. Both shards walk until they converge, and the identity exchange

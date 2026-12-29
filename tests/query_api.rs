@@ -58,6 +58,8 @@ mod collapse_shard_loss;
 mod composites_and_validation;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
+#[path = "query_api/default_route.rs"]
+mod default_route;
 #[path = "query_api/document_expansion_loss.rs"]
 mod document_expansion_loss;
 #[path = "query_api/document_identities.rs"]

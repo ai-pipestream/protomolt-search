@@ -291,6 +291,7 @@ async fn policy_point_serves_patience_on_unary_and_streaming_shapes() {
             .coordinator
             .clone()
             .with_stream_search(streaming)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         let response = run_query(
             &coordinator,

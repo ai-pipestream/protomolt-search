@@ -86,6 +86,7 @@ async fn start_with(swapped: bool) -> Copies {
         coordinator: alone
             .with_replicas(vec![None, Some(addr_2)])
             .with_stream_search(true)
+            .with_stream_hnsw(true)
             .with_allow_partial_results(true),
         primary,
         replica,

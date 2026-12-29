@@ -430,7 +430,7 @@ fn auto_drift_fallback(
     })
 }
 
-fn check_policy_drift(
+pub(super) fn check_policy_drift(
     policy: &DenseExecutionPolicy,
     facts: &DenseProviderFacts,
 ) -> Result<(), String> {

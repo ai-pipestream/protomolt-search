@@ -168,6 +168,7 @@ pub(super) struct StreamState {
     end_reason: Cell<VectorStreamEndReason>,
     emitted: usize,
     units: usize,
+    rows: usize,
     parts: PartCounts,
     regimes: FilterRegimeCounts,
     tail_enumerated_rows: u64,
@@ -184,6 +185,7 @@ impl StreamState {
             end_reason: Cell::new(VectorStreamEndReason::Unspecified),
             emitted: 0,
             units: 0,
+            rows: 0,
             parts: PartCounts {
                 total: parts_total,
                 ..Default::default()
@@ -285,6 +287,7 @@ impl StreamState {
     fn absorb_part(&mut self, summary: &VectorStreamSummary) {
         self.emitted += summary.emitted;
         self.units += summary.units_scanned;
+        self.rows += summary.rows_scanned;
         self.parts.skipped = self.parts.skipped.saturating_add(summary.parts.skipped);
         self.parts.walked = self.parts.walked.saturating_add(summary.parts.walked);
         self.parts.enumerated = self
@@ -324,6 +327,7 @@ impl StreamState {
             query_count,
             emitted: self.emitted,
             units_scanned: self.units,
+            rows_scanned: self.rows,
             completed: !self.stopped.get(),
             end_reason,
             parts: if query_count == 0 {

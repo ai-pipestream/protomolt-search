@@ -210,11 +210,22 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
         hedge_delay: Some(Duration::from_millis(5)),
         ..Default::default()
     };
-    let hedged = shards.both().with_limits(limits).with_stream_search(true);
-    let both = shards.both().with_stream_search(true);
-    let replica = shards.replica_only().with_stream_search(true);
+    let hedged = shards
+        .both()
+        .with_limits(limits)
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
+    let both = shards
+        .both()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
+    let replica = shards
+        .replica_only()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let primary = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
-        .with_stream_search(true);
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let faults = &shards.primary_faults;
     for q in 0..6 {
         let ask = seeded_request(&query_vector(q), Some(true));
@@ -302,7 +313,9 @@ async fn a_request_that_tunes_its_gate_runs_the_seeded_cap() {
         (Some(1_000_000), Some(1)),
     ];
     for stream in [false, true] {
-        let coordinator = coordinator(&addrs).with_stream_search(stream);
+        let coordinator = coordinator(&addrs)
+            .with_stream_search(stream)
+            .with_stream_hnsw(true);
         for (greediness, clamp) in tuned {
             let ask = SearchRequest {
                 floor_greediness_ppm: greediness,
@@ -324,8 +337,10 @@ async fn a_request_that_tunes_its_gate_runs_the_seeded_cap() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_main_pass_walks_under_the_requests_gate_controls() {
     let (addrs, _handles) = fleet(&Faults::default()).await;
-    let unary = coordinator(&addrs);
-    let streamed = coordinator(&addrs).with_stream_search(true);
+    let unary = coordinator(&addrs).with_stream_search(false);
+    let streamed = coordinator(&addrs)
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     // Per route, the work of the main pass's walks and how many pruned.
     let work = async |greediness, clamp| {
         let filters = RequestFilters {
@@ -365,7 +380,10 @@ async fn the_main_pass_walks_under_the_requests_gate_controls() {
 async fn rows_only_the_seed_found_keep_their_rerank_candidates() {
     let unary = identity_fleet().await;
     for stream in [false, true] {
-        let coordinator = unary.clone().with_stream_search(stream);
+        let coordinator = unary
+            .clone()
+            .with_stream_search(stream)
+            .with_stream_hnsw(true);
         for q in 20..26 {
             let ask = SearchRequest {
                 include_rerank_candidate: true,
@@ -389,8 +407,14 @@ async fn rows_only_the_seed_found_keep_their_rerank_candidates() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stream_that_loses_the_copy_of_its_seed_still_tells_of_the_failover() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both().with_stream_search(true);
-    let replica = shards.replica_only().with_stream_search(true);
+    let both = shards
+        .both()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
+    let replica = shards
+        .replica_only()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let ask = seeded_request(&query_vector(4), Some(true));
     let want = search(&replica, local_only(&ask)).await;
     shards
@@ -411,8 +435,13 @@ async fn a_stream_that_loses_the_copy_of_its_seed_still_tells_of_the_failover() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rows_a_dropped_stream_pruned_with_are_not_told_of() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both().with_stream_search(true);
-    let left = identified_coordinator(vec![shards.first.clone()]).with_stream_search(true);
+    let both = shards
+        .both()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
+    let left = identified_coordinator(vec![shards.first.clone()])
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let ask = seeded_request(&query_vector(5), Some(true));
     let want = search(&left, local_only(&ask)).await;
     shards.primary_faults.fail_after_rows(Code::Unavailable);
@@ -436,10 +465,17 @@ async fn rows_a_dropped_stream_pruned_with_are_not_told_of() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_that_breaks_while_candidates_are_resolved_gives_way_to_the_other() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both().with_stream_search(true);
+    let both = shards
+        .both()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let primary = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()])
-        .with_stream_search(true);
-    let replica = shards.replica_only().with_stream_search(true);
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
+    let replica = shards
+        .replica_only()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     for (seeded, partial, replica_breaks) in [
         (false, false, false),
         (false, true, false),
@@ -487,7 +523,10 @@ async fn a_copy_that_breaks_while_candidates_are_resolved_gives_way_to_the_other
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_copies_that_break_while_candidates_are_resolved_end_the_query() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both().with_stream_search(true);
+    let both = shards
+        .both()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let faults = [&shards.primary_faults, &shards.replica_faults];
     for copy in faults {
         copy.rows_then_fail(Code::Unavailable);

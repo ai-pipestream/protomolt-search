@@ -519,7 +519,8 @@ async fn bm25_stream_relay_matches_unary_exactly() {
     let (addrs, handles) = start_doc_shards(&analysis).await;
 
     let unary = CoordinatorServiceImpl::new(addrs.clone())
-        .with_bm25(Some(analysis.clone()), Default::default());
+        .with_bm25(Some(analysis.clone()), Default::default())
+        .with_bm25_stream(false);
     let streamed = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis.clone()), Default::default())
         .with_bm25_stream(true);

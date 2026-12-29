@@ -3671,7 +3671,7 @@ export type StartStreamSearch = Message<"ai.protomolt.search.v1.StartStreamSearc
   /**
    * When true, every batch carries the imported identity of each of its
    * rows, read from the same snapshot the scan scores (see
-   * `StreamSearchBatch.identities`). Not served with `collapse_parents`.
+   * `StreamSearchBatch.identities`).
    *
    * @generated from field: bool inline_identities = 24;
    */
@@ -3744,7 +3744,7 @@ export type StreamIdentityLimits = Message<"ai.protomolt.search.v1.StreamIdentit
 
   /**
    * Maximum encoded StreamSearchResponse containing identities, including
-   * framing within that protobuf message. At most 64 MiB; transport limits
+   * framing within that protobuf message. At most 256 MiB; transport limits
    * still apply. Overflow refuses the whole selection, never truncates it.
    *
    * @generated from field: uint32 max_response_bytes = 2;
@@ -3859,7 +3859,9 @@ export type StreamIdentity = Message<"ai.protomolt.search.v1.StreamIdentity"> & 
   identity?: DocumentIdentity | undefined;
 
   /**
-   * Present when `StartStreamSearch.include_rerank_candidate` was set.
+   * Present when `StartStreamSearch.include_rerank_candidate` was set, for a
+   * row the scan sent. Absent for one under the best `keep_rows` rows, or
+   * `keep_parents` parents, of its shard: it is in no answer.
    *
    * @generated from field: ai.protomolt.search.v1.RerankCandidatePayload rerank_candidate = 3;
    */
