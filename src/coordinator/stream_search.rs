@@ -25,7 +25,7 @@ impl CoordinatorServiceImpl {
                 k,
                 initial_floor,
                 filters,
-                collapse: false,
+                collect: super::stream_run::Collect::Rows,
             })
             .await?;
         Ok(StreamFanoutResult {
@@ -58,6 +58,10 @@ impl Ranked for HeldRow {
 pub(super) struct RowCollector {
     k: usize,
     best: BestRows<HeldRow>,
+    /// For a tie-complete leg, the rows past the best `k` that tie the last
+    /// of them. One row more than a leg may hold is kept: a better row may
+    /// still end the tie, so only a finished leg is refused.
+    tied: Option<Vec<HeldRow>>,
     /// The rows that were ever held.
     seen: RowSet,
     /// Whether every batch carries one identity per row.
@@ -70,9 +74,19 @@ impl RowCollector {
         Self {
             k: k as usize,
             best: BestRows::new(k as usize),
+            tied: None,
             seen: RowSet::with_capacity_and_hasher(k as usize * 2, Default::default()),
             inline_identities,
             identity_bytes: 0,
+        }
+    }
+
+    /// A collector for the leg of a fusion, whose rows come without their
+    /// identities. A `tie_complete` one keeps every row that ties the `k`-th.
+    pub(super) fn leg(k: u32, tie_complete: bool) -> Self {
+        Self {
+            tied: tie_complete.then(Vec::new),
+            ..Self::new(k, false)
         }
     }
 
@@ -116,11 +130,9 @@ impl RowCollector {
             let identity = identity.filter(|identity| !identity.document_key.is_empty());
             self.offer(hit, identity)?;
         }
-        let bytes_of = |row: &HeldRow| identity_bytes(row.identity.as_deref());
-        let dropped = self.best.select();
-        self.identity_bytes -= dropped.map(|row| bytes_of(&row)).sum::<usize>();
+        self.select(false);
         check_held_identities(self.identity_bytes)?;
-        let kth = self.best.last().map(|row| row.hit.score);
+        let kth = self.kth();
         Ok(super::stream_run::BatchUpdate {
             full: kth.is_some(),
             kth,
@@ -138,7 +150,13 @@ impl RowCollector {
             hit,
             identity: None,
         };
-        if !self.best.admits(&row) || !self.seen.insert((hit.shard, hit.vector_id)) {
+        let admitted = self.best.admits(&row);
+        let ties = self.tied.is_some() && self.kth() == Some(hit.score);
+        if !(admitted || ties) || !self.seen.insert((hit.shard, hit.vector_id)) {
+            return Ok(());
+        }
+        if !admitted {
+            self.tie(row);
             return Ok(());
         }
         self.identity_bytes += arrived_identity(&hit, identity.as_ref())?;
@@ -156,8 +174,9 @@ impl RowCollector {
     /// and no floor shared so far accounts for it.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
-        let (taken, kept): (Vec<_>, Vec<_>) =
-            (self.best.take().into_iter()).partition(|row| row.hit.shard == shard);
+        let (taken, kept): (Vec<_>, Vec<_>) = (self.best.take().into_iter())
+            .chain(self.tied.iter_mut().flat_map(std::mem::take))
+            .partition(|row| row.hit.shard == shard);
         for row in kept {
             self.best.push(row);
         }
@@ -183,9 +202,56 @@ impl RowCollector {
         Ok(())
     }
 
-    /// The best `k` rows, best first, each with the identity it arrived with.
-    pub(super) fn finish(self) -> Vec<HeldRow> {
-        self.best.into_sorted()
+    /// Part the best rows from the rest, when enough came in or `now`, and
+    /// let go of the rest but for the ties of a tie-complete leg.
+    fn select(&mut self, now: bool) {
+        let kth = self.kth();
+        let dropped = if now {
+            self.best.settle()
+        } else {
+            self.best.select()
+        };
+        if self.tied.is_none() {
+            let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
+            self.identity_bytes -= bytes.sum::<usize>();
+            return;
+        }
+        // A leg's rows carry no identities.
+        let dropped: Vec<HeldRow> = dropped.collect();
+        if self.kth() != kth {
+            self.tied.iter_mut().for_each(Vec::clear);
+        }
+        for row in dropped {
+            self.tie(row);
+        }
+    }
+
+    /// The score of the last of the best `k` rows, as of the last selection.
+    fn kth(&self) -> Option<f32> {
+        self.best.last().map(|row| row.hit.score)
+    }
+
+    /// Keep a row past the best `k` of a tie-complete leg when it ties the
+    /// last of them.
+    fn tie(&mut self, row: HeldRow) {
+        let kth = self.kth();
+        if let Some(tied) = &mut self.tied {
+            if Some(row.hit.score) == kth && tied.len() <= fusion::MAX_LEG_TIES {
+                tied.push(row);
+            }
+        }
+    }
+
+    /// The best `k` rows and the ties of a tie-complete leg, best first, each
+    /// with the identity it arrived with.
+    pub(super) fn finish(mut self) -> Result<Vec<HeldRow>, Status> {
+        self.select(true);
+        let mut tied = self.tied.take().unwrap_or_default();
+        fusion::LegCut::raw(self.k, true).check("vector", self.k + tied.len())?;
+        let mut all = self.best.into_sorted();
+        tied.sort_unstable_by(HeldRow::rank);
+        all.append(&mut tied);
+        Ok(all)
     }
 }
 
@@ -244,9 +310,7 @@ mod tests {
     impl RowCollector {
         /// Leave only the best `k` rows.
         fn settle(&mut self) {
-            let dropped = self.best.settle();
-            let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
-            self.identity_bytes -= bytes.sum::<usize>();
+            self.select(true);
         }
     }
 
@@ -326,7 +390,7 @@ mod tests {
             assert_eq!(shown.len(), want.len(), "round {round}, k {k}");
             let scores = want.iter().map(|hit| hit.score);
             assert!(shown.iter().map(|row| row.1).eq(scores), "round {round}");
-            let got = rows.finish();
+            let got = rows.finish().unwrap();
             assert_eq!(got.len(), want.len(), "round {round}, k {k}");
             for (got, want) in got.iter().zip(&want) {
                 assert_eq!(cmp_hits(&got.hit, want), std::cmp::Ordering::Equal);

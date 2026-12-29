@@ -350,6 +350,7 @@ fn build_stream_summary(
         fp32_tasks: 0,
         parents_colocated: false,
         rows_version: Vec::new(),
+        data_version: Vec::new(),
     }
 }
 
@@ -517,5 +518,6 @@ fn execute_stream_scan(
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
+    terminal.data_version = guard.data_version()?;
     Ok((terminal, identities))
 }

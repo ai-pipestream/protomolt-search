@@ -429,6 +429,8 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
 
 #[path = "dense_policy_v2/composite_shapes.rs"]
 mod composite_shapes;
+#[path = "dense_policy_v2/composite_walks.rs"]
+mod composite_walks;
 #[path = "dense_policy_v2/selectivity_bitmaps.rs"]
 mod selectivity_bitmaps;
 #[path = "dense_policy_v2/selectivity_once.rs"]

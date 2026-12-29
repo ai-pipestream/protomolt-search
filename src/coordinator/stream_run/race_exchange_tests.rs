@@ -71,7 +71,7 @@ async fn race_then_exchange_told(
             k: 2,
             initial_floor: None,
             filters: &filters,
-            collapse: false,
+            collect: Collect::Rows,
         },
         16,
     );
@@ -149,7 +149,7 @@ async fn a_replica_that_closes_in_the_race_leaves_the_shard_to_its_primary() {
         k: 2,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     let (racer, _asked) = run.fanout.race_stand_in(1);
@@ -214,7 +214,7 @@ async fn asked_again_after_the_seed(
         k: 2,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     let hit = crate::pb::ScoredHit {

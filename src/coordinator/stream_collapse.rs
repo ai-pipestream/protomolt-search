@@ -25,7 +25,7 @@ impl CoordinatorServiceImpl {
                 k,
                 initial_floor: None,
                 filters,
-                collapse: true,
+                collect: super::stream_run::Collect::Parents,
             })
             .await?;
         Ok(CollapseStreamResult {

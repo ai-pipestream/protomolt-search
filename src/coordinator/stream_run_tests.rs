@@ -62,7 +62,7 @@ fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
     // A duplicate cannot rewrite the score or evict a different row.
     let duplicate = rows.batch(0, row_batch(&[(4, 100.0)])).unwrap();
     assert_eq!(duplicate.kth, Some(-3.0));
-    let held = rows.finish();
+    let held = rows.finish().unwrap();
     assert!(held.iter().all(|row| row.identity.is_none()));
     assert_eq!(
         held.iter()
@@ -81,7 +81,7 @@ fn repeated_copies_of_one_row_neither_fill_the_heap_nor_publish_a_floor() {
     let mut completion = StreamCompletion::new(2, |_| None, None);
     assert!(completion.batch(spam).is_none());
     assert_eq!(completion.floors_sent, 0);
-    assert_eq!(rows.finish().len(), 1);
+    assert_eq!(rows.finish().unwrap().len(), 1);
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up()
     // A better row from another shard evicts row 9, the worst one held.
     rows.batch(0, identified_batch(&[(3, 0.9, b"doc-3")]))
         .unwrap();
-    let held = rows.finish().into_iter();
+    let held = rows.finish().unwrap().into_iter();
     let held: Vec<_> = held
         .map(|row| (row.hit.shard, row.hit.vector_id, row.identity))
         .collect();
@@ -109,7 +109,7 @@ fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up()
 fn a_row_without_an_imported_identity_is_held_as_having_none() {
     let mut rows = RowCollector::new(2, true);
     rows.batch(0, identified_batch(&[(5, 0.5, b"")])).unwrap();
-    let held = rows.finish();
+    let held = rows.finish().unwrap();
     assert_eq!((held.len(), &held[0].identity), (1, &None));
 }
 
@@ -480,6 +480,91 @@ fn a_parent_collector_without_a_shard_ranks_by_the_chunks_left() {
         .map(|chunk| chunk.vector_id)
         .collect();
     assert_eq!(ids, vec![2, 1]);
+}
+
+/// Whatever order rows arrive in, and with one shard's rows taken out and
+/// put back or left out on the way, a tie-complete leg holds exactly the rows
+/// it has not seen `k` better ones for, and tells no floor above the `k`-th
+/// best score.
+#[test]
+fn a_leg_keeps_every_row_that_ties_its_last_one() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    for round in 0..400 {
+        // Above 64 a selection waits for more than one new row.
+        let k = 1 + next(if round % 2 == 0 { 12 } else { 300 }) as u32;
+        let mut leg = RowCollector::leg(k, true);
+        // Per shard, the rows it should hold: few scores, so ties are the
+        // rule.
+        let mut held: Vec<Vec<(u64, f32)>> = vec![Vec::new(); 3];
+        for batch in 0..next(60) {
+            let shard = next(3) as usize;
+            let rows: Vec<(u64, f32)> = (0..next(12))
+                .map(|row| (batch * 100 + row, next(5) as f32 / 4.0))
+                .collect();
+            let told = leg.batch(shard, row_batch(&rows)).unwrap().kth;
+            held[shard].extend(rows);
+            let mut scores: Vec<f32> = held.iter().flatten().map(|row| row.1).collect();
+            scores.sort_by(|a, b| b.total_cmp(a));
+            let kth = scores.get(k as usize - 1).copied();
+            for rows in &mut held {
+                rows.retain(|row| kth.is_none_or(|kth| row.1 >= kth));
+            }
+            assert!(told <= kth, "round {round}: a floor above the k-th row");
+            if k <= 64 {
+                assert_eq!(told, kth, "round {round}");
+            }
+            match next(10) {
+                0 => {
+                    let rows = leg.take_shard(shard);
+                    leg.restore(rows).unwrap();
+                }
+                1 => {
+                    leg.take_shard(shard);
+                    held[shard].clear();
+                }
+                _ => {}
+            }
+        }
+        let mut want: Vec<(u32, u64, f32)> = (0..3u32)
+            .zip(&held)
+            .flat_map(|(shard, rows)| rows.iter().map(move |row| (shard, row.0, row.1)))
+            .collect();
+        want.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)));
+        let rows = leg.finish().unwrap();
+        let got: Vec<_> = rows
+            .iter()
+            .map(|row| (row.hit.shard, row.hit.vector_id, row.hit.score))
+            .collect();
+        assert_eq!(got, want, "round {round}, k {k}");
+    }
+}
+
+/// A tie of more rows than a leg may hold is refused once the leg is done,
+/// and forgotten when better rows end it first.
+#[test]
+fn a_leg_refuses_a_tie_only_when_it_lasts() {
+    let tied = || {
+        let mut leg = RowCollector::leg(1, true);
+        let ids: Vec<u64> = (0..fusion::MAX_LEG_TIES as u64 + 2).collect();
+        for ids in ids.chunks(1 << 16) {
+            let rows: Vec<_> = ids.iter().map(|&id| (id, 1.0)).collect();
+            leg.batch(0, row_batch(&rows)).unwrap();
+        }
+        leg
+    };
+    let refused = tied().finish().err().expect("the tie is refused");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("vector leg"), "{refused}");
+    let mut leg = tied();
+    leg.batch(1, row_batch(&[(7, 2.0)])).unwrap();
+    let rows = leg.finish().unwrap();
+    assert_eq!((rows.len(), rows[0].hit.shard), (1, 1));
 }
 
 /// Parents rank by the best chunk that is left, not by the first one held.

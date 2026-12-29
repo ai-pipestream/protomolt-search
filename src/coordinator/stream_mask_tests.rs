@@ -275,7 +275,7 @@ async fn a_streamed_search_refuses_a_mask_over_other_shards_before_reading_it() 
             k: K,
             initial_floor: None,
             filters: &filters,
-            collapse: false,
+            collect: super::stream_run::Collect::Rows,
         })
         .await
         .err()

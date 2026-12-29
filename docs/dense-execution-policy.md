@@ -100,9 +100,8 @@ one.
    disjoint-interval bitwise AND) without materializing document ID sets
    (`1,000,000` ppm when unfiltered and unrestricted).
 4. **Exact-key qualification.** A point qualifies when its `k`, selectivity
-   band, output precision, and execution shape (`STREAMING` on single-leaf
-   `--stream-search` scans; `UNARY` on single-leaf unary scans and
-   `RRF`/`SCORE_BLEND`/`CASCADE` composite leg rounds) match the request, any
+   band, output precision, and execution shape (the transport the leaf runs
+   over, see [below](#transport-of-a-single-dense-leaf)) match the request, any
    explicit `selection_k` equals `candidates`,
    `measured_recall_ppm >= target_recall_ppm`, **and** its approximate
    technique measured faster than the exhaustive one by the document's margin
@@ -186,8 +185,13 @@ has; that request runs unary and returns what a unary coordinator returns:
 | `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
 | an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`, the default) | `UNARY` | `HNSW_WALK` |
 | any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
-| the dense leg of an `RRF`, `SCORE_BLEND` or `CASCADE` composite | `UNARY` | `COMPOSITE_LEG` |
+| the dense leg of a `CASCADE` composite, or of an `RRF` or `SCORE_BLEND` that needs both legs in one call per shard | `UNARY` | `COMPOSITE_LEG` |
 | anything else | `STREAMING` | `UNSPECIFIED` |
+
+The dense leg of any other `RRF` or `SCORE_BLEND` composite is planned by this
+table as a single leaf is. Both legs come in one call when the request asks
+for rerank candidates, when a shard holds clustered vectors, or when the
+caller's reads are restricted.
 
 The planner asks the streaming route first. Only when it qualifies no point
 (and the policy did not drift) does it ask the unary route, so a point

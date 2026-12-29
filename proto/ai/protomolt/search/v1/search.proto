@@ -2233,6 +2233,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
+  // As `ShardLegsResponse.data_version`, read under this scan's lock.
+  bytes data_version = 60;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -5052,6 +5054,11 @@ enum FusionMode {
   // rank <= global rank), so the union of shard lists contains the exact
   // global top-leg_k and merging by score reconstructs it. Rows that tie
   // where a leg is cut stay in ascending doc id, whichever shard holds them.
+  //
+  // On a streaming coordinator the vector leg is a stream of its own: the
+  // shards share the leg's leg_k-th best score so far as a floor and skip
+  // the rows below it, and the lexical legs run beside it. The hits and
+  // their scores are the same.
   FUSION_MODE_GLOBAL_RANK = 1;
 
   // Fallback for incomparable scores: each shard RRF-fuses its legs
@@ -5087,6 +5094,7 @@ enum FusionMode {
   // A shard sends every row that ties its leg_k-th, and refuses the search
   // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
+  // The vector leg streams as in GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
   // EXACT fused top-k over the raw weighted sum
@@ -5665,6 +5673,14 @@ message ShardLegsResponse {
   VectorReadReceipt read_receipt = 5;
   // Per-part execution stats reported by the vector leg when it ran.
   ShardScanStats vector_scan = 6;
+  // Names the shard copy that answered and the state of its data, read under
+  // the same lock as the legs. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, and nothing was written to it in between,
+  // appended rows included. Opaque. A relay combines its children's, and
+  // leaves it empty when any child it asked gave none or was left out. Empty
+  // proves nothing. A coordinator that asks a shard for its two legs in two
+  // calls fuses them only when their versions are equal.
+  bytes data_version = 7;
 }
 
 message BroadcastVectorBackendRequest {
@@ -6970,8 +6986,10 @@ enum DenseUnaryReason {
   DENSE_UNARY_REASON_UNSPECIFIED = 0;
   // The coordinator runs with `--stream-search=false`.
   DENSE_UNARY_REASON_STREAMING_DISABLED = 1;
-  // The dense leg of an RRF, score blend or cascade composite, which runs
-  // unary leg rounds.
+  // The dense leg of a composite that runs unary leg rounds: a cascade, or
+  // an RRF or score blend that needs both legs in one call per shard
+  // (rerank candidates, clustered vectors, a caller whose reads are
+  // restricted).
   DENSE_UNARY_REASON_COMPOSITE_LEG = 2;
   // The plan selects by staged bit-plane top-k, which exists on the unary
   // route only.

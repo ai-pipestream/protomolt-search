@@ -178,3 +178,5 @@ mod leg_gating_and_fallback;
 mod relay_leg_rows;
 #[path = "hybrid/score_blend_and_boost.rs"]
 mod score_blend_and_boost;
+#[path = "hybrid/streamed_leg.rs"]
+mod streamed_leg;

@@ -131,6 +131,7 @@ pub(super) struct ForwardState {
     started: std::time::Instant,
     colocation: crate::colocation::FleetColocation,
     rows_versions: super::rows_versions::RowsVersions,
+    data_versions: super::rows_versions::RowsVersions,
 }
 
 /// The summary that stands in for a child with no certificate of its own:
@@ -183,6 +184,7 @@ impl ForwardState {
             forwarded: vec![0; n],
             started: std::time::Instant::now(),
             rows_versions: Default::default(),
+            data_versions: Default::default(),
             // A child the relay goes on without answers nothing, so the
             // fold stays unproven for it.
             colocation: crate::colocation::FleetColocation::new(
@@ -279,6 +281,7 @@ impl ForwardState {
             fp32_tasks: t.fp32_tasks,
             parents_colocated: self.colocation.proven(),
             rows_version: self.rows_versions.combined(&self.left_out),
+            data_version: self.data_versions.combined(&self.left_out),
         }
     }
 
@@ -354,6 +357,8 @@ impl ForwardState {
         self.colocation.answer(shard, summary.parents_colocated);
         self.rows_versions
             .answer(shard, summary.rows_version.clone());
+        self.data_versions
+            .answer(shard, summary.data_version.clone());
         Ok(())
     }
 

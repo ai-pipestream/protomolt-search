@@ -34,7 +34,7 @@ async fn searches_that_hold_too_much_at_once_are_refused_by_name() {
             k: ROWS as u32,
             initial_floor: None,
             filters: &filters,
-            collapse,
+            collect: Collect::parents_if(collapse),
         };
         let coordinators = [scoped(true), scoped(true), scoped(true)];
         let search = async |coordinator: &CoordinatorServiceImpl| {

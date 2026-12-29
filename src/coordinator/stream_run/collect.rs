@@ -323,7 +323,7 @@ impl StreamRun<'_> {
                     "stream ended without snapshot-bound identity support or completion",
                 ));
             }
-            None if self.query.collapse => return Ok(()),
+            None if self.query.collect.parents() => return Ok(()),
             _ => {
                 return Err(Status::internal(if ends_at_summary {
                     "unexpected identity exchange on a stream that ends at its summary"
@@ -383,7 +383,7 @@ impl StreamRun<'_> {
             summary.coverage,
             summary.issues.clone(),
         )?;
-        if !self.query.collapse {
+        if !self.query.collect.parents() {
             let told = format_args!("shard {shard}");
             summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         }
