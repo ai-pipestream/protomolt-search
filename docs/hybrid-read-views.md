@@ -74,7 +74,10 @@ the text of a row deleted since. This holds for every fusion mode.
   since its share is in every score.
 - A search with a boost reads two sets of statistics, the text's and the
   boost's. It pins the versions of its shards first, and everything it reads is
-  of those. A composite `Query` does [the same](query-read-versions.md).
+  of those. A composite `Query` does [the same](query-read-versions.md). Beside a
+  relay or with a clustered vector provider no call can name rows, so the versions
+  are read again at the end. When a shard moved, the search runs once more, and is
+  refused if one moved again.
 
 `tests/vector_as_of/hybrid.rs` writes to a shard right before each call of each
 mode and compares the answers, scores included.

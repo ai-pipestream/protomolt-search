@@ -260,6 +260,35 @@ impl CoordinatorServiceImpl {
         Ok((pinned, reads))
     }
 
+    /// Refuse what this request read when a shard is no longer at its version
+    /// in `reads`. One that `mask` rules out and that cannot be reached is
+    /// passed over, as [`Self::pin_whole_read`] does. Nothing is asked when
+    /// every call named its rows.
+    pub(in crate::coordinator) async fn check_whole_read(
+        &self,
+        mask: Option<&crate::placement::ShardMask>,
+        reads: &[(String, StatsClaim)],
+    ) -> Result<(), Status> {
+        if self.reads_at_pin {
+            return Ok(());
+        }
+        let held = |(shard, (_, claim)): (usize, &(String, StatsClaim))| {
+            let skipped = mask.is_some_and(|mask| mask.skipped[shard]);
+            skipped.then_some(*claim)
+        };
+        let held: Vec<_> = reads.iter().enumerate().map(held).collect();
+        let now = self.read_versions_or(false, &held).await?;
+        let moved = |(shard, (now, read)): (usize, (&(String, StatsClaim), _))| {
+            !self.shard_lost(shard) && now != read
+        };
+        if now.iter().zip(reads).enumerate().any(moved) {
+            return Err(stale_stats_epoch_status(
+                "data changed under the search; search again",
+            ));
+        }
+        Ok(())
+    }
+
     pub(in crate::coordinator) async fn pin_read_versions(
         &self,
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {

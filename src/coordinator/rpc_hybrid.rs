@@ -118,9 +118,10 @@ impl CoordinatorServiceImpl {
     }
 
     /// A boosted search whose legs and boost all read the versions pinned
-    /// here: they read their statistics apart. None without a boost, within a
-    /// request that pinned them, and when a shard names no rows. Rows numbered
-    /// anew under the search are pinned again once.
+    /// here: they read their statistics apart. None without a boost, and within
+    /// a request that pinned them. When a shard names no rows, the versions are
+    /// read again at the end. Rows numbered anew under the search, or changed
+    /// under one that names none, are pinned again once.
     async fn boosted_hybrid_at_one_version(
         &self,
         req: &HybridSearchRequest,
@@ -132,12 +133,23 @@ impl CoordinatorServiceImpl {
         let mask = self.vector_scan_mask(filters.tree.as_ref());
         let mut last = false;
         loop {
-            let (pinned, _) = self.pin_whole_read(mask.as_ref()).await?;
-            if !pinned.reads_at_pin {
-                return Ok(None);
-            }
-            match Box::pin(pinned.execute_hybrid_with_evidence(req.clone())).await {
-                Err(error) if !last && is_stale_stats(&error) => last = true,
+            let (pinned, reads) = self.pin_whole_read(mask.as_ref()).await?;
+            let answer = Box::pin(pinned.execute_hybrid_with_evidence(req.clone())).await;
+            // Beside a relay the identities of the hits are refused in words of
+            // their own when a shard moved.
+            let again = |error: &Status| {
+                is_stale_stats(error)
+                    || !pinned.reads_at_pin && error.code() == tonic::Code::FailedPrecondition
+            };
+            let answer = match answer {
+                Ok(answer) => {
+                    let whole = pinned.check_whole_read(mask.as_ref(), &reads).await;
+                    whole.map(|()| answer)
+                }
+                refused => refused,
+            };
+            match answer {
+                Err(error) if !last && again(&error) => last = true,
                 answered => return answered.map(Some),
             }
         }

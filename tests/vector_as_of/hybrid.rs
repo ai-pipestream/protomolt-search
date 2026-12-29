@@ -85,7 +85,7 @@ fn searches() -> Vec<(
 }
 
 /// Every row of an answer, its scores as bits, and its text if it has one.
-pub(super) type Answer = Vec<(u64, [u32; 3], Option<String>)>;
+pub(super) type Answer = Vec<(u64, [u32; 4], Option<String>)>;
 
 pub(super) async fn ask(
     service: &CoordinatorServiceImpl,
@@ -95,11 +95,16 @@ pub(super) async fn ask(
     let answer = answer.await?.into_inner();
     let text = |candidate: Option<RerankCandidatePayload>| candidate.map(|found| found.text);
     let fused = answer.hits.into_iter().map(|hit| {
-        let scores = [hit.fused_score, hit.vector_score, hit.bm25_score];
+        let scores = [
+            hit.fused_score,
+            hit.vector_score,
+            hit.bm25_score,
+            hit.boost_score,
+        ];
         (hit.doc_id, scores, text(hit.rerank_candidate))
     });
     let ranked = answer.cascade_hits.into_iter().map(|hit| {
-        let scores = [hit.vector_score, hit.bm25_score, 0.0];
+        let scores = [hit.vector_score, hit.bm25_score, 0.0, hit.boost_score];
         (hit.doc_id, scores, text(hit.rerank_candidate))
     });
     let rows = fused.chain(ranked);

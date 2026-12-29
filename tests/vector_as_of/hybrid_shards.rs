@@ -284,3 +284,48 @@ async fn writes_to_a_shard_a_filter_rules_out_change_a_query() {
         }
     }
 }
+
+/// Beside a relay no call names rows, so the versions of a boosted hybrid are
+/// read again at its end: a row deleted between its hits and their boost may
+/// not stay in the answer without its boost.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boosted_hybrid_beside_a_relay_reads_one_version() {
+    let modes = [
+        FusionMode::GlobalRank,
+        FusionMode::ScoreBlend,
+        FusionMode::Decomposed,
+        FusionMode::Cascade,
+    ];
+    for (behind, mode) in [0, 1].into_iter().flat_map(|b| modes.map(|mode| (b, mode))) {
+        let search = HybridSearchRequest {
+            boost: Some(BoostRescore {
+                text: "row".into(),
+                boost_weight: 3.0,
+                ..Default::default()
+            }),
+            ..hybrid(mode)
+        };
+        for passed in 0.. {
+            let case = format!("relay before {behind}, {mode:?}, a delete before call {passed}");
+            let fleet = fleet().await;
+            let mut links = fleet.links.clone();
+            links[behind] = relayed(&links[behind]).await;
+            let before = ask(&cold_over(&links, false), &search).await.expect(&case);
+            let gone = before.iter().map(|hit| hit.0).find(|row| *row < 1000);
+            let node = fleet.nodes[0].clone();
+            let gone = gone.expect(&case);
+            fleet.faults[0]
+                .change_after_any(passed, async move { delete(&node, vec![gone]).await });
+            let answer = ask(&cold_over(&links, false), &search).await;
+            if !fleet.faults[0].changed() {
+                assert!(passed > 4, "{case}: the shard got too few calls");
+                break;
+            }
+            let after = ask(&cold_over(&links, false), &search).await.unwrap();
+            assert_ne!(after, before, "{case}");
+            // Refused at first, and read again at the new version.
+            let answer = answer.expect(&case);
+            assert!(answer == before || answer == after, "{case}: {answer:?}");
+        }
+    }
+}

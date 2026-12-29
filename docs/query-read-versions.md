@@ -61,7 +61,8 @@ everything no longer fails it.
   vector provider. The texts of a second-stage reranker are read under the
   pinned claim, so a write before that read refuses the query.
 - `Aggregate`, and a `HybridSearch` with a boost, pin the versions of their
-  shards and read them the same way.
+  shards and read them the same way. Beside a relay both read the versions again
+  at their end.
 - The next page of a cursor still needs unchanged data.
 - With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
   the planner first counts the rows the filter keeps. That count still checks

@@ -343,6 +343,29 @@ mod scope_tests {
     }
 
     #[test]
+    fn statistics_of_an_earlier_version_do_not_replace_the_current_ones() {
+        // A relay names no rows, and its numbers do not say which came first.
+        for (names_rows, last) in [(true, 17), (false, 16)] {
+            let cache = StatsCache::new(1);
+            for (stats_epoch, doc_count) in [(5, 17), (4, 16)] {
+                let read = TermStatsResponse {
+                    stats_epoch,
+                    stats_incarnation: vec![1; 32],
+                    doc_count,
+                    rows: names_rows.then(|| crate::pb::RowsAsOf {
+                        lifetime: vec![1; 32],
+                        documents: doc_count as u32,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                cache.store(0, &[], &[], &read).unwrap();
+            }
+            assert_eq!(cache.lookup_body(0, &[]).unwrap().doc_count, last);
+        }
+    }
+
+    #[test]
     fn replacing_a_lifetime_at_the_same_epoch_evicts_all_views() {
         let cache = StatsCache::new(1);
         let view = DocumentVisibility {
