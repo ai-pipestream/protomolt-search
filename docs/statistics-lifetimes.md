@@ -31,23 +31,26 @@ retain both fields, and a version change evicts every document visibility scope.
 A claim refuses once anything is written, so a shard under steady writes would
 refuse searches that did nothing wrong. A node's `TermStatsResponse` therefore
 also names the rows it counted (`rows`: the lifetime, the count of changes that
-removed rows, and the number of document rows). The coordinator sends them back
+removed rows, and the numbers of document and vector rows). The coordinator sends them back
 as `Bm25QueryRequest.as_of` when it has just read the statistics. The shard then
 scores exactly those rows: rows added since stay out, and rows deleted or
 replaced since stay in. The scores are the ones it would have given before the
 writes.
 
 - Nothing is held for a search. The shard remembers which rows were retired by
-  which change, in at most 4 MiB: about 260,000 single deletes, or one bulk
-  delete over 25 million rows.
+  which change, in at most 4 MiB: 262,144 single deletes, or one bulk
+  delete over 33 million rows.
 - The version ends when rows are numbered anew (a compaction, a load, a snapshot
   install, a restart) or when more rows were deleted since than the shard
   remembers. The call is then refused as a stale claim is, and retried once.
 - Cached statistics never carry it, since their rows may be long out of date.
   They still go out under the claim alone, and a refusal reads them again.
-- `Bm25Query`, its streaming form and the phrase route read `as_of`.
-  `Bm25Rescore`, `ShardLegs`, `HybridShard` and every read after selection still
-  enforce the claim, so `Query` and the hybrid modes refuse as before.
+- `Bm25Query`, its streaming form and the phrase route read `as_of`, and so do
+  the vector calls: `SearchShard`, `StreamSearch`, `VectorRescore`,
+  `ExactVectorRescore` and `FetchValues`. `Bm25Rescore`, `ShardLegs` and
+  `HybridShard` still enforce the claim, so the hybrid modes refuse as before.
+  [Query read versions](query-read-versions.md#vector-queries-under-writes) says
+  which queries read as of their versions.
 - A relay sends no `rows`, because each child holds a version of its own, and
   refuses a request that names one. Searches through it use the claim.
 

@@ -177,6 +177,8 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) vector_field: String,
     pub(in crate::node) embedding_model: String,
     pub(in crate::node) read_context: Option<crate::pb::VectorReadContext>,
+    /// The version of the rows to read, and the shard's first row id.
+    pub(in crate::node) as_of: (Option<crate::pb::RowsAsOf>, u64),
     pub(in crate::node) ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
     pub(in crate::node) vector: Vec<f32>,
     pub(in crate::node) k: usize,

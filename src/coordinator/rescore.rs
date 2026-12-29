@@ -30,11 +30,8 @@ impl CoordinatorServiceImpl {
                 .await;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
@@ -166,6 +163,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 vector: vector.to_vec(),
                 candidate_ids: ids,
                 left_out: self.left_out(shard as usize),

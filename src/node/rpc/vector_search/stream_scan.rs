@@ -252,15 +252,6 @@ pub(super) fn build_scan_identities(
 }
 
 pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
-    let parents = if ctx.start.collapse_parents {
-        let n = read_shard(&ctx.state)
-            .index
-            .as_ref()
-            .map_or(0, VectorIndex::len);
-        Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
-    } else {
-        None
-    };
     let guard = read_shard(&ctx.state);
     let index = guard.index.as_ref().ok_or_else(|| {
         Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
@@ -269,12 +260,10 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         .dim_opt()
         .ok_or_else(|| Status::failed_precondition("index has no vectors"))?;
     validate_query_dim(&ctx.start.vector, dim)?;
-    if let Some(p) = parents.as_ref() {
-        guard.check_stats_epoch(p.claim.epoch, &p.claim.incarnation())?;
-        if p.rows.len() != index.len() {
-            return Err(Status::aborted("shard grew between setup and scan; retry"));
-        }
-    }
+    let collapse = ctx.start.collapse_parents;
+    let parents = collapse
+        .then(|| guard.parent_map(ctx.slot_offset, index.len()))
+        .transpose()?;
     let scoring_fingerprint = index.descriptor().scoring_fingerprint;
     if scoring_fingerprint.is_empty() {
         return Err(Status::failed_precondition(
@@ -286,11 +275,7 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead {
-            field: Some(&ctx.start.vector_field),
-            model: &ctx.start.embedding_model,
-            context: ctx.start.read_context.as_ref(),
-        },
+        VectorRead::of_stream(&ctx.start, ctx.slot_offset),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
@@ -518,6 +503,6 @@ fn execute_stream_scan(
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
-    terminal.data_version = guard.data_version()?;
+    terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
     Ok((terminal, identities))
 }

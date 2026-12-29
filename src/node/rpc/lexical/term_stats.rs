@@ -84,6 +84,7 @@ impl NodeServiceImpl {
                 stats_incarnation: guard.stats_incarnation.bytes()?,
                 visibility_fingerprint: scope.fingerprint().to_vec(),
                 visibility_columns_known,
+                rows: Some(guard.rows_as_of()?),
                 ..Default::default()
             }));
         }

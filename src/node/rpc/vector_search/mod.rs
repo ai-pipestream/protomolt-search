@@ -125,7 +125,11 @@ fn run_vector_rescore(
 ) -> Result<VectorRescoreResponse, Status> {
     let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
     let guard = read_shard(state);
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, stats_epoch) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     let (_, visibility_columns_known) = filter_known_flags(
         guard.bm25.as_ref(),
         &[],
@@ -135,7 +139,7 @@ fn run_vector_rescore(
     );
     let mut response = VectorRescoreResponse {
         vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
         visibility_columns_known,
@@ -150,8 +154,13 @@ fn run_vector_rescore(
     validate_query_dim(&req.vector, dim)?;
     let n = index.len();
     let mut mask = vec![false; n];
-    let slots =
-        guard.visible_candidate_slots(req.visibility.as_ref(), &req.candidate_ids, offset, n)?;
+    let slots = guard.visible_candidate_slots(
+        &read,
+        req.visibility.as_ref(),
+        &req.candidate_ids,
+        offset,
+        read.vectors(n),
+    )?;
     let allowed = slots.len();
     for slot in slots {
         mask[slot] = true;
@@ -184,7 +193,11 @@ fn run_exact_vector_rescore(
 ) -> Result<ExactVectorRescoreResponse, Status> {
     let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
     let guard = read_shard(state);
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, stats_epoch) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     let (_, visibility_columns_known) = filter_known_flags(
         guard.bm25.as_ref(),
         &[],
@@ -194,7 +207,7 @@ fn run_exact_vector_rescore(
     );
     let response = ExactVectorRescoreResponse {
         vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
         visibility_columns_known,
@@ -213,8 +226,13 @@ fn run_exact_vector_rescore(
                 .map_or(0, ExactVectorStore::len),
         )
         .max(guard.bm25.as_ref().map_or(0, |s| s.next_doc_id() as usize));
-    let slots =
-        guard.visible_candidate_slots(req.visibility.as_ref(), &req.candidate_ids, offset, n)?;
+    let slots = guard.visible_candidate_slots(
+        &read,
+        req.visibility.as_ref(),
+        &req.candidate_ids,
+        offset,
+        read.vectors(n),
+    )?;
     if slots.is_empty() {
         return Ok(response);
     }
