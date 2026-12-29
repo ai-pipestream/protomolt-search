@@ -210,8 +210,11 @@ impl CoordinatorServiceImpl {
         Ok(())
     }
 
+    /// What every shard a vector scan asks must admit before its rows count.
+    /// `mask` leaves shards out of a scan that only checks versions.
     pub(super) fn vector_read_barrier(
         &self,
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<Arc<crate::vector_read::VectorReadBarrier>>, Status> {
         let scoped = self.scoped_vector_scan();
         if !scoped && !self.scans_under_claims {
@@ -224,11 +227,16 @@ impl CoordinatorServiceImpl {
             .ok_or_else(|| {
                 Status::failed_precondition("vector scans require an admitted physical read set")
             })?;
-        let claims = claims
+        let skipped = |shard: usize| mask.is_some_and(|mask| mask.skipped[shard]);
+        let claims: Vec<_> = claims
             .iter()
             .enumerate()
-            .map(|(shard, claim)| (!self.shard_lost(shard)).then_some(*claim))
+            .map(|(shard, claim)| (!self.shard_lost(shard) && !skipped(shard)).then_some(*claim))
             .collect();
+        if !scoped && claims.iter().all(Option::is_none) {
+            // No shard is scanned, so none has a version to check.
+            return Ok(None);
+        }
         let field = scoped.then(|| self.vector_field()).transpose()?;
         crate::vector_read::VectorReadBarrier::new(
             field.map(str::to_string),
@@ -242,8 +250,7 @@ impl CoordinatorServiceImpl {
         &self,
         filter: Option<&crate::pb::FilterExpr>,
     ) -> Option<crate::placement::ShardMask> {
-        // A shard that is not scanned would not check its version either.
-        if self.scoped_vector_scan() || self.scans_under_claims {
+        if self.scoped_vector_scan() {
             None
         } else {
             self.shard_mask(filter)

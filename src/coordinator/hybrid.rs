@@ -158,7 +158,7 @@ impl CoordinatorServiceImpl {
         let admission = if clustered {
             None
         } else {
-            self.vector_read_barrier()?
+            self.vector_read_barrier(None)?
         };
         #[cfg(test)]
         open_hooks::reach(query.input().request_id(), open_hooks::Point::BeforeMask);

@@ -107,7 +107,7 @@ impl<'a> DecomposedRun<'a> {
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<(), Status> {
         if !self.round.lexical().terms.is_empty() {
-            let admission = coordinator.vector_read_barrier()?;
+            let admission = coordinator.vector_read_barrier(self.mask.as_ref())?;
             for task in self.spawn_lexical(coordinator, &admission)? {
                 let (shard, response) = task.await.map_err(|error| {
                     Status::internal(format!("bm25 leg task failed: {error}"))

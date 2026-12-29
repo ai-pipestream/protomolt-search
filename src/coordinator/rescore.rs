@@ -104,23 +104,33 @@ impl CoordinatorServiceImpl {
                 "BM25 rescore needs the complete statistics read set",
             ));
         }
-        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
-        let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard.clone();
-        let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-        let unnamed = |shard: usize| claims[shard].as_of().is_none();
-        if self.document_visibility.is_some()
-            || !score_stages.is_empty()
-            || asked.clone().any(unnamed)
-        {
-            // Empty owners still acknowledge authority and stage columns. One
-            // whose rows are not named also tells that it was not written to
-            // since it was counted: its share is in every score.
-            for shard in asked {
+        if self.document_visibility.is_some() || !score_stages.is_empty() {
+            // Empty owners still acknowledge authority and stage columns.
+            for shard in (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard)) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
+        // A shard without a candidate was scanned already or ruled out. Only
+        // its counts are in the scores.
+        let counted: Vec<_> = (0..self.node_addrs.len())
+            .filter(|shard| !by_shard.contains_key(&(*shard as u32)))
+            .collect();
         let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
+        let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
+        let unasked = self.check_counts(counted.into_iter(), claims);
+        Ok(tokio::try_join!(scored, unasked)?.0)
+    }
+
+    /// The candidates' scores, and each asked shard's time and scored rows.
+    async fn collect_bm25_rescores(
+        &self,
+        tasks: Vec<(u32, HashSet<u64>, Bm25RescoreTask)>,
+        claims: &[StatsClaim],
+        score_stages: &[crate::pb::ScoreStage],
+    ) -> Result<(HashMap<u64, f64>, HashMap<u32, (f32, u32)>), Status> {
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
         let mut scores = HashMap::new();
         let mut debug = HashMap::new();
         let mut stage_known = vec![false; score_stages.len()];

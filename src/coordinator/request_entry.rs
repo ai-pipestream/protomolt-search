@@ -265,7 +265,7 @@ impl CoordinatorServiceImpl {
     }
 
     /// How long a fan-out that starts now may wait for a shard.
-    pub(in crate::coordinator) fn fanout_timeout(&self) -> Duration {
+    pub(crate) fn fanout_timeout(&self) -> Duration {
         match &self.request_scope {
             Some(scope) => scope
                 .fanout_deadline()

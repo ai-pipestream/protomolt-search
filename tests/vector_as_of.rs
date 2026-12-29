@@ -12,6 +12,8 @@ mod hybrid;
 mod hybrid_shards;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
+#[path = "vector_as_of/ruled_out_down.rs"]
+mod ruled_out_down;
 
 use std::sync::Arc;
 

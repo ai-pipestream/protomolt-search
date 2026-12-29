@@ -53,13 +53,17 @@ the text of a row deleted since. This holds for every fusion mode.
   can name those rows and later writes change nothing.
 - A cascade scans before it scores, and a shard may have no row in its pool. Under
   cached statistics its vector scan therefore takes the claims
-  (`StartShardSearch.read_context`), at every shard: a shard written to since
-  refuses before it scans, and the scoring then names the counted rows. No call is
-  added for it.
-- A shard that a placement filter rules out is not scored, but its words count in
-  every score. Under cached statistics it is asked for its version beside the
-  scoring calls, in every mode and in `Bm25Search`. A relay does the same for a
-  child it rules out of `ShardLegs`.
+  (`StartShardSearch.read_context`), at every shard it scans: a shard written to
+  since refuses before it scans, and the scoring then names the counted rows. No
+  call is added for it.
+- A shard that a placement filter rules out is not scanned or scored, but its words
+  count in every score. Under cached statistics it is asked for its version beside
+  the scoring calls, in every mode and in `Bm25Search`. A relay does the same for a
+  child it rules out of `ShardLegs`. Only an answer with another version starts the
+  search again. When the shard cannot be reached, or is silent for the whole shard
+  timeout, its cached counts stay in use and the answer is whole, because none of
+  its rows could be in it. Reading statistics needs every shard, so a search
+  without cached ones is refused, or partial, when such a shard is down.
 - `DECOMPOSED` also refuses a round whose lexical leg and vector scan read two
   states of a shard without naming rows. Before, a row written between the two
   could score as if it held none of the terms.
@@ -68,6 +72,9 @@ the text of a row deleted since. This holds for every fusion mode.
   provider, writes refuse a hybrid as before. Candidate scoring then asks every
   shard, also one without a candidate, whether it still stands at its claim,
   since its share is in every score.
+- A `HybridSearch` with a boost is the exception. The boost reads statistics of its
+  own after the hits, and scores the hits at those. A row deleted in between stays
+  in the answer but loses its boost.
 - A composite `Query` runs these legs too but still ends with its
   [closing probe](query-read-versions.md), so a write under it refuses it.
 

@@ -3,7 +3,7 @@
 use super::*;
 use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
 use crate::pb::QueryStage;
-use crate::query_status::{both_failed, replica_may_answer};
+use crate::query_status::{both_failed, may_degrade, replica_may_answer, shard_reason};
 use crate::stats_identity::stale_stats_epoch_status;
 
 type VersionRead = (String, crate::pb::TermStatsResponse);
@@ -251,7 +251,8 @@ impl CoordinatorServiceImpl {
     /// This request with a vector scan that each shard refuses unless it still
     /// stands at its claim in `claims`, for claims that may be out of date.
     /// Every shard that scanned then stood there during the request, so
-    /// [`Self::reading_at`] may name the counted rows to the calls after it.
+    /// [`Self::reading_at`] may name the counted rows to the calls after it. A
+    /// shard ruled out of the scan is left to [`Self::check_unasked_shards`].
     /// `None` when that would tell nothing: a relay's version is not one of
     /// its rows, and a clustered provider scans instead of the shards.
     pub(in crate::coordinator) fn scanning_under(&self, claims: &[StatsClaim]) -> Option<Self> {
@@ -270,33 +271,61 @@ impl CoordinatorServiceImpl {
     /// Refuse a scoring round whose statistics are out of date for a shard
     /// that `mask` leaves out of it. The shards it asks take their claims with
     /// the scoring call; the share of one it does not ask is in every score
-    /// too. Runs beside the round, and asks nothing under claims that name
-    /// their rows: the request read those itself.
+    /// too. Runs beside the round.
     pub(in crate::coordinator) async fn check_unasked_shards(
         &self,
         mask: Option<&crate::placement::ShardMask>,
         claims: &[StatsClaim],
     ) -> Result<(), Status> {
-        let unasked = |shard: &usize| {
-            mask.is_some_and(|mask| mask.skipped[*shard]) && claims[*shard].as_of().is_none()
-        };
+        let skipped = |shard: &usize| mask.is_some_and(|mask| mask.skipped[*shard]);
+        let unasked = (0..self.node_addrs.len()).filter(skipped);
+        self.check_counts(unasked, claims).await
+    }
+
+    /// Refuse remembered statistics that one of `shards` answers with another
+    /// version than its claim. The round takes no row from these shards, only
+    /// their counts, so one that cannot be reached is not lost to the request:
+    /// the counts it gave stay in use, and the answer is whole. Under claims
+    /// that name their rows nothing is asked. The request read those itself,
+    /// and reading statistics needs every shard: a search that cannot use
+    /// remembered ones is refused, or partial, without a shard ruled out too.
+    pub(in crate::coordinator) async fn check_counts(
+        &self,
+        shards: impl Iterator<Item = usize>,
+        claims: &[StatsClaim],
+    ) -> Result<(), Status> {
         let version = TermStatsRequest {
             version_only: true,
             visibility: self.document_visibility.clone(),
             ..Default::default()
         };
-        let ask = |shard, mut client: crate::link::NodeLink| {
+        let deadline = self.fanout_deadline();
+        let mut reads = tokio::task::JoinSet::new();
+        for shard in shards {
+            if claims[shard].as_of().is_some() || self.shard_lost(shard) {
+                continue;
+            }
+            let mut client = self.node_client(&self.node_addrs[shard])?;
             let request = self.stats_request_of(shard, version.clone());
-            async move { client.term_stats(request).await }
-        };
-        let shards = (0..self.node_addrs.len()).filter(unasked);
-        let reads = self.ask_shards(QueryStage::Lexical, "statistics version", shards, ask);
-        for (shard, stats) in reads.await? {
-            if StatsClaim::just_read(&stats)? != claims[shard] {
-                return Err(stale_stats_epoch_status(format_args!(
-                    "shard {shard}, which the filter rules out, changed since its statistics \
-                     were read"
-                )));
+            let asked = self.shard_call(shard, deadline);
+            reads.spawn(async move {
+                let call = client.term_stats(request);
+                (shard, asked.answer("statistics version", call).await)
+            });
+        }
+        while let Some(read) = reads.join_next().await {
+            let (shard, answer) = read
+                .map_err(|error| Status::internal(format!("version read task failed: {error}")))?;
+            match answer {
+                Ok(stats) if StatsClaim::just_read(&stats)? == claims[shard] => {}
+                Ok(_) => {
+                    return Err(stale_stats_epoch_status(format_args!(
+                        "shard {shard}, which gives the search no row, changed since its \
+                         statistics were read"
+                    )))
+                }
+                Err(error) if may_degrade(shard_reason(&error)) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(())

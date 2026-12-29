@@ -156,6 +156,10 @@ async fn a_shard_beside_a_relay_is_read_at_one_state() {
 /// A coordinator that has cached nothing, whose shard 0 holds only `red` rows
 /// by its placement, so a search for others does not score there.
 fn placed(fleet: &Fleet) -> CoordinatorServiceImpl {
+    placed_over(&fleet.links)
+}
+
+pub(super) fn placed_over(links: &[NodeLink]) -> CoordinatorServiceImpl {
     let node = |name: &str, cel: Option<&str>| PlacementNodeConfig {
         name: name.into(),
         cel: cel.map(str::to_string),
@@ -169,7 +173,7 @@ fn placed(fleet: &Fleet) -> CoordinatorServiceImpl {
     };
     let placement = Placement::validate(&tree).unwrap();
     let codes = ["red", "rest"].map(|name| Some(placement.leaf_by_name(name).unwrap().code));
-    cold(fleet, true)
+    cold_over(links, true)
         .with_topology_generation(1)
         .with_shard_pruning(true)
         .with_hot_topology_placed(vec![Some((0, u64::MAX)); 2], Some((tree, codes.to_vec())))
