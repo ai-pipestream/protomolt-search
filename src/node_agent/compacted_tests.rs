@@ -110,7 +110,9 @@ async fn a_copy_does_not_take_the_origin_of_a_log_that_it_does_not_read() {
     scene.is_copied().await;
     let placed = scene.b.placed("s0").unwrap();
     scene.compact().await;
-    let source = node_health(&scene.a_addr).await.unwrap();
+    let source = node_health(&scene.a_addr, Default::default())
+        .await
+        .unwrap();
     assert!(source.wal_made_from.is_some());
     scene.b.note_origin_of_log("s0", &source).unwrap();
     assert_eq!(scene.b.placed("s0").unwrap(), placed);

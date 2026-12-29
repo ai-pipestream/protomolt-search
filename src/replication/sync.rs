@@ -63,11 +63,12 @@ pub(super) struct ReplicaWriter {
 async fn followed(
     primary: &mut NodeServiceClient<Channel>,
     cursor: &ReplicaCursor,
+    keepalive: crate::http2::Keepalive,
 ) -> Result<(HealthResponse, String), String> {
-    let source = primary
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("primary health {}: {error}", cursor.primary))?
+    let health = primary.health(HealthRequest {});
+    let what = format!("primary health {}", cursor.primary);
+    let source = crate::http2::within(keepalive, &what, health)
+        .await?
         .into_inner();
     if !source.wal_clocked {
         return Err(format!(
@@ -86,13 +87,28 @@ async fn followed(
     Ok((source, log_id))
 }
 
+/// The frames of a primary's `ReadWal`, each given up once it is later than
+/// the keepalive's timeout. A primary whose connection answers pings while
+/// its handler is stuck sends none.
+struct Frames {
+    stream: tonic::Streaming<ReadWalResponse>,
+    keepalive: crate::http2::Keepalive,
+}
+
+impl Frames {
+    async fn next(&mut self) -> Result<Option<ReadWalResponse>, String> {
+        let next = self.stream.message();
+        crate::http2::within(self.keepalive, "stream primary WAL", next).await
+    }
+}
+
 /// The records of the primary's log `log_id` after `cursor`.
 async fn read_after(
     primary: &mut NodeServiceClient<Channel>,
     cursor: &ReplicaCursor,
-    generation: u64,
-    log_id: String,
-) -> Result<tonic::Streaming<ReadWalResponse>, String> {
+    (generation, log_id): (u64, String),
+    keepalive: crate::http2::Keepalive,
+) -> Result<Frames, String> {
     let after_clock = if cursor.wal_generation == generation {
         cursor.clock
     } else {
@@ -103,10 +119,12 @@ async fn read_after(
         after_clock,
         log_id,
     };
-    let stream = primary.read_wal(request).await;
-    Ok(stream
-        .map_err(|error| format!("read primary WAL: {error}"))?
-        .into_inner())
+    let stream = primary.read_wal(request);
+    let stream = crate::http2::within(keepalive, "read primary WAL", stream).await?;
+    Ok(Frames {
+        stream: stream.into_inner(),
+        keepalive,
+    })
 }
 
 /// Whether the primary's log has a change after `cursor`: any record but the
@@ -116,15 +134,21 @@ async fn read_after(
 /// is not in it, nor is what came after that, such as a delete. The log goes on beyond
 /// the feed then.
 pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
-    let mut primary = client(&cursor.primary)?;
-    let (source, log_id) = followed(&mut primary, cursor).await?;
-    let mut stream = read_after(&mut primary, cursor, source.wal_generation, log_id).await?;
+    is_behind_within(cursor, Default::default()).await
+}
+
+/// [`is_behind`], giving the primary up once `keepalive` says it does not
+/// answer.
+pub async fn is_behind_within(
+    cursor: &ReplicaCursor,
+    keepalive: crate::http2::Keepalive,
+) -> Result<bool, String> {
+    let mut primary = client(&cursor.primary, keepalive)?;
+    let (source, log_id) = followed(&mut primary, cursor, keepalive).await?;
+    let log = (source.wal_generation, log_id);
+    let mut stream = read_after(&mut primary, cursor, log, keepalive).await?;
     let mut fed_through = None;
-    while let Some(frame) = stream
-        .message()
-        .await
-        .map_err(|error| format!("stream primary WAL: {error}"))?
-    {
+    while let Some(frame) = stream.next().await? {
         if frame.completed {
             fed_through = Some(frame.high_watermark);
             continue;
@@ -143,9 +167,18 @@ pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
 
 /// Bring one replica to the primary's current durable WAL high watermark.
 pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
-    let mut primary = client(&cursor.primary)?;
-    let mut replica = client(&cursor.replica)?;
-    let (source, log_id) = followed(&mut primary, cursor).await?;
+    sync_once_within(cursor, Default::default()).await
+}
+
+/// [`sync_once`], giving the primary up once `keepalive` says it does not
+/// answer.
+pub async fn sync_once_within(
+    cursor: &ReplicaCursor,
+    keepalive: crate::http2::Keepalive,
+) -> Result<ReplicaCursor, String> {
+    let mut primary = client(&cursor.primary, keepalive)?;
+    let mut replica = client(&cursor.replica, keepalive)?;
+    let (source, log_id) = followed(&mut primary, cursor, keepalive).await?;
     let generation = source.wal_generation;
     let target = replica
         .health(HealthRequest {})
@@ -158,7 +191,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             target.slot_offset, source.slot_offset
         ));
     }
-    let stream = read_after(&mut primary, cursor, generation, log_id).await?;
+    let stream = read_after(&mut primary, cursor, (generation, log_id), keepalive).await?;
     let mut writer = ReplicaWriter {
         client: replica,
         target,
@@ -206,16 +239,12 @@ impl ReplicaWriter {
     /// the prefix health the completion frame carried.
     async fn apply_stream(
         &mut self,
-        mut stream: tonic::Streaming<ReadWalResponse>,
+        mut stream: Frames,
         generation: u64,
         mut high_watermark: u64,
     ) -> Result<(u64, PrefixHealth), String> {
         let mut prefix = None;
-        while let Some(frame) = stream
-            .message()
-            .await
-            .map_err(|error| format!("stream primary WAL: {error}"))?
-        {
+        while let Some(frame) = stream.next().await? {
             if frame.generation != generation {
                 return Err("primary changed WAL generation inside one catch-up stream".to_string());
             }

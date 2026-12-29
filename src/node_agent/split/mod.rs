@@ -30,7 +30,7 @@ use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, ShardReplicaRole,
     ShardReplicaState,
 };
-use crate::replication::{catch_up_children_once, LiveReshardState};
+use crate::replication::{catch_up_children_once_within, LiveReshardState};
 
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
@@ -181,7 +181,7 @@ impl NodeAgent {
             }
             None => {}
         }
-        let source_health = node_health(&source.addr).await?;
+        let source_health = node_health(&source.addr, self.keepalive()).await?;
         if source_health.deleted_docs != 0 {
             return Err(format!(
                 "shard {:?} has {} tombstones; the live split moves appends only, so compact it \
@@ -242,7 +242,7 @@ impl NodeAgent {
             .live
             .clone()
             .ok_or_else(|| "split state has no live cursor".to_string())?;
-        let live = catch_up_children_once(&live).await?;
+        let live = catch_up_children_once_within(&live, self.keepalive()).await?;
         split.state.live = Some(live.clone());
         split.save()?;
         Ok(live)
@@ -252,7 +252,7 @@ impl NodeAgent {
         let mut lag = u64::MAX;
         for _ in 0..CATCH_UP_ROUNDS {
             let live = self.tail_once(split).await?;
-            let source = node_health(&split.source.addr).await?;
+            let source = node_health(&split.source.addr, self.keepalive()).await?;
             lag = source.wal_high_watermark.saturating_sub(live.source_clock);
             if lag <= self.inner.config.lag_bound {
                 return Ok(());
@@ -305,7 +305,7 @@ impl NodeAgent {
         let live = self.tail_once(split).await;
         self.refuse_what_stays_behind(split).await?;
         let live = live?;
-        let source = node_health(&split.source.addr).await?;
+        let source = node_health(&split.source.addr, self.keepalive()).await?;
         if source.ingest_active {
             return Err(format!(
                 "a stream that writes to the source {:?} is still open, and what it sends would \
@@ -334,7 +334,7 @@ impl NodeAgent {
                  tick"
             ));
         }
-        let source = node_health(&split.source.addr).await?;
+        let source = node_health(&split.source.addr, self.keepalive()).await?;
         let live = split.state.live.as_ref();
         let refusal = if let Some(open) = Self::open_row_of(split) {
             format!("{open}, so its ingest stays open; continuing next tick")
@@ -360,7 +360,10 @@ impl NodeAgent {
     /// end, and the fence holds off what every other client sends. The next
     /// tick tails what came meanwhile before it puts the fence up again.
     async fn refuse_an_older_stream(&self, split: &mut Split<'_>) -> Result<(), String> {
-        if !node_health(&split.source.addr).await?.ingest_active {
+        if !node_health(&split.source.addr, self.keepalive())
+            .await?
+            .ingest_active
+        {
             return Ok(());
         }
         Self::take_the_fence_off(split)?;

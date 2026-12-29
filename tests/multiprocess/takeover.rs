@@ -1,7 +1,7 @@
 //! A takeover with nothing driven by hand: the plane and two nodes run as
 //! processes with their own loops. Node a leads shard s0, node b holds a copy
-//! of it; a's process is killed, and b's copy takes writes on its own, within
-//! a few rounds of its agent.
+//! of it; a's process is killed, or stopped, and b's copy takes writes on its
+//! own, within a few rounds of its agent.
 
 use super::*;
 use pipestream_search::pb::cluster_control_client::ClusterControlClient;
@@ -100,6 +100,11 @@ async fn write_when_open(addr: &str, rows: std::ops::Range<usize>, secs: u64) ->
 /// The plane, node a with s0 placed as a copy that leads, and node b, each a
 /// process. `ports` are the plane's, a's, b's and s0's.
 fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
+    spawn_cluster_with(dir, ports, &[])
+}
+
+/// [`spawn_cluster`], each process with the flags `extra` as well.
+fn spawn_cluster_with(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
     let [control, a_port, b_port, placed_port] = ports;
     let shard_map = dir.join("shards.toml");
     let map = format!(
@@ -113,7 +118,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
         u64::MAX
     );
     std::fs::write(&shard_map, map).unwrap();
-    let plane = Proc::spawn(&[
+    let mut plane = vec![
         "--role=coordinator".into(),
         format!("--coord-listen=127.0.0.1:{control}"),
         format!("--shard-map={}", shard_map.display()),
@@ -121,7 +126,9 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
         "--control-replication-factor=2".into(),
         format!("--control-reconcile-ms={ROUND_MS}"),
         format!("--control-lease-ms={LEASE_MS}"),
-    ]);
+    ];
+    plane.extend_from_slice(extra);
+    let plane = Proc::spawn(&plane);
     let placed = PlacedShard {
         shard_id: "s0".into(),
         hash_lo: 2 * QUARTER + 1,
@@ -136,18 +143,48 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
     let place = dir.join("a-data/unnamed/shards/s0");
     std::fs::create_dir_all(&place).unwrap();
     placed.write(&place).unwrap();
-    let a = Proc::spawn(&member(dir, "a", a_port, control, (0, QUARTER, 0)));
+    let mut a = member(dir, "a", a_port, control, (0, QUARTER, 0));
+    a.extend_from_slice(extra);
     let range = (QUARTER + 1, 2 * QUARTER, 1 << 30);
-    let b = Proc::spawn(&member(dir, "b", b_port, control, range));
+    let mut b = member(dir, "b", b_port, control, range);
+    b.extend_from_slice(extra);
+    let (a, b) = (Proc::spawn(&a), Proc::spawn(&b));
     [plane, a, b]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_promoted_copy_takes_writes_by_itself_after_its_primary_is_killed() {
-    let dir = test_dir("takeover");
+    take_over("takeover", &[], |a| drop(a)).await;
+}
+
+/// a's process is stopped, not ended: its connections stay open and nothing
+/// answers on them. b's calls to it go unanswered for at most 1.5 s each, and
+/// its copy takes writes soon after the plane promotes it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_promoted_copy_takes_writes_by_itself_while_its_primary_is_stopped() {
+    let keepalive = [
+        "--http2-keepalive-ms=500",
+        "--http2-keepalive-timeout-ms=1500",
+    ];
+    let keepalive = keepalive.map(String::from);
+    // Stopped until the end of the test, when its guard ends the process.
+    let stop = |a: Proc| {
+        let pid = a.0.id().to_string();
+        let stopped = Command::new("kill").args(["-STOP", &pid]).status();
+        assert!(stopped.unwrap().success(), "stop a");
+        Some(a)
+    };
+    take_over("takeover-stopped", &keepalive, stop).await;
+}
+
+/// a leads s0 and b catches its copy up; `lose_a` ends or stops a's process,
+/// and what it returns is kept to the end. b's copy takes writes on its own
+/// after its promotion.
+async fn take_over<T>(tag: &str, extra: &[String], lose_a: impl FnOnce(Proc) -> T) {
+    let dir = test_dir(tag);
     let held = [(); 4].map(|_| held_port::hold());
     let [control, a_port, b_port, placed_port] = held.each_ref().map(|held| held.addr.port());
-    let [_plane, a, _b] = spawn_cluster(&dir, [control, a_port, b_port, placed_port]);
+    let [_plane, a, _b] = spawn_cluster_with(&dir, [control, a_port, b_port, placed_port], extra);
     wait_ready(&format!("127.0.0.1:{placed_port}")).await;
     let mut control = loop {
         if let Ok(client) =
@@ -184,7 +221,7 @@ async fn a_promoted_copy_takes_writes_by_itself_after_its_primary_is_killed() {
     })
     .await;
     assert!(copy_of(&plan, "b", ShardReplicaRole::Replica).is_some());
-    drop(a);
+    let _a = lose_a(a);
     let plan = plan_until(&mut control, 30, "b takes s0 over", |plan| {
         copy_of(plan, "b", ShardReplicaRole::Primary).is_some()
     })

@@ -135,7 +135,7 @@ impl NodeAgent {
         let addr = self.serve_placed(record).await?;
         // The image counts the vectors and the documents it holds. The tail
         // goes by the slots of the child, which a row that lacks one takes too.
-        let health = node_health(&addr).await?;
+        let health = node_health(&addr, self.keepalive()).await?;
         Ok(LiveChild {
             addr,
             replica: None,

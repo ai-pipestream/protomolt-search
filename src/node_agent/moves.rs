@@ -25,7 +25,7 @@ use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole,
     ShardReplicaState,
 };
-use crate::replication::{is_behind, ReplicaCursor};
+use crate::replication::{is_behind_within, ReplicaCursor};
 
 use super::files::{is_absent, remove_mark};
 use super::reports::Turn;
@@ -158,30 +158,59 @@ impl NodeAgent {
         }
     }
 
+    /// [`Self::settle_move_by`], unless the role of the shard was set by a plan
+    /// newer than `plan` in the meantime.
     async fn settle_move(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
+        let mut roles = self.roles().await;
+        if !roles.is_current(&shard.shard_id, plan) {
+            return Ok(());
+        }
+        let settled = self.settle_move_by(shard, plan).await;
+        if settled != Ok(false) {
+            roles.changed(&shard.shard_id, plan);
+        }
+        settled.map(drop)
+    }
+
+    /// Close the shard, open it, or let it follow, as `plan` has it. Whether
+    /// that changed what clients can do.
+    async fn settle_move_by(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
         let (node_id, shard_id) = (&self.inner.config.node_id, &shard.shard_id);
         if let Some(action) = closes_for(node_id, shard_id, plan) {
             if self.is_primary_of(shard_id, plan) && !self.closes_behind_whole_rows(shard)? {
-                return Ok(());
+                return Ok(true);
             }
             self.close(shard, action.action_id)?;
             return match action.kind() {
-                PlacementActionKind::DropReplica => Ok(()),
+                PlacementActionKind::DropReplica => Ok(true),
                 // The move waits for this report.
-                _ => self.report_shard_with(shard_id, plan).await.map(drop),
+                _ => self.report_shard_with(shard_id, plan).await.map(|_| true),
             };
         }
         if self.is_primary_of(shard_id, plan) {
-            shard.node.let_new_rows_in();
-            if shard.node.keeps_clients_out(MOVES) {
-                self.open_again(shard, plan).await?;
-            }
-            return self.lead(shard);
+            return self.take_the_lead(shard, plan).await;
         }
-        if self.record_here(shard_id, plan).is_some() {
-            shard.node.follow_a_primary();
+        let follows = self.record_here(shard_id, plan).is_some();
+        Ok(follows && shard.node.follow_a_primary())
+    }
+
+    /// The copy here is the primary in `plan`, and no move closes it: clients
+    /// write to it. Whether they could not before.
+    pub(super) async fn take_the_lead(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
+        shard.node.let_new_rows_in();
+        let reopened = shard.node.keeps_clients_out(MOVES);
+        if reopened {
+            self.open_again(shard, plan).await?;
         }
-        Ok(())
+        Ok(self.lead(shard)? || reopened)
     }
 
     /// Whether the primary is closed for clients now. While a row lacks its vector
@@ -213,13 +242,14 @@ impl NodeAgent {
     }
 
     /// The copy here is the primary one. From now on it can have rows that no other
-    /// has, so its node writes that down before it lets clients in.
-    pub(super) fn lead(&self, shard: &ServedShard) -> Result<(), String> {
-        if shard.placed.as_ref().is_some_and(|placed| !placed.leads) {
+    /// has, so its node writes that down before it lets clients in. Whether the
+    /// copy followed another before.
+    pub(super) fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
+        let wrote = shard.placed.as_ref().is_some_and(|placed| !placed.leads);
+        if wrote {
             self.update_placed(&shard.shard_id, |placed| placed.leads = true)?;
         }
-        shard.node.lead();
-        Ok(())
+        Ok(shard.node.lead() || wrote)
     }
 
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
@@ -332,7 +362,7 @@ impl NodeAgent {
             clock: placed.cursor_clock,
             log_id: placed.cursor_log.clone(),
         };
-        if is_behind(&cursor).await? {
+        if is_behind_within(&cursor, self.keepalive()).await? {
             return Err(format!(
                 "node {from:?} has taken writes for shard {shard_id:?} that the primary lacks, so \
                  the old copy there is not given up"

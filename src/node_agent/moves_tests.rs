@@ -343,7 +343,7 @@ async fn a_copy_takes_over_with_its_report_from_a_lost_node() {
 async fn a_flush_is_nothing_that_a_copy_lacks() {
     let dir = directory("only-a-flush");
     let (_node, primary, _server) = filled(dir.join("a")).await;
-    let health = || async { node_health(&primary).await.unwrap() };
+    let health = || async { node_health(&primary, Default::default()).await.unwrap() };
     add_rows(&primary, &["later".into()]).await.unwrap();
     let written = health().await;
     let mut client = NodeServiceClient::connect(primary.clone()).await.unwrap();

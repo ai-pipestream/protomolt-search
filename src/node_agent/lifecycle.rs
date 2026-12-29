@@ -67,8 +67,9 @@ impl NodeAgent {
         let reconcile_every = Duration::from_millis(self.inner.config.reconcile_ms.max(100));
         let lease_loop = self.spawn_lease_loop(sent, lease_ms, shutdown.clone());
         let report_loop = self.spawn_report_loop(report_every, shutdown.clone());
+        let lead_loop = self.spawn_lead_loop(reconcile_every, shutdown.clone());
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
-        let _ = tokio::join!(lease_loop, report_loop, worker_loop);
+        let _ = tokio::join!(lease_loop, report_loop, lead_loop, worker_loop);
     }
 
     /// End what splits and moves left when the node stopped, and report every
@@ -168,6 +169,20 @@ impl NodeAgent {
             async move {
                 if let Err(error) = agent.report_all().await {
                     eprintln!("node {:?}: report: {error}", agent.inner.config.node_id);
+                }
+            }
+        }))
+    }
+
+    /// [`NodeAgent::lead_once`] on every tick: a promoted copy takes writes
+    /// while the worker still waits for another node.
+    fn spawn_lead_loop(&self, every: Duration, shutdown: watch::Receiver<bool>) -> JoinHandle<()> {
+        let agent = self.clone();
+        tokio::spawn(every_tick(every, shutdown, None, move || {
+            let agent = agent.clone();
+            async move {
+                if let Err(error) = agent.lead_once().await {
+                    eprintln!("node {:?}: lead: {error}", agent.inner.config.node_id);
                 }
             }
         }))

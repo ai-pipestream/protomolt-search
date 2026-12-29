@@ -54,6 +54,8 @@ enum Unsealed {
 pub(super) struct ChildTail {
     client: NodeServiceClient<Channel>,
     addr: String,
+    /// How long the child may go without an answer.
+    keepalive: crate::http2::Keepalive,
     /// The rows passed so far: the slot of the next one.
     rows: u64,
     /// The rows the child held when the round began. Those past the
@@ -78,8 +80,11 @@ pub(super) struct ChildTail {
 impl ChildTail {
     /// Connect to `child` at the point its state records. Every row was
     /// whole there, so the larger of its two counts is the number of rows.
-    pub(super) async fn open(child: &LiveChild) -> Result<Self, String> {
-        let health = health_of(&child.addr, "child").await?;
+    pub(super) async fn open(
+        child: &LiveChild,
+        keepalive: crate::http2::Keepalive,
+    ) -> Result<Self, String> {
+        let health = health_of(&child.addr, "child", keepalive).await?;
         let vectors = child.base_vectors + child.applied_vectors;
         let documents = child.base_document_slots + child.applied_documents;
         if health.num_vectors < vectors || health.document_slots < documents {
@@ -89,7 +94,8 @@ impl ChildTail {
             ));
         }
         Ok(Self {
-            client: client(&child.addr)?,
+            client: client(&child.addr, keepalive)?,
+            keepalive,
             addr: child.addr.clone(),
             rows: child.rows(),
             held_rows: health.num_vectors.max(health.document_slots),
@@ -285,7 +291,7 @@ impl ChildTail {
 
     /// The child's health, held to the rows of the log.
     pub(super) async fn verified_health(&self) -> Result<HealthResponse, String> {
-        let health = health_of(&self.addr, "live child").await?;
+        let health = health_of(&self.addr, "live child", self.keepalive).await?;
         let (vectors, documents) = self.tips();
         if (health.num_vectors, health.document_slots) != (vectors, documents) {
             return Err(format!(

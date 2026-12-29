@@ -76,7 +76,7 @@ async fn print_copies(nth: usize, agents: &[NodeAgent]) {
             println!("step {nth} {}: no copy", agent.node_id());
             continue;
         };
-        let health = node_health(&addr).await.unwrap();
+        let health = node_health(&addr, Default::default()).await.unwrap();
         println!(
             "step {nth} {}: {placed:?} log {} rows {}",
             agent.node_id(),

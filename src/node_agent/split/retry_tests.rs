@@ -332,7 +332,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     let mut rows = 0;
     for id in CHILDREN {
         let addr = agent.shard_addr(id).expect("the child is served");
-        let in_child = rows_of(&node_health(&addr).await.unwrap());
+        let in_child = rows_of(&node_health(&addr, Default::default()).await.unwrap());
         assert!(in_child > 0, "{id} got none of the rows");
         rows += in_child;
     }

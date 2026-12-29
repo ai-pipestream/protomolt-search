@@ -48,7 +48,7 @@ async fn round(
         };
         tail.apply(record).await?;
     }
-    let scoring = health_of(&state.children[0].addr, "child").await?;
+    let scoring = health_of(&state.children[0].addr, "child", Default::default()).await?;
     let prefix = LivePrefix {
         vectors: rows,
         documents: rows,
@@ -146,7 +146,9 @@ async fn a_row_whose_parts_have_different_keys_is_refused() {
         refusal.contains("the vector at id 0") && refusal.contains("different stable keys"),
         "{refusal}"
     );
-    let health = health_of(&child.addr, "child").await.unwrap();
+    let health = health_of(&child.addr, "child", Default::default())
+        .await
+        .unwrap();
     assert_eq!((health.num_vectors, health.document_slots), (0, 0));
 }
 
@@ -204,7 +206,9 @@ async fn a_row_of_an_unsealed_source(name: &str) -> (Shard, Shard, LiveReshardSt
 }
 
 async fn end_of_log(shard: &Shard) -> u64 {
-    let health = health_of(&shard.addr, "shard").await.unwrap();
+    let health = health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap();
     health.wal_high_watermark
 }
 

@@ -412,8 +412,20 @@ impl Cluster {
     /// A node `id` with no shard of its own, registered and serving
     /// whatever copies its data directory already holds.
     pub async fn placed_agent(&self, id: &str, lease: u64) -> NodeAgent {
+        self.placed_agent_with(id, lease, Default::default()).await
+    }
+
+    /// [`Cluster::placed_agent`], whose calls to other nodes and to the plane
+    /// go unanswered for at most what `keepalive` allows.
+    pub async fn placed_agent_with(
+        &self,
+        id: &str,
+        lease: u64,
+        keepalive: pipestream_search::http2::Keepalive,
+    ) -> NodeAgent {
         let data = self.dir.join(format!("{id}-data"));
-        let config = agent_config(id, data, &self.control, &format!("http://{id}:1"), lease);
+        let mut config = agent_config(id, data, &self.control, &format!("http://{id}:1"), lease);
+        config.keepalive = keepalive;
         let agent = NodeAgent::new(config, Vec::new());
         agent.report_disk(DISK.0, DISK.1);
         agent.register().await.unwrap();

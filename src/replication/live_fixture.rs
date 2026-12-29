@@ -55,7 +55,9 @@ pub(super) async fn rows_kept_by_a_stop(node: &NodeServiceImpl) -> u64 {
 }
 
 pub(super) async fn health(shard: &Shard) -> HealthResponse {
-    health_of(&shard.addr, "shard").await.unwrap()
+    health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap()
 }
 
 impl Shard {
@@ -84,7 +86,7 @@ impl Shard {
         Self {
             dir,
             index_path,
-            client: client(&addr).unwrap(),
+            client: client(&addr, Default::default()).unwrap(),
             addr,
             node,
             server,
@@ -111,7 +113,7 @@ impl Shard {
         change(&mut config);
         self.node = NodeServiceImpl::open(config, None).unwrap();
         (self.addr, self.server) = serve_node(self.node.clone()).await;
-        self.client = client(&self.addr).unwrap();
+        self.client = client(&self.addr, Default::default()).unwrap();
     }
 
     /// Export a snapshot into the directory `name` beside the shard.

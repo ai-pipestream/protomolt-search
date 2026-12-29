@@ -195,7 +195,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     assert_eq!(copy.target_node_id, "a");
 
     a.run_once().await.unwrap();
-    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap()).await;
+    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap(), Default::default()).await;
     let copied = copied.unwrap();
     assert_eq!(copied.slot_offset, 5 * MEBI, "the ids of the primary");
     assert_eq!(rows_of(&copied), primary.rows);

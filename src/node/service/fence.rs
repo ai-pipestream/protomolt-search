@@ -138,19 +138,22 @@ impl NodeServiceImpl {
     /// Take no rows from clients, because another node has the primary copy, until
     /// [`Self::lead`]. What the shard's catch-up sends, an image and a compaction
     /// are let in. As with [`Self::fence_clients`], each row is in the shard before
-    /// this returns, or refused.
-    pub fn follow_a_primary(&self) {
-        if !self.ingest_fence.borrow().follows {
-            let _between_rows = self.write_awaited();
-            self.ingest_fence
-                .send_modify(|fences| fences.follows = true);
+    /// this returns, or refused. Whether the shard took rows from clients before.
+    pub fn follow_a_primary(&self) -> bool {
+        if self.ingest_fence.borrow().follows {
+            return false;
         }
+        let _between_rows = self.write_awaited();
+        self.ingest_fence
+            .send_modify(|fences| fences.follows = true);
+        true
     }
 
-    /// This is the primary copy, and clients write to it.
-    pub fn lead(&self) {
+    /// This is the primary copy, and clients write to it. Whether it followed
+    /// another before.
+    pub fn lead(&self) -> bool {
         self.ingest_fence
-            .send_if_modified(|fences| std::mem::take(&mut fences.follows));
+            .send_if_modified(|fences| std::mem::take(&mut fences.follows))
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {

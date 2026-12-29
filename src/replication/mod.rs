@@ -44,8 +44,10 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{HealthRequest, HealthResponse};
 
 pub use self::cutover::{atomic_live_cutover, source_range_in};
-pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
-pub use self::sync::{is_behind, sync_once};
+pub use self::live::{
+    catch_up_children_once, catch_up_children_once_within, initialize_live_reshard, LiveSource,
+};
+pub use self::sync::{is_behind, is_behind_within, sync_once, sync_once_within};
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
     plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,
@@ -241,13 +243,19 @@ impl ReplicaState {
     }
 }
 
-fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
+/// A channel to the node at `addr` that gives the node up once `keepalive` says
+/// it does not answer.
+fn client(
+    addr: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<NodeServiceClient<Channel>, String> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|error| format!("invalid node address {addr}: {error}"))?
             .tcp_nodelay(true)
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
+    let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
     Ok(NodeServiceClient::new(endpoint.connect_lazy())
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
@@ -270,11 +278,16 @@ fn from_source_model(
     Ok(batch)
 }
 
-async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
-    Ok(client(addr)?
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("{what} health {addr}: {error}"))?
+async fn health_of(
+    addr: &str,
+    what: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<HealthResponse, String> {
+    let mut node = client(addr, keepalive)?;
+    let health = node.health(HealthRequest {});
+    let what = format!("{what} health {addr}");
+    Ok(crate::http2::within(keepalive, &what, health)
+        .await?
         .into_inner())
 }
 

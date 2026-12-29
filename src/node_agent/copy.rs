@@ -82,7 +82,7 @@ impl NodeAgent {
                 action.shard_id,
                 behind.clocks,
                 source.addr,
-                waits_there(&action.shard_id, &source.addr).await?
+                waits_there(&action.shard_id, &source.addr, self.keepalive()).await?
             ));
         }
         self.asks_of(&action.shard_id, Asks::begin);
@@ -132,7 +132,7 @@ impl NodeAgent {
             "source {} still has other rows than the copy after {COMPLETION_ROUNDS} \
              completion rounds{}; continuing next tick",
             source.addr,
-            waits_there(&action.shard_id, &source.addr).await?
+            waits_there(&action.shard_id, &source.addr, self.keepalive()).await?
         ))
     }
 
@@ -205,7 +205,7 @@ impl NodeAgent {
         placed: &PlacedShard,
         source: &ShardReplicaState,
     ) -> Result<bool, String> {
-        let live = node_health(&source.addr).await?;
+        let live = node_health(&source.addr, self.keepalive()).await?;
         Ok(placed.cursor_generation == live.wal_generation && placed.cursor_log == live.wal_log_id)
     }
 
@@ -231,7 +231,7 @@ impl NodeAgent {
             .await
             .map_err(|e| format!("local health: {e}"))?
             .into_inner();
-        let live = node_health(&source.addr).await?;
+        let live = node_health(&source.addr, self.keepalive()).await?;
         if rows_of(&local) != rows_of(&live) || local.deleted_docs != live.deleted_docs {
             self.inner
                 .stats
@@ -298,7 +298,7 @@ impl NodeAgent {
         // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);
         let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
-        shard.map_or(Ok(()), |shard| self.lead(&shard))
+        shard.map_or(Ok(()), |shard| self.lead(&shard).map(drop))
     }
 
     /// `DROP_REPLICA`: remove this node's retired copy. A copy the plane
@@ -371,8 +371,12 @@ impl NodeAgent {
 
 /// Which rows of the primary at `addr` are not whole, for a message, or nothing.
 /// No copy gets the rows from there on before they are.
-async fn waits_there(shard_id: &str, addr: &str) -> Result<String, String> {
-    let open = node_health(addr).await?.open_rows;
+async fn waits_there(
+    shard_id: &str,
+    addr: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<String, String> {
+    let open = node_health(addr, keepalive).await?.open_rows;
     let told = |open| open_rows_told(&open, &format!("shard {shard_id:?}"));
     Ok(open.map_or_else(String::new, |open| format!(" ({})", told(open))))
 }

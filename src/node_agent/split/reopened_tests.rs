@@ -170,7 +170,9 @@ async fn a_copy_gets_the_vector_of_a_row_that_a_stop_kept_from_its_primary() {
         ..Default::default()
     };
     crate::replication::sync_once(&cursor).await.unwrap();
-    let copy = node_health(&cursor.replica).await.unwrap();
+    let copy = node_health(&cursor.replica, Default::default())
+        .await
+        .unwrap();
     assert_eq!(
         (copy.num_vectors, copy.document_slots),
         (ROWS + 1, ROWS + 1)
@@ -314,7 +316,11 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
             ..Default::default()
         };
         crate::replication::sync_once(&cursor).await.unwrap();
-        let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
+        let [from, to] = [
+            node_health(&from, Default::default()).await,
+            node_health(&to, Default::default()).await,
+        ]
+        .map(Result::unwrap);
         assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
         assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");
         running.assert_source_is_closed("while it follows").await;

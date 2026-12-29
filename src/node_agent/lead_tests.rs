@@ -64,6 +64,30 @@ async fn a_copy_takes_rows_from_clients_once_it_is_the_primary() {
     it.ended();
 }
 
+/// `a` is lost and `c` takes over; `a` is back and follows `c`. A plan read
+/// before, in which `a` was the primary, does not let clients write to `a` again:
+/// the lead loop can have read it before the worker set the role by a newer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_older_than_the_role_does_not_let_a_former_primary_lead() {
+    let it = two_copies("older-plan").await;
+    let before = it.plan().await;
+    assert!(it.a.is_primary_of("s0", &before));
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    assert_eq!(it.primary().await, "c");
+    it.a.register().await.unwrap();
+    let _ = it.a.run_once().await;
+    let why = "another node has the primary copy of the shard";
+    assert!(refusal(&it.a).await.contains(why));
+    it.a.lead_by(&before).await.unwrap();
+    assert!(refusal(&it.a).await.contains(why));
+    // The plan of now leaves it so too.
+    it.a.lead_once().await.unwrap();
+    assert!(refusal(&it.a).await.contains(why));
+    it.a.stop();
+    it.ended();
+}
+
 /// `a` has given the shard to `c`, gets a copy again and gives up on it. A client
 /// with the route of the first days writes to `a` in between.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

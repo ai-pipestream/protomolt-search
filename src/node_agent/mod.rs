@@ -59,6 +59,7 @@ mod reopen;
 #[cfg(test)]
 mod report_tests;
 mod reports;
+mod roles;
 mod split;
 mod state;
 #[cfg(test)]
@@ -231,6 +232,9 @@ struct Inner {
     control: Mutex<Option<ClusterControlClient<Channel>>>,
     /// The number of what the plane was told last ([`reports::Turn`]).
     told: tokio::sync::Mutex<u64>,
+    /// The plan revision by which the role of each shard here was set last
+    /// ([`roles::Roles`]).
+    roles: tokio::sync::Mutex<BTreeMap<String, u64>>,
     stats: AgentStats,
     flush_notify: Arc<Notify>,
     /// Actions logged as unhandled, by id, so the log says it once.
@@ -284,6 +288,7 @@ impl NodeAgent {
                 lease: Mutex::new(None),
                 control: Mutex::new(None),
                 told: tokio::sync::Mutex::new(0),
+                roles: tokio::sync::Mutex::new(BTreeMap::new()),
                 stats: AgentStats::default(),
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),

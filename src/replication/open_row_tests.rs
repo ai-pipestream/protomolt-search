@@ -9,7 +9,9 @@ use crate::replication::cutover::require_every_row;
 
 /// Rows of the shard by their vectors and by their documents.
 async fn rows(shard: &Shard) -> (u64, u64) {
-    let health = health_of(&shard.addr, "shard").await.unwrap();
+    let health = health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap();
     (health.num_vectors, health.document_slots)
 }
 
