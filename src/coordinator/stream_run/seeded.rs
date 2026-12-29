@@ -159,7 +159,7 @@ impl CoordinatorServiceImpl {
             vector: query.vector,
             k: query.k,
             tie_complete: false,
-            collapse: query.collapse,
+            collapse: query.collect.parents(),
             filters: query.filters,
             stage: QueryStage::Dense,
             copies: CopiesAsked::Both,

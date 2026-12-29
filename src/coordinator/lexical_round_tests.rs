@@ -12,7 +12,7 @@ fn hit(id: u64, score: f32) -> Bm25Hit {
     }
 }
 
-fn certified(winners: &[(u32, u64, f32)]) -> Option<Arc<Mutex<Bm25StreamHeap>>> {
+pub(super) fn certified(winners: &[(u32, u64, f32)]) -> Option<Arc<Mutex<Bm25StreamHeap>>> {
     Some(Arc::new(Mutex::new(Bm25StreamHeap {
         heap: winners
             .iter()

@@ -87,7 +87,9 @@ impl CoordinatorServiceImpl {
                 "optimize dense policy requires homogeneous shard host profiles across the fleet",
             ));
         }
-        let shape = if self.stream_search {
+        // Of the approximate techniques only a graph walk streams.
+        let streams = self.stream_search && self.stream_hnsw && profile.caps.walks;
+        let shape = if streams {
             DenseExecutionShape::Streaming
         } else {
             DenseExecutionShape::Unary

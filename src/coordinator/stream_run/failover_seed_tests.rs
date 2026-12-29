@@ -27,7 +27,7 @@ fn seeded_query(filters: &RequestFilters) -> StreamQuery<'_> {
         k: 3,
         initial_floor: None,
         filters,
-        collapse: false,
+        collect: Collect::Rows,
     }
 }
 

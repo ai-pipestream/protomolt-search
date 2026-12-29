@@ -51,12 +51,16 @@ pub(super) async fn stream_bm25_shard(
         .send(start.into_message())
         .await
         .map_err(|_| Status::internal("bm25 stream request channel closed before start"))?;
+    // A shard may open its response only with the first rows, and the raises
+    // of the others are for the scan it runs until then.
+    let (reported_tx, reported) = watch::channel(f32::NEG_INFINITY);
+    let forward = forward_floors(out_tx.clone(), started, floor_rx, reported);
+    let mut tasks = tokio::task::JoinSet::new();
+    tasks.spawn(forward);
     let mut inbound = client
         .bm25_query_stream(ReceiverStream::new(out_rx))
         .await?
         .into_inner();
-    let (reported_tx, reported) = watch::channel(f32::NEG_INFINITY);
-    let forwarder = tokio::spawn(forward_floors(out_tx.clone(), started, floor_rx, reported));
     let mut state = LexicalStream {
         shard,
         k,
@@ -75,7 +79,6 @@ pub(super) async fn stream_bm25_shard(
             })
             .await;
     }
-    forwarder.abort();
     result
 }
 

@@ -220,5 +220,6 @@ fn legs_response(mut legs: LegResults) -> ShardLegsResponse {
         filter_columns_known: legs.filter_columns_known,
         read_receipt: legs.read_receipt,
         vector_scan: legs.vector_scan,
+        data_version: legs.data_version,
     }
 }

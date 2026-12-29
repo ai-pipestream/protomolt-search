@@ -13,6 +13,34 @@ use super::stream_search::RowCollector;
 use super::*;
 use crate::pb::QueryStatus;
 
+/// What a run keeps of the rows its shards send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Collect {
+    /// The best `k` rows.
+    Rows,
+    /// The best `k` rows without their identities, for the leg of a fusion:
+    /// a fused hit takes its identity from its row later. A `tie_complete`
+    /// leg has every row that ties the `k`-th too.
+    Leg { tie_complete: bool },
+    /// The best `k` parents.
+    Parents,
+}
+
+impl Collect {
+    /// Parents for a request that collapses, rows for one that does not.
+    pub(super) fn parents_if(collapse: bool) -> Self {
+        if collapse {
+            Self::Parents
+        } else {
+            Self::Rows
+        }
+    }
+
+    pub(super) fn parents(self) -> bool {
+        self == Self::Parents
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct StreamQuery<'a> {
     pub request_id: &'a str,
@@ -20,11 +48,13 @@ pub(super) struct StreamQuery<'a> {
     pub k: u32,
     pub initial_floor: Option<f32>,
     pub filters: &'a RequestFilters,
-    pub collapse: bool,
+    pub collect: Collect,
 }
 
 pub(super) struct StreamRunResult {
     pub hits: Vec<ScoredHit>,
+    /// The shard each of `hits` came from; empty for a collapse stream.
+    pub shards: Vec<u32>,
     pub groups: Vec<ParentGroup>,
     pub chunk_floor: f32,
     pub summaries: Vec<StreamSearchSummary>,
@@ -47,6 +77,7 @@ impl StreamRunResult {
     fn empty() -> Self {
         Self {
             hits: Vec::new(),
+            shards: Vec::new(),
             groups: Vec::new(),
             chunk_floor: f32::NEG_INFINITY,
             summaries: Vec::new(),
@@ -71,11 +102,11 @@ enum StreamCollector {
 }
 
 impl StreamCollector {
-    fn new(k: u32, collapse: bool) -> Self {
-        if collapse {
-            Self::Parents(ParentCollector::new(k))
-        } else {
-            Self::Rows(RowCollector::new(k, true))
+    fn new(k: u32, collect: Collect) -> Self {
+        match collect {
+            Collect::Rows => Self::Rows(RowCollector::new(k, true)),
+            Collect::Leg { tie_complete } => Self::Rows(RowCollector::leg(k, tie_complete)),
+            Collect::Parents => Self::Parents(ParentCollector::new(k, true)),
         }
     }
 
@@ -87,10 +118,14 @@ impl StreamCollector {
     ) -> Result<BatchUpdate, Status> {
         match self {
             Self::Rows(rows) => rows.batch(shard, batch),
-            Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
-                "shard {shard} sent identities on a collapse stream"
-            ))),
-            Self::Parents(parents) => parents.batch(shard, &batch.hits, k),
+            Self::Parents(parents) => parents.batch(shard, batch, k),
+        }
+    }
+
+    fn identity_bytes(&self) -> usize {
+        match self {
+            Self::Rows(rows) => rows.identity_bytes(),
+            Self::Parents(parents) => parents.identity_bytes(),
         }
     }
 
@@ -114,10 +149,7 @@ impl StreamCollector {
     fn restore(&mut self, stash: Stash) -> Result<(), Status> {
         match (self, stash) {
             (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held),
-            (Self::Parents(parents), Stash::Parents(held)) => {
-                parents.restore(held);
-                Ok(())
-            }
+            (Self::Parents(parents), Stash::Parents(held)) => parents.restore(held),
             _ => Err(Status::internal(
                 "a stash restored into another kind of collector",
             )),
@@ -342,16 +374,17 @@ struct StreamRun<'a> {
 }
 
 impl StreamQuery<'_> {
-    /// A row stream resolves its rows' rerank candidates after the scan,
-    /// in an exchange of its own. Identities travel with the rows.
+    /// The rerank candidates of the answer's hits are resolved after the
+    /// scan, in an exchange of its own. Identities travel with the rows. The
+    /// exchange may be as large as the message the answer goes out in, so no
+    /// answer that fits one is refused here.
     fn identity_limits(&self, timeout_ms: u32) -> Option<crate::pb::StreamIdentityLimits> {
-        (!self.collapse && self.filters.include_rerank_candidate).then_some(
-            crate::pb::StreamIdentityLimits {
-                max_rows: self.k,
-                max_response_bytes: 32 * 1024 * 1024,
-                timeout_ms,
-            },
-        )
+        let limits = || crate::pb::StreamIdentityLimits {
+            max_rows: self.k.min(crate::query_identity::MAX_SELECTED_ROWS),
+            max_response_bytes: crate::query_identity::MAX_RESPONSE_BYTES,
+            timeout_ms,
+        };
+        self.filters.include_rerank_candidate.then(limits)
     }
 
     fn open_context(&self, timeout_ms: u32) -> Result<StreamOpen<'_>, Status> {
@@ -360,16 +393,17 @@ impl StreamQuery<'_> {
             self.vector,
             self.initial_floor,
             Some(self.k),
-            self.collapse,
+            self.collect.parents(),
             self.filters,
             self.identity_limits(timeout_ms),
         )?
         .with_replica_failover();
-        if self.collapse {
-            Ok(open.keeping(None, Some(self.k)))
-        } else {
-            open.keeping(Some(self.k), None).with_inline_identities()
-        }
+        let keep = Some(self.k);
+        Ok(match self.collect {
+            Collect::Rows => open.with_inline_identities().keeping(keep, None),
+            Collect::Leg { .. } => open.keeping(keep, None),
+            Collect::Parents => open.with_inline_identities().keeping(None, keep),
+        })
     }
 }
 
@@ -378,7 +412,7 @@ impl CoordinatorServiceImpl {
         &self,
         query: StreamQuery<'_>,
     ) -> Result<StreamRunResult, Status> {
-        self.check_vector_scan(query.filters, query.collapse)?;
+        self.check_vector_scan(query.filters, query.collect.parents())?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
             let result = Box::pin(pinned.run_stream_query(query)).await;
@@ -397,7 +431,9 @@ impl CoordinatorServiceImpl {
             on_replica: seeded.on_replica(),
             ..Default::default()
         };
-        let run = self.start_stream_run(seeded.query(query), Some(&seeded), &known)?;
+        let mask = self.stream_mask(query);
+        let run =
+            self.start_stream_run(seeded.query(query), mask.as_ref(), Some(&seeded), &known)?;
         let known = match self.pass(run, |run| run.stood_by(&seeded)).await? {
             Pass::Answered(mut result) => {
                 seeded.complete(&mut result);
@@ -419,26 +455,61 @@ impl CoordinatorServiceImpl {
         query: StreamQuery<'_>,
         known: &KnownCopies,
     ) -> Result<StreamRunResult, Status> {
-        let run = self.start_stream_run(query, None, known)?;
+        let mask = self.stream_mask(query);
+        let run = self.start_stream_run(query, mask.as_ref(), None, known)?;
         let whole = |run: &StreamRun<'_>| run.short_by_dropped_rows().is_none();
         let known = match self.pass(run, whole).await? {
             Pass::Answered(result) => return Ok(*result),
             Pass::Dropped(known) => known,
         };
-        let mut run = self.start_stream_run(query, None, &known)?;
+        let mask = self.stream_mask(query);
+        let mut run = self.start_stream_run(query, mask.as_ref(), None, &known)?;
         match run.collect(self).await {
             Ok(()) => run.finish(self).await,
             Err(status) => Err(run.end(self, status)),
         }
     }
 
-    /// Open the streams of one run of `query`, whose collector starts with
-    /// the rows of its seed pass when it had one. `copies` says which
-    /// shards are asked through their replica first, and whose replica is
-    /// not asked.
+    /// [`Self::run_stream_query`] for a caller that can use only an answer
+    /// every asked shard has its part in, over the shards of the caller's
+    /// `mask`. A run that loses a shard is dropped: the request is told of
+    /// the loss, and `None` says to ask again.
+    pub(super) async fn run_whole_stream(
+        &self,
+        query: StreamQuery<'_>,
+        mask: Option<&crate::placement::ShardMask>,
+    ) -> Result<Option<StreamRunResult>, Status> {
+        self.validate_stream_query(query)?;
+        let mut run = self.start_stream_run(query, mask, None, &KnownCopies::default())?;
+        if let Err(status) = run.collect(self).await {
+            return Err(run.end(self, status));
+        }
+        if run.completion.lost.iter().any(Option::is_some) {
+            run.drop_answer(self);
+            return Ok(None);
+        }
+        run.finish(self).await.map(Some)
+    }
+
+    /// One run's one reading of `shard_pruning`: the open, the completion
+    /// state and the evidence all take this mask.
+    fn stream_mask(&self, query: StreamQuery<'_>) -> Option<crate::placement::ShardMask> {
+        #[cfg(test)]
+        open_hooks::reach(query.request_id, open_hooks::Point::BeforeMask);
+        let mask = self.vector_scan_mask(query.filters.tree.as_ref());
+        #[cfg(test)]
+        open_hooks::reach(query.request_id, open_hooks::Point::AfterMask);
+        mask
+    }
+
+    /// Open the streams of one run of `query` to the shards `mask` keeps. The
+    /// collector starts with the rows of its seed pass when it had one.
+    /// `copies` says which shards are asked through their replica first, and
+    /// whose replica is not asked.
     fn start_stream_run<'q>(
         &self,
         query: StreamQuery<'q>,
+        mask: Option<&crate::placement::ShardMask>,
         seeded: Option<&SeededStream>,
         copies: &KnownCopies,
     ) -> Result<StreamRun<'q>, Status> {
@@ -446,25 +517,18 @@ impl CoordinatorServiceImpl {
         let open = query
             .open_context(timeout_ms)?
             .on_replicas_of(&copies.on_replica);
-        // The request's one reading of `shard_pruning`: the open, the
-        // completion state and the evidence all take this mask.
-        #[cfg(test)]
-        open_hooks::reach(query.request_id, open_hooks::Point::BeforeMask);
-        let mask = self.vector_scan_mask(query.filters.tree.as_ref());
-        #[cfg(test)]
-        open_hooks::reach(query.request_id, open_hooks::Point::AfterMask);
         // The completion state indexes the mask before the open would
         // check it.
         super::stream_transport::check_open_mask(
             self.node_addrs.len(),
             self.scoped_vector_scan(),
-            mask.as_ref(),
+            mask,
         )?;
-        let known = Self::filter_known(query.filters, mask.as_ref());
+        let known = Self::filter_known(query.filters, mask);
         let completion = StreamCompletion::new(
             self.node_addrs.len(),
             |shard| {
-                if mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
+                if mask.is_some_and(|mask| mask.skipped[shard]) {
                     Some(QueryStatus::Success)
                 } else {
                     self.shard_lost(shard).then_some(QueryStatus::Failed)
@@ -473,12 +537,12 @@ impl CoordinatorServiceImpl {
             query.initial_floor,
         )
         .asking(copies)
-        .opened_by(mask.as_ref());
-        let mut collector = StreamCollector::new(query.k, query.collapse);
+        .opened_by(mask);
+        let mut collector = StreamCollector::new(query.k, query.collect);
         if let Some(seeded) = seeded {
             collector.seed(&seeded.seed.replies)?;
         }
-        let fanout = self.open_stream_context(open, mask.as_ref())?;
+        let fanout = self.open_stream_context(open, mask)?;
         Ok(StreamRun {
             query,
             fanout,

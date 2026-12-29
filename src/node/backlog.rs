@@ -107,6 +107,8 @@ impl<T> Clone for BacklogTx<T> {
 
 /// The receiving end: the response stream itself.
 pub struct BacklogRx<T> {
+    /// Whether [`Self::ready`] took a note whose message is still to be read.
+    noted: bool,
     notes: mpsc::UnboundedReceiver<()>,
     shared: Arc<Shared<T>>,
 }
@@ -142,6 +144,7 @@ fn open<T>(shared: Shared<T>) -> (BacklogTx<T>, BacklogRx<T>) {
             shared: Arc::clone(&shared),
         },
         BacklogRx {
+            noted: false,
             notes: receiver,
             shared,
         },
@@ -337,6 +340,11 @@ impl<T> Drop for Room<T> {
 }
 
 impl<T> BacklogRx<T> {
+    /// Wait until the client has something to read, or the stream has ended.
+    pub(in crate::node) async fn ready(&mut self) {
+        self.noted = self.noted || self.notes.recv().await.is_some();
+    }
+
     /// The next message, if it is still there.
     fn take(&self) -> Option<Result<T, Status>> {
         self.shared.change(|unread| {
@@ -357,7 +365,7 @@ impl<T> BacklogRx<T> {
     /// What is waiting now, if anything is.
     #[cfg(test)]
     pub(in crate::node) fn try_recv(&mut self) -> Option<Result<T, Status>> {
-        while self.notes.try_recv().is_ok() {
+        while std::mem::take(&mut self.noted) || self.notes.try_recv().is_ok() {
             if let Some(message) = self.take() {
                 return Some(message);
             }
@@ -370,7 +378,9 @@ impl<T> tokio_stream::Stream for BacklogRx<T> {
     type Item = Result<T, Status>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        while std::task::ready!(self.notes.poll_recv(cx)).is_some() {
+        while std::mem::take(&mut self.noted)
+            || std::task::ready!(self.notes.poll_recv(cx)).is_some()
+        {
             if let Some(message) = self.take() {
                 return Poll::Ready(Some(message));
             }

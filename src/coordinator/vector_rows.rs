@@ -1,4 +1,5 @@
 //! Request-owned shard capability discovery.
+use super::dense_execution::is_configured_ann;
 use super::health_ledger::HealthLedger;
 use super::CoordinatorServiceImpl;
 use std::collections::HashMap;
@@ -23,7 +24,8 @@ pub(crate) struct ShardVectorRowProbe {
     observed: Vec<(String, u64)>,
     silent: Vec<String>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
-    /// Where each answering shard's leaf shard count is kept.
+    /// Where each answering shard's leaf shard count is kept, and whether
+    /// it walks a graph.
     ledger: Arc<HealthLedger>,
 }
 
@@ -35,7 +37,9 @@ impl ShardVectorRowProbe {
             match result {
                 Ok(Probed::Backend(addr, backend)) => {
                     self.ledger.leaves_reported(&addr, backend.leaf_shards);
-                    if backend.descriptor.is_some() {
+                    if let Some(descriptor) = &backend.descriptor {
+                        let walks = is_configured_ann(descriptor.quality_contract());
+                        self.ledger.walks_reported(&addr, walks);
                         self.observed.push((addr, backend.num_vectors));
                     }
                 }

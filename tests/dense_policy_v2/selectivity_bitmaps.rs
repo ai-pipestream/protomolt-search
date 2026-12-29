@@ -53,7 +53,11 @@ fn selective_docs(base_doc: usize, total_docs: usize) -> Vec<AddDocumentsRequest
         .collect()
 }
 
-fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseExecutionPolicy {
+pub(super) fn selectivity_band_policy(
+    live: &LiveIdentity,
+    precision: DenseScorePrecision,
+    bands: &[(u32, u32)],
+) -> DenseExecutionPolicy {
     let points = bands
         .iter()
         .map(|&(ppm, depth)| DensePolicyPoint {
@@ -64,8 +68,8 @@ fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseEx
             measured_recall_ppm: 990_000,
             mode: DenseExecutionMode::Balanced as i32,
             technique: DenseTechnique::HnswWalk as i32,
-            selection_precision: DenseScorePrecision::Quantized as i32,
-            output_precision: DenseScorePrecision::Quantized as i32,
+            selection_precision: precision as i32,
+            output_precision: precision as i32,
             filter_strategy: DenseFilterStrategy::Speed as i32,
             shape: DenseExecutionShape::Unary as i32,
             approximate_p50_us: 10,
@@ -102,7 +106,7 @@ fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseEx
     .unwrap()
 }
 
-fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
+pub(super) fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
     QueryRequest {
         k: 2,
         selection: Some(SelectionQuery {
@@ -213,8 +217,11 @@ async fn multi_shard_replica_filtered_auto_selectivity_never_materializes_id_set
         live.corpus_rows,
     );
 
-    let coordinator =
-        base.with_dense_execution_policy(selectivity_band_policy(&live, &[(expected_ppm, 6)]));
+    let coordinator = base.with_dense_execution_policy(selectivity_band_policy(
+        &live,
+        DenseScorePrecision::Quantized,
+        &[(expected_ppm, 6)],
+    ));
     let qvec = unit_vectors(1, DIM, 0x4A5E_8002);
     // `coordinator` is `base` moved, so the two ID reads above count on it.
     assert_eq!(membership_id_decodes(&coordinator), 2);
@@ -261,12 +268,12 @@ fn tenant_visibility_service(coordinator: CoordinatorServiceImpl) -> CollectionS
     ))
 }
 
-fn local_selective_node(
+/// A shard whose `index` already holds the vectors of `slice`.
+pub(super) fn local_selective_node(
     shard: usize,
     span: usize,
     vec_rows: usize,
-    shift: &[f32],
-    scale: &[f32],
+    index: VectorIndex,
     slice: &[f32],
 ) -> Arc<NodeServiceImpl> {
     let mut store = Bm25Store::new().with_columns(ColumnKind::Facet, &["tenant", "court"]);
@@ -296,11 +303,9 @@ fn local_selective_node(
             },
         );
     }
-    let mut inner = seeded_index(DIM, 4, shift, scale);
-    inner.add(slice, DIM).unwrap();
     Arc::new(
         NodeServiceImpl::new(
-            Some(fake_ann::fake_ann_index(inner)),
+            Some(index),
             NodeConfig {
                 slot_offset: (shard * span) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -325,7 +330,10 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
     let nodes: Vec<_> = (0..2)
         .map(|shard| {
             let slice = &corpus[shard * VEC_ROWS * DIM..(shard + 1) * VEC_ROWS * DIM];
-            local_selective_node(shard, SPAN, VEC_ROWS, &shift, &scale, slice)
+            let mut inner = seeded_index(DIM, 4, &shift, &scale);
+            inner.add(slice, DIM).unwrap();
+            let index = fake_ann::fake_ann_index(inner);
+            local_selective_node(shard, SPAN, VEC_ROWS, index, slice)
         })
         .collect();
 
@@ -344,6 +352,7 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
 
     let coordinator = base.with_dense_execution_policy(selectivity_band_policy(
         &live,
+        DenseScorePrecision::Quantized,
         &[(vis_ppm, 4), (flt_ppm, 6)],
     ));
     // A clone shares the decode count of the coordinator the service runs.

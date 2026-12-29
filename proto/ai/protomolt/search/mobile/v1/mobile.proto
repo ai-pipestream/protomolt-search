@@ -62,6 +62,11 @@ message MobileOpenRequest {
   // Optional collection-wide source/version authority. Its path is independent
   // of shard layout and must stay in the application's private container.
   MobileDocumentCatalogConfig document_catalog = 9;
+  // What all streamed searches of the engine may hold together for the
+  // document identities and texts of the rows they collect, past the first MiB
+  // of each. A search that finds no room gets RESOURCE_EXHAUSTED. Must be
+  // positive.
+  optional uint64 result_memory_bytes = 10;
 }
 
 message MobileDocumentCatalogConfig {

@@ -12,9 +12,10 @@ use pipestream_search::synonyms::SynonymTable;
 use super::boolean_clauses::{documents, holds, select, tokens};
 use super::hybrid_legs::{
     assert_refused, composite, coordinator, dense_leg, expected, hybrid, leaf, lexical_signals,
-    query_vector, ranking, strategies, vector_fleet, EXHAUSTIVE,
+    query_vector, ranking, strategies, vector_fleet, vector_node, EXHAUSTIVE,
 };
 use super::*;
+use common::faulty_node::{serve_faulty, Faults};
 
 /// Which documents a query matches.
 type Matches = Box<dyn Fn(usize) -> bool>;
@@ -439,5 +440,125 @@ async fn an_expansion_beside_a_pair_needs_positions() {
             assert_refused(refused, "every shard");
         }
     }
+    handle.abort();
+}
+
+/// A boost and the leg of a hybrid search get nothing from the server's
+/// synonym table either: a coordinator that has one answers as one that has
+/// none, whether the query is a plain text or carries a prefix or a rule.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_servers_synonyms_reach_no_boost_and_no_hybrid_leg() {
+    let config = proximity_config(0, NATIVE_ANALYSIS_BACKEND);
+    let (node, handle) = vector_node(0..CORPUS.len(), config).await;
+    let table = [rule("dog", "pizza"), rule("york", "city")].concat();
+    let without = coordinator(vec![node]);
+    let with = without
+        .clone()
+        .with_synonyms(SynonymTable::from_rules(table).unwrap());
+    let plain = words("dog");
+    let queries = [
+        ("plain", plain.clone()),
+        (
+            "prefix",
+            LexicalQuery {
+                prefixes: prefix("gre"),
+                ..plain.clone()
+            },
+        ),
+        (
+            "rule",
+            LexicalQuery {
+                synonyms: rule("dog", "order"),
+                ..plain.clone()
+            },
+        ),
+    ];
+    let alone = ask(&with, search(plain), Vec::new()).await.unwrap();
+    assert_eq!(alone.synonym_expansions[0].terms, ["pizza"], "the table");
+    let dense = common::dense_selection("dense", query_vector(), EXHAUSTIVE, 0);
+    for (name, query) in queries {
+        let mut answers = Vec::new();
+        for coordinator in [&without, &with] {
+            let boost = vec![boost(query.clone())];
+            let answer = ask(coordinator, dense.clone(), boost).await.unwrap();
+            assert!(!boost_signals(&answer).is_empty(), "{name}");
+            let mut told = vec![("boost", boost_signals(&answer), answer)];
+            for (strategy, scoring) in strategies() {
+                let answer = hybrid(coordinator, scoring, query.clone(), 7).await;
+                let answer = answer.unwrap();
+                told.push((strategy, lexical_signals(&answer), answer));
+            }
+            answers.push(told);
+        }
+        for (want, got) in answers[0].iter().zip(&answers[1]) {
+            let case = format!("{name}, {}", want.0);
+            assert_eq!(got.1, want.1, "{case}");
+            assert_eq!(ranking(&got.2), ranking(&want.2), "{case}");
+            assert_reports_alike(&got.2, &want.2, &case);
+        }
+    }
+    handle.abort();
+}
+
+/// The statistics a boost's scores are made of are kept from search to
+/// search, and a write between two searches replaces them. When a write
+/// comes after the selection was ranked, the node refuses the boost's
+/// statistics and the boost is scored with new ones; but no version of the
+/// documents is left that the whole answer is true of, so the search is
+/// refused rather than answered from two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_boost_after_a_write_is_scored_with_the_statistics_after_it() {
+    let faults = Faults::default();
+    let config = proximity_config(0, NATIVE_ANALYSIS_BACKEND);
+    let (node, handle) = serve_faulty(NodeServiceImpl::new(None, config), faults.clone()).await;
+    ingest_pairs(&node, &CORPUS, Some(body_spec())).await;
+    let known = coordinator(vec![node.clone()]);
+    let query = LexicalQuery {
+        prefixes: prefix("gre"),
+        ..words("city")
+    };
+    let scores = |answer: QueryResponse| {
+        let scores = ranking(&answer).into_iter();
+        Vec::from_iter(scores.map(|(doc, score)| (doc, f64::from(score))))
+    };
+    let before = ask(&known, search(query.clone()), Vec::new()).await;
+    let before = scores(before.unwrap());
+
+    let written = [("a great city by a great river", ""), ("city", "")];
+    ingest_pairs(&node, &written, Some(body_spec())).await;
+    let fresh = coordinator(vec![node.clone()]);
+    let after = ask(&fresh, search(query.clone()), Vec::new()).await;
+    let after = scores(after.unwrap());
+    let york = search(words("york"));
+    let base = ask(&fresh, york.clone(), Vec::new()).await.unwrap();
+    let base = ranking(&base);
+    let of_the_base = |leg: &[(u64, f64)]| {
+        let held = leg.iter().filter(|hit| base.iter().any(|b| b.0 == hit.0));
+        let mut held = Vec::from_iter(held.copied());
+        held.sort_by_key(|hit| hit.0);
+        held
+    };
+    assert_ne!(of_the_base(&before), of_the_base(&after));
+
+    // The selection's analysis is lent to the boost, which states none.
+    let boost = vec![boost(LexicalQuery {
+        analysis: None,
+        ..query
+    })];
+    let answer = ask(&known, york.clone(), boost.clone()).await.unwrap();
+    assert_eq!(boost_signals(&answer), of_the_base(&after));
+    assert_eq!(ranking(&answer), boosted(&base, &of_the_base(&after)));
+
+    let late = async move {
+        ingest_pairs(&node, &[("new york city", "")], Some(body_spec())).await;
+    };
+    faults.change_after("Bm25Rescore", 0, late);
+    let asked = faults.calls("Bm25Rescore");
+    let refused = ask(&known, york, boost).await.unwrap_err();
+    assert!(faults.changed());
+    let asked = faults.calls("Bm25Rescore") - asked;
+    assert_eq!(asked, 2, "scored again with the new statistics");
+    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
+    assert!(refused.message().contains("data changed"), "{refused}");
     handle.abort();
 }

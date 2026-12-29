@@ -249,6 +249,14 @@ impl ShardState {
         Ok(version)
     }
 
+    /// The state of everything a read under this guard sees, appended rows
+    /// included, as `ShardLegsResponse.data_version` states it.
+    pub(crate) fn data_version(&self) -> Result<Vec<u8>, Status> {
+        let mut version = self.stats_incarnation.bytes()?;
+        version.extend_from_slice(&self.stats_epoch.to_le_bytes());
+        Ok(version)
+    }
+
     /// As [`Self::advance_stats_epoch`], for a change that leaves every row
     /// it finds live and under its id: an append, or a seal.
     pub(crate) fn advance_stats_epoch_keeping_rows(&mut self) {

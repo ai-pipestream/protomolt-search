@@ -131,6 +131,7 @@ mod tests {
             broke_after_scan: None,
             races: vec![None],
             copies: vec![Default::default()],
+            held: crate::coordinator::ResultMemory::default().hold(),
         };
         let tag = fanout.new_copy(0);
         fanout.races[0] = Some(super::super::failover::OpenCopy {

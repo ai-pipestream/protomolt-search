@@ -18,6 +18,7 @@ use pipestream_search::pb::{
     TermSuggestRequest,
 };
 use pipestream_search::phrases::PhraseIndex;
+use prost::Message;
 use tonic::{Code, Status};
 
 #[path = "rows_coming_back/clustered.rs"]

@@ -6,38 +6,65 @@ use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
 use pipestream_search::harness::{fake_ann, fit_calibration, seeded_index, start_node};
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    DenseExecutionMode as Mode, DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest,
-    DenseScorePrecision, DenseTechnique, OptimizeDensePolicyRequest,
+    DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest, DenseScorePrecision,
+    DenseTechnique, DenseUnaryReason, OptimizeDensePolicyRequest,
 };
 use tonic::Request;
 
 use super::{auto_query, send_vectors, unit_vectors, SAMPLE};
-use crate::common::policy::{assert_auto_follows, with_staged_faster};
+use crate::common::policy::{assert_auto_follows, with_latencies};
 
-async fn assert_staged_auto_serves(coord: &CoordinatorServiceImpl, dim: usize) {
-    for prec in [
+const PRECISIONS: [(DensePrecisionRequest, DenseScorePrecision); 2] = [
+    (
         DensePrecisionRequest::Quantized,
-        DensePrecisionRequest::Fp32,
-    ] {
+        DenseScorePrecision::Quantized,
+    ),
+    (DensePrecisionRequest::Fp32, DenseScorePrecision::Fp32),
+];
+
+/// AUTO on `coord` does what `policy` says of its points, which were measured
+/// with one answer per shard: it serves a staged one that way, or streams the
+/// exhaustive scan and names the verdict on those points.
+async fn assert_auto_answers(
+    coord: &CoordinatorServiceImpl,
+    policy: &DenseExecutionPolicy,
+    dim: usize,
+) -> Vec<bool> {
+    let mut served = Vec::new();
+    for (request, output) in PRECISIONS {
         let outcome = coord
-            .query(Request::new(auto_query(10, dim, prec)))
+            .query(Request::new(auto_query(10, dim, request)))
             .await
             .unwrap()
             .into_inner()
             .dense_execution
             .unwrap();
-        assert!(outcome.policy_qualified, "precision={prec:?}: {outcome:?}");
-        assert_eq!(outcome.resolved_mode, Mode::Balanced as i32);
-        assert_eq!(outcome.filter_strategy, DenseFilterStrategy::Default as i32);
-        assert!(
-            outcome
-                .techniques
-                .iter()
-                .any(|t| t.technique == DenseTechnique::BitplaneStaged as i32),
-            "precision={prec:?} techniques={:?}",
-            outcome.techniques
-        );
+        let key = RequestKey {
+            k: 10,
+            candidate_depth: 0,
+            filter_selectivity_ppm: 1_000_000,
+            output_precision: output,
+            shape: DenseExecutionShape::Unary,
+        };
+        assert_auto_follows(policy, key, &outcome);
+        let (shape, reason) = if outcome.policy_qualified {
+            (
+                DenseExecutionShape::Unary,
+                DenseUnaryReason::UnaryPolicyPoint,
+            )
+        } else {
+            (
+                DenseExecutionShape::Streaming,
+                DenseUnaryReason::Unspecified,
+            )
+        };
+        assert_eq!((outcome.shape(), outcome.unary_reason()), (shape, reason));
+        let staged = DenseTechnique::BitplaneStaged as i32;
+        let ran_staged = outcome.techniques.iter().any(|t| t.technique == staged);
+        assert_eq!(ran_staged, outcome.policy_qualified, "{outcome:?}");
+        served.push(outcome.policy_qualified);
     }
+    served
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -89,35 +116,16 @@ async fn fake_staged_optimize_installs_and_its_points_serve_auto_at_both_precisi
     let installed = DenseExecutionPolicy::load(&path).unwrap();
     assert_eq!(installed.fingerprint(), resp.policy_fingerprint);
     assert_eq!(installed.policy_id(), "fake-staged-opt");
-    // The coordinator that installed the policy answers from it. Whether a
-    // point serves there is the measured latencies' call; the fixed latencies
-    // below then pin the staged points serving.
-    for (request, output) in [
-        (
-            DensePrecisionRequest::Quantized,
-            DenseScorePrecision::Quantized,
-        ),
-        (DensePrecisionRequest::Fp32, DenseScorePrecision::Fp32),
-    ] {
-        let outcome = coordinator
-            .query(Request::new(auto_query(10, TV_DIM, request)))
-            .await
-            .unwrap()
-            .into_inner()
-            .dense_execution
-            .unwrap();
-        let key = RequestKey {
-            k: 10,
-            candidate_depth: 0,
-            filter_selectivity_ppm: 1_000_000,
-            output_precision: output,
-            shape: DenseExecutionShape::Unary,
-        };
-        assert_auto_follows(&installed, key, &outcome);
+    // Whether a point serves here is the measured latencies' call. The fixed
+    // ones below have it both ways.
+    assert_auto_answers(&coordinator, &installed, TV_DIM).await;
+    for staged_wins in [true, false] {
+        let policy = with_latencies(doc.clone(), staged_wins);
+        let serving = CoordinatorServiceImpl::new(vec![addr.clone()])
+            .with_dense_execution_policy(policy.clone());
+        let served = assert_auto_answers(&serving, &policy, TV_DIM).await;
+        assert_eq!(served, [staged_wins; 2]);
     }
-    let serving = CoordinatorServiceImpl::new(vec![addr])
-        .with_dense_execution_policy(with_staged_faster(doc));
-    assert_staged_auto_serves(&serving, TV_DIM).await;
     let _ = std::fs::remove_dir_all(dir);
     handle.abort();
 }

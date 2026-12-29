@@ -434,6 +434,7 @@ impl CoordinatorServiceImpl {
     /// the children say of rows they lack.
     pub(crate) fn passing_on(mut self, told: Arc<ToldByChildren>) -> Self {
         self.outside_a_request = OutsideARequest::PassedOn(told);
+        self.result_memory = self.result_memory.of_a_relay();
         self
     }
 

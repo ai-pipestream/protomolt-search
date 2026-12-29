@@ -53,12 +53,13 @@ carries_outcome!(
 
 /// Whether a call broke on its way to or from the shard. tonic builds such
 /// a status on this side and keeps the transport error as its source: a
-/// reset stream, a connection that closed, a timer of the channel. A status
-/// the shard sent has no source.
+/// reset stream, a connection that closed, a timer of the channel, or a peer
+/// that hung up for its load, under RESOURCE_EXHAUSTED. A status the shard
+/// sent has no source.
 pub fn broke_in_transit(status: &Status) -> bool {
     matches!(
         status.code(),
-        Code::Unknown | Code::Internal | Code::Cancelled
+        Code::Unknown | Code::Internal | Code::Cancelled | Code::ResourceExhausted
     ) && std::error::Error::source(status).is_some()
 }
 

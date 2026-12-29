@@ -221,7 +221,7 @@ async fn a_child_lost_below_a_relay_leaves_no_document_complete() {
     let child = 1;
     let rows = SHARD_ROWS as u64;
     for (rpc, lost_rows) in [
-        ("SearchShard", rows..2 * rows),
+        ("StreamSearch", rows..2 * rows),
         ("ExpandParents", 0..2 * rows),
     ] {
         fleet.faults[child].refuse(rpc, Code::Unavailable);
