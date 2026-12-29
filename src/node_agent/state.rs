@@ -60,6 +60,12 @@ pub struct PlacedShard {
     /// removed (`NodeAgent::may_go`).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub closed_for_move: u64,
+    /// A plan named the copy's shard as replaced by a split or a merge
+    /// (`ClusterPlan.replaced_shards`): the copy takes no rows from clients, and
+    /// may be removed when a plan lists that. The plane never takes a replaced
+    /// shard back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,

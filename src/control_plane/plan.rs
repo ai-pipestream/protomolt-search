@@ -59,6 +59,15 @@ impl DurableControlPlane {
                     reason: refusal.reason.clone(),
                 })
                 .collect(),
+            replaced_shards: (state.replaced.iter())
+                .map(|replaced| crate::pb::ReplacedShard {
+                    shard_id: replaced.shard_id.clone(),
+                    generation: replaced.generation,
+                    hash_lo: replaced.hash_lo,
+                    hash_hi: replaced.hash_hi,
+                    slot_offset: replaced.slot_offset,
+                })
+                .collect(),
             forced_promotions: state
                 .forced_promotions
                 .iter()

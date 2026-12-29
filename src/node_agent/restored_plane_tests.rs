@@ -2,7 +2,7 @@
 //! A node carries out no action of a plan that may not decide the role of its
 //! copy, so it does not remove the only copy of a shard.
 
-use super::lead_tests::started_again;
+use super::lead_tests::{started_again, two_copies};
 use super::moves_tests::{Move, Writes};
 use super::split::retry_tests::add_rows;
 use crate::pb::PlacementActionKind;
@@ -69,4 +69,68 @@ async fn a_restored_plane_does_not_remove_the_only_copy_of_a_running_agent() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restored_plane_does_not_remove_the_only_copy_of_an_agent_started_again() {
     a_restored_plane_does_not_remove_the_only_copy(true).await;
+}
+
+/// The state of `backup` with a split of `s0` on `node_id` queued.
+fn with_a_split(backup: &str, node_id: &str) -> String {
+    let mut state: serde_json::Value = serde_json::from_str(backup).unwrap();
+    let id = state["next_action"].as_u64().unwrap();
+    state["next_action"] = (id + 1).into();
+    let mebi = 1_u64 << 20;
+    let split = serde_json::json!({
+        "action_id": id,
+        "kind": PlacementActionKind::SplitShard as i32,
+        "shard_id": "s0",
+        "peer_shard_id": "",
+        "source_node_id": node_id,
+        "target_node_id": node_id,
+        "source_generation": 0,
+        "target_generation": 1,
+        "hash_lo": 0,
+        "hash_hi": u64::MAX,
+        "reason": "the shard is large",
+        "child_slot_ranges": [[mebi, 2 * mebi], [2 * mebi, 3 * mebi]],
+    });
+    state["actions"].as_array_mut().unwrap().push(split);
+    state.to_string()
+}
+
+/// The plane is backed up while `a` is the primary and is to split the shard.
+/// `c` takes over from `a`, takes a row, and `a` follows it. The backup is
+/// restored. `a` does not split its copy: the parts would lack the row of `c`,
+/// and searches would go to them. Fails when `carry_out` starts the action of a
+/// plan that is not admitted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restored_plane_does_not_split_a_copy_that_was_the_primary() {
+    let it = two_copies("restored-split").await;
+    it.a.run_once().await.unwrap();
+    let backup = with_a_split(&it.clock.backup(), "a");
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    let addr = it.c.shard_addr("s0").unwrap();
+    add_rows(&addr, &["only in c".into()]).await.unwrap();
+    it.a.register().await.unwrap();
+    // The backup is as old as these: its plans stay behind those seen here.
+    for _ in 0..40 {
+        it.a.report_all().await.unwrap();
+        it.c.report_all().await.unwrap();
+    }
+    for node in [&it.a, &it.c] {
+        node.run_once().await.unwrap();
+    }
+    it.clock.restore(&backup);
+    for round in 0..3 {
+        for node in [&it.a, &it.c] {
+            let _ = node.register().await;
+            let _ = node.report_all().await;
+            let _ = node.lead_once().await;
+            let _ = node.run_once().await;
+        }
+        let has = it.a.shard_ids();
+        assert_eq!(has, ["s0"], "round {round}: a split its old copy");
+    }
+    let late = add_rows(&addr, &["later".into()]).await;
+    late.expect("c is the primary still");
+    it.a.stop();
+    it.ended();
 }
