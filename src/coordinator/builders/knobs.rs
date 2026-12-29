@@ -89,7 +89,7 @@ impl CoordinatorServiceImpl {
     }
 
     /// What a search may take: memory and time.
-    fn limit_knobs(&self) -> [FixedKnob; 4] {
+    fn limit_knobs(&self) -> [FixedKnob; 5] {
         [
             FixedKnob {
                 name: "result_memory_bytes",
@@ -115,6 +115,13 @@ impl CoordinatorServiceImpl {
                 kind: KnobKind::Int,
                 value: self.limits.query_timeout.as_millis().to_string(),
                 description: "Safety timeout on a whole query (--query-timeout-ms).",
+            },
+            FixedKnob {
+                name: "version_check_timeout_ms",
+                kind: KnobKind::Int,
+                value: self.limits.version_check_timeout.as_millis().to_string(),
+                description: "Wait on a shard that a search needs only for its counts \
+                              (--version-check-timeout-ms).",
             },
         ]
     }

@@ -272,7 +272,7 @@ available. Paging resumes once the primary answers again.
 ## Safety timeouts
 
 Two timeouts bound a query. They are the only clocks that end a shard's
-work. Nothing else stops a walk early but a cancellation: by the caller; by
+search work. Nothing else stops a walk early but a cancellation: by the caller; by
 the coordinator when the query fails or when it drops a pass to run it
 again; or by a relay that fails its scan, for its children. The streamed BM25
 route drops a pass that lost a shard, and stops the other shards' scans
@@ -351,6 +351,29 @@ not know. A deployment that sets `--shard-deadline-ms`,
 `--stream-finish-settle-us`, `--stream-finish-deadline-us` or
 `--stream-poll-delay-us`, or a configuration key of those names, starts with
 the timeouts above and nothing says the setting was ignored.
+
+### Version check timeout
+
+Under cached word statistics, a shard that a placement filter rules out is asked
+only whether its counts still hold ([hybrid read views](hybrid-read-views.md)). A
+search takes no row from it, so it does not wait the shard timeout for it.
+
+| Setting | Flag and configuration key | Default |
+| --- | --- | --- |
+| Version check timeout | `--version-check-timeout-ms`, `version_check_timeout_ms` | 250 |
+
+It takes 1 to 3600000 ms. The check runs beside the scoring calls. A shard that
+says nothing in this time is treated like one that can't be reached: its cached
+counts stay in use, it is not counted as lost, and the answer is whole. Relays use
+the same setting for their children.
+
+The default is far above what a healthy shard needs, since the check does no
+search work, and far below what a user would notice as a hang. A shard slower than
+that does not go unnoticed. Its answer is still awaited in the background, up to
+the shard timeout and once per shard, and when it brings another version the cached
+counts are dropped, so a later search reads them again. A longer time makes a
+frozen machine cost every such search more. A shorter one lets more searches use
+the counts from before a write.
 
 ## Rows kept from a shard that timed out
 

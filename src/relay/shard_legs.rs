@@ -5,10 +5,9 @@ use tonic::{Request, Response, Status};
 use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
 use crate::fusion::{LegBudget, LegCut};
 use crate::metrics::Route;
-use crate::pb::{ShardLegsRequest, ShardLegsResponse, TermStatsRequest, TermStatsResponse};
+use crate::pb::{ShardLegsRequest, ShardLegsResponse};
 use crate::placement::ShardMask;
-use crate::query_status::{may_degrade, shard_reason};
-use crate::stats_identity::{stale_stats_epoch_status, StatsClaim};
+use crate::stats_identity::StatsClaim;
 
 use super::fanout::{fan_out, Opened};
 use super::merge_util::KnownFlags;
@@ -66,7 +65,7 @@ impl RelayService {
             let scope = LegScope::new(&opened.frozen, &req);
             let claims = read_claims.as_deref();
             let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout);
-            let unasked = check_unasked_children(&opened, &scope, timeout);
+            let unasked = self.check_unasked_children(&opened, scope.mask.as_ref(), timeout);
             let (shares, ()) = tokio::try_join!(shares, unasked)?;
             let (mut merged, receipts, binding) =
                 merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
@@ -112,65 +111,6 @@ impl LegScope {
             None => coordinator.vector_scan_mask(filters.tree.as_ref()),
         };
         Self { filters, mask }
-    }
-}
-
-/// Refuse the parent's claim when a child `scope` rules out answers that it
-/// changed since: it gives no legs, but its share is in the statistics of every
-/// score. The counts of one that cannot be reached stay in use, so the parent
-/// does not lose this relay over a child whose rows it does not want.
-async fn check_unasked_children(
-    opened: &Opened,
-    scope: &LegScope,
-    timeout: Option<std::time::Duration>,
-) -> Result<(), Status> {
-    let unasked = |shard: usize| {
-        let ruled_out = scope.mask.as_ref().is_some_and(|mask| mask.skipped[shard]);
-        ruled_out && opened.claims[shard] != StatsClaim::default()
-    };
-    let version = TermStatsRequest {
-        version_only: true,
-        ..Default::default()
-    };
-    let requests = (0..opened.children.len())
-        .map(|shard| unasked(shard).then(|| version.clone()))
-        .collect();
-    // A silent child has to be given up before the parent gives up this relay.
-    // A parent that does not say how long it waits has the same shard timeout.
-    let wait = timeout.unwrap_or_else(|| opened.frozen.fanout_timeout()) / 2;
-    let versions = fan_out(
-        &opened.frozen,
-        &opened.children,
-        requests,
-        timeout,
-        "version read",
-        move |link, request| version_if_reached(link, request, wait),
-    );
-    for (shard, now) in versions.await? {
-        let Some(now) = now else { continue };
-        let now = StatsClaim::required(now.stats_epoch, &now.stats_incarnation)?;
-        if now != opened.claims[shard] {
-            return Err(stale_stats_epoch_status(format!(
-                "relay: child {shard}, which the filter rules out, changed since its statistics \
-                 were read; refetch TermStats"
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// A child's version; none when it is away, or silent for all of `wait`.
-async fn version_if_reached(
-    mut link: crate::link::NodeLink,
-    request: Request<TermStatsRequest>,
-    wait: std::time::Duration,
-) -> Result<Response<Option<TermStatsResponse>>, Status> {
-    let Ok(read) = tokio::time::timeout(wait, link.term_stats(request)).await else {
-        return Ok(Response::new(None));
-    };
-    match read {
-        Err(error) if may_degrade(shard_reason(&error)) => Ok(Response::new(None)),
-        read => read.map(|version| version.map(Some)),
     }
 }
 

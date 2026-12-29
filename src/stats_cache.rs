@@ -263,6 +263,15 @@ impl StatsCache {
         }
     }
 
+    /// Drop one node's share if it is still the one of `claim`: the node
+    /// turned out to have moved on after the search that used it.
+    pub(crate) fn outdated(&self, node: usize, claim: StatsClaim) {
+        let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.retain(|_, share| share.epoch != claim);
+        }
+    }
+
     /// Drop every node's share.
     pub fn invalidate_all(&self) {
         let mut guard = self.nodes.lock().expect("stats cache lock poisoned");

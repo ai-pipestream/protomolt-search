@@ -61,6 +61,8 @@ impl CoordinatorServiceImpl {
             floor_targets: Arc::new(Mutex::new(HashMap::new())),
             shard_vector_rows: Arc::new(Mutex::new(HashMap::new())),
             stats_cache,
+            ruled_out: None,
+            late_versions: Default::default(),
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,

@@ -282,14 +282,28 @@ impl CoordinatorServiceImpl {
         self.check_counts(unasked, claims).await
     }
 
-    /// Refuse remembered statistics that one of `shards` answers with another
-    /// version than its claim. The round takes no row from these shards, only
-    /// their counts, so one that cannot be reached is not lost to the request:
-    /// the counts it gave stay in use, and the answer is whole. Under claims
+    /// The reader for a candidate scoring of a request whose filter rules out
+    /// the shards of `mask`. Without one every shard has to answer for its
+    /// counts: a shard that was scanned may have changed before the scan, and
+    /// going away does not prove otherwise.
+    pub(in crate::coordinator) fn ruling_out(
+        &self,
+        mask: Option<crate::placement::ShardMask>,
+    ) -> Self {
+        let mut reader = self.clone();
+        reader.ruled_out = mask.map(Arc::new);
+        reader
+    }
+
+    /// Refuse remembered statistics that one of `shards`, which the filter
+    /// rules out, answers with another version than its claim. The request takes
+    /// no row from these shards, only their counts, so one that cannot be reached, or says nothing within the
+    /// version check timeout, is not lost to the request: the counts it gave
+    /// stay in use, and the answer is whole. A later answer still corrects them. Under claims
     /// that name their rows nothing is asked. The request read those itself,
     /// and reading statistics needs every shard: a search that cannot use
     /// remembered ones is refused, or partial, without a shard ruled out too.
-    pub(in crate::coordinator) async fn check_counts(
+    async fn check_counts(
         &self,
         shards: impl Iterator<Item = usize>,
         claims: &[StatsClaim],
@@ -308,14 +322,24 @@ impl CoordinatorServiceImpl {
             let mut client = self.node_client(&self.node_addrs[shard])?;
             let request = self.stats_request_of(shard, version.clone());
             let asked = self.shard_call(shard, deadline);
-            reads.spawn(async move {
+            let read = async move {
                 let call = client.term_stats(request);
-                (shard, asked.answer("statistics version", call).await)
-            });
+                asked.answer("statistics version", call).await
+            };
+            let (claim, cache) = (claims[shard], Arc::clone(&self.stats_cache));
+            let heard = move |answer: Result<crate::pb::TermStatsResponse, Status>| {
+                let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
+                if now.is_ok_and(|now| now != claim) {
+                    cache.outdated(shard, claim);
+                }
+            };
+            let read = self.version_in_time(&self.node_addrs[shard], read, heard);
+            reads.spawn(async move { (shard, read.await) });
         }
         while let Some(read) = reads.join_next().await {
             let (shard, answer) = read
                 .map_err(|error| Status::internal(format!("version read task failed: {error}")))?;
+            let Some(answer) = answer else { continue };
             match answer {
                 Ok(stats) if StatsClaim::just_read(&stats)? == claims[shard] => {}
                 Ok(_) => {
@@ -329,6 +353,19 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
+    }
+
+    /// The answer of `read`, the version of the shard at `addr`, within the
+    /// version check timeout. One that comes later goes to `heard`.
+    pub(crate) fn version_in_time<T: Send + 'static>(
+        &self,
+        addr: &str,
+        read: impl std::future::Future<Output = T> + Send + 'static,
+        heard: impl FnOnce(T) + Send + 'static,
+    ) -> impl std::future::Future<Output = Option<T>> + Send + 'static {
+        let (late, addr) = (self.late_versions.clone(), addr.to_string());
+        let wait = self.limits.version_check_timeout;
+        async move { late.within(&addr, wait, read, heard).await }
     }
 
     /// Whether each shard of this request named the rows it held at the pin.

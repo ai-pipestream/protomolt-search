@@ -8,13 +8,19 @@ use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::harness;
 
 use super::hybrid::{cold_over, hybrid};
-use super::hybrid_shards::placed_over;
+use super::hybrid_shards::{one, placed_over};
 use super::*;
 
-const SHARD_TIMEOUT_MS: u32 = 600;
+const SHARD_TIMEOUT_MS: u32 = 20_000;
+
+/// Far more than a version check may take, and far less than a shard may.
+const SOON: Duration = Duration::from_secs(5);
 
 /// The filter that rules shard 0 out, where only red rows are.
 const BLUE: &str = "color == 'blue'";
+
+/// Longer than a version check waits.
+const LATE: Duration = Duration::from_millis(800);
 
 type Found = (Vec<(u64, u32)>, QueryStatus);
 
@@ -124,29 +130,59 @@ async fn remembered_searches_do_without_a_ruled_out_shard_that_is_down() {
         assert!(!found.0.is_empty(), "{how} {search:?}");
         whole.push(found);
     }
-    // Gone at once, and then silent until its time is up.
-    for silent in [false, true] {
-        match silent {
+    // Gone, and then a machine that takes calls and answers none.
+    for frozen in [false, true] {
+        match frozen {
             false => fleet.faults[0].take_down(tonic::Code::Unavailable),
-            true => {
-                fleet.faults[0].heal();
-                fleet.faults[0].hang("TermStats");
-            }
+            true => fleet.faults[0].freeze(),
         }
         for ((service, how, search), whole) in searches.iter().zip(&whole) {
             for partial in [false, true] {
-                let case = format!("{how} {search:?}, silent {silent}, partial {partial}");
-                let found = ask(service, *search, partial).await;
-                assert_eq!(&found.expect(&case), whole, "{case}");
+                let case = format!("{how} {search:?}, frozen {frozen}, partial {partial}");
+                let found = tokio::time::timeout(SOON, ask(service, *search, partial)).await;
+                assert_eq!(&found.expect(&case).expect(&case), whole, "{case}");
             }
         }
     }
     // Statistics have to be read from every shard.
-    fleet.faults[0].heal();
     fleet.faults[0].take_down(tonic::Code::Unavailable);
     for search in DIRECT {
         let refused = ask(&placed_over(&fleet.links), search, false).await;
         assert_eq!(refused.unwrap_err().code(), tonic::Code::Unavailable);
+    }
+}
+
+/// A shard that is always too slow for the check is heard all the same: its new
+/// version reaches the search after the one that gave it up.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ruled_out_shard_that_answers_late_changes_the_next_search() {
+    for (how, search) in [
+        ("direct", Search::Words),
+        ("direct", Search::Hybrid(FusionMode::Cascade)),
+        ("relayed", Search::Hybrid(FusionMode::ScoreBlend)),
+    ] {
+        let case = format!("{how} {search:?}");
+        let fleet = sorted_fleet().await;
+        let service = match how {
+            "direct" => placed_over(&fleet.links),
+            _ => below_a_relay(&fleet).await,
+        };
+        let before = ask(&service, search, false).await.expect(&case);
+        one(&fleet.nodes[0], "row 5", target()).await;
+        fleet.faults[0].slow_answer("TermStats", LATE);
+        // A relay reads the statistics of all its children anew. The blend
+        // rests on the order of the scores, which the new row leaves alone.
+        let reads = || fleet.faults[1].calls("TermStats");
+        let remembered = reads();
+        let given_up = ask(&service, search, false).await.expect(&case);
+        assert_eq!((&given_up, reads()), (&before, remembered), "{case}");
+        tokio::time::sleep(LATE).await;
+        let after = ask(&service, search, false).await.expect(&case);
+        assert!(after != before || reads() > remembered, "{case}");
+        fleet.faults[0].heal();
+        service.stats_cache().invalidate_all();
+        let now = ask(&service, search, false).await.expect(&case);
+        assert_eq!(after, now, "{case}");
     }
 }
 

@@ -90,14 +90,15 @@ impl CoordinatorServiceImpl {
             .map_err(dense_status)?;
         }
         if let Some(boost) = &req.boost {
-            self.apply_boost(
-                boost,
-                req.analysis.as_ref(),
-                &mut hits,
-                &mut cascade_hits,
-                &mut debug,
-            )
-            .await?;
+            self.ruling_out(self.vector_scan_mask(filters.tree.as_ref()))
+                .apply_boost(
+                    boost,
+                    req.analysis.as_ref(),
+                    &mut hits,
+                    &mut cascade_hits,
+                    &mut debug,
+                )
+                .await?;
         }
         Ok((
             HybridSearchResponse {

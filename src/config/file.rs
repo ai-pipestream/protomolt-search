@@ -97,6 +97,7 @@ pub(super) struct FileConfig {
     pub(super) floor_min_interval_ms: Option<u64>,
     pub(super) shard_timeout_ms: Option<u32>,
     pub(super) query_timeout_ms: Option<u32>,
+    pub(super) version_check_timeout_ms: Option<u32>,
     pub(super) allow_partial_results: Option<bool>,
     pub(super) hedge_delay_ms: Option<u64>,
     pub(super) max_message_mib: Option<usize>,

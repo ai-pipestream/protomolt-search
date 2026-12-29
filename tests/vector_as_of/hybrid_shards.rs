@@ -8,7 +8,7 @@ use super::hybrid::{ask, cold, cold_over, hybrid, Answer};
 use super::*;
 
 /// Add one row with this text and vector.
-async fn one(node: &Arc<NodeServiceImpl>, text: &str, vector: Vec<f32>) {
+pub(super) async fn one(node: &Arc<NodeServiceImpl>, text: &str, vector: Vec<f32>) {
     let row = AddDocumentsRequest {
         text: text.into(),
         analysis: Some(body_spec()),
@@ -23,7 +23,7 @@ async fn one(node: &Arc<NodeServiceImpl>, text: &str, vector: Vec<f32>) {
 }
 
 /// Calls to the node behind `below` that pass a relay, which names no rows.
-async fn relayed(below: &NodeLink) -> NodeLink {
+pub(super) async fn relayed(below: &NodeLink) -> NodeLink {
     let name = "in-process://below";
     let below = CoordinatorServiceImpl::new(vec![name.into()]).with_link(name, below.clone());
     let (relay, _service, _server) = harness::start_relay_over(below).await;

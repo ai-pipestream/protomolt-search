@@ -60,8 +60,8 @@ the text of a row deleted since. This holds for every fusion mode.
   count in every score. Under cached statistics it is asked for its version beside
   the scoring calls, in every mode and in `Bm25Search`. A relay does the same for a
   child it rules out of `ShardLegs`. Only an answer with another version starts the
-  search again. When the shard cannot be reached, or is silent for the whole shard
-  timeout, its cached counts stay in use and the answer is whole, because none of
+  search again. When the shard cannot be reached, or says nothing within the
+  [version check timeout](query-status.md#version-check-timeout), its cached counts stay in use and the answer is whole, because none of
   its rows could be in it. Reading statistics needs every shard, so a search
   without cached ones is refused, or partial, when such a shard is down.
 - `DECOMPOSED` also refuses a round whose lexical leg and vector scan read two

@@ -105,20 +105,20 @@ impl CoordinatorServiceImpl {
             ));
         }
         let mut by_shard = by_shard.clone();
-        if self.document_visibility.is_some() || !score_stages.is_empty() {
-            // Empty owners still acknowledge authority and stage columns.
-            for shard in (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard)) {
+        let ruled_out = self.ruled_out.as_deref();
+        let all = self.document_visibility.is_some() || !score_stages.is_empty();
+        for shard in (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard)) {
+            // Empty owners still acknowledge authority and stage columns. One
+            // whose rows are not named also tells that it was not written to
+            // since it was counted: its share is in every score.
+            let skipped = ruled_out.is_some_and(|mask| mask.skipped[shard]);
+            if all || (!skipped && claims[shard].as_of().is_none()) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
-        // A shard without a candidate was scanned already or ruled out. Only
-        // its counts are in the scores.
-        let counted: Vec<_> = (0..self.node_addrs.len())
-            .filter(|shard| !by_shard.contains_key(&(*shard as u32)))
-            .collect();
         let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
         let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
-        let unasked = self.check_counts(counted.into_iter(), claims);
+        let unasked = self.check_unasked_shards(ruled_out, claims);
         Ok(tokio::try_join!(scored, unasked)?.0)
     }
 

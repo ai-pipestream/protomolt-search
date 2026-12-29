@@ -150,6 +150,12 @@ impl Faults {
         self.plan().every_call = Some(Fault::Refuse(code));
     }
 
+    /// Accept every call and never answer it, until [`Faults::heal`]: a
+    /// machine that stands still. A call already left unanswered stays so.
+    pub fn freeze(&self) {
+        self.plan().every_call = Some(Fault::Hang);
+    }
+
     /// Refuse the first call of the RPC named `rpc` and every call of any
     /// RPC after it with `code`, until [`Faults::heal`]: a node that dies in
     /// the middle of a query and stays away.

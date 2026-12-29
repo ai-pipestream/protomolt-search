@@ -210,8 +210,8 @@ impl CoordinatorServiceImpl {
     /// those. Cached ones may be long out of date: the scan goes out under
     /// their claim, and the shards that take it are scored at the counted
     /// rows. A shard the filter rules out is not scanned, only asked for its
-    /// version. Through a relay no claim goes with the scan, so the scoring asks
-    /// every shard whether it still stands at its own.
+    /// version. Through a relay no claim goes with the scan, so every shard that was
+    /// scanned has to score, if only no row, and refuses if it moved on.
     ///
     /// `labels` keeps a clustered provider's scan for a second round: its
     /// labels outlive a shard's row numbers.
@@ -224,10 +224,10 @@ impl CoordinatorServiceImpl {
     ) -> Result<(CascadeScan, CascadeScores), Status> {
         let (mut reader, mut claims) = self.reading_at(claims, false);
         let unproven = !reader.reads_at_pin;
+        let mask = self.vector_scan_mask(query.input().filters().tree.as_ref());
         let scan = if let Some(scan) = labels.take() {
             scan
         } else if let Some(checked) = reader.scanning_under(&claims).filter(|_| unproven) {
-            let mask = self.vector_scan_mask(query.input().filters().tree.as_ref());
             let unasked = self.check_unasked_shards(mask.as_ref(), &claims);
             let (scan, ()) = tokio::try_join!(checked.cascade_scan(query), unasked)?;
             claims = claims.into_iter().map(StatsClaim::naming).collect();
@@ -238,6 +238,7 @@ impl CoordinatorServiceImpl {
         };
         let started = std::time::Instant::now();
         let by_shard = scan.by_shard();
+        let reader = reader.ruling_out(mask);
         let scored = reader.bm25_rescore_round(lexical, &claims, &by_shard, &[]);
         match scored.await {
             Ok((scores, shards)) => {

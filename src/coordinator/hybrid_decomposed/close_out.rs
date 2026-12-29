@@ -65,7 +65,9 @@ impl DecomposedRun<'_> {
             Some(read) => read,
             None => self.round.claims(),
         };
+        let mask = coordinator.vector_scan_mask(self.round.query().input().filters().tree.as_ref());
         let rescored = coordinator
+            .ruling_out(mask)
             .fanout_bm25_rescore_scores(self.round.lexical(), claims, ids, &[])
             .await?;
         for (doc, shard, vector) in docs {
