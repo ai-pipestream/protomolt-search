@@ -65,18 +65,26 @@ fn promotion_refusals(plan: &ClusterPlan) -> Vec<String> {
     promotions.map(|it| it.reason.clone()).collect()
 }
 
-/// b reported first, c is further along: c takes over, and the plan says that 5
-/// records were given up.
+/// b is further along in a's log, c has more rows and the later node id: the
+/// clock decides, b takes over, and the plan says that 5 records were given up.
 #[test]
 fn the_furthest_replica_takes_over_from_a_given_up_primary() {
-    let (plane, a) = three((90, "log-a"), (95, "log-a"));
+    let (plane, a) = three((95, "log-a"), (90, "log-a"));
+    for (node, clock, rows) in [("b", 95, 90), ("c", 90, 95)] {
+        let lease = register(&plane, node, &format!("http://{node}"), node, 1);
+        let held = ShardReplicaState {
+            rows,
+            ..copy(ShardReplicaRole::Replica, clock, "log-a")
+        };
+        report_replica(&plane, &lease, held, 1);
+    }
     report_replica(&plane, &a, gone(100), 1);
     let (plan, _) = plane.reconcile(false, 1).unwrap();
-    assert_eq!(primary_of(&plan), Some(("c".into(), 95)));
+    assert_eq!(primary_of(&plan), Some(("b".into(), 90)));
     let [forced] = &plan.forced_promotions[..] else {
         panic!("{:?}", plan.forced_promotions);
     };
-    assert_eq!((&*forced.node_id, &*forced.replaced_node_id), ("c", "a"));
+    assert_eq!((&*forced.node_id, &*forced.replaced_node_id), ("b", "a"));
     assert_eq!(forced.records_given_up, Some(5));
     assert_eq!(promotion_refusals(&plan), Vec::<String>::new());
 }
