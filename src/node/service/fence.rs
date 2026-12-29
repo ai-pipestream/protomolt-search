@@ -279,6 +279,15 @@ impl NodeServiceImpl {
         self.ingest_fence.borrow().plan_refused.clone()
     }
 
+    /// The turn of the copy's present role, whichever it is; 0 while unplaced.
+    /// Equal at two moments when the role did not change between them.
+    pub fn role_turn(&self) -> u64 {
+        match self.role() {
+            Role::Unplaced => 0,
+            Role::Follows(turn) | Role::Leads(turn) => turn,
+        }
+    }
+
     /// The turn of the copy's catch-up, while it follows.
     pub fn follow_turn(&self) -> Option<u64> {
         match self.role() {

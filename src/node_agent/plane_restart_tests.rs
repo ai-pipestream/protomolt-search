@@ -115,6 +115,25 @@ async fn a_plane_restored_from_an_older_backup_is_followed_after_a_restart() {
     it.ended();
 }
 
+/// Plans of the restored plane are refused, and its health says so. Once the
+/// plane sends a plan the agent follows again, the health says so no longer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_is_not_said_any_more_once_a_plan_is_taken() {
+    let it = two_copies("plane-taken-again").await;
+    let older = it.plan().await;
+    many_plans(&it).await;
+    let now = it.plan().await;
+    it.c.settle_moves(&now).await.unwrap();
+    for _ in 0..2 {
+        it.c.settle_moves(&older).await.unwrap();
+    }
+    assert!(plan_refused(&it.c).await.contains("older backup"));
+    it.c.settle_moves(&now).await.unwrap();
+    assert_eq!(plan_refused(&it.c).await, "", "a plan is taken again");
+    it.a.stop();
+    it.ended();
+}
+
 /// A plan from a plane that names no state is followed by no agent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_plan_without_a_state_id_decides_no_role() {

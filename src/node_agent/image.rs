@@ -34,6 +34,14 @@ impl Drop for ClientsOut<'_> {
 }
 
 impl NodeAgent {
+    /// Count an image swapped in. A test can act right after the swap, before
+    /// it is written down.
+    async fn count_the_install(&self) {
+        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.at_point(super::TestPoint::AfterSwap).await;
+    }
+
     /// Give the copy the image of `source`. One that is ready stays ready
     /// throughout: the plane can make it the primary at any time, and it has
     /// one of the two images as a whole then. It keeps what it has when it has
@@ -90,7 +98,7 @@ impl NodeAgent {
         node.install_image(image, turn)
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
-        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        self.count_the_install().await;
         // A copy opened after the swap has rows of clients on this image: it
         // stays on record as leading, and no cursor names its rows.
         let _role = self.role_of(shard_id).await;

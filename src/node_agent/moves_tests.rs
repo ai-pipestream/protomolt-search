@@ -38,7 +38,7 @@ pub(super) enum Writes {
 pub(super) struct Move {
     dir: PathBuf,
     pub(super) plane: Channel,
-    clock: DurableControlPlane,
+    pub(super) clock: DurableControlPlane,
     pub(super) a: NodeAgent,
     pub(super) old_addr: String,
     pub(super) c: NodeAgent,

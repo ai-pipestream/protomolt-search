@@ -32,6 +32,7 @@ fn with_one(kind: PlacementActionKind) -> ClusterPlan {
     };
     ClusterPlan {
         actions: vec![action],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     }
 }

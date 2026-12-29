@@ -297,8 +297,10 @@ fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
 /// How far the copy's log reaches. A primary states its own log tip; a
 /// placed replica the primary position its catch-up has applied through. A
 /// configured copy the plane made a replica follows no primary yet, so it
-/// states none.
-fn log_position_of(
+/// states none, and neither does a copy that has led since its image: it can
+/// lack rows that came after its cursor, so that cursor says nothing of what
+/// it has, until another image replaces its rows (`PlacedShard::leads`).
+pub(super) fn log_position_of(
     role: i32,
     health: &HealthResponse,
     placed: Option<&PlacedShard>,
@@ -311,7 +313,7 @@ fn log_position_of(
             made_from: health.wal_made_from.clone(),
         });
     }
-    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
+    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
     placed.filter(known).map(|placed| LogPosition {
         wal_generation: placed.cursor_generation,
         clock: placed.cursor_clock,

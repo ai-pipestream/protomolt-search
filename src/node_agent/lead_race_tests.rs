@@ -355,6 +355,40 @@ async fn a_source_that_compacts_to_the_same_counts_is_not_given_up() {
     it.ended();
 }
 
+/// The same cut, and then `a` removes a row: the delete is the only record of
+/// it that `c` lacks, so its counts differ in deleted rows alone. The copy
+/// action does not give `a` up, and the delete with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_whose_only_extra_record_is_a_delete_is_not_given_up() {
+    let it = Move::to_come("race-cut-delete", Writes::AsRouted, 2).await;
+    it.a.report_all().await.unwrap();
+    let hook = Arc::downgrade(&it);
+    it.c.set_before_complete(Some(Arc::new(move || {
+        let it = hook.upgrade().unwrap();
+        Box::pin(async move { applied_and_cut_off(&it).await })
+    })));
+    let _ = it.c.run_once().await;
+    it.c.set_before_complete(None);
+    let mut client = NodeServiceClient::connect(it.old_addr.clone())
+        .await
+        .unwrap();
+    let removal = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    };
+    client.delete_documents(removal).await.unwrap();
+    it.a.register().await.unwrap();
+    for _ in 0..3 {
+        let _ = it.c.run_once().await;
+    }
+    assert!(
+        !it.plan().await.actions.is_empty(),
+        "a was given up with a delete that c lacks"
+    );
+    it.a.stop();
+    it.ended();
+}
+
 /// `a` removes its first row, compacts, and takes another from a client.
 async fn compact_to_the_same_counts(it: &Move) {
     let mut client = NodeServiceClient::connect(it.old_addr.clone())
@@ -371,4 +405,26 @@ async fn compact_to_the_same_counts(it: &Move) {
     add_rows(&it.old_addr, &["after the compaction".into()])
         .await
         .unwrap();
+}
+
+/// Someone decides the role of `s0` on `c`, which leads, for a long time: a
+/// question to another node, say. The lead loop does not wait for it, so the
+/// other shards of the node are opened meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_decided_elsewhere_does_not_hold_up_the_lead_loop() {
+    let it = two_copies("race-busy-role").await;
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    assert!(takes_a_row(&it.c).await, "c leads");
+    let held = it.c.role_of("s0").await;
+    let pass = std::time::Duration::from_secs(2);
+    let pass = tokio::time::timeout(pass, it.c.lead_once()).await;
+    assert!(
+        pass.is_ok(),
+        "the lead loop waited for a role decided elsewhere"
+    );
+    pass.unwrap().unwrap();
+    drop(held);
+    it.a.stop();
+    it.ended();
 }

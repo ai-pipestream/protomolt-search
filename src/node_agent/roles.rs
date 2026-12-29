@@ -174,16 +174,27 @@ impl NodeAgent {
     }
 
     /// The role of `shard_id`, once no one else decides it. Other shards are
-    /// decided meanwhile.
+    /// decided meanwhile. Whoever holds it calls no other data node: a node
+    /// that does not answer would hold up the shard's role that long.
     pub(super) async fn role_of(&self, shard_id: &str) -> Role {
-        let record = {
-            let mut records = self.inner.roles.lock().expect("roles lock");
-            Arc::clone(records.entry(shard_id.to_string()).or_default())
-        };
         Role {
             shard_id: shard_id.to_string(),
-            set_by: record.lock_owned().await,
+            set_by: self.role_record(shard_id).lock_owned().await,
         }
+    }
+
+    /// [`Self::role_of`] when no one decides it now.
+    pub(super) fn try_role_of(&self, shard_id: &str) -> Option<Role> {
+        let set_by = self.role_record(shard_id).try_lock_owned().ok()?;
+        Some(Role {
+            shard_id: shard_id.to_string(),
+            set_by,
+        })
+    }
+
+    fn role_record(&self, shard_id: &str) -> Arc<tokio::sync::Mutex<SetBy>> {
+        let mut records = self.inner.roles.lock().expect("roles lock");
+        Arc::clone(records.entry(shard_id.to_string()).or_default())
     }
 
     /// One pass of the lead loop: read the plan, and let clients write to each
@@ -193,8 +204,31 @@ impl NodeAgent {
         self.lead_by(&self.plan().await?).await
     }
 
+    /// Let the copy of the shard of `role` take rows of clients when `plan` may
+    /// decide its role.
+    async fn lead_one(&self, mut role: Role, plan: &ClusterPlan, failed: &mut Vec<String>) {
+        if !role.admits(plan, self) {
+            return;
+        }
+        let shard_id = role.shard_id.clone();
+        let Some(shard) = self.served(&shard_id) else {
+            return;
+        };
+        let led = self.take_the_lead(&shard, plan).await;
+        // Also after a failure: an older plan must not undo a lead that got
+        // part of the way. No path does today (each error of take_the_lead
+        // comes before the shard's role changes), so this is defence.
+        role.decided(plan);
+        if let Err(error) = led {
+            failed.push(format!("lead {shard_id:?}: {error}"));
+        }
+    }
+
     /// [`Self::lead_once`] by `plan`, which can be older than the one that
     /// decided a role here last: that shard is left as it is.
+    ///
+    /// A shard whose role someone else decides now is left to the next pass, so
+    /// it holds up no other: the holder can take long, as an image swap does.
     pub(super) async fn lead_by(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
         let mut failed = Vec::new();
@@ -203,20 +237,8 @@ impl NodeAgent {
             if closes || !self.is_primary_of(&shard_id, plan) {
                 continue;
             }
-            let mut role = self.role_of(&shard_id).await;
-            if !role.admits(plan, self) {
-                continue;
-            }
-            let Some(shard) = self.served(&shard_id) else {
-                continue;
-            };
-            let led = self.take_the_lead(&shard, plan).await;
-            // Also after a failure: an older plan must not undo a lead that got
-            // part of the way. No path does today (each error of take_the_lead
-            // comes before the shard's role changes), so this is defence.
-            role.decided(plan);
-            if let Err(error) = led {
-                failed.push(format!("lead {shard_id:?}: {error}"));
+            if let Some(role) = self.try_role_of(&shard_id) {
+                self.lead_one(role, plan, &mut failed).await;
             }
         }
         match failed.is_empty() {

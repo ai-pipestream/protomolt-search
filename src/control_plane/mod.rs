@@ -107,6 +107,20 @@ pub struct DurableControlPlane {
 }
 
 impl DurableControlPlane {
+    /// The stored state as a backup holds it, for a test of a restore.
+    #[cfg(test)]
+    pub(crate) fn backup(&self) -> String {
+        let state = self.state.lock().expect("control state lock");
+        serde_json::to_string(&*state).expect("encode the control state")
+    }
+
+    /// Replace the stored state with `backup`, as a restore of the service does.
+    #[cfg(test)]
+    pub(crate) fn restore(&self, backup: &str) {
+        let restored = serde_json::from_str(backup).expect("decode the control state");
+        *self.state.lock().expect("control state lock") = restored;
+    }
+
     pub fn open(path: impl Into<PathBuf>, policy: ControlPolicy) -> Result<Self, String> {
         Self::open_state(path.into(), policy, true)
     }
