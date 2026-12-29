@@ -95,14 +95,7 @@ impl NodeServiceImpl {
             .is_some_and(ExactVectorStore::is_mapped);
         let physical_docs = guard.rows_with_the_log();
         let deleted_docs = guard.deleted_with_the_log();
-        let (wal_generation, wal_high_watermark, wal_clocked) =
-            guard.wal.as_ref().map_or((0, 0, false), |wal| {
-                (wal.generation(), wal.high_watermark(), true)
-            });
-        let wal_log_id = guard
-            .wal
-            .as_ref()
-            .map_or_else(String::new, |wal| wal.log_id().to_string());
+        let (wal_generation, wal_high_watermark, wal_clocked, wal_log_id) = wal_of(&guard);
         let vector_embedding = guard.stated_embedding()?;
         // While rows are on their way back from the log, a part that seems to
         // be missing can be the next one to come back.
@@ -321,4 +314,16 @@ impl NodeServiceImpl {
         }
         Ok(Response::new(resp))
     }
+}
+
+/// The shard's log in a health answer: generation, high watermark, whether it
+/// is clocked, and its id. A shard without a log answers zeros and no id.
+fn wal_of(shard: &ShardState) -> (u64, u64, bool, String) {
+    shard
+        .wal
+        .as_ref()
+        .map_or((0, 0, false, String::new()), |wal| {
+            let id = wal.log_id().to_string();
+            (wal.generation(), wal.high_watermark(), true, id)
+        })
 }
