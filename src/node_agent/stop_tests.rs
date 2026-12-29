@@ -8,8 +8,10 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest, HealthRequest};
 
+use crate::compaction::segment_staging_hook::{install_at, Point};
+
 use super::placed_tests::{agent_with, data_dir, eventually, place, tcp_free};
-use super::ServedShard;
+use super::{NodeAgent, ServedShard};
 
 const DIM: usize = 8;
 
@@ -51,12 +53,11 @@ async fn write_two_rows(port: u16) {
     client.add_vectors(vectors).await.unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_placed_shard_has_its_rows_after_a_restart() {
-    let dir = data_dir("stop-rows");
+/// A node whose last stop kept the two rows of its shard `r0` in the log.
+async fn stopped_with_two_rows(dir: &std::path::Path) -> NodeAgent {
     let configured = NodeServiceImpl::new(None, NodeConfig::default());
     let configured = ServedShard::configured("s0", configured, "127.0.0.1:1", None);
-    let before = agent_with(&dir, 0, vec![configured], template());
+    let before = agent_with(dir, 0, vec![configured], template());
     let port = place(&before, "r0").await.unwrap();
     before.takes_writes_for(&["r0"]);
     write_two_rows(port).await;
@@ -67,13 +68,50 @@ async fn a_placed_shard_has_its_rows_after_a_restart() {
     last.flushed.as_ref().unwrap();
     assert_eq!((last.unsealed, &last.kept), (2, &Ok(())));
     eventually("the stopped agent's listener closes", || tcp_free(port)).await;
+    agent_with(dir, 0, Vec::new(), template())
+}
 
-    let after = agent_with(&dir, 0, Vec::new(), template());
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_placed_shard_has_its_rows_after_a_restart() {
+    let dir = data_dir("stop-rows");
+    let after = stopped_with_two_rows(&dir).await;
     assert_eq!(after.open_placed().await.unwrap(), ["r0"]);
     let restoration = after.shards().get_mut("r0").unwrap().restoration.take();
     restoration.expect("nobody has to ask").await.unwrap();
     let node = after.served("r0").unwrap().node;
     assert_eq!(counts(&node).await, (1, 2, 2));
     after.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The rows are on their way back when the node removes its copy. That write ends
+/// first: later it would make the folder again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_copy_is_written_to_no_more() {
+    let dir = data_dir("stop-removed");
+    let agent = stopped_with_two_rows(&dir).await;
+    let of_shard = agent.shard_dir("r0").unwrap();
+    let (goes_on, waits) = std::sync::mpsc::channel::<()>();
+    let (are_back, mut documents) = tokio::sync::mpsc::unbounded_channel();
+    install_at(Point::DocumentsBack, of_shard.join("shard"), move |_| {
+        are_back.send(()).unwrap();
+        let _ = waits.recv();
+        Ok(())
+    });
+    assert_eq!(agent.open_placed().await.unwrap(), ["r0"]);
+    documents.recv().await.unwrap();
+    let removing = agent.clone();
+    let mut removal = tokio::spawn(async move { removing.drop_placed("r0").await });
+    let early = tokio::time::timeout(std::time::Duration::from_secs(2), &mut removal).await;
+    drop(goes_on);
+    if early.is_err() {
+        removal.await.unwrap().unwrap();
+    }
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    assert!(
+        !of_shard.exists(),
+        "{:?}",
+        std::fs::read_dir(&of_shard).map(|d| d.count())
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

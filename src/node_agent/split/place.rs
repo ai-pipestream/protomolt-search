@@ -63,7 +63,7 @@ impl NodeAgent {
         for shard_id in earlier {
             let served = self.shards().remove(shard_id);
             if let Some(shard) = served {
-                shard.stop().await;
+                shard.stop_for_good(shard_id).await;
             }
             // Out of its place in one step: a delete that stops half way
             // would leave a directory without the record that names it.

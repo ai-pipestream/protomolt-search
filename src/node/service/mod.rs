@@ -25,7 +25,7 @@ pub(crate) use self::lacks::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 #[derive(Clone)]
 pub struct NodeServiceImpl {
     /// Locked shard state; see [`ShardState`].
-    pub(crate) state: Arc<RwLock<ShardState>>,
+    pub(crate) state: Arc<SharedShard>,
     /// Commits share a permit; compaction reserves the final tail while
     /// analysis runs. Waiting writers yield without blocking shard reads.
     pub(crate) mutation_gate: Arc<tokio::sync::RwLock<()>>,
@@ -167,7 +167,7 @@ impl NodeServiceImpl {
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
         let sealer = Arc::new(TailSealer {
-            state: Arc::new(RwLock::new(ShardState {
+            state: Arc::new(SharedShard::new(ShardState {
                 index,
                 wal,
                 mapped_binding,

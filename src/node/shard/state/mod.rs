@@ -6,10 +6,12 @@ mod as_of;
 mod parents;
 mod reads;
 mod rows_history;
+mod shared;
 pub(in crate::node) use self::as_of::{AsOf, RowsRead};
 pub(crate) use self::parents::{KeptParents, ParentMap};
 pub(in crate::node) use self::reads::VectorRead;
 pub(crate) use self::rows_history::RowsHistory;
+pub(crate) use self::shared::SharedShard;
 
 pub(in crate::node) fn active_artifact_rows(guard: &ShardState) -> Vec<u64> {
     [

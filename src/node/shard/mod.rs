@@ -26,7 +26,9 @@ pub(in crate::node) use self::filters::{
 pub(in crate::node) use self::state::{
     active_artifact_rows, AsOf, IngestGuard, RowsRead, VectorRead,
 };
-pub(crate) use self::state::{physical_rows, read_shard, write_shard, ParentMap, ShardState};
+pub(crate) use self::state::{
+    physical_rows, read_shard, write_shard, ParentMap, ShardState, SharedShard,
+};
 
 pub(in crate::node) struct DocPassSpec<'a> {
     pub geo_filters: &'a [crate::pb::GeoFilter],

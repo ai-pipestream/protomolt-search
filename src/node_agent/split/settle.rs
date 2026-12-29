@@ -143,6 +143,8 @@ impl NodeAgent {
             if !role.admits(plan, self) {
                 return Ok(());
             }
+            // Its place is cleared once nobody holds it any more.
+            drop(shard);
             let retired = self.retire_split_source(&mut state).await;
             role.decided(plan);
             return retired;
