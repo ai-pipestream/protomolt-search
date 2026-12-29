@@ -115,7 +115,7 @@ impl NodeServiceImpl {
     pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
         let pending = read_shard(&self.state).pending_compaction.is_some();
         if pending {
-            self.flush_index()?;
+            self.flush_closing_cutover()?;
         }
         let guard = read_shard(&self.state);
         if guard.pending_compaction.is_some() {
