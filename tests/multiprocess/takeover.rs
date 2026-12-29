@@ -150,7 +150,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_promoted_copy_takes_writes_by_itself_after_its_primary_is_killed() {
-    take_over("takeover", &[], |a| drop(a)).await;
+    take_over("takeover", &[], drop).await;
 }
 
 /// a's process is stopped, not ended: its connections stay open and nothing

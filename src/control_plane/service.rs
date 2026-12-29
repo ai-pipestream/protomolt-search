@@ -384,7 +384,8 @@ impl ClusterControl for ClusterControlService {
         crate::metrics::timed(Route::ForcePromoteReplica, request, |request| async move {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
-            self.plane.force_promote(request.into_inner(), self.plane.now_ms())?;
+            self.plane
+                .force_promote(request.into_inner(), self.plane.now_ms())?;
             let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
             self.publish_if_needed()?;
             Ok(Response::new(plan))

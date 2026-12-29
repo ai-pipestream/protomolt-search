@@ -455,6 +455,21 @@ impl Cluster {
         }
     }
 
+    /// Node a's server of shard `s` stops, and its address is free once this
+    /// returns: the aborted task has dropped its listener.
+    pub async fn stop_server(&self, s: usize) {
+        let server = &self.servers_a[s];
+        server.abort();
+        let began = std::time::Instant::now();
+        while !server.is_finished() {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "server {s} ran on"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// The address the coordinator writes shard `s` to.
     pub fn route(&self, s: usize) -> String {
         self.coordinator.current_topology_routes()[s].addr.clone()

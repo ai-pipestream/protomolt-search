@@ -142,7 +142,7 @@ async fn a_copy_takes_over_from_a_primary_that_answers_nothing() {
     c.copies(&b, 1).await;
     let rounds = rounds_of(&b);
     beat.stop().await;
-    c.kill_a();
+    c.stop_server(0).await;
     let silence = silence_at(&c.addrs_a[0]).await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
@@ -165,7 +165,7 @@ async fn a_silent_primary_does_not_hold_up_the_copy_of_another_shard() {
     c.copies(&b, 2).await;
     let b_s1 = b.shard_addr("s1").unwrap();
     let before = counts(&b_s1).await.0;
-    c.servers_a[0].abort();
+    c.stop_server(0).await;
     let silence = silence_at(&c.addrs_a[0]).await;
     ingest_documents(&c.addrs_a[1], DOCS..DOCS + 5).await;
     add_vectors(&c.addrs_a[1], 5).await;
@@ -208,7 +208,7 @@ async fn a_copy_follows_a_primary_that_answers_slowly() {
         .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 3_000))
         .await;
     c.copies(&b, 1).await;
-    c.servers_a[0].abort();
+    c.stop_server(0).await;
     let slow = ("/ReadWal", Duration::from_secs(2));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], slow).await;
     ingest_documents(&c.addrs_a[0], DOCS..DOCS + 5).await;
@@ -230,7 +230,7 @@ async fn a_copy_gives_up_a_read_that_a_stuck_primary_does_not_answer() {
         .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 1_000))
         .await;
     c.copies(&b, 1).await;
-    c.servers_a[0].abort();
+    c.stop_server(0).await;
     let stuck = ("/ReadWal", Duration::from_secs(60));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], stuck).await;
     ingest_documents(&c.addrs_a[0], DOCS..DOCS + 5).await;
@@ -257,7 +257,7 @@ async fn a_promoted_copy_takes_writes_while_a_long_copy_of_another_shard_runs() 
     let b = c
         .placed_agent_with("b", 60_000, Keepalive::from_millis(500, 1_500))
         .await;
-    c.servers_a[1].abort();
+    c.stop_server(1).await;
     let long = ("/StreamSnapshot", Duration::from_secs(60));
     let s1 = serve_node_slow_at(c.nodes_a[1].clone(), &c.addrs_a[1], long).await;
     reconcile(&c.control).await;
@@ -277,7 +277,7 @@ async fn a_promoted_copy_takes_writes_while_a_long_copy_of_another_shard_runs() 
     }
     b.report_all().await.unwrap();
     beat.stop().await;
-    c.servers_a[0].abort();
+    c.stop_server(0).await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
