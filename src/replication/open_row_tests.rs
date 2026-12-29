@@ -9,7 +9,9 @@ use crate::replication::cutover::require_every_row;
 
 /// Rows of the shard by their vectors and by their documents.
 async fn rows(shard: &Shard) -> (u64, u64) {
-    let health = health_of(&shard.addr, "shard").await.unwrap();
+    let health = health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap();
     (health.num_vectors, health.document_slots)
 }
 
@@ -23,7 +25,8 @@ async fn an_open_row(name: &str) -> (Shard, Shard, LiveReshardState) {
     let mut source = Shard::start(&format!("{name}-source")).await;
     let child = Shard::start(&format!("{name}-child")).await;
     add_row(&mut source, 0).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let state = catch_up_children_once(&state).await.unwrap();
     source.add_document(1, "text of row 1".to_string()).await;
     (source, child, state)
@@ -67,7 +70,8 @@ async fn a_cutover_of_documents_alone_asks_to_stop_the_writer() {
     let mut source = Shard::without_vectors("plain-cutover-source").await;
     let child = Shard::without_vectors("plain-cutover-child").await;
     source.add_document(0, "text of row 0".to_string()).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let state = catch_up_children_once(&state).await.unwrap();
     source.add_document(1, "text of row 1".to_string()).await;
     let refusal = require_every_row(&state).await.unwrap_err();
@@ -85,6 +89,7 @@ async fn a_replica_leaves_a_row_of_its_primary_open() {
         replica: replica.addr.clone(),
         wal_generation: 0,
         clock: 0,
+        log_id: String::new(),
     };
     let cursor = sync_once(&cursor).await.unwrap();
     assert_eq!(rows(&replica).await, (0, 0));
@@ -141,6 +146,7 @@ async fn an_export_leaves_an_open_row_out_and_says_so() {
         replica: copy.addr.clone(),
         wal_generation: exported.wal_generation,
         clock: exported.wal_high_watermark,
+        log_id: exported.wal_log_id.clone(),
     };
     let cursor = sync_once(&cursor).await.unwrap();
     assert_eq!(whole_rows(&copy).await, (3, 2, 1));

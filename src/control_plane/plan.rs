@@ -44,6 +44,7 @@ impl DurableControlPlane {
         ClusterPlan {
             collection: state.collection.clone(),
             control_revision: state.revision,
+            control_history: state.state_id.clone(),
             topology_generation: state.topology.generation,
             nodes: Self::plan_nodes(state),
             replicas: Self::plan_replicas(state),
@@ -55,6 +56,19 @@ impl DurableControlPlane {
                     shard_id: refusal.shard_id.clone(),
                     kind: refusal.kind,
                     reason: refusal.reason.clone(),
+                })
+                .collect(),
+            forced_promotions: state
+                .forced_promotions
+                .iter()
+                .map(|forced| crate::pb::ForcedPromotion {
+                    shard_id: forced.shard_id.clone(),
+                    node_id: forced.node_id.clone(),
+                    replaced_node_id: forced.replaced_node_id.clone(),
+                    records_given_up: forced.records_given_up,
+                    replaced_position: forced.replaced_position.clone().map(Into::into),
+                    promoted_position: forced.promoted_position.clone().map(Into::into),
+                    unix_ms: forced.unix_ms,
                 })
                 .collect(),
             topology_history: state
@@ -122,7 +136,13 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint.clone(),
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                log_position: replica.log_position.clone().map(Into::into),
                 closed: replica.closed.clone(),
+                closed_for: replica.closed_for,
+                asks_to_close_for: replica.asks_to_close_for,
+                removed: replica.removed,
+                given_up: replica.given_up,
+                configured: replica.configured,
             })
             .collect()
     }
@@ -133,6 +153,7 @@ impl DurableControlPlane {
             .iter()
             .filter(|action| !Self::drops_the_last_copy(state, action))
             .map(|action| PlacementAction {
+                hands_over: Self::hands_over(state, action),
                 collection: state.collection.clone(),
                 action_id: action.action_id,
                 kind: action.kind,

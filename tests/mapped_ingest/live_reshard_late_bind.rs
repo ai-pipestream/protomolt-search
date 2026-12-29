@@ -42,7 +42,7 @@ async fn a_bind_after_the_baseline_reaches_every_child_through_the_tail() {
         addr: source.clone(),
         hash_lo: 0,
         hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(live_source, 1, 2, children)
         .await

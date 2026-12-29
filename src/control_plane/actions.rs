@@ -18,7 +18,8 @@ use self::apply::Completion;
 /// Whether the result of `action` can be taken while `primary` is the primary of
 /// its shard. A copy or another shard is made of the primary, and one that was
 /// planned for an earlier primary can lack writes that the present one has. A
-/// copy can have become the primary itself, once its node had reported it.
+/// copy can have become the primary itself, when the node of the earlier one was
+/// lost.
 pub(super) fn is_current(action: &StoredAction, primary: &StoredReplica) -> bool {
     use PlacementActionKind::{CompactShard, CopyReplica, MergeShards, SplitShard};
     let is_source = primary.node_id == action.source_node_id;
@@ -84,8 +85,14 @@ impl DurableControlPlane {
             analysis_fingerprint: output.analysis_fingerprint,
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
+            log_position: output.log_position.map(Into::into),
             confirmed: true,
             closed: String::new(),
+            closed_for: 0,
+            asks_to_close_for: output.asks_to_close_for,
+            removed: false,
+            given_up: false,
+            configured: false,
             is_of_an_earlier_primary: false,
         })
     }
@@ -142,10 +149,12 @@ impl DurableControlPlane {
         now: u64,
     ) -> Result<(), Status> {
         let mut state = self.lock_state()?;
-        Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let is_next = Self::check_is_next(node, request.number);
         if state.completed_actions.contains(&request.action_id) {
             return Ok(());
         }
+        is_next?;
         let action = state
             .actions
             .iter()
@@ -186,6 +195,7 @@ impl DurableControlPlane {
             *state = before;
             return Err(error);
         }
+        Self::has_heard(&mut state, &request.node_id, request.number);
         state
             .actions
             .retain(|pending| pending.action_id != action.action_id);

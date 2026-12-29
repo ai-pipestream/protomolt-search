@@ -930,6 +930,12 @@ service ClusterControl {
   rpc ReconcileCluster(ReconcileClusterRequest) returns (ClusterPlan);
   rpc GetClusterPlan(GetClusterPlanRequest) returns (ClusterPlan);
   rpc RollbackCluster(RollbackClusterRequest) returns (ClusterPlan);
+  // Make a named replica the primary of a shard that has none, when no
+  // replica has applied through the primary's last reported log position
+  // and the plane refuses to promote one by itself. The records the
+  // replica lacks are given up: the plan records how many, as far as
+  // the positions show it (docs/cluster-control.md, "Promotion").
+  rpc ForcePromoteReplica(ForcePromoteReplicaRequest) returns (ClusterPlan);
 
   // Balance dry run (docs/bandwidth-budget.md): with each node's observed
   // scan rate and the index bytes it serves, the whole-shard moves that
@@ -1274,6 +1280,11 @@ message ReadWalRequest {
   uint64 generation = 1;
   // Resume strictly after this generation-wide logical clock.
   uint64 after_clock = 2;
+  // REQUIRED: the identity of the log after_clock is in (HealthResponse
+  // wal_log_id, or the last ReadWalResponse log_id). A log that does not
+  // hold that log's records up to after_clock is refused even when its
+  // generation number matches: its clocks number other records.
+  string log_id = 3;
 }
 
 message ReadWalResponse {
@@ -1290,6 +1301,9 @@ message ReadWalResponse {
   uint64 deleted_docs = 8;
   string scoring_fingerprint = 9;
   uint64 slot_offset = 10;
+  // The identity of the log high_watermark is in: the reader names it with
+  // that clock in its next ReadWalRequest.
+  string log_id = 11;
 }
 
 message ApplyWalBindingRequest {
@@ -1471,6 +1485,13 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The identity of the live WAL generation: a random id drawn when the
+  // generation is created, and again by the first record after a restart,
+  // so two logs that number their records alike are still told apart, a
+  // restored or copied data folder and its original among them. The log
+  // still answers for the ids it had before. Empty when wal_clocked is
+  // false.
+  string wal_log_id = 26;
   // The rows this shard has sealed: what a clustered vector backend built
   // from the shard names in its `built_from` setting
   // (docs/clustered-turbovec.md). Unset while the shard has sealed none, and
@@ -1481,6 +1502,34 @@ message HealthResponse {
   // some for a moment; rows that stay here were given up by their client, and
   // a Flush call seals them without their vectors. Unset on a relay.
   OpenRows open_rows = 31;
+  // The log that a compaction made the live one from. Unset for a log that
+  // starts in any other way.
+  LogOrigin wal_made_from = 32;
+  // Set while this node's agent takes no plan for the shard, because each
+  // plan it gets has a lower control revision than the one it last acted
+  // on: the control plane was restored from an older backup, or its
+  // revision went back in another way. The text names both revisions and
+  // what to do; acting on such a plan could open a second primary.
+  string plan_refused = 33;
+  // While the shard follows a primary: the turn its catch-up writes in. A
+  // write of the primary's log that names another turn is refused, so none
+  // that a catch-up sent before the shard's role changed gets in. Zero while
+  // the shard is the primary or was not placed by a control plane.
+  uint64 follow_turn = 34;
+}
+
+// Where a compaction took a log over. It gives the rows that it keeps new
+// numbers in a log of their own, so nobody goes on from the one in the other.
+// But who has read the log before to its end has every row that the new one
+// had then. One that lacks a part says nothing.
+message LogOrigin {
+  // The generation and the identity of the log before.
+  uint64 wal_generation = 1;
+  string log_id = 2;
+  // The last clock of the log before. The new one has every row up to there.
+  optional uint64 end_clock = 3;
+  // Up to this clock of its own the new log has no other row.
+  optional uint64 clock = 4;
 }
 
 // Rows that have only their document or only their vector.
@@ -2547,6 +2596,9 @@ message SnapshotRepositoryManifest {
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // The identity of the log `wal_generation` names (HealthResponse
+  // wal_log_id); empty when wal_clocked is false.
+  string wal_log_id = 17;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
 }
@@ -8023,6 +8075,21 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // How far this copy's log reaches. A primary states its own WAL: its
+  // generation and the clock of the last record it holds. A replica
+  // states the primary's WAL position it has applied through (its
+  // catch-up cursor). Unset when the copy has no clocked WAL to state
+  // one; such a copy is never promoted by the plane on its own.
+  //
+  // The plane promotes a replica only when its position is in the same
+  // generation as the primary's last reported one and at least as far.
+  // Writes the primary acknowledged after its last report cannot be
+  // checked: with asynchronous replication a promotion can still lose
+  // them. The node agent reports every --node-report-ms (10 s unless
+  // set) and after every flush, so the unchecked writes are the ones the
+  // primary acknowledged since its last report that reached the plane
+  // (docs/cluster-control.md, "Promotion").
+  LogPosition log_position = 18;
   // Why the node does not serve this copy although it has not removed it:
   // the record, the files or the listener did not open, or the files are
   // not there, as when a disk is not mounted. Empty for a copy that is
@@ -8035,6 +8102,58 @@ message ShardReplicaState {
   // stays, so searches go on to a replica and writes fail, and no copy,
   // split, merge or removal is planned from it.
   string closed = 19;
+  // The action for which the copy takes nothing from clients any more; 0 while
+  // it takes writes. A shard that moves to another node
+  // (PlacementAction.hands_over) is taken over only once its old copy is closed
+  // for that very action, so the new primary has every row that the old one
+  // took. The node lets clients in again only after the plane has taken a report
+  // with 0 here. That gives an action which was still pending another number, so
+  // it can't be completed with what was said before. The plane refuses such a
+  // report of a node that takes its copy for the primary when that is another
+  // one by now: the old copy stays closed.
+  uint64 closed_for = 20;
+  // The COPY_REPLICA action (`hands_over`) for which the copy asks its source to
+  // take no more writes; 0 for none. It has the image then and lacks only what
+  // came in last, so it need not be ready. The source closes for the action and
+  // says so (`closed_for`). When its log starts anew before the end, or when rows
+  // there wait for their vectors and none comes, the copy takes that back with 0.
+  uint64 asks_to_close_for = 21;
+  // The node has removed the copy, or an operator has stated that its files are
+  // lost. `ready` is false beside it. Nobody can write to such a copy, so
+  // nothing waits for its last rows: when it was the primary, a ready replica
+  // that has applied through its last reported log_position takes over at
+  // once. One that is behind it takes over only by ForcePromoteReplica, which
+  // gives up the records it lacks.
+  bool removed = 22;
+  // The node serves the shard because its configuration names it. It takes no
+  // image for such a copy and does not remove it, so the plane makes no copy of
+  // the shard there.
+  bool configured = 23;
+  // Beside `removed`: an operator stated with give-up-copy that the copy's files
+  // are lost for good, with the writes only it had. A removal the plane asked
+  // for never sets it. Only a given-up primary lets the furthest replica in its
+  // log take over without ForcePromoteReplica.
+  bool given_up = 24;
+}
+
+// A position in a shard's write-ahead log. Two positions compare only
+// within one log: every generation of every copy's log is its own log,
+// with a random identity drawn when it is created and again when it is
+// written to after a restart. A compaction or a
+// snapshot install starts a new one and renumbers the clock, and two
+// copies number their logs independently, so equal numbers in two logs
+// say nothing about each other.
+message LogPosition {
+  uint64 wal_generation = 1;
+  uint64 clock = 2;
+  // REQUIRED: the identity of the log (HealthResponse wal_log_id). A
+  // primary names its own live log; a replica names the log it has
+  // applied from.
+  string log_id = 3;
+  // The log that a compaction made this one from (HealthResponse
+  // wal_made_from). With it a position in the one shows whether it lacks a
+  // row that a position in the other has.
+  LogOrigin made_from = 4;
 }
 
 message ReportShardRequest {
@@ -8043,6 +8162,11 @@ message ReportShardRequest {
   ShardReplicaState replica = 3;
   // The collection the shard belongs to (docs/collections.md).
   string collection = 4;
+  // REQUIRED. The node numbers what it says about its shards under one lease,
+  // reports and completed actions together, in the order in which it is true.
+  // The plane refuses one that is not above the last it took, with ABORTED: it
+  // was long on its way or came twice, and the node has said otherwise since.
+  uint64 number = 5;
 }
 
 message CompletePlacementActionRequest {
@@ -8055,6 +8179,8 @@ message CompletePlacementActionRequest {
   repeated ShardReplicaState outputs = 4;
   // The collection the action belongs to (docs/collections.md).
   string collection = 5;
+  // REQUIRED. As in ReportShardRequest.
+  uint64 number = 6;
 }
 
 message ReconcileClusterRequest {
@@ -8136,6 +8262,34 @@ message PlanBalanceResponse {
   uint32 max_moves = 9;
 }
 
+message ForcePromoteReplicaRequest {
+  // The collection the shard belongs to (docs/collections.md).
+  string collection = 1;
+  string shard_id = 2;
+  // The node whose ready replica becomes the primary.
+  string node_id = 3;
+  // Must be true: the caller accepts that the records the replica has
+  // not applied are lost. Refused with INVALID_ARGUMENT otherwise.
+  bool accept_record_loss = 4;
+}
+
+// A promotion an operator forced with ForcePromoteReplica.
+message ForcedPromotion {
+  string shard_id = 1;
+  // The node made primary, and the primary it replaced.
+  string node_id = 2;
+  string replaced_node_id = 3;
+  // The records given up: the replaced primary's last reported clock
+  // minus the replica's, when both stated a position in one log
+  // generation. Unset when the positions cannot be compared, so the
+  // number is unknown.
+  optional uint64 records_given_up = 4;
+  // Both positions as the plane last saw them.
+  LogPosition replaced_position = 5;
+  LogPosition promoted_position = 6;
+  uint64 unix_ms = 7;
+}
+
 message RollbackClusterRequest {
   // Historical topology generation to restore as a NEW generation. Zero
   // selects the immediately previous published topology.
@@ -8177,6 +8331,13 @@ message PlacementAction {
   // and completion fails children on any other range. Empty for every
   // other kind.
   repeated SlotRange child_slot_ranges = 14;
+  // COPY_REPLICA only: the copy on the source goes when the action is completed,
+  // and the target is the primary from then on. The source stops taking writes
+  // from clients for this action once the target has caught up for it
+  // (ShardReplicaState.asks_to_close_for), or once the target has become the primary
+  // because the source's node was lost. It reports that
+  // (ShardReplicaState.closed_for), and the action can't be completed before.
+  bool hands_over = 15;
 }
 
 // One shard's global ids: slot_offset up to the exclusive slot_limit.
@@ -8212,6 +8373,18 @@ message ClusterPlan {
   // split while a shard states no slot limit. Each is also logged as a
   // warning.
   repeated RefusedPlacementAction refused_actions = 9;
+  // Every promotion forced with ForcePromoteReplica, oldest first.
+  repeated ForcedPromotion forced_promotions = 10;
+  // The identity of the control state this plan comes from: a random id
+  // drawn when the state is created. `control_revision` counts within it
+  // alone. A node agent takes no plan without one; it follows a plan of a
+  // new state from its first revision on, and never again one of a state
+  // it has left, so a plane that starts over empty is followed at once
+  // and a late answer of the one before changes nothing. A state restored
+  // from a backup keeps its id and its older revisions, which agents do
+  // not follow (docs/cluster-control.md). Number 11 is taken on another
+  // branch.
+  string control_history = 12;
 }
 
 // ---------------------------------------------------------------------------

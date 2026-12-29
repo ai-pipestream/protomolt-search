@@ -47,7 +47,7 @@ async fn a_mapped_row_larger_than_the_log_buffer_reaches_its_child_whole() {
         addr,
         hash_lo: 0,
         hash_hi: u64::MAX,
-        cutoff: baseline.source_cutoffs[0],
+        cutoff: baseline.source_cutoffs[0].clone(),
     };
     let state = initialize_live_reshard(live_source, 1, 2, children);
     let state = catch_up_children_once(&state.await.unwrap()).await.unwrap();

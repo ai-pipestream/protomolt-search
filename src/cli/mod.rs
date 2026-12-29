@@ -90,7 +90,10 @@ pub(crate) fn give_up_copy(args: &[String]) -> Result<(), Box<dyn std::error::Er
     pipestream_search::node_agent::give_up_copy(&data_dir, collection, shard)?;
     println!(
         "the copy of shard {shard:?} is given up; its node says so with its next report, and \
-         another copy that is ready takes its place"
+         the furthest ready copy in its log takes its place. How many records are given up is \
+         not known here: the plan's forced_promotions entry for the shard states it (or that it \
+         is unknown) once a copy has taken over; with no copy in its log the shard waits, and \
+         refused_actions names it"
     );
     Ok(())
 }

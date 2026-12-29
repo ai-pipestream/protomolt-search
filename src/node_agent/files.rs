@@ -55,3 +55,24 @@ pub(super) fn move_to(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::rename(from, to)
         .map_err(|error| format!("move {} to {}: {error}", from.display(), to.display()))
 }
+
+/// Leave the empty file `mark` for good.
+pub(super) fn leave_mark(mark: &Path) -> Result<(), String> {
+    if let Some(dir) = mark.parent() {
+        create_dir_durably(dir)?;
+    }
+    std::fs::File::create(mark)
+        .and_then(|_| crate::postings::fsync_parent(mark))
+        .map_err(|error| format!("write {}: {error}", mark.display()))
+}
+
+/// Remove the file `mark` for good, if it is there.
+pub(super) fn remove_mark(mark: &Path) -> Result<(), String> {
+    let removed = std::fs::remove_file(mark);
+    match removed.and_then(|()| crate::postings::fsync_parent(mark)) {
+        Err(error) if error.kind() != ErrorKind::NotFound => {
+            Err(format!("remove {}: {error}", mark.display()))
+        }
+        _ => Ok(()),
+    }
+}

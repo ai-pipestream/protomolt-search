@@ -2,26 +2,47 @@
 //! replicas kept caught up with their primaries.
 
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use crate::pb::{
-    ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
+    ShardReplicaState,
 };
-use crate::replication::{sync_once, ReplicaCursor};
+use crate::replication::{sync_once_within, ReplicaCursor};
+use crate::wal::MadeFrom;
 
 use super::host::node_health;
+use super::moves::can_take_long;
 use super::NodeAgent;
+
+/// What a copy lacks after a round of its catch-up.
+pub(super) struct Behind {
+    /// How far the primary's log is ahead of it, counted in the log's clock.
+    pub(super) clocks: u64,
+    /// How long ago the primary had no more than the copy has now.
+    pub(super) since: Duration,
+    /// The turn the copy followed in: that of every round.
+    pub(super) turn: u64,
+}
 
 impl NodeAgent {
     /// One worker pass: try the closed shards again, read the plan, end or
-    /// reopen what earlier splits left, execute the actions assigned to this
-    /// node in order, and keep placed replicas caught up. Every action runs
-    /// even after one fails; the first failure is returned.
+    /// reopen what earlier splits left, stop the writes to the shards that move
+    /// to another node, execute the actions assigned to this node in order, and
+    /// keep placed replicas caught up. Every action runs even after one fails,
+    /// but none that can take long while a shard waits for the end of its move;
+    /// the first failure is returned.
     pub async fn run_once(&self) -> Result<(), String> {
         self.reopen_closed().await;
-        let plan = self.plan().await?;
+        let plan = self.plan().await;
+        let plan = plan.inspect_err(|_| self.let_new_rows_in())?;
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
-        if let Err(error) = self.settle_splits(&plan).await {
+        let settled = [
+            self.settle_splits(&plan).await,
+            self.settle_moves(&plan).await,
+        ];
+        for error in settled.into_iter().filter_map(Result::err) {
             eprintln!("node {node_id:?}: {error}");
             first_error.get_or_insert(error);
         }
@@ -30,7 +51,7 @@ impl NodeAgent {
             .iter()
             .filter(|action| &action.target_node_id == node_id)
         {
-            if let Err(error) = self.execute(action, &plan).await {
+            if let Err(error) = self.execute(action.action_id).await {
                 eprintln!(
                     "node {node_id:?}: action {} on shard {:?}: {error}",
                     action.action_id, action.shard_id
@@ -38,7 +59,11 @@ impl NodeAgent {
                 first_error.get_or_insert(error);
             }
         }
-        if let Err(error) = self.follow_primaries(&plan).await {
+        let followed = match self.plan().await {
+            Ok(plan) => self.follow_primaries(&plan).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = followed {
             first_error.get_or_insert(error);
         }
         match first_error {
@@ -47,10 +72,39 @@ impl NodeAgent {
         }
     }
 
-    async fn execute(&self, action: &PlacementAction, plan: &ClusterPlan) -> Result<(), String> {
+    /// The plan of this round can be as old as the copies made in it. The plane
+    /// can have taken the action back since, or made a copy here the primary, so
+    /// each action goes by a plan of its own.
+    async fn execute(&self, action_id: u64) -> Result<(), String> {
+        let plan = &self.plan().await?;
+        let mut listed = plan.actions.iter();
+        match listed.find(|listed| listed.action_id == action_id) {
+            Some(action) => self.carry_out(action, plan).await,
+            None => Ok(()),
+        }
+    }
+
+    pub(super) async fn carry_out(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        if self.waits_for_a_move(action, plan) {
+            return Ok(());
+        }
+        // A plan that may not decide the role of the copy here orders nothing
+        // for it: after a restore of the plane from a backup, its actions can be
+        // undone already. The steps that decide check again when they do.
+        if !self.role_of(&action.shard_id).await.admits(plan, self) {
+            return Err(not_admitted(action, plan));
+        }
+        if can_take_long(action, plan) {
+            // Nobody looks after them for as long as that.
+            self.let_new_rows_in();
+        }
         match PlacementActionKind::try_from(action.kind) {
             Ok(PlacementActionKind::CopyReplica) => self.execute_copy(action, plan).await,
-            Ok(PlacementActionKind::DropReplica) => self.drop_if_still_listed(action).await,
+            Ok(PlacementActionKind::DropReplica) => self.drop_if_not_needed(action, plan).await,
             Ok(PlacementActionKind::SplitShard) => self.execute_split(action, plan).await,
             other => {
                 self.log_unhandled(action, other.ok());
@@ -59,23 +113,20 @@ impl NodeAgent {
         }
     }
 
-    /// The plane takes a removal back when it needs the copy again, and the
-    /// plan of this round can be as old as the copies made in it. The plane may
-    /// also have the removal listed because of other copies on this node.
-    async fn drop_if_still_listed(&self, action: &PlacementAction) -> Result<(), String> {
-        let plan = self.plan().await?;
-        let mut listed = plan.actions.iter();
-        if !listed.any(|listed| listed.action_id == action.action_id) {
-            return Ok(());
-        }
-        if let Some(copy) = self.not_ready_after_all(action, &plan).await? {
+    /// The plane may have the removal listed because of other copies on this node.
+    async fn drop_if_not_needed(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        if let Some(copy) = self.not_ready_after_all(action, plan).await? {
             return Err(format!(
                 "shard {:?} is not removed yet: the plane counts on the copy of {copy:?} here, \
                  which is not ready",
                 action.shard_id
             ));
         }
-        self.execute_drop(action, &plan).await
+        self.execute_drop(action, plan).await
     }
 
     /// Another shard with rows of the one that `removal` is for, whose copy here
@@ -136,11 +187,12 @@ impl NodeAgent {
     }
 
     /// Placed replicas that finished their bootstrap keep following their
-    /// primary between plan changes. Every replica is tried; the first
+    /// primary between plan changes. Every replica is tried, all at once, so a
+    /// primary that does not answer holds up only its own copies; the first
     /// failure is returned.
     pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
-        let mut first_error = None;
+        let mut following = Vec::new();
         for shard_id in self.shard_ids() {
             let Some(placed) = self.placed(&shard_id) else {
                 continue;
@@ -156,51 +208,140 @@ impl NodeAgent {
             }) else {
                 continue;
             };
-            if let Err(error) = self.catch_up(&shard_id, &primary.addr, 1).await {
-                eprintln!(
-                    "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
-                    primary.addr
-                );
-                first_error.get_or_insert(error);
+            // The primary of a plan that may not decide the role here is no
+            // source to follow: after a restore it can be the old one.
+            if !self.role_of(&shard_id).await.admits(plan, self) {
+                continue;
             }
+            let goes_on = placed.goes_on_from(&primary.node_id);
+            following.push(Box::pin(async move {
+                let followed =
+                    match goes_on {
+                        true => self
+                            .catch_up(&shard_id, primary, 1, Duration::ZERO)
+                            .await
+                            .map(drop),
+                        false => Err("it has rows that are not from there, so it needs its image"
+                            .to_string()),
+                    };
+                followed.map_err(|error| {
+                    eprintln!(
+                        "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
+                        primary.addr
+                    );
+                    error
+                })
+            }));
         }
-        first_error.map_or(Ok(()), Err)
+        let followed = crate::analyzer::join_all(&mut following).await;
+        followed
+            .into_iter()
+            .find_map(Result::err)
+            .map_or(Ok(()), Err)
     }
 
     /// Run `sync_once` from the persisted cursor until the primary's
-    /// watermark is within the lag bound, at most `rounds` times.
-    /// Returns the lag after the last round.
+    /// watermark is within the lag bound, or until a round took less than
+    /// `soon`, at most `rounds` times.
     pub(super) async fn catch_up(
         &self,
         shard_id: &str,
-        primary_addr: &str,
+        primary: &ShardReplicaState,
         rounds: u32,
-    ) -> Result<u64, String> {
+        soon: Duration,
+    ) -> Result<Behind, String> {
         let shard = self
             .served(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
-        let placed = shard
-            .placed
+        // The turn first: a cursor or a count read before it can be of a copy
+        // that clients wrote to since.
+        let turn = shard.node.follow_turn().ok_or_else(|| {
+            format!("the copy of shard {shard_id:?} here is the primary, and follows no other")
+        })?;
+        let placed = self
+            .placed(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
+        // sync_once refuses a primary whose live log is not the cursor's:
+        // after a promotion the new primary numbers its own log.
         let mut cursor = ReplicaCursor {
-            primary: primary_addr.to_string(),
+            primary: primary.addr.clone(),
             replica: shard.addr,
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
+            log_id: placed.cursor_log,
         };
-        let mut lag = u64::MAX;
+        let mut behind = Behind {
+            clocks: u64::MAX,
+            since: Duration::MAX,
+            turn,
+        };
         for _ in 0..rounds {
-            cursor = sync_once(&cursor).await?;
+            let began = Instant::now();
+            cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
+            let _role = self.role_of(shard_id).await;
+            if shard.node.follow_turn() != Some(turn) {
+                return Err(format!(
+                    "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
+                     its catch-up; its cursor stays where it was"
+                ));
+            }
             self.update_placed(shard_id, |placed| {
+                // The note belongs to the log it was read for: under another name
+                // it says nothing until the source states it for that one.
+                if placed.cursor_log != cursor.log_id
+                    || placed.cursor_generation != cursor.wal_generation
+                {
+                    placed.cursor_log_made_from = None;
+                }
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
+                placed.cursor_log = cursor.log_id.clone();
             })?;
-            let source = node_health(primary_addr).await?;
-            lag = source.wal_high_watermark.saturating_sub(cursor.clock);
-            if lag <= self.inner.config.lag_bound {
+            let source = node_health(&primary.addr, self.keepalive()).await?;
+            self.note_origin_of_log(shard_id, &source)?;
+            behind = Behind {
+                clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
+                since: began.elapsed(),
+                turn,
+            };
+            if behind.clocks <= self.inner.config.lag_bound || behind.since < soon {
                 break;
             }
         }
-        Ok(lag)
+        Ok(behind)
     }
+
+    /// Write down which log a compaction made the one from that the copy reads,
+    /// by what its source says. When that is in another log by now, it says
+    /// nothing about this one.
+    pub(super) fn note_origin_of_log(
+        &self,
+        shard_id: &str,
+        source: &HealthResponse,
+    ) -> Result<(), String> {
+        let placed = self.placed(shard_id);
+        let Some(placed) = placed.filter(|placed| {
+            placed.cursor_log == source.wal_log_id
+                && placed.cursor_generation == source.wal_generation
+        }) else {
+            return Ok(());
+        };
+        let from = source.wal_made_from.clone().and_then(MadeFrom::stated);
+        if placed.cursor_log_made_from == from {
+            return Ok(());
+        }
+        self.update_placed(shard_id, |placed| {
+            placed.cursor_log_made_from.clone_from(&from);
+        })?;
+        Ok(())
+    }
+}
+
+/// Why `action` of `plan` is not carried out here.
+pub(super) fn not_admitted(action: &PlacementAction, plan: &ClusterPlan) -> String {
+    format!(
+        "action {} on shard {:?} is not carried out: plan {} may not decide the role of the copy \
+         here (the health of the shard says why)",
+        action.action_id, action.shard_id, plan.control_revision
+    )
 }
