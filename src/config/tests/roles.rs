@@ -122,6 +122,20 @@ fn switches_default_and_turn_off() {
             .share_floors
     );
     assert!(parse(&args(&COORDINATOR)).unwrap().bm25_stream);
+    assert!(parse(&args(&COORDINATOR)).unwrap().stream_search);
+    assert_eq!(
+        parse(&args(&COORDINATOR)).unwrap().stream_hnsw,
+        crate::coordinator::STREAM_HNSW_BY_DEFAULT
+    );
+    for (flag, on) in [("--stream-hnsw=true", true), ("--stream-hnsw=false", false)] {
+        let parsed = parse(&with(&COORDINATOR, &[flag])).unwrap();
+        assert_eq!(parsed.stream_hnsw, on);
+    }
+    assert!(
+        !parse(&with(&COORDINATOR, &["--stream-search=false"]))
+            .unwrap()
+            .stream_search
+    );
     assert!(
         !parse(&with(&COORDINATOR, &["--bm25-stream=false"]))
             .unwrap()
@@ -192,6 +206,10 @@ fn maturity_knobs_parse_with_safe_defaults() {
         defaults.stream_backlog.limit(),
         crate::node::DEFAULT_STREAM_BACKLOG_BYTES
     );
+    assert_eq!(
+        defaults.result_memory.limit(),
+        crate::coordinator::DEFAULT_RESULT_MEMORY_BYTES
+    );
     assert_eq!(defaults.keepalive, crate::http2::Keepalive::default());
     let cfg = parse(&with(
         &node,
@@ -204,6 +222,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
             "--rerank-parallel=8",
             "--max-rerank-mib=32",
             "--stream-backlog-mib=64",
+            "--result-memory-mib=128",
             "--http2-keepalive-ms=2500",
             "--http2-keepalive-timeout-ms=4000",
         ],
@@ -217,6 +236,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
     assert_eq!(cfg.rerank_parallel, 8);
     assert_eq!(cfg.max_rerank_bytes, 32 * 1024 * 1024);
     assert_eq!(cfg.stream_backlog.limit(), 64 * 1024 * 1024);
+    assert_eq!(cfg.result_memory.limit(), 128 * 1024 * 1024);
     assert_eq!(
         cfg.keepalive,
         crate::http2::Keepalive::from_millis(2500, 4000)
@@ -230,6 +250,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
         "--signal-batch=0",
         "--max-rerank-mib=0",
         "--stream-backlog-mib=0",
+        "--result-memory-mib=0",
         "--http2-keepalive-ms=0",
         "--http2-keepalive-timeout-ms=0",
         "--chunk-blocks=many",

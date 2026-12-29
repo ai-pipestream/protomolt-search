@@ -9,7 +9,7 @@ use super::exact_scan::{
 use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    BatchPacking, StreamScanCtx, StreamScanResult,
+    BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult,
 };
 use super::validate_query_dim;
 
@@ -32,7 +32,7 @@ struct ExactStreamTotals {
     fp32_pages: u64,
     fp32_tasks: u32,
     stopped: bool,
-    emitted_slots: Vec<u32>,
+    emitted_rows: EmittedRows,
 }
 
 struct ChunkScratch {
@@ -86,7 +86,7 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     out.emitted += batch.slots.len() as u64;
-    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots);
+    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_rows);
     if let Some(own) = &mut scratch.own {
         own.trim(&run.ctx.scan_tx, run.packing.stride());
         out.emitted = own.kept();
@@ -138,6 +138,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
             start = end;
         }
     }
+    out.emitted_rows.settle(scratch.own.as_ref());
     Ok(out)
 }
 
@@ -184,6 +185,7 @@ fn build_exact_stream_summary(
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
         rows_version: Vec::new(),
+        data_version: Vec::new(),
     }
 }
 
@@ -236,15 +238,10 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         .inline_identities
         .then(|| scan_identity_snapshot(&guard))
         .transpose()?;
-    let totals = stream_exact_chunks(ExactStreamLoop {
+    let mut totals = stream_exact_chunks(ExactStreamLoop {
         ctx: &ctx,
         exact,
-        packing: BatchPacking {
-            slot_offset: ctx.slot_offset,
-            parents: parents.as_ref(),
-            identities: inline_identities.as_ref(),
-            include_rerank_candidate: ctx.start.include_rerank_candidate,
-        },
+        packing: BatchPacking::of(&ctx, parents.as_ref(), inline_identities.as_ref()),
         allow: allow.as_ref(),
         ranges: &ranges,
         lane,
@@ -265,7 +262,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
                 rows,
                 allow,
                 ctx.start.include_rerank_candidate,
-                totals.emitted_slots.clone(),
+                std::mem::take(&mut totals.emitted_rows),
             )
         })
         .transpose()?;
@@ -274,5 +271,6 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
     terminal.rows_version = guard.rows_version()?;
+    terminal.data_version = guard.data_version()?;
     Ok((terminal, identities))
 }

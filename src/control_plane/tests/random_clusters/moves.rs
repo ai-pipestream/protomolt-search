@@ -119,6 +119,7 @@ impl Cluster {
 
     /// Someone compacts a shard on the node that takes writes.
     pub(super) fn compact(&mut self, at: usize, dice: &mut Dice) {
+        let plan = self.plan();
         let node = &mut self.nodes[at];
         let mut open: Vec<_> = node.disk.values().filter(|it| takes_a_write(it)).collect();
         if open.is_empty() {
@@ -126,16 +127,29 @@ impl Cluster {
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
         self.named += 1;
+        // A compaction starts another log on the node, so a copy made from this
+        // one cannot go on from the log before. Only a primary reports the new
+        // log: a replica's node reports its cursor in the primary's log
+        // (`log_position_of` in the node agent), which a compaction there leaves
+        // alone. In the node a replica compacts only when its image had no rows
+        // (a source whose rows were all deleted and compacted away: an export
+        // needs a catalog, so a shard that never sealed a row gives no image);
+        // the preflight turns down one whose log lacks the rows of its image. A copy made from a replica that could not
+        // compact then takes a whole image here, with the same rows.
+        let leads = is_primary(&plan, &node.lease.node_id, &shard_id);
         node.writes.entry(shard_id.clone()).or_default().log = self.named;
-        // A compaction starts another log.
         let held = node.disk.get_mut(&shard_id).unwrap();
-        if let Some(position) = held.log_position.as_mut() {
-            position.made_from = Some(LogOrigin {
+        if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
+            // One that has taken nothing since the last one keeps where that is
+            // from, as `WalWriter::origin_at` does.
+            let unchanged = position.made_from.clone();
+            let unchanged = unchanged.filter(|from| from.clock == Some(position.clock));
+            position.made_from = unchanged.or(Some(LogOrigin {
                 wal_generation: position.wal_generation,
                 log_id: std::mem::take(&mut position.log_id),
                 end_clock: Some(position.clock),
                 clock: Some(0),
-            });
+            }));
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);

@@ -35,6 +35,7 @@ fn fanout_over(
         broke_after_scan: None,
         races: vec![None],
         copies: vec![Default::default()],
+        held: crate::coordinator::ResultMemory::default().hold(),
     }
 }
 

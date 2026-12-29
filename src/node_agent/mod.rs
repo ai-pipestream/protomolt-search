@@ -247,7 +247,7 @@ struct Inner {
     before_complete: Mutex<Option<Hook>>,
     /// The bytes of the disk and those in use, for a test in which a copy has to go
     /// to a certain node. All its nodes are on one disk, and others write there.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-disk"))]
     disk: std::sync::OnceLock<(u64, u64)>,
 }
 
@@ -292,7 +292,7 @@ impl NodeAgent {
                 plan_ports: Mutex::new(BTreeMap::new()),
                 asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-disk"))]
                 disk: std::sync::OnceLock::new(),
             }),
         }

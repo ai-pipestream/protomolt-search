@@ -58,21 +58,26 @@ impl WalManifest {
 }
 
 impl WalWriter {
-    /// Note that this log takes over now from log `log_id` of `wal_generation`,
-    /// which ended at `end_clock` and whose rows it has. On disk before the log
-    /// can take that one's place.
-    pub(crate) fn takes_over_from(
-        &mut self,
-        wal_generation: u64,
-        log_id: String,
-        end_clock: u64,
-    ) -> io::Result<()> {
+    /// Where a log that takes over from this one at `end_clock` comes from. While
+    /// this one has the rows of the one before it, that is the one before: a copy
+    /// may have read that to its end, and has everything then.
+    pub(crate) fn origin_at(&self, end_clock: u64) -> MadeFrom {
+        let unchanged = self.made_from().filter(|from| from.clock == end_clock);
+        unchanged.unwrap_or_else(|| MadeFrom {
+            wal_generation: self.manifest.generation,
+            log_id: self.manifest.log_id.clone(),
+            end_clock,
+            clock: end_clock,
+        })
+    }
+
+    /// Note that this log takes over now from `origin` ([`Self::origin_at`]), whose
+    /// rows it has. On disk before the log can take that one's place.
+    pub(crate) fn takes_over_from(&mut self, origin: MadeFrom) -> io::Result<()> {
         let mut manifest = self.manifest.clone();
         manifest.made_from = Some(MadeFrom {
-            wal_generation,
-            log_id,
-            end_clock,
             clock: self.high_watermark(),
+            ..origin
         });
         write_manifest(&self.dir, &manifest)?;
         self.manifest = manifest;

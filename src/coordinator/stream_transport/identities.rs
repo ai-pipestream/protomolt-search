@@ -143,6 +143,14 @@ impl StreamFanout {
         }
     }
 
+    /// Leave what the collected rows hold to the request, which holds them
+    /// until it is answered.
+    pub(in crate::coordinator) fn hand_over_held(&mut self) {
+        if let Some(scope) = &self.scope {
+            scope.hold_results(self.held.take());
+        }
+    }
+
     /// Ask every open shard for its hits' identities, noting each in
     /// `awaited` as its request goes out; returns how many shards were
     /// asked. A shard that can no longer be asked is marked and named.
@@ -224,6 +232,7 @@ impl StreamFanout {
             match message.payload {
                 Some(stream_search_response::Payload::Identities(found)) => {
                     exchange.absorb(shard, found)?;
+                    self.held.texts(exchange.payload_bytes)?;
                 }
                 Some(stream_search_response::Payload::Summary(summary)) => {
                     if !exchange.received[shard] || Some(&summary) != scans[shard].as_ref() {

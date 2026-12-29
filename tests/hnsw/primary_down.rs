@@ -48,8 +48,14 @@ async fn a_primary_that_is_down_before_the_search_gives_way_to_its_replica() {
         .with_replicas(vec![None, Some(shards.replica.clone())]);
     for (down, both) in [("refusing", shards.both()), ("gone", gone)] {
         for stream in [false, true] {
-            let both = both.clone().with_stream_search(stream);
-            let only = shards.replica_only().with_stream_search(stream);
+            let both = both
+                .clone()
+                .with_stream_search(stream)
+                .with_stream_hnsw(true);
+            let only = shards
+                .replica_only()
+                .with_stream_search(stream)
+                .with_stream_hnsw(true);
             for partial in [false, true] {
                 for (ask, request) in asks(partial) {
                     let name = format!("{down}, stream {stream}, partial {partial}, {ask}");
@@ -85,7 +91,10 @@ async fn a_shard_with_both_copies_down_is_lost_at_the_check_of_the_controls() {
     shards.primary_faults.take_down(Code::Unavailable);
     shards.replica_faults.take_down(Code::Unavailable);
     for stream in [false, true] {
-        let both = shards.both().with_stream_search(stream);
+        let both = shards
+            .both()
+            .with_stream_search(stream)
+            .with_stream_hnsw(true);
         for (name, request) in asks(false) {
             let error = both.search(Request::new(request)).await.unwrap_err();
             assert_eq!(error.code(), Code::Unavailable, "{name}: {error}");

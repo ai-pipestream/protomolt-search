@@ -214,7 +214,10 @@ async fn start_fleet() -> Fleet {
         addrs.push(format!("http://{addr}"));
         depths.push(log);
     }
+    // The depth asked of each shard is read off the one-answer calls.
     let coord = CoordinatorServiceImpl::new(addrs)
+        .with_stream_search(false)
+        .with_bm25_stream(false)
         .with_vector_field("vector", TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default());
     Fleet {

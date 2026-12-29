@@ -22,7 +22,7 @@ pub(super) async fn execute_dense(
     let request = search_request(&mut run, query);
     let (response, exec) = base
         .coordinator
-        .search_with_evidence(request, exact_fp32)
+        .search_with_evidence(request, exact_fp32, run.dense.transport)
         .await?;
     record_selection_profile(&mut run, t_sel, &response, &exec, exact_fp32);
     stamp_receipt(&mut run, exec.evidence)?;

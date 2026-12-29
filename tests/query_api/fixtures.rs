@@ -250,6 +250,20 @@ impl FaultyFleet {
     }
 }
 
+/// `response` encoded without the transport its dense selection ran over.
+/// A `QueryStream` streams its selection where a unary `Query` on a
+/// coordinator without `--stream-search` does not; each receipt names its
+/// own transport, and everything else must match byte for byte.
+pub(crate) fn encoded_answer(response: &QueryResponse) -> Vec<u8> {
+    use prost::Message;
+    let mut answer = response.clone();
+    if let Some(dense) = answer.dense_execution.as_mut() {
+        dense.shape = 0;
+        dense.unary_reason = 0;
+    }
+    answer.encode_to_vec()
+}
+
 /// The shard timeout of a request a silent shard holds up.
 pub(crate) const SHARD_TIMEOUT_MS: u32 = 300;
 

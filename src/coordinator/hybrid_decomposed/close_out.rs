@@ -124,6 +124,7 @@ impl DecomposedRun<'_> {
                     &coordinator.exchange_limits(&session.limits),
                 )
                 .await?;
+            session.fanout.hand_over_held();
             for ((_, doc), candidate) in candidates {
                 if let Some(candidate) = candidate {
                     self.candidates.entry(doc).or_insert(candidate);

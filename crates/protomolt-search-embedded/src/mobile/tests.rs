@@ -6,7 +6,7 @@ mod streams;
 
 use super::android;
 use super::bridge::{lock_registry, runtime, OpenStream, QueryReceiver};
-use super::config::node_config;
+use super::config::{embedded_config, node_config};
 use super::ffi::*;
 use super::ops::*;
 use pipestream_search::analyzer::body_spec;
@@ -185,6 +185,30 @@ fn open_in_memory(create: bool) -> MobileOpenResponse {
         ..Default::default()
     };
     payload(&open_bytes(&request.encode_to_vec(), create))
+}
+
+/// An app can say how much memory large answers may take. No memory at all is
+/// refused by the setting's own name.
+#[test]
+fn the_memory_for_results_is_set_over_the_wire() {
+    let open = |bytes| {
+        let request = MobileOpenRequest {
+            shards: vec![in_memory_shard()],
+            result_memory_bytes: bytes,
+            ..Default::default()
+        };
+        let request = MobileOpenRequest::decode(request.encode_to_vec().as_slice()).unwrap();
+        embedded_config(request).unwrap().result_memory_bytes
+    };
+    let default = pipestream_search::coordinator::DEFAULT_RESULT_MEMORY_BYTES;
+    assert_eq!((open(None), open(Some(4096))), (default, 4096));
+    let none = MobileOpenRequest {
+        shards: vec![in_memory_shard()],
+        result_memory_bytes: Some(0),
+        ..Default::default()
+    };
+    let code = expect_error(&open_bytes(&none.encode_to_vec(), true), "no memory");
+    assert_eq!(code, MobileErrorCode::InvalidArgument);
 }
 
 #[test]

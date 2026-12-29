@@ -15,8 +15,8 @@ use crate::node_agent::lifecycle_tests::channel_over;
 use crate::node_agent::split::retry_tests::Server;
 use crate::node_agent::{Hook, ServedShard};
 use crate::pb::{
-    ClusterNode, ClusterNodeState, CompactShardRequest, FlushRequest, GetClusterPlanRequest,
-    ReconcileClusterRequest, RenewNodeLeaseRequest,
+    ClusterNode, ClusterNodeState, CompactShardRequest, DeleteDocumentsRequest, FlushRequest,
+    GetClusterPlanRequest, ReconcileClusterRequest, RenewNodeLeaseRequest,
 };
 
 #[path = "compacted_tests.rs"]
@@ -97,9 +97,29 @@ impl Scene {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        Self::set_up(tag, between, true).await
+    }
+
+    /// There is no copy yet. With `fill` false the shard had only the rows of
+    /// [`FIRST`], deleted and then compacted away: its image has no rows, which
+    /// a shard that never sealed one cannot give (an export needs a catalog).
+    async fn set_up<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+        fill: bool,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let dir = directory(tag);
-        let (node, a_addr, server) = filled(dir.join("a")).await;
+        let (node, a_addr, server) = match fill {
+            true => filled(dir.join("a")).await,
+            false => empty(dir.join("a")).await,
+        };
         add(&a_addr, FIRST).await;
+        if !fill {
+            emptied(&a_addr).await;
+        }
         let shard = ServedShard::configured("s0", node, a_addr.clone(), Some((0, u64::MAX)));
         let plane = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: 2,
@@ -244,6 +264,23 @@ impl Scene {
         self.b.stop();
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
+}
+
+/// Delete the rows of [`FIRST`] from the shard at `addr`, which has no others,
+/// and compact it, so it holds no row at all.
+async fn emptied(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    let request = DeleteDocumentsRequest {
+        doc_ids: vec![0, 1],
+        ..Default::default()
+    };
+    let deleted = client.delete_documents(request).await.unwrap();
+    assert_eq!(deleted.into_inner().deleted, 2);
+    client
+        .compact_shard(CompactShardRequest::default())
+        .await
+        .unwrap();
 }
 
 /// The texts beside those of [`filled`], all of which have to be there. They

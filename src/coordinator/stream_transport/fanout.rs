@@ -38,6 +38,8 @@ pub(crate) struct StreamFanout {
     pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
     /// Per shard, the copies it opened and the one answering (`copy_tag.rs`).
     pub(in crate::coordinator) copies: Vec<super::ShardCopies>,
+    /// The memory of the rows collected from it.
+    pub(in crate::coordinator) held: crate::coordinator::ResultHold,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
