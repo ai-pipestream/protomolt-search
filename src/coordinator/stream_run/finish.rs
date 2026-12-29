@@ -40,11 +40,7 @@ impl StreamRun<'_> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<Resolved, Status> {
-        // With every shard lost no column is known, and none is misspelled.
-        coordinator.require_an_answer()?;
-        if self.completion.any_scanned() {
-            self.known.refuse_unknown(self.query.filters)?;
-        }
+        self.refuse_unknown_columns(coordinator)?;
         self.refuse_short(coordinator)?;
         self.collector.publish(
             coordinator,
@@ -97,6 +93,24 @@ impl StreamRun<'_> {
             exchange.fill(&rows, &mut result.hits).await?;
         }
         Ok(Resolved { result, kept })
+    }
+
+    /// Refuse a filter on a column no shard knows, unless the scan had no
+    /// shard to say so: with every shard lost, no column is misspelled.
+    fn refuse_unknown_columns(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        let done = &self.completion;
+        let scanned = |(asked, scan): (&bool, &Option<StreamSearchSummary>)| {
+            *asked && scan.as_ref().is_some_and(|scan| !scan.no_scan_finished())
+        };
+        if !done.asked.iter().zip(&done.summaries).any(scanned) {
+            if done.lost.iter().any(Option::is_some) {
+                return Ok(());
+            }
+            // The shards were lost before this scan, or a filter's placement
+            // left none to ask.
+            coordinator.require_an_answer()?;
+        }
+        self.known.refuse_unknown(self.query.filters)
     }
 
     /// The finished answer, told to the request.
@@ -160,12 +174,6 @@ impl HitExchange<'_> {
 }
 
 impl StreamCompletion {
-    /// Whether a shard scanned to the end, or none was lost.
-    fn any_scanned(&self) -> bool {
-        let scanned = |scan: &StreamSearchSummary| !scan.no_scan_finished();
-        self.summaries.iter().flatten().any(scanned) || self.lost.iter().all(Option::is_none)
-    }
-
     /// Tell the request what each asked shard did: answered its scan in
     /// full, or was left out with `kept` of its rows still in the answer.
     /// A shared floor or a seeded cap proves that k rows score above it, so
