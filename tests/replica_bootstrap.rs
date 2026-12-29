@@ -84,6 +84,8 @@ use shard::{client, counts, flush, health, ingest_documents, ingest_range, signa
 #[path = "replica_bootstrap/steps.rs"]
 mod steps;
 use steps::{node_a, Cluster};
+#[path = "replica_bootstrap/former_primary.rs"]
+mod former_primary;
 
 const DOCS: usize = 40;
 

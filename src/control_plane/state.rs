@@ -173,6 +173,11 @@ pub(super) struct StoredReplica {
     /// The node's configuration names the shard, so it takes no copy of it.
     #[serde(default)]
     pub(super) configured: bool,
+    /// Whether another copy has become the primary since this one was made. It
+    /// does not get the rows that the primary has taken from then on, so no search
+    /// goes to it before it is made again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) is_of_an_earlier_primary: bool,
 }
 
 /// A promotion an operator forced, with what it gave up.

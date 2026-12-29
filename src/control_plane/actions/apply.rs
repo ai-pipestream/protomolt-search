@@ -86,17 +86,7 @@ impl DurableControlPlane {
         state.replicas.insert(key, copied);
         Self::keep_copy(state, output);
         if is_handed_over {
-            for held in state
-                .replicas
-                .values_mut()
-                .filter(|held| held.shard_id == source.shard_id)
-            {
-                held.role = if held.node_id == output.node_id {
-                    StoredRole::Primary
-                } else {
-                    StoredRole::Replica
-                };
-            }
+            Self::make_primary(state, &source.shard_id, &output.node_id);
             Self::push_action(
                 state,
                 source,
@@ -145,17 +135,7 @@ impl DurableControlPlane {
     ) -> Result<(), Status> {
         let source = completion.source;
         Self::require_no_outputs("PROMOTE_REPLICA", outputs)?;
-        for held in state
-            .replicas
-            .values_mut()
-            .filter(|held| held.shard_id == source.shard_id)
-        {
-            held.role = if held.node_id == completion.node_id {
-                StoredRole::Primary
-            } else {
-                StoredRole::Replica
-            };
-        }
+        Self::make_primary(state, &source.shard_id, completion.node_id);
         Ok(())
     }
 
