@@ -132,8 +132,9 @@ impl Cluster {
         // log: a replica's node reports its cursor in the primary's log
         // (`log_position_of` in the node agent), which a compaction there leaves
         // alone. In the node a replica compacts only when its image had no rows
-        // (a copy of an empty shard); the preflight turns down one whose log
-        // lacks the rows of its image. A copy made from a replica that could not
+        // (a source whose rows were all deleted and compacted away: an export
+        // needs a catalog, so a shard that never sealed a row gives no image);
+        // the preflight turns down one whose log lacks the rows of its image. A copy made from a replica that could not
         // compact then takes a whole image here, with the same rows.
         let leads = is_primary(&plan, &node.lease.node_id, &shard_id);
         node.writes.entry(shard_id.clone()).or_default().log = self.named;

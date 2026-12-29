@@ -26,6 +26,10 @@ use tokio::net::TcpListener;
 use tonic::transport::Channel;
 
 pub const DOCS: usize = 40;
+/// The disk that every node here reports, bytes and bytes in use: the same for
+/// all, so the plane chooses a target by node id and not by what was written on
+/// the shared disk between two reports.
+pub const DISK: (u64, u64) = (1 << 40, 1 << 30);
 
 /// Renews a node's lease every 500 ms until stopped, as a live node's
 /// worker does.
@@ -317,6 +321,7 @@ pub async fn cluster(tag: &str, shards: usize, rf: usize, lease_a: u64) -> Clust
     });
     let config = agent_config("a", dir.join("a-data"), &control, &addrs_a[0], lease_a);
     let a = NodeAgent::new(config, served.collect());
+    a.report_disk(DISK.0, DISK.1);
     a.register().await.unwrap();
     assert_eq!(a.report_all().await.unwrap(), shards);
     Cluster {
@@ -337,6 +342,7 @@ impl Cluster {
         let data = self.dir.join(format!("{id}-data"));
         let config = agent_config(id, data, &self.control, &format!("http://{id}:1"), lease);
         let agent = NodeAgent::new(config, Vec::new());
+        agent.report_disk(DISK.0, DISK.1);
         agent.register().await.unwrap();
         agent.open_placed().await.unwrap();
         agent

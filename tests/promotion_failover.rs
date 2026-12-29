@@ -185,6 +185,7 @@ async fn a_restarted_plane_does_not_replace_a_primary_that_stayed_up() {
     b.stop();
     let config = agent_config("b", c.dir.join("b-data"), &control, "http://b:1", 60_000);
     let b2 = NodeAgent::new(config, Vec::new());
+    b2.report_disk(DISK.0, DISK.1);
     b2.register().await.unwrap();
     b2.open_placed().await.unwrap();
     b2.report_all().await.unwrap();
@@ -192,6 +193,7 @@ async fn a_restarted_plane_does_not_replace_a_primary_that_stayed_up() {
     let served = ServedShard::configured("s0", c.nodes_a[0].clone(), c.addrs_a[0].clone(), range);
     let config = agent_config("a", c.dir.join("a-data"), &control, &c.addrs_a[0], 60_000);
     let a2 = NodeAgent::new(config, vec![served]);
+    a2.report_disk(DISK.0, DISK.1);
     a2.register().await.unwrap();
     a2.report_all().await.unwrap();
     let plan = reconcile(&control).await;
@@ -238,6 +240,7 @@ async fn a_node_replaced_under_the_same_name_starts_a_log_no_copy_stands_in() {
     let served = ServedShard::configured("s0", node, addr.clone(), Some((0, u64::MAX)));
     let config = agent_config("a", c.dir.join("a-new-data"), &c.control, &addr, 4_000);
     let a = NodeAgent::new(config, vec![served]);
+    a.report_disk(DISK.0, DISK.1);
     a.register().await.unwrap();
     a.report_all().await.unwrap();
     tokio::time::sleep(LEASE_ENDS).await;
@@ -361,6 +364,7 @@ async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>, H
     let served = ServedShard::configured("s0", node, addr.clone(), Some((0, u64::MAX)));
     let config = agent_config("a", c.dir.join("a-data"), &c.control, &addr, 4_000);
     let a = NodeAgent::new(config, vec![served]);
+    a.report_disk(DISK.0, DISK.1);
     a.register().await.unwrap();
     let beat = Heartbeat::start(&a);
     (a, server, beat)

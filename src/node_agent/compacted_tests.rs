@@ -150,8 +150,8 @@ async fn a_copy_from_an_image_is_not_compacted_on_its_node() {
     scene.end();
 }
 
-/// The copy of `b` came from the shard while it was empty, so its own log has
-/// every row and its node compacts it, twice. Its report stays where it has read
+/// The copy of `b` came from an image with no rows (all deleted and compacted
+/// away on `a`), so its own log has every row and its node compacts it, twice. Its report stays where it has read
 /// the log of `a`, and it takes over with all the rows.
 #[tokio::test]
 async fn a_copy_of_an_empty_shard_compacted_on_its_node_still_takes_over() {
@@ -159,7 +159,7 @@ async fn a_copy_of_an_empty_shard_compacted_on_its_node_still_takes_over() {
     scene.is_copied().await;
     let addr = scene.b.served("s0").unwrap().addr;
     let mut written = Vec::new();
-    for texts in [FIRST, LATER] {
+    for texts in [LATER, ["one after", "two after"]] {
         add(&scene.a_addr, texts).await;
         written.extend(texts.map(String::from));
         scene.a.report_all().await.unwrap();
