@@ -86,10 +86,10 @@ struct Plan {
     restarted: Option<NodeServiceServer<NodeServiceImpl>>,
 }
 
-/// Work to finish before the call that brings the calls of `rpc` to `calls`
-/// reaches the node.
+/// Work to finish before the call that brings the calls of `rpc`, or of any
+/// RPC when it names none, to `calls` reaches the node.
 struct Change {
-    rpc: &'static str,
+    rpc: Option<&'static str>,
     calls: usize,
     work: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
@@ -200,8 +200,22 @@ impl Faults {
         let mut plan = self.plan();
         let seen = plan.calls.get(rpc).copied().unwrap_or(0);
         plan.change = Some(Change {
-            rpc,
+            rpc: Some(rpc),
             calls: seen + passed + 1,
+            work: Box::pin(change),
+        });
+    }
+
+    /// As [`Self::change_after`], counting the calls of every RPC together.
+    pub fn change_after_any(
+        &self,
+        passed: usize,
+        change: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let mut plan = self.plan();
+        plan.change = Some(Change {
+            rpc: None,
+            calls: plan.calls.values().sum::<usize>() + passed + 1,
             work: Box::pin(change),
         });
     }
@@ -222,8 +236,12 @@ impl Faults {
     fn due(&self, rpc: &str) -> Option<Change> {
         let mut plan = self.plan();
         let calls = plan.calls.get(rpc).copied().unwrap_or(0);
-        plan.change
-            .take_if(|change| change.rpc == rpc && change.calls == calls)
+        let all: usize = plan.calls.values().sum();
+        plan.change.take_if(|change| match change.rpc {
+            Some(named) => named == rpc && change.calls == calls,
+            // Another call may have been counted since this one arrived.
+            None => change.calls <= all,
+        })
     }
 
     /// Leave every call of the RPC named `rpc` unanswered until
