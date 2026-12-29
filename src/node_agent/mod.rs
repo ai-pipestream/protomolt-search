@@ -20,6 +20,8 @@ mod connections;
 mod control;
 mod copy;
 mod files;
+#[cfg(test)]
+mod given_up_tests;
 pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;
@@ -29,6 +31,37 @@ mod last_rows;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod lead_race_tests;
+#[cfg(test)]
+mod log_position_tests;
+#[cfg(test)]
+mod merged_name_tests;
+#[cfg(test)]
+mod old_log_tests;
+#[cfg(test)]
+mod plane_restart_tests;
+#[cfg(test)]
+mod replaced_copy_tests;
+#[cfg(test)]
+mod replaced_generation_tests;
+#[cfg(test)]
+mod restored_plane_tests;
+#[cfg(test)]
+mod takeover_tests;
+
+/// The control state of hand-made test plans.
+#[cfg(test)]
+const TEST_STATE: &str = "a control state of a test";
+
+/// An empty plan of [`TEST_STATE`].
+#[cfg(test)]
+fn named_plan() -> crate::pb::ClusterPlan {
+    crate::pb::ClusterPlan {
+        control_history: TEST_STATE.into(),
+        ..Default::default()
+    }
+}
 #[cfg(test)]
 mod lead_tests;
 mod lifecycle;
@@ -44,6 +77,8 @@ mod moves_order_tests;
 #[cfg(test)]
 mod moves_plan_tests;
 #[cfg(test)]
+mod moves_round_tests;
+#[cfg(test)]
 mod moves_tests;
 mod placed;
 #[cfg(test)]
@@ -52,9 +87,11 @@ mod ports;
 #[cfg(test)]
 mod ports_tests;
 mod reopen;
+mod replaced;
 #[cfg(test)]
 mod report_tests;
 mod reports;
+mod roles;
 mod split;
 mod state;
 #[cfg(test)]
@@ -217,6 +254,16 @@ pub struct AgentStats {
     pub unhandled_actions: AtomicU64,
 }
 
+/// A point of a step where a test can wait or act, once.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestPoint {
+    /// Right after an image is swapped in, before that is written down.
+    AfterSwap,
+    /// Before the new primary asks the old one whether it has rows of its own.
+    BeforeTheQuestion,
+}
+
 /// A hook a test installs to interleave work with the worker.
 pub type Hook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -227,6 +274,11 @@ struct Inner {
     control: Mutex<Option<ClusterControlClient<Channel>>>,
     /// The number of what the plane was told last ([`reports::Turn`]).
     told: tokio::sync::Mutex<u64>,
+    /// The plan revision by which the role of each shard here was set last
+    /// ([`roles::Role`]).
+    roles: std::sync::Mutex<roles::Records>,
+    /// The control states the agent has followed ([`roles::Followed`]).
+    followed: std::sync::Mutex<Option<roles::Followed>>,
     stats: AgentStats,
     flush_notify: Arc<Notify>,
     /// Actions logged as unhandled, by id, so the log says it once.
@@ -241,6 +293,16 @@ struct Inner {
     asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// Awaited right before an image is laid in, in tests.
+    #[cfg(test)]
+    before_install: Mutex<Option<Hook>>,
+    /// Awaited at named points of a step, in tests: `TestPoint`.
+    #[cfg(test)]
+    at_points: Mutex<BTreeMap<TestPoint, Hook>>,
+    /// The bytes of the disk and those in use, for a test in which a copy has to go
+    /// to a certain node. All its nodes are on one disk, and others write there.
+    #[cfg(any(test, feature = "test-disk"))]
+    disk: std::sync::OnceLock<(u64, u64)>,
 }
 
 /// The node's membership: lease, reports, and the worker.
@@ -276,6 +338,8 @@ impl NodeAgent {
                 lease: Mutex::new(None),
                 control: Mutex::new(None),
                 told: tokio::sync::Mutex::new(0),
+                roles: std::sync::Mutex::new(BTreeMap::new()),
+                followed: std::sync::Mutex::new(None),
                 stats: AgentStats::default(),
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),
@@ -284,6 +348,12 @@ impl NodeAgent {
                 plan_ports: Mutex::new(BTreeMap::new()),
                 asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
+                #[cfg(test)]
+                before_install: Mutex::new(None),
+                #[cfg(test)]
+                at_points: Mutex::new(BTreeMap::new()),
+                #[cfg(any(test, feature = "test-disk"))]
+                disk: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -377,6 +447,43 @@ impl NodeAgent {
     fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
         let config = &self.inner.config;
         state::split_dir(&config.data_dir, &config.collection, shard_id)
+    }
+
+    /// Await the test hook installed before an image is laid in, if any.
+    #[cfg(test)]
+    pub(super) async fn before_install(&self) {
+        let hook = self.inner.before_install.lock().expect("hook lock").clone();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_before_install(&self, hook: Option<Hook>) {
+        *self.inner.before_install.lock().expect("hook lock") = hook;
+    }
+
+    /// Await, once, the test hook set at `point`, if any.
+    #[cfg(test)]
+    pub(super) async fn at_point(&self, point: TestPoint) {
+        let hook = self
+            .inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .remove(&point);
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_at_point(&self, point: TestPoint, hook: Hook) {
+        self.inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .insert(point, hook);
     }
 
     /// Await the test hook installed before completions, if any.

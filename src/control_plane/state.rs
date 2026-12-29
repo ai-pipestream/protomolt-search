@@ -1,12 +1,14 @@
 //! The durable control state as stored: nodes, replicas, routes, and actions.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
 use crate::pb::{NodeCapacity, PlacementActionKind};
 
+pub(super) use super::log_position::StoredLogPosition;
 use super::storage;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +116,10 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// How far the copy's log reaches, as last reported; `None` when the
+    /// copy stated no position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_position: Option<StoredLogPosition>,
     /// Whether the node has reported or made the copy since it registered last,
     /// and since a removal of it was last called off. Before that, the node can
     /// have another disk, or have removed the copy.
@@ -134,9 +140,30 @@ pub(super) struct StoredReplica {
     /// Nothing of this copy is on its node any more, by what that has recorded.
     #[serde(default)]
     pub(super) removed: bool,
+    /// An operator gave the copy up (give-up-copy); absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) given_up: bool,
     /// The node's configuration names the shard, so it takes no copy of it.
     #[serde(default)]
     pub(super) configured: bool,
+    /// Whether another copy has become the primary since this one was made. It
+    /// does not get the rows that the primary has taken from then on, so no search
+    /// goes to it before it is made again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) is_of_an_earlier_primary: bool,
+}
+
+/// A promotion an operator forced, with what it gave up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredForcedPromotion {
+    pub(super) shard_id: String,
+    pub(super) node_id: String,
+    pub(super) replaced_node_id: String,
+    pub(super) records_given_up: Option<u64>,
+    pub(super) replaced_position: Option<StoredLogPosition>,
+    pub(super) promoted_position: Option<StoredLogPosition>,
+    pub(super) unix_ms: u64,
 }
 
 impl StoredReplica {
@@ -275,6 +302,11 @@ pub(super) struct StoredState {
     /// a named collection.
     #[serde(default)]
     pub(super) collection: String,
+    /// The identity of this state ([`crate::pb::ClusterPlan::control_history`]),
+    /// drawn once, when the plane makes a new, empty state. A file without one
+    /// is refused: giving an old backup a new identity would make every node
+    /// follow it as a newer state.
+    pub(super) state_id: String,
     pub(super) revision: u64,
     pub(super) next_token: u64,
     pub(super) next_action: u64,
@@ -290,6 +322,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// Promotions forced with ForcePromoteReplica, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) forced_promotions: Vec<StoredForcedPromotion>,
     /// The latest shards that splits and merges have replaced, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replaced: Vec<StoredReplaced>,
@@ -300,6 +335,7 @@ impl Default for StoredState {
         Self {
             format: 1,
             collection: String::new(),
+            state_id: String::new(),
             revision: 1,
             next_token: 1,
             next_action: 1,
@@ -313,9 +349,36 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            forced_promotions: Vec::new(),
             replaced: Vec::new(),
         }
     }
+}
+
+/// Why a control state file does not open, naming the way out when it was
+/// written before state ids.
+pub(super) fn parse_error(path: &Path, bytes: &[u8], error: &serde_json::Error) -> String {
+    let value: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
+    match value.as_ref().and_then(serde_json::Value::as_object) {
+        Some(fields) if !fields.contains_key("state_id") => without_id(path),
+        _ => format!("parse control state {}: {error}", path.display()),
+    }
+}
+
+/// The refusal of a state file that names no state id.
+pub(super) fn without_id(path: &Path) -> String {
+    format!(
+        "control state {} names no state_id: it was written before control states had \
+         identities. With every control service stopped, add \"state_id\" with a new random \
+         value (32 hex digits) to the file, then start the service; the node agents follow \
+         that state from then on",
+        path.display()
+    )
+}
+
+/// A new state's identity: 16 random bytes in hex.
+pub(super) fn new_state_id() -> Result<String, String> {
+    crate::wal::new_log_id().map_err(|error| format!("draw a control state id: {error}"))
 }
 
 pub(super) fn now_ms() -> u64 {

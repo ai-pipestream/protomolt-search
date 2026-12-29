@@ -232,7 +232,8 @@ fn a_shard_does_not_move_to_a_node_that_is_to_be_emptied() {
     }
 }
 
-/// The files on `a` are lost for good, so nothing more can come from there.
+/// The files on `a` are lost for good (`give-up-copy`), so nothing more can come
+/// from there: `c` goes on without the 10 records only `a` had.
 #[test]
 fn a_shard_whose_old_copy_is_removed_goes_on_with_the_new_one() {
     for because in [Because::Drained, Because::Full] {
@@ -246,10 +247,14 @@ fn a_shard_whose_old_copy_is_removed_goes_on_with_the_new_one() {
             let removed = ShardReplicaState {
                 ready: false,
                 removed: true,
+                given_up: true,
                 ..on_a(closed_for)
             };
             it.a_reports(removed, NOW).unwrap();
             assert_eq!(it.primary(NOW), ("c".into(), 90));
+            let forced = it.plan(NOW).forced_promotions;
+            let given_up: Vec<_> = forced.iter().map(|it| it.records_given_up).collect();
+            assert_eq!(given_up, [Some(10)]);
             assert_eq!(it.plan(NOW).actions, [], "{because:?}");
         }
     }
@@ -356,9 +361,11 @@ fn a_node_that_is_emptied_does_not_wait_for_a_lost_one() {
     assert_eq!(removal.target_node_id, "a");
 }
 
-/// Nothing is left to wait for when `a` is lost, and `c` gets the writes at once.
-/// The plane can't tell whether clients still reach `a`. So the copy there goes
-/// only when `a` is back and has closed it, with the rows that `c` has by then.
+/// `a` is lost while `c` is 10 records behind it: `c` does not take over, and
+/// the plan says why. Once `c` has applied through what `a` last reported, it
+/// gets the writes. The plane can't tell whether clients still reach `a`. So the
+/// copy there goes only when `a` is back and has closed it, with the rows that
+/// `c` has by then.
 #[test]
 fn a_ready_copy_takes_over_when_the_old_node_is_lost() {
     for (because, stays) in [
@@ -368,15 +375,24 @@ fn a_ready_copy_takes_over_when_the_old_node_is_lost() {
     ] {
         let it = Move::planned(because);
         let c = register(&it.plane, "c", "http://c", "c", EXPIRED - 1);
-        let ready = copy_of(ShardReplicaRole::Replica, 90);
-        report_replica(&it.plane, &c, ready, EXPIRED - 1);
+        let behind = copy_of(ShardReplicaRole::Replica, 90);
+        report_replica(&it.plane, &c, behind, EXPIRED - 1);
         assert_eq!(it.primary(EXPIRED - 1), ("a".into(), 100));
-        assert_eq!(it.primary(EXPIRED), ("c".into(), 90));
+        assert_eq!(it.primary(EXPIRED), ("a".into(), 100));
+        let mut waits = it.plan(EXPIRED).refused_actions;
+        waits.retain(|it| it.kind() == PlacementActionKind::PromoteReplica);
+        let [refused] = &waits[..] else {
+            panic!("{waits:?}");
+        };
+        assert!(refused.reason.contains("10 records behind"), "{refused:?}");
+        let ready = copy_of(ShardReplicaRole::Replica, 100);
+        report_replica(&it.plane, &c, ready, EXPIRED);
+        assert_eq!(it.primary(EXPIRED), ("c".into(), 100));
         assert_eq!(only_action(&it.plan(EXPIRED)), it.copy);
-        let grown = copy_of(ShardReplicaRole::Primary, 95);
+        let grown = copy_of(ShardReplicaRole::Primary, 105);
         report_replica(&it.plane, &c, grown, EXPIRED);
         let it = Move { c, ..it };
-        it.completed(97, EXPIRED).unwrap_err();
+        it.completed(107, EXPIRED).unwrap_err();
 
         let a = register(&it.plane, "a", "http://a", "a", EXPIRED);
         let it = Move { a, ..it };
@@ -385,11 +401,11 @@ fn a_ready_copy_takes_over_when_the_old_node_is_lost() {
                 drain(&it.plane, &it.a, EXPIRED);
             }
             it.a_reports(on_a(0), EXPIRED).unwrap();
-            it.completed(97, EXPIRED).unwrap_err();
+            it.completed(107, EXPIRED).unwrap_err();
             it.a_reports(on_a(it.copy.action_id), EXPIRED).unwrap();
         }
         assert_eq!(only_action(&it.plan(EXPIRED)).hands_over, !stays);
-        it.completed(97, EXPIRED).unwrap();
+        it.completed(107, EXPIRED).unwrap();
         // It has been the primary all the time, also before the plane goes over
         // its record.
         let held = it.plane.plan().unwrap().replicas;
@@ -397,7 +413,7 @@ fn a_ready_copy_takes_over_when_the_old_node_is_lost() {
         assert!(held
             .iter()
             .all(|copy| is_primary(copy) == (copy.node_id == "c")));
-        assert_eq!(it.primary(EXPIRED), ("c".into(), 97));
+        assert_eq!(it.primary(EXPIRED), ("c".into(), 107));
         match stays {
             false => it.assert_a_removes_its_copy(EXPIRED),
             true => assert_eq!(it.plan(EXPIRED).actions, []),
@@ -438,4 +454,55 @@ fn a_primary_that_is_not_ready_for_a_while_keeps_its_shard() {
     }
     it.a_reports(on_a(it.copy.action_id), NOW).unwrap();
     it.completed(100, NOW).unwrap();
+}
+
+/// `s0` has moved from `a`, whose disk was full, to `c`, and `d` has a copy that
+/// is 10 records behind. `a` removes its copy, as the plan asks. Before it says
+/// so, `c` is away for longer than its lease, and the plane counts on `a` again.
+/// No operator gave anything up: when `a` says that its copy is gone, `d` must
+/// not take over without the 10 records, because `c` still has them.
+#[test]
+fn a_copy_that_the_plan_had_removed_is_not_given_up_by_an_operator() {
+    let it = Move::planned(Because::Full);
+    let d = register(&it.plane, "d", "http://d", "d", 5_000);
+    report_replica(&it.plane, &d, copy_of(ShardReplicaRole::Replica, 90), 5_000);
+    let it = it.planned_again();
+    it.a_reports(on_a(it.copy.action_id), NOW).unwrap();
+    it.completed(100, NOW).unwrap();
+    assert_eq!(it.primary(NOW), ("c".into(), 100));
+    let plan = it.plan(NOW);
+    let mut removals = plan.actions.iter();
+    assert!(removals
+        .any(|one| one.kind() == PlacementActionKind::DropReplica && one.target_node_id == "a"));
+
+    let renewal = RenewNodeLeaseRequest {
+        node_id: "a".into(),
+        lease_token: it.a.lease_token,
+        lease_ms: 10_000,
+        ..Default::default()
+    };
+    it.plane.renew(renewal, 5_000).unwrap();
+    assert_eq!(it.primary(EXPIRED), ("a".into(), 100));
+    // What the agent of `a` sends (`send_gone`), as it has removed the copy.
+    let plan = it.plan(EXPIRED);
+    let on_plan = plan.replicas.iter().find(|one| one.node_id == "a").unwrap();
+    assert!(crate::node_agent::gone::is_missed("a", on_plan, &plan));
+    let gone = ShardReplicaState {
+        ready: false,
+        removed: true,
+        role: ShardReplicaRole::Replica as i32,
+        ..on_plan.clone()
+    };
+    it.a_reports(gone, EXPIRED).unwrap();
+    let plan = it.plan(EXPIRED);
+    assert_eq!(plan.forced_promotions, [], "nobody gave a copy up");
+
+    let c = register(&it.plane, "c", "http://c", "c", EXPIRED);
+    report_replica(
+        &it.plane,
+        &c,
+        copy_of(ShardReplicaRole::Primary, 100),
+        EXPIRED,
+    );
+    assert_eq!(it.primary(EXPIRED), ("c".into(), 100));
 }

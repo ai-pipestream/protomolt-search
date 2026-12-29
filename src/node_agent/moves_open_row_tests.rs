@@ -225,7 +225,13 @@ async fn a_shard_that_has_just_started_waits_for_the_rows_of_its_log() {
     // A node that registers is not to be emptied any more.
     it.empty(&a).await;
     let addr = a.shard_addr("s0").unwrap();
-    assert_eq!(node_health(&addr).await.unwrap().open_rows, None);
+    assert_eq!(
+        node_health(&addr, Default::default())
+            .await
+            .unwrap()
+            .open_rows,
+        None
+    );
     assert!(a.served("s0").unwrap().node.open_rows().is_some());
     let on_their_way = "its rows are on their way back from its log";
     for _ in 0..2 {

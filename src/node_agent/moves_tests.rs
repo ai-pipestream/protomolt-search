@@ -38,7 +38,7 @@ pub(super) enum Writes {
 pub(super) struct Move {
     dir: PathBuf,
     pub(super) plane: Channel,
-    clock: DurableControlPlane,
+    pub(super) clock: DurableControlPlane,
     pub(super) a: NodeAgent,
     pub(super) old_addr: String,
     pub(super) c: NodeAgent,
@@ -79,11 +79,14 @@ impl Move {
             slot_limit: Some(1 << 20),
             ready: true,
             leads: true,
+            open: true,
             ..Default::default()
         };
         let old_addr = a.serve_placed(placed).await.unwrap();
         fill(&old_addr).await;
         a.register().await.unwrap();
+        assert_eq!(a.report_all().await, Ok(1));
+        on_record_as_primary(&mut ClusterControlClient::new(plane.clone()), "s0", "a").await;
         assert_eq!(a.report_all().await, Ok(1));
         c.register().await.unwrap();
         let it = Arc::new(Self {
@@ -295,7 +298,7 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
             assert_eq!(it.moved().await, *it.taken.lock().unwrap());
         } else {
             let error = completed.unwrap_err();
-            assert!(error.contains("that the primary lacks"), "{error}");
+            assert!(error.contains("that the primary may lack"), "{error}");
             assert_eq!(it.a.shard_ids(), ["s0"]);
         }
         assert_eq!(it.primary().await, "c");
@@ -341,7 +344,7 @@ async fn a_copy_takes_over_with_its_report_from_a_lost_node() {
 async fn a_flush_is_nothing_that_a_copy_lacks() {
     let dir = directory("only-a-flush");
     let (_node, primary, _server) = filled(dir.join("a")).await;
-    let health = || async { node_health(&primary).await.unwrap() };
+    let health = || async { node_health(&primary, Default::default()).await.unwrap() };
     add_rows(&primary, &["later".into()]).await.unwrap();
     let written = health().await;
     let mut client = NodeServiceClient::connect(primary.clone()).await.unwrap();
@@ -353,6 +356,7 @@ async fn a_flush_is_nothing_that_a_copy_lacks() {
             replica: String::new(),
             wal_generation: written.wal_generation,
             clock: written.wal_high_watermark - missed,
+            log_id: written.wal_log_id.clone(),
         };
         assert_eq!(is_behind(&cursor).await, Ok(lacks_a_row), "{missed}");
     }
@@ -448,4 +452,21 @@ async fn a_moved_shard_takes_no_writes_after_a_start() {
     again.run_once().await.unwrap();
     assert!(again.shard_ids().is_empty() && is_absent(&it.record()));
     it.ended();
+}
+
+/// Give the plane its record of `node` as the primary of `shard`. A copy placed
+/// by hand has none, and the plane promotes no copy it cannot show holds the
+/// writes a primary took; with one copy there is nothing to lose.
+pub(super) async fn on_record_as_primary(
+    control: &mut ClusterControlClient<Channel>,
+    shard: &str,
+    node: &str,
+) {
+    let request = crate::pb::ForcePromoteReplicaRequest {
+        shard_id: shard.into(),
+        node_id: node.into(),
+        accept_record_loss: true,
+        ..Default::default()
+    };
+    control.force_promote_replica(request).await.unwrap();
 }

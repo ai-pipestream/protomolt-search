@@ -41,9 +41,11 @@ impl DurableControlPlane {
                         || action.peer_shard_id == right.shard_id
                 })
             {
-                if let Some(target_generation) =
-                    left.generation.max(right.generation).checked_add(1)
-                {
+                let highest = |shard: &StoredReplica| {
+                    super::super::replaced::highest_generation(state, &shard.shard_id)
+                        .max(shard.generation)
+                };
+                if let Some(target_generation) = highest(left).max(highest(right)).checked_add(1) {
                     Self::push_action(
                         state,
                         left,

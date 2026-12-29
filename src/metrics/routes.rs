@@ -67,6 +67,7 @@ pub enum Route {
     ReconcileCluster,
     GetClusterPlan,
     RollbackCluster,
+    ForcePromoteReplica,
     // Diagnostics, on both nodes and coordinators.
     GetRuntimeKnobs,
     SetRuntimeKnob,
@@ -109,7 +110,7 @@ pub enum Route {
 /// Route names as they appear in the `rpc` label, parallel to the
 /// counter tables, with whether the route answers with a response
 /// stream (and so reports two latency phases).
-pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 81] = [
+pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 82] = [
     (Route::SearchShard, "search_shard", true),
     (Route::StreamSearch, "stream_search", true),
     (Route::BrowseShard, "browse_shard", false),
@@ -176,6 +177,7 @@ pub(super) const REQUEST_ROUTES: [(Route, &str, bool); 81] = [
     (Route::ReconcileCluster, "reconcile_cluster", false),
     (Route::GetClusterPlan, "get_cluster_plan", false),
     (Route::RollbackCluster, "rollback_cluster", false),
+    (Route::ForcePromoteReplica, "force_promote_replica", false),
     (Route::GetRuntimeKnobs, "get_runtime_knobs", false),
     (Route::SetRuntimeKnob, "set_runtime_knob", false),
     (Route::GetMetricsSnapshot, "get_metrics_snapshot", false),

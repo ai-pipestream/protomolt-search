@@ -97,12 +97,26 @@ pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, S
     (node, addr, server)
 }
 
-/// Give the shard at `addr` the rows of `s0`, all on disk.
-pub(in crate::node_agent) async fn fill(addr: &str) {
+/// A served shard with the vector backend of `s0` and no rows.
+pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, server) = serve_node(node.clone()).await;
+    configure(&addr).await;
+    (node, addr, server)
+}
+
+/// Set the vector backend of `s0` on the shard at `addr`.
+async fn configure(addr: &str) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
     client.configure_vector_backend(backend).await.unwrap();
+}
+
+/// Give the shard at `addr` the rows of `s0`, all on disk.
+pub(in crate::node_agent) async fn fill(addr: &str) {
+    configure(addr).await;
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The number comes first, or every key hashes into the same child.
     let keys = (0..ROWS).map(|i| format!("{i} of the cases"));
     add_rows(addr, &keys.collect::<Vec<_>>()).await.unwrap();
@@ -223,6 +237,7 @@ pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPla
     };
     let plan = ClusterPlan {
         replicas: vec![source],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     };
     (action, plan)
@@ -318,7 +333,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     let mut rows = 0;
     for id in CHILDREN {
         let addr = agent.shard_addr(id).expect("the child is served");
-        let in_child = rows_of(&node_health(&addr).await.unwrap());
+        let in_child = rows_of(&node_health(&addr, Default::default()).await.unwrap());
         assert!(in_child > 0, "{id} got none of the rows");
         rows += in_child;
     }

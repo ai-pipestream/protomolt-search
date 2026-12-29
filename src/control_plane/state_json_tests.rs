@@ -1,8 +1,10 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
+use crate::wal::MadeFrom;
 
 use super::state::{
-    now_ms, StoredAction, StoredCapacity, StoredNode, StoredNodeState, StoredRefusal,
-    StoredReplaced, StoredReplica, StoredRole, StoredRoute, StoredState, StoredTopology,
+    now_ms, StoredAction, StoredCapacity, StoredForcedPromotion, StoredLogPosition, StoredNode,
+    StoredNodeState, StoredRefusal, StoredReplaced, StoredReplica, StoredRole, StoredRoute,
+    StoredState, StoredTopology,
 };
 
 use super::*;
@@ -62,12 +64,25 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-a".into(),
         immutable_segments: 4,
         tombstones: (1u64 << 53) + 5,
+        log_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
+            wal_generation: (1u64 << 53) + 7,
+            clock: (1u64 << 53) + 9,
+            made_from: Some(MadeFrom {
+                wal_generation: (1u64 << 53) + 6,
+                log_id: "log-before".into(),
+                end_clock: (1u64 << 53) + 8,
+                clock: (1u64 << 53) + 7,
+            }),
+        }),
         confirmed: true,
         closed: String::new(),
         closed_for: 1,
         asks_to_close_for: 2,
         removed: false,
+        given_up: false,
         configured: false,
+        is_of_an_earlier_primary: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -86,12 +101,15 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         analysis_fingerprint: "analysis-b".into(),
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
+        log_position: None,
         confirmed: false,
         closed: "the log is damaged".into(),
         closed_for: 0,
         asks_to_close_for: 0,
         removed: true,
+        given_up: true,
         configured: true,
+        is_of_an_earlier_primary: true,
     };
     (replica_a, replica_b)
 }
@@ -128,6 +146,7 @@ fn complete_state() -> StoredState {
     StoredState {
         format: 1,
         collection: "books/2026".into(),
+        state_id: "0123456789abcdef0123456789abcdef".into(),
         revision: u64::MAX,
         next_token: u64::MAX,
         next_action: u64::MAX,
@@ -173,6 +192,7 @@ fn complete_state() -> StoredState {
             kind: PlacementActionKind::SplitShard as i32,
             reason: "shard \"shard-c\" states no slot limit".into(),
         }],
+        forced_promotions: vec![complete_forced_promotion()],
         replaced: vec![StoredReplaced {
             shard_id: "shard-z".into(),
             generation: u64::MAX,
@@ -184,6 +204,24 @@ fn complete_state() -> StoredState {
     }
 }
 
+/// A forced promotion with every field set but the promoted position.
+fn complete_forced_promotion() -> StoredForcedPromotion {
+    StoredForcedPromotion {
+        shard_id: "shard-a".into(),
+        node_id: "node-b".into(),
+        replaced_node_id: "node-a".into(),
+        records_given_up: Some((1u64 << 53) + 11),
+        replaced_position: Some(StoredLogPosition {
+            log_id: "log-a".into(),
+            wal_generation: 3,
+            clock: (1u64 << 53) + 13,
+            made_from: None,
+        }),
+        promoted_position: None,
+        unix_ms: 1_700_000_000_000,
+    }
+}
+
 fn assert_absent_fields_default_and_round_trip() {
     let mut old_value = serde_json::to_value(complete_state()).unwrap();
     old_value.as_object_mut().unwrap().remove("collection");
@@ -192,6 +230,10 @@ fn assert_absent_fields_default_and_round_trip() {
         .unwrap()
         .remove("completed_actions");
     old_value.as_object_mut().unwrap().remove("refused");
+    old_value
+        .as_object_mut()
+        .unwrap()
+        .remove("forced_promotions");
     old_value.as_object_mut().unwrap().remove("replaced");
     for node in old_value["nodes"].as_object_mut().unwrap().values_mut() {
         let capacity = node["capacity"].as_object_mut().unwrap();
@@ -226,6 +268,7 @@ fn assert_absent_fields_default_and_round_trip() {
     assert_eq!(old.actions[0].peer_source_generation, 0);
     assert!(old.actions[0].child_slot_ranges.is_empty());
     assert!(old.refused.is_empty());
+    assert!(old.forced_promotions.is_empty());
     assert!(old.replaced.is_empty());
     let restored: StoredState = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
     assert_eq!(
@@ -326,7 +369,7 @@ fn json_duplicate_maps_and_sets_are_refused_instead_of_normalized() {
     replica.shard_id = "s".into();
     replica.node_id = "n".into();
     let replica = serde_json::to_string(&replica).unwrap();
-    let prefix = r#""format":1,"revision":1,"next_token":2,"next_action":10,"topology":{"generation":0,"routes":[]},"history":[]"#;
+    let prefix = r#""format":1,"state_id":"a","revision":1,"next_token":2,"next_action":10,"topology":{"generation":0,"routes":[]},"history":[]"#;
     let cases = [
         (
             "node",
@@ -351,4 +394,54 @@ fn json_duplicate_maps_and_sets_are_refused_instead_of_normalized() {
         let error = serde_json::from_str::<StoredState>(&json).unwrap_err();
         assert!(error.to_string().contains("duplicate"), "{name}: {error}");
     }
+}
+
+/// A state file written before state ids opens nowhere: a new id would make
+/// every node follow an old backup as a newer state. The refusal names the
+/// file and the way out. A plane that makes a new state draws an id, and one
+/// that opens it again keeps that id.
+#[test]
+fn a_state_file_without_an_id_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("control-state-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.json");
+    let made = DurableControlPlane::open(&path, ControlPolicy::default()).unwrap();
+    let id = made.state.lock().unwrap().state_id.clone();
+    assert_eq!(id.len(), 32, "{id}");
+    drop(made);
+    let again = DurableControlPlane::open(&path, ControlPolicy::default()).unwrap();
+    assert_eq!(again.state.lock().unwrap().state_id, id);
+    drop(again);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("state_id");
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let error = DurableControlPlane::open(&path, ControlPolicy::default())
+        .err()
+        .unwrap();
+    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(
+        error.contains("names no state_id") && error.contains("add \"state_id\""),
+        "{error}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// An empty `state_id` names no control state either: every plan of it would
+/// look like the plans of any other such file.
+#[test]
+fn a_state_file_with_an_empty_id_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("control-state-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.json");
+    drop(DurableControlPlane::open(&path, ControlPolicy::default()).unwrap());
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["state_id"] = serde_json::Value::String(String::new());
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let error = DurableControlPlane::open(&path, ControlPolicy::default())
+        .err()
+        .unwrap();
+    assert!(error.contains("names no state_id"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

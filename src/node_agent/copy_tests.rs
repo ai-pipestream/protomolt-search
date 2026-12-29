@@ -4,7 +4,7 @@ use super::*;
 use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
 use crate::node_agent::split::retry_tests::{
-    add_rows, agent_with, directory, filled, keyed, DIM, ROWS,
+    add_rows, agent_with, directory, empty, filled, keyed, DIM, ROWS,
 };
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
@@ -84,14 +84,14 @@ async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
     add(&a_addr, ["one of a", "two of a"]).await;
     add(&b_addr, ["one of b", "two of b"]).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
-    let plan = ClusterPlan::default();
+    let plan = crate::node_agent::named_plan();
     let mut copied = Vec::new();
     for (node_id, addr) in [("a", a_addr), ("b", b_addr.clone())] {
         let (action, source) = copy_from(node_id, &addr);
         // The second time goes on with what is there.
         for _ in 0..2 {
             let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-            let caught_up = agent.catch_up("s0", &source.addr, 3, Duration::ZERO);
+            let caught_up = agent.catch_up("s0", &source, 3, Duration::ZERO);
             assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
             copied.push(documents_of(&node).await);
         }
@@ -125,7 +125,7 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
     let (action, source) = copy_from("a", &a_addr);
-    let before = ClusterPlan::default();
+    let before = crate::node_agent::named_plan();
     let node = agent.install_copy(&action, &source, &before).await.unwrap();
     let primary = ShardReplicaState {
         node_id: "c".into(),
@@ -134,6 +134,7 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
     };
     let plan = ClusterPlan {
         replicas: vec![source.clone(), primary],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     };
     agent.settle_moves(&plan).await.unwrap();
@@ -157,9 +158,9 @@ async fn a_copy_that_has_led_begins_anew_with_an_image() {
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
     let (action, source) = copy_from("a", &a_addr);
-    let none = ClusterPlan::default();
+    let none = crate::node_agent::named_plan();
     agent.install_copy(&action, &source, &none).await.unwrap();
-    agent.lead(&agent.served("s0").unwrap()).unwrap();
+    agent.lead(&agent.served("s0").unwrap()).await.unwrap();
     let addr = agent.shard_addr("s0").unwrap();
     add(&addr, ["one of c", "two of c"]).await;
     assert!(!agent.placed("s0").unwrap().goes_on_from("a"));

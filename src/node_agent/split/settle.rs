@@ -38,8 +38,12 @@ pub(in crate::node_agent) fn restore_placed_fences(
     node: &NodeServiceImpl,
 ) {
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
-    if !placed.leads {
-        node.follow_a_primary();
+    match placed.open {
+        true => node.lead(),
+        false => node.follow_a_primary(),
+    };
+    if placed.replaced {
+        node.fence_clients(super::super::replaced::REPLACED.to_string());
     }
     restore_move_fence(data_dir, collection, shard_id, node);
     fence_open_split(data_dir, collection, shard_id, Some(placed), node);
@@ -134,7 +138,14 @@ impl NodeAgent {
             return Ok(());
         }
         if self.has_taken_the_children(&state, plan) {
-            return self.retire_split_source(&mut state).await;
+            // Under the role of the source, and only by a plan that may decide it.
+            let mut role = self.role_of(shard_id).await;
+            if !role.admits(plan, self) {
+                return Ok(());
+            }
+            let retired = self.retire_split_source(&mut state).await;
+            role.decided(plan);
+            return retired;
         }
         let Some(source) = self.record_here(shard_id, plan) else {
             return Ok(());

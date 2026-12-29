@@ -170,7 +170,9 @@ async fn a_copy_gets_the_vector_of_a_row_that_a_stop_kept_from_its_primary() {
         ..Default::default()
     };
     crate::replication::sync_once(&cursor).await.unwrap();
-    let copy = node_health(&cursor.replica).await.unwrap();
+    let copy = node_health(&cursor.replica, Default::default())
+        .await
+        .unwrap();
     assert_eq!(
         (copy.num_vectors, copy.document_slots),
         (ROWS + 1, ROWS + 1)
@@ -271,6 +273,9 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
     };
     plane.client.report_shard(report).await.unwrap();
     lose(&plane.clock, &running.agent).await;
+    // b's rows are its own log, not a copy of a's: the plane cannot show
+    // that b holds what a acknowledged, so the hand-over is forced.
+    plane.force_primary("s0", "b").await;
     running.agent.register().await.unwrap();
     plane.reconcile().await;
     (other, client)
@@ -310,8 +315,17 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
             replica: to.clone(),
             ..Default::default()
         };
-        crate::replication::sync_once(&cursor).await.unwrap();
-        let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
+        // In the turn the copy follows in, as its agent's catch-up does.
+        let turn = running.agent.served("s0").unwrap().node.follow_turn();
+        let keepalive = Default::default();
+        crate::replication::sync_once_within(&cursor, keepalive, turn)
+            .await
+            .unwrap();
+        let [from, to] = [
+            node_health(&from, Default::default()).await,
+            node_health(&to, Default::default()).await,
+        ]
+        .map(Result::unwrap);
         assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
         assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");
         running.assert_source_is_closed("while it follows").await;

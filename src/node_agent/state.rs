@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::wal::MadeFrom;
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -42,9 +43,41 @@ pub struct PlacedShard {
     /// image it can't go on from the cursor.
     #[serde(default)]
     pub leads: bool,
+    /// The copy takes rows from clients: it is the primary as far as this node
+    /// knows. Written before it is let take them, and taken back before it
+    /// follows another, so a node that starts again lets clients in only when
+    /// they were let in when it stopped. A former primary has rows of its own
+    /// (`leads`) and takes none.
+    #[serde(default)]
+    pub open: bool,
+    /// What the copy held when it began to take rows from clients, after it had
+    /// followed the node of its image: see `OpenedWith`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_with: Option<OpenedWith>,
+    /// The move action the copy was closed for, and 0 since it was let take
+    /// rows again. Beside the record of the move, which a restore or a lost file
+    /// can take away: a copy open for clients that neither names may not be
+    /// removed (`NodeAgent::may_go`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub closed_for_move: u64,
+    /// A plan named the copy's shard as replaced by a split or a merge
+    /// (`ClusterPlan.replaced_shards`): the copy takes no rows from clients, and
+    /// may be removed when a plan lists that. The plane never takes a replaced
+    /// shard back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
+    /// The identity of the log the cursor is in (the source's
+    /// `wal_log_id`). Empty in a record written before log identities:
+    /// such a copy states no position and is refused catch-up until it
+    /// is copied again.
+    #[serde(default)]
+    pub cursor_log: String,
+    /// The log that a compaction made that one from, as the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_log_made_from: Option<MadeFrom>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -64,6 +97,25 @@ pub struct PlacedShard {
     /// the same source, and its children have these names and other ids.
     #[serde(default)]
     pub split_action: u64,
+}
+
+/// The log a copy followed and what it held from it as it opened.
+///
+/// The copy held a prefix of that log then. Within one log identity and
+/// generation the source only appends: every record that holds data adds a
+/// vector slot or a document slot, or deletes a live row, so each count grows
+/// with it, and a binding is logged only before the first row. So when the
+/// copy held a row, and the source still writes the same log with the same
+/// three counts, the source has nothing that the copy lacks. A compaction, a
+/// restart that cut records, a restore and a promotion each start another log
+/// identity or generation, and the counts then say nothing.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenedWith {
+    pub log: String,
+    pub generation: u64,
+    pub vector_slots: u64,
+    pub document_slots: u64,
+    pub deleted: u64,
 }
 
 impl PlacedShard {
@@ -398,6 +450,9 @@ pub(super) const REMOVED_DIR: &str = "removed-by-agent";
 /// The directory of an agent's root that names each placed shard it removed,
 /// until the plane knows.
 pub(super) const REMOVALS_DIR: &str = "removals";
+/// The marks of copies an operator gave up (give-up-copy), apart from the
+/// removal marks, which a start can write again.
+pub(super) const GIVEN_UP_DIR: &str = "given_up";
 /// The directory of an agent's root that names each shard it closed because
 /// another node takes it over.
 pub(super) const MOVES_DIR: &str = "moves";
@@ -422,4 +477,8 @@ pub(super) fn check_path_component(what: &str, value: &str) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

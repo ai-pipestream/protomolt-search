@@ -319,6 +319,18 @@ differ by at least 15 percentage points of disk use.
 Lease credentials are returned only to the node that registered; they are not
 part of a published plan.
 
+Run one control service at a time. Each control state has an identity, and a
+node follows one state: after it has taken a plan of a new one, it takes no plan
+of the old one again, also after a restart (it keeps the identities in
+`control-states.toml` under its collection's root). So turn the old service off
+before a new one starts. A state file restored from a backup keeps its identity
+but is behind what the nodes have seen: they refuse its plans, and each shard's
+health says why in `plan_refused`, until their agents start again. Start every
+node again after a restore. The primary copy of a shard refuses an image laid
+over it by hand with `InstallSnapshotFrom`; drain its node or force another copy
+to be the primary first. See `docs/cluster-control.md`, "Which copy takes
+writes".
+
 ## The console
 
 The `console` binary is the operator's front end: a loopback HTTP

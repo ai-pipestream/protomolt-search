@@ -38,6 +38,8 @@ use common::{held_port, monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 mod rows_coming_back;
 #[path = "multiprocess/split_fence.rs"]
 mod split_fence;
+#[path = "multiprocess/takeover.rs"]
+mod takeover;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;
@@ -492,6 +494,7 @@ async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
         hash_hi: u64::MAX,
         ready: true,
         leads: true,
+        open: true,
         ..Default::default()
     };
     report_as_primary(control, configured, port).await;

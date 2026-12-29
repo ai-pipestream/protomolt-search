@@ -9,8 +9,8 @@ use tonic::{Code, Request};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, GetClusterPlanRequest, HealthRequest, NodeCapacity, NodeLease,
-    RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, GetClusterPlanRequest, HealthRequest, HealthResponse, LogPosition, NodeCapacity,
+    NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
@@ -26,6 +26,7 @@ impl NodeAgent {
             tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(&addr))
                 .map_err(|e| format!("control address {addr}: {e}"))?
                 .tcp_nodelay(true);
+        let endpoint = crate::http2::calling(endpoint, self.inner.config.keepalive);
         let endpoint = crate::security::secure_endpoint(endpoint)?;
         let client = ClusterControlClient::new(endpoint.connect_lazy())
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
@@ -34,9 +35,33 @@ impl NodeAgent {
         Ok(client)
     }
 
+    /// How long a call to another node or to the plane may go unanswered
+    /// ([`crate::http2::Keepalive`]).
+    pub(super) fn keepalive(&self) -> crate::http2::Keepalive {
+        self.inner.config.keepalive
+    }
+
+    /// The bytes of the disk that the node's shards are on, and those in use.
+    fn disk(&self) -> (u64, u64) {
+        #[cfg(any(test, feature = "test-disk"))]
+        if let Some(disk) = self.inner.disk.get() {
+            return *disk;
+        }
+        filesystem_bytes(&self.inner.config.data_dir)
+    }
+
+    /// Report `disk_bytes` with `used_disk_bytes` of them in use from now on, in
+    /// place of the filesystem's numbers: test nodes share one disk that others
+    /// write to, so the plane's choice of target would follow those writes. Only
+    /// the first call counts.
+    #[cfg(any(test, feature = "test-disk"))]
+    pub fn report_disk(&self, disk_bytes: u64, used_disk_bytes: u64) {
+        let _ = self.inner.disk.set((disk_bytes, used_disk_bytes));
+    }
+
     /// Disk, memory, and thread capacity for the register/renew calls.
     pub fn capacity(&self) -> NodeCapacity {
-        let (disk_bytes, used_disk_bytes) = filesystem_bytes(&self.inner.config.data_dir);
+        let (disk_bytes, used_disk_bytes) = self.disk();
         let search_threads = if self.inner.config.scan_parallel == 0 {
             std::thread::available_parallelism()
                 .map(|n| (n.get() / 2).max(1))
@@ -131,12 +156,12 @@ impl NodeAgent {
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
-        let plan = control
-            .get_cluster_plan(GetClusterPlanRequest {
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map_err(|e| format!("get cluster plan: {e}"))?
+        let request = GetClusterPlanRequest {
+            collection: self.inner.config.collection.clone(),
+        };
+        let plan = control.get_cluster_plan(request);
+        let plan = crate::http2::within(self.keepalive(), "get cluster plan", plan)
+            .await?
             .into_inner();
         self.remember_plan_ports(&plan);
         Ok(plan)
@@ -204,6 +229,7 @@ impl NodeAgent {
             }
             None => (health.wal_generation, true),
         };
+        let log_position = log_position_of(role, &health, shard.placed.as_ref());
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -223,6 +249,7 @@ impl NodeAgent {
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
+            log_position,
             closed: String::new(),
             closed_for: self.closed_for(shard),
             asks_to_close_for: shard
@@ -230,6 +257,7 @@ impl NodeAgent {
                 .as_ref()
                 .map_or(0, |placed| placed.asks_to_close_for),
             removed: false,
+            given_up: false,
             configured: shard.placed.is_none(),
         }))
     }
@@ -264,4 +292,32 @@ fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
         ));
     }
     Ok(lease)
+}
+
+/// How far the copy's log reaches. A primary states its own log tip; a
+/// placed replica the primary position its catch-up has applied through. A
+/// configured copy the plane made a replica follows no primary yet, so it
+/// states none, and neither does a copy that has led since its image: it can
+/// lack rows that came after its cursor, so that cursor says nothing of what
+/// it has, until another image replaces its rows (`PlacedShard::leads`).
+pub(super) fn log_position_of(
+    role: i32,
+    health: &HealthResponse,
+    placed: Option<&PlacedShard>,
+) -> Option<LogPosition> {
+    if role == ShardReplicaRole::Primary as i32 {
+        return health.wal_clocked.then(|| LogPosition {
+            wal_generation: health.wal_generation,
+            clock: health.wal_high_watermark,
+            log_id: health.wal_log_id.clone(),
+            made_from: health.wal_made_from.clone(),
+        });
+    }
+    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
+    placed.filter(known).map(|placed| LogPosition {
+        wal_generation: placed.cursor_generation,
+        clock: placed.cursor_clock,
+        log_id: placed.cursor_log.clone(),
+        made_from: placed.cursor_log_made_from.clone().map(Into::into),
+    })
 }
