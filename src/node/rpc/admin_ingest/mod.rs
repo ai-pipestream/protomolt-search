@@ -100,6 +100,7 @@ impl NodeServiceImpl {
                 (wal.generation(), wal.high_watermark(), true)
             });
         let vector_embedding = guard.stated_embedding()?;
+        let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
         // While rows are on their way back from the log, a part that seems to
         // be missing can be the next one to come back.
         let open_rows = match guard.rows_in_the_log() {
@@ -107,6 +108,7 @@ impl NodeServiceImpl {
             None => guard.open_rows(self.config.slot_offset),
         };
         Ok(Response::new(HealthResponse {
+            sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,

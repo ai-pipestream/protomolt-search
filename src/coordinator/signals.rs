@@ -185,41 +185,9 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
-            if ids.is_empty() {
-                return Ok(HashMap::new());
-            }
-            let k = u32::try_from(ids.len()).map_err(|_| {
-                Status::resource_exhausted("dense boost candidate set does not fit u32")
-            })?;
-            let response = clustered
-                .search(
-                    vector.to_vec(),
-                    k,
-                    Some(ClusteredLabelFilter::Labels(ids.to_vec())),
-                    None,
-                    false,
-                )
-                .await?;
-            if response.results.len() != 1 {
-                return Err(Status::internal(format!(
-                    "clustered TurboVec returned {} query results for one dense boost",
-                    response.results.len()
-                )));
-            }
-            return response.results[0]
-                .neighbours
-                .iter()
-                .map(|neighbour| {
-                    neighbour
-                        .label
-                        .map(|label| (label, neighbour.score))
-                        .ok_or_else(|| {
-                            Status::failed_precondition(
-                                "clustered TurboVec dense boosts require stable labels",
-                            )
-                        })
-                })
-                .collect();
+            return self
+                .clustered_vector_scores(clustered, vector, ids, "dense boost")
+                .await;
         }
         let by_shard = self.signal_shards(ids, "dense boost")?;
         self.fanout_vector_rescore(vector, by_shard, field, model)

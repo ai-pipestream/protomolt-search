@@ -69,7 +69,7 @@ impl TopKCollector {
         Ok(None)
     }
 
-    fn finish(self, shards_skipped: u32) -> ClusteredVectorResult {
+    fn finish(self, mask: Option<crate::placement::ShardMask>) -> ClusteredVectorResult {
         let Self {
             k,
             tie_complete,
@@ -93,7 +93,7 @@ impl TopKCollector {
                 .into_iter()
                 .map(|hit| (hit.vector_id, hit.score))
                 .collect(),
-            shards_skipped,
+            mask,
         }
     }
 }
@@ -209,7 +209,7 @@ impl CoordinatorServiceImpl {
         if k == 0 {
             return Ok(ClusteredVectorResult {
                 hits: Vec::new(),
-                shards_skipped: 0,
+                mask: None,
             });
         }
         let mask = self.clustered_mask(request_id, filters);
@@ -256,7 +256,7 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(collector.finish(mask.map_or(0, |mask| mask.skipped_count())))
+        Ok(collector.finish(mask))
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
