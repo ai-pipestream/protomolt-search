@@ -11,6 +11,9 @@ use crate::query_status::MAX_TIMEOUT_MS;
 /// its response; a short request holds back a tenth of its budget instead.
 pub(crate) const ASSEMBLY_RESERVE: Duration = Duration::from_millis(500);
 
+/// The budget of a request that has no limit but its caller's deadline.
+const LONGEST_BUDGET: Duration = Duration::from_millis(MAX_TIMEOUT_MS as u64);
+
 /// What a request asks of its own execution. An absent field takes the
 /// coordinator's configured value.
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,6 +21,9 @@ pub(crate) struct RequestAsks {
     pub(crate) allow_partial_results: Option<bool>,
     pub(crate) shard_timeout_ms: Option<u32>,
     pub(crate) query_timeout_ms: Option<u32>,
+    /// The query timeout, which is for searches, does not bound this request: only the
+    /// caller's gRPC deadline does.
+    pub(crate) without_query_timeout: bool,
     pub(crate) include_shard_stats: bool,
     /// A request that resumes from a cursor is strict: a page of a partial
     /// answer cannot be continued.
@@ -33,6 +39,8 @@ pub(crate) struct RequestPolicy {
     /// The whole request's budget: the query timeout, or the caller's
     /// shorter gRPC deadline.
     pub(crate) budget: Duration,
+    /// As [`RequestAsks::without_query_timeout`].
+    pub(crate) without_query_timeout: bool,
 }
 
 fn timeout_of(asked: Option<u32>, configured: Duration, name: &str) -> Result<Duration, Status> {
@@ -59,17 +67,22 @@ impl RequestPolicy {
             defaults.shard_timeout,
             "shard_timeout_ms",
         )?;
-        let query_timeout = timeout_of(
-            asks.query_timeout_ms,
-            defaults.query_timeout,
-            "query_timeout_ms",
-        )?;
+        let query_timeout = if asks.without_query_timeout {
+            LONGEST_BUDGET
+        } else {
+            timeout_of(
+                asks.query_timeout_ms,
+                defaults.query_timeout,
+                "query_timeout_ms",
+            )?
+        };
         Ok(Self {
             allow_partial: !asks.has_cursor
                 && asks.allow_partial_results.unwrap_or(allow_partial_default),
             include_shard_stats: asks.include_shard_stats,
             shard_timeout,
             budget: grpc_budget.map_or(query_timeout, |grpc| grpc.min(query_timeout)),
+            without_query_timeout: asks.without_query_timeout,
         })
     }
 
@@ -82,7 +95,8 @@ impl RequestPolicy {
             allow_partial,
             include_shard_stats: false,
             shard_timeout,
-            budget: Duration::from_millis(u64::from(MAX_TIMEOUT_MS)),
+            budget: LONGEST_BUDGET,
+            without_query_timeout: false,
         }
     }
 
@@ -127,6 +141,7 @@ mod tests {
             allow_partial_results: Some(true),
             shard_timeout_ms: Some(40),
             query_timeout_ms: Some(60),
+            without_query_timeout: false,
             include_shard_stats: true,
             has_cursor: false,
         };

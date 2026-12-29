@@ -256,6 +256,12 @@ impl RequestScope {
         (now + self.policy.shard_timeout).min(end)
     }
 
+    /// Whether a wait until `deadline` uses up the request's fan-out budget. One that
+    /// ends before it is ended by the shard timeout.
+    pub(crate) fn ends_the_budget(&self, deadline: Instant) -> bool {
+        deadline >= self.fanout_deadline
+    }
+
     pub(crate) fn is_lost(&self, shard: usize) -> bool {
         matches!(
             self.state().shards.get(shard),
@@ -342,10 +348,16 @@ impl RequestScope {
     }
 
     /// Mark the health of a shard whose failure fails the request. Nothing
-    /// of the request changes: no answer goes on without the shard.
+    /// of the request changes: no answer goes on without the shard. A request with no
+    /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.ledger
-            .issue(&self.primaries[shard], shard_reason(error));
+        let reason = shard_reason(error);
+        let ended_by_its_caller = self.policy.without_query_timeout
+            && reason == QueryIssueReason::ShardTimeout
+            && self.ends_the_budget(Instant::now());
+        if !ended_by_its_caller {
+            self.ledger.issue(&self.primaries[shard], reason);
+        }
     }
 
     /// Record that the answer dropped a lost shard's primary rows that had

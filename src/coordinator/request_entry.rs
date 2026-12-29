@@ -18,6 +18,7 @@ macro_rules! asks_of {
                     allow_partial_results: request.allow_partial_results,
                     shard_timeout_ms: request.shard_timeout_ms,
                     query_timeout_ms: request.query_timeout_ms,
+                    without_query_timeout: false,
                     include_shard_stats: request.include_shard_stats,
                     has_cursor: has_cursor(request),
                 }

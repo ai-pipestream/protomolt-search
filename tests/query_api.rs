@@ -66,6 +66,8 @@ mod collapse;
 mod collapse_shard_loss;
 #[path = "query_api/composites_and_validation.rs"]
 mod composites_and_validation;
+#[path = "query_api/count_time_limits.rs"]
+mod count_time_limits;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
 #[path = "query_api/default_route.rs"]

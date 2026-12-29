@@ -333,6 +333,9 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
 - The query timeout bounds the whole request. A caller's shorter gRPC
   deadline replaces it. On `QueryStream` it runs from acceptance of the
   stream through the terminal message.
+- `Aggregate` is not bound by the query timeout. Percentiles take up to 64
+  rounds over every matching row, each within the shard timeout. The caller's
+  gRPC deadline ends a count, and so does an hour, the longest any request has.
 - The fan-outs stop a little before the request's budget ends, so the
   response can still be assembled: a tenth of the budget, at most 500 ms.
 
@@ -684,7 +687,8 @@ What a mark does not say:
 - That the shard was slow by the operator's measure. A wait on a shard ends
   with the request's budget when that is shorter than the shard timeout
   (see the safety timeouts), so a caller's short deadline can time out, and
-  mark, a healthy shard.
+  mark, a healthy shard. A count is the exception: the caller's deadline is
+  the only limit on it as a whole, and marks no shard.
 - Which shard failed first under admission. When one shard fails a scan
   that reads under admission and the request may not go on without it, the
   read barrier closes for every shard, and the error reaches the
