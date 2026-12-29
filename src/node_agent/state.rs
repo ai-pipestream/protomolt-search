@@ -51,7 +51,7 @@ pub struct PlacedShard {
     #[serde(default)]
     pub open: bool,
     /// What the copy held when it began to take rows from clients, after it had
-    /// followed the node of its image: see [`OpenedWith`].
+    /// followed the node of its image: see `OpenedWith`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_with: Option<OpenedWith>,
     /// The replication cursor after the last successful catch-up.

@@ -350,7 +350,6 @@ impl Default for StoredState {
     }
 }
 
-/// A new state's identity: 16 random bytes in hex.
 /// Why a control state file does not open, naming the way out when it was
 /// written before state ids.
 pub(super) fn parse_error(path: &Path, bytes: &[u8], error: &serde_json::Error) -> String {
@@ -372,6 +371,7 @@ pub(super) fn without_id(path: &Path) -> String {
     )
 }
 
+/// A new state's identity: 16 random bytes in hex.
 pub(super) fn new_state_id() -> Result<String, String> {
     crate::wal::new_log_id().map_err(|error| format!("draw a control state id: {error}"))
 }

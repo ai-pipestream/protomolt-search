@@ -27,10 +27,10 @@ impl NodeAgent {
     /// `COPY_REPLICA`: place the shard, install the primary's image,
     /// catch up, report ready, and complete with counts that match the
     /// source at the completion clock. When the copy on the source is to go, this
-    /// one asks for the last rows ([`Self::why_it_does_not_ask`]) and waits until
+    /// one asks for the last rows (`why_it_does_not_ask`) and waits until
     /// the source takes no more writes. When it fails after that, the source takes
-    /// writes again for a while ([`Asks::failed`]). When this copy has become the
-    /// primary before, see [`Self::complete_as_primary`].
+    /// writes again for a while (`Asks::failed`). When this copy has become the
+    /// primary before, see `complete_as_primary`.
     pub async fn execute_copy(
         &self,
         action: &PlacementAction,

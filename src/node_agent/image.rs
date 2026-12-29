@@ -53,21 +53,12 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
-        let turn = {
-            let mut role = self.role_of(shard_id).await;
-            if !role.admits(plan, self) {
+        let turn = match self.follow_for_the_image(shard_id, plan, node).await {
+            Ok(turn) => turn,
+            Err(error) => {
                 image.discard().await;
-                return Err(format!(
-                    "a newer plan has decided the role of shard {shard_id:?} here; it keeps what \
-                     it has"
-                ));
+                return Err(error);
             }
-            match self.served(shard_id) {
-                Some(shard) => self.follow(&shard).await?,
-                None => super::moves::follow(node).await?,
-            };
-            role.decided(plan);
-            node.follow_turn()
         };
         let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
         if is_ready {
@@ -126,6 +117,29 @@ impl NodeAgent {
             }
         })?;
         Ok(())
+    }
+
+    /// Let the copy follow before an image goes over it, when `plan` may still
+    /// decide its role; the turn that the image is laid in by.
+    async fn follow_for_the_image(
+        &self,
+        shard_id: &str,
+        plan: &ClusterPlan,
+        node: &NodeServiceImpl,
+    ) -> Result<Option<u64>, String> {
+        let mut role = self.role_of(shard_id).await;
+        if !role.admits(plan, self) {
+            return Err(format!(
+                "a newer plan has decided the role of shard {shard_id:?} here; it keeps what it \
+                 has"
+            ));
+        }
+        match self.served(shard_id) {
+            Some(shard) => self.follow(&shard).await?,
+            None => super::moves::follow(node).await?,
+        };
+        role.decided(plan);
+        Ok(node.follow_turn())
     }
 }
 

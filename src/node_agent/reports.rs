@@ -117,8 +117,8 @@ impl NodeAgent {
         }
     }
 
-    /// Report every copy that is gone ([`Self::report_gone`]) or closed
-    /// ([`Self::report_closed`]), and every served shard but the children of a
+    /// Report every copy that is gone (`report_gone`) or closed
+    /// (`report_closed`), and every served shard but the children of a
     /// split that the plane has not taken, and the source of one that it has:
     /// it holds the ids of the first for that split, and the second is out of
     /// use. A report that fails does not keep the others from the plane, and
