@@ -218,6 +218,10 @@ pub struct Config {
     /// Node: the memory of all the shards of this process for stream results
     /// that clients have not read (`--stream-backlog-mib`).
     pub stream_backlog: crate::node::StreamBacklog,
+    /// Coordinator: the memory of all the streamed searches of this process
+    /// for the document identities and texts they hold
+    /// (`--result-memory-mib`).
+    pub result_memory: crate::coordinator::ResultMemory,
     /// How the listeners notice that a client's machine is gone
     /// (`--http2-keepalive-ms`, `--http2-keepalive-timeout-ms`).
     pub keepalive: crate::http2::Keepalive,

@@ -135,6 +135,11 @@ impl ParentCollector {
         }
     }
 
+    /// The encoded bytes of the identities held.
+    pub(super) fn identity_bytes(&self) -> usize {
+        self.identity_bytes
+    }
+
     pub(super) fn is_full(&self, k: u32) -> bool {
         self.parents.len() >= k as usize
     }

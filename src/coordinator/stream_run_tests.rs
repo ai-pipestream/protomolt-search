@@ -481,3 +481,21 @@ fn a_parent_collector_without_a_shard_ranks_by_the_chunks_left() {
         .collect();
     assert_eq!(ids, vec![2, 1]);
 }
+
+/// Parents rank by the best chunk that is left, not by the first one held.
+#[test]
+fn a_parent_collector_without_a_shard_ranks_its_parents_anew() {
+    let mut parents = ParentCollector::new(4, false);
+    let left = [(1, 0.5, 100), (2, 0.9, 100), (3, 0.7, 200)];
+    parents.batch(0, parent_batch(&left), 4).unwrap();
+    parents
+        .batch(1, parent_batch(&[(9, 0.95, 100)]), 4)
+        .unwrap();
+    assert_eq!(parents.take_shard(1).len(), 1);
+    let (_, hits) = parents.finish(4).hits();
+    let ranked: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.parent_id, hit.vector_id))
+        .collect();
+    assert_eq!(ranked, vec![(100, 2), (200, 3)]);
+}

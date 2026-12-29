@@ -161,6 +161,7 @@ impl CoordinatorServiceImpl {
             return Box::pin(body(self.clone())).await;
         };
         let scope = Arc::clone(entered.entered()?);
+        let _results = scope.until_answered();
         let work = Box::pin(body(entered));
         match tokio::time::timeout_at(scope.query_deadline(), work).await {
             Ok(answer) => answer.map_err(crate::query_status::passed_on),

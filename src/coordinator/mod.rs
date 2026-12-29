@@ -56,6 +56,7 @@ mod request_scope;
 pub(crate) use request_scope::RequestScope;
 mod rerank_candidates;
 mod rescore;
+mod result_memory;
 mod results;
 mod row_hash;
 mod rpc;
@@ -96,6 +97,8 @@ pub(crate) use leaf_clause::{Expansions, LeafClause};
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
+pub(crate) use result_memory::ResultHold;
+pub use result_memory::{ResultMemory, DEFAULT_RESULT_MEMORY_BYTES};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]
@@ -345,6 +348,8 @@ pub struct CoordinatorServiceImpl {
     knobs: Arc<crate::diagnostics::Knobs>,
     /// Hard request-wide logical FP32 row-byte bound for reranking.
     max_rerank_bytes: u64,
+    /// What the streamed searches of this process hold for their rows.
+    result_memory: ResultMemory,
     /// One reusable channel per address, created on first use.
     links: Arc<Mutex<HashMap<String, crate::link::NodeLink>>>,
     /// Whether a channel cache miss may create a network connection. The
