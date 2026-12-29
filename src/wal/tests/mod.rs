@@ -49,6 +49,9 @@ fn manifest(bucket_count: u32) -> WalManifest {
         derived: Vec::new(),
         columns: None,
         vector_field: String::new(),
+        log_id: "test-log".into(),
+        earlier: Vec::new(),
+        made_from: None,
     }
 }
 
@@ -222,8 +225,10 @@ fn invalid_vector_bindings_leave_no_record() {
 
 mod clocked;
 mod frames;
+mod identity;
 mod kept;
 mod marker_sync;
+mod origin;
 mod recover;
 mod sources;
 mod torture;

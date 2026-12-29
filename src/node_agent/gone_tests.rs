@@ -25,6 +25,12 @@ fn copy_on(node_id: &str, role: ShardReplicaRole) -> ShardReplicaState {
         rows: 10,
         role: role as i32,
         ready: true,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: 10,
+            log_id: "log-s0".into(),
+            ..Default::default()
+        }),
         ..Default::default()
     }
 }

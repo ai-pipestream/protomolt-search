@@ -313,9 +313,20 @@ which can be running:
     pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID
 
 The command fails while anything is in the shard's place
-(`<root>/shards/<shard_id>`); move that away first. It writes the same record as
-a removal, so a ready replica on another node takes over with the next report.
-What only this copy had is lost then.
+(`<root>/shards/<shard_id>`); move that away first. It writes a removal record
+and a separate give-up mark (`<root>/given_up/<shard_id>`), and the node reports
+the copy as `removed` and `given_up` with its next report, also when it had
+reported the removal before. Unless another copy has all that the primary last
+reported, the furthest ready replica in its log then takes over (see the moves
+section). What only this copy had is lost then. The command cannot count those
+records, since it does not see the other copies; it says so, and the plan's
+`forced_promotions` entry for the shard states the number, or that it is unknown,
+once a replica has taken over.
+
+The mark lives until the plane has the copy no more or the shard is placed on the
+node again. After a lost plane state the new plane has no record of the copy, so
+the node drops the mark: run `give-up-copy` again once the node has registered
+with the new plane, if the shard still waits.
 
 ### Upgrade order
 
@@ -591,8 +602,19 @@ and the worker's log names the reason.
 
 A node can have removed its copy without the plane's knowledge, or an operator has
 stated that the files are lost (`give-up-copy`). It reports the copy as `removed`
-then. Nothing waits for it any more, and a ready replica takes the shard over at
-once.
+then, and nothing waits for it any more. Only an operator's statement also sets
+`given_up`; a removal the plane asked for never does, even when the plane has made
+that copy the primary again since. A removed primary that is not given up gives
+nothing up: a replica takes over only once it has all that the primary last
+reported. When a given-up copy is the primary, the plane first looks for a copy on
+record, not removed, that has all the primary last reported, ready or not and on
+a node that is there or away; while there is one, the shard waits for it and
+`refused_actions` names its node. Otherwise the ready replica furthest along in
+the log the primary last reported takes over at once, ahead of the first to
+report, and `forced_promotions` records it with the records given up, the
+primary's last clock minus the replica's, or unknown when the primary stated no
+position. With no ready replica in that log, the shard waits without a primary
+and `refused_actions` names it. `ForcePromoteReplica` is the way out of each wait.
 
 ## Shard split
 
@@ -851,6 +873,129 @@ stops when a move would lower the maximum by less than `min_gain` (in
 response carries the topology generation and control revision it was
 computed from and the thresholds it used. Cluster trust, like the other
 control routes; it is not a public route.
+
+## Promotion
+
+When a shard's primary is not ready or its node's lease has ended, the
+plane promotes a replica only if that replica has applied every write
+the primary last reported. Each copy states its log position in its
+report (`ShardReplicaState.log_position`): a primary states its live
+log's identity, WAL generation and the clock of the last record it
+holds; a placed replica states the primary's WAL position it has
+applied through, which is its catch-up cursor.
+
+Every WAL generation of every copy is a log of its own, named by a
+random identity drawn when the generation is created and reported as
+`wal_log_id` in health and in a snapshot manifest. Every log numbers
+its records from 1: a compaction or a snapshot install starts a new
+one, a new primary writes its own, and a node replaced under the same
+name and address starts from the beginning again. Equal numbers in two
+logs say nothing about each other, so a position names its log.
+
+A log that a compaction wrote also names the one it took over from
+(`made_from` in its manifest, `wal_made_from` in health): that log's
+identity, WAL generation and last clock, and the clock up to which the new
+log has no other row. The note is on disk before the compacted log is put
+in place, and a position states it with its log. A manifest with a part of
+it missing is refused like any other torn manifest, and a report with a
+part missing counts as one without.
+
+The first record after a restart goes under a new identity, and the
+log's manifest keeps the earlier ones, each with the clock it ended at.
+A replica whose position is within an earlier identity goes on from
+there and takes over the new one. A replica that stands past its end has
+records this log does not hold: the primary's folder was restored from a
+backup or rolled back, or is a copy of one that went on elsewhere.
+`ReadWal` refuses it, and it must be copied again.
+
+A replica qualifies when its position is in the log the primary last
+reported, its clock is at least as far, and it holds at least as many
+rows. Until its next image comes, a replica is still in the log before a
+compaction of its primary. It qualifies there when it has read that log to
+its end and the primary has reported nothing written since. A replica that
+has its image from the compacted log already qualifies when the primary
+last reported a position in the log before. A position in any other log is
+not comparable, neither ahead nor behind. After a promotion the other copies still stand in the old
+primary's log: none of them can follow the new primary (catch-up
+refuses a log of another identity, and so does `ReadWal`) or be
+promoted until it is copied from the new primary again. Of the
+qualifying replicas on active nodes, the plane sets aside each one that
+another has all of and more: in one log the one further along, across a
+compaction the one the note shows to hold all the other has. Clocks of two
+logs are never compared. Of the rest, which are alike, one with no removal
+queued wins, then the higher generation, then the lower node id. So a copy
+with more acknowledged records takes over even when its removal is queued,
+and the removal waits. When two qualifying copies stand in logs of which
+neither has all the other has, the plane chooses neither: the shard waits
+and `refused_actions` names both, until a report settles it or an operator
+forces one.
+
+With no qualifying replica the shard stays without a primary. The plan
+lists a `PROMOTE_REPLICA` entry in `refused_actions` that names the
+primary's last position and each replica's position (records behind,
+another log, or no position), and the plane logs it as a
+warning once, when it first appears or changes. Searches keep going:
+the coordinator fails over to the replica. Writes have no primary to
+go to.
+
+A copy left in an old primary's log is still counted as a copy, so no
+new one is placed for it; until an operator acts the shard has no copy
+that can take over, and searches that fail over to such a copy get its
+old contents.
+
+The shard keeps its published route meanwhile, and the promotions of
+other shards are published without waiting for it.
+
+A plane that starts again gives every lease it finds in its store one
+lease length to renew in. While it was down no node could renew or
+report, and a primary may have gone on taking writes.
+
+The ways out:
+
+- Bring the old primary back. As long as no replica has been promoted,
+  the plane's record still holds it as the primary, and it takes over
+  again when it reports, with no step by anyone.
+- `ForcePromoteReplica` with `accept_record_loss = true` makes a named
+  ready replica the primary. It is refused while the shard has a
+  serving primary: a ready one whose node holds a lease, also while that
+  node is emptied (it hands the shard over itself). The plan keeps a `ForcedPromotion` entry with both
+  positions and the records given up: the old primary's clock minus the
+  replica's when both stand in one log, unknown otherwise.
+
+A plane that lost its state (a new `--control-state`, or a node's data
+directory brought to another plane) has no primary record of any
+placed shard. A node reports a placed copy the plane has no record of
+as a replica, so each such shard has no primary and no route, and the
+plan's `refused_actions` names every one with "has no primary record".
+Configured shards are not affected: they report as primaries. The plane
+cannot tell a copy that led from a replica whose primary is gone, so it
+promotes none of them. For each named shard, pick the copy to keep and
+call `ForcePromoteReplica` with `accept_record_loss = true`; with one
+copy nothing is given up beyond what the plane could not see.
+
+After any promotion, automatic or forced, the plane's record holds the
+old primary as a replica. A report that states another role than the
+record is taken with the recorded role, and the log notes the
+difference, so a node reporting from a plan older than the promotion
+cannot undo it, while its rows, readiness and position are still
+recorded. A returning old primary further along in its own log is not
+promoted at a later failover: its log is not the one the current
+primary reported. The node itself does not yet refuse client writes as
+a replica (issue #592).
+
+Limits, stated plainly:
+
+1. The plane knows only what the primary last reported. Writes it
+   acknowledged after that report cannot be checked, and with
+   asynchronous replication a promotion can lose them. The node agent
+   reports every `--node-report-ms` (10 seconds unless set) and after
+   every flush, so those are the writes of one report interval, or of
+   as long as the primary took writes while its reports could not reach
+   the plane. Only synchronous replication or quorum acknowledgement
+   would close this; neither exists yet.
+2. Row counts alone would not do: a delete keeps the count and a
+   compaction renumbers rows. The log position decides; rows are only
+   a cross-check.
 
 ## Action protocol
 

@@ -20,6 +20,8 @@ mod connections;
 mod control;
 mod copy;
 mod files;
+#[cfg(test)]
+mod given_up_tests;
 pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;
@@ -43,6 +45,8 @@ mod moves_open_row_tests;
 mod moves_order_tests;
 #[cfg(test)]
 mod moves_plan_tests;
+#[cfg(test)]
+mod moves_round_tests;
 #[cfg(test)]
 mod moves_tests;
 mod placed;
@@ -241,6 +245,10 @@ struct Inner {
     asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// The bytes of the disk and those in use, for a test in which a copy has to go
+    /// to a certain node. All its nodes are on one disk, and others write there.
+    #[cfg(test)]
+    disk: std::sync::OnceLock<(u64, u64)>,
 }
 
 /// The node's membership: lease, reports, and the worker.
@@ -284,6 +292,8 @@ impl NodeAgent {
                 plan_ports: Mutex::new(BTreeMap::new()),
                 asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
+                #[cfg(test)]
+                disk: std::sync::OnceLock::new(),
             }),
         }
     }

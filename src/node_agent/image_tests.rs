@@ -19,6 +19,9 @@ use crate::pb::{
     ReconcileClusterRequest, RenewNodeLeaseRequest,
 };
 
+#[path = "compacted_tests.rs"]
+mod compacted;
+
 /// A plane that runs `first` before it says what the plan is.
 #[derive(Clone)]
 struct WhenAsked<S> {
@@ -80,6 +83,20 @@ impl Scene {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let scene = Self::begun(tag, between).await;
+        scene.is_copied().await;
+        scene.begin_a_new_log().await;
+        scene
+    }
+
+    /// There is no copy yet.
+    async fn begun<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let dir = directory(tag);
         let (node, a_addr, server) = filled(dir.join("a")).await;
         add(&a_addr, FIRST).await;
@@ -131,18 +148,20 @@ impl Scene {
         });
         scene.a.register().await.unwrap();
         scene.b.register().await.unwrap();
-        scene.is_copied().await;
-        scene.begin_a_new_log().await;
         scene
     }
 
     /// `a` compacts the shard and tells the plane.
     async fn begin_a_new_log(&self) {
+        self.compact().await;
+        assert_eq!(self.a.report_all().await, Ok(1));
+    }
+
+    async fn compact(&self) {
         let primary = NodeServiceClient::connect(self.a_addr.clone()).await;
         let mut primary = primary.unwrap();
         let compacted = primary.compact_shard(CompactShardRequest::default());
         compacted.await.unwrap();
-        assert_eq!(self.a.report_all().await, Ok(1));
     }
 
     fn copy(&self) -> Option<NodeServiceImpl> {

@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pb::{NodeCapacity, PlacementActionKind};
 
+pub(super) use super::log_position::StoredLogPosition;
 use super::storage;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -114,6 +115,10 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// How far the copy's log reaches, as last reported; `None` when the
+    /// copy stated no position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_position: Option<StoredLogPosition>,
     /// Whether the node has reported or made the copy since it registered last,
     /// and since a removal of it was last called off. Before that, the node can
     /// have another disk, or have removed the copy.
@@ -134,9 +139,25 @@ pub(super) struct StoredReplica {
     /// Nothing of this copy is on its node any more, by what that has recorded.
     #[serde(default)]
     pub(super) removed: bool,
+    /// An operator gave the copy up (give-up-copy); absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) given_up: bool,
     /// The node's configuration names the shard, so it takes no copy of it.
     #[serde(default)]
     pub(super) configured: bool,
+}
+
+/// A promotion an operator forced, with what it gave up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredForcedPromotion {
+    pub(super) shard_id: String,
+    pub(super) node_id: String,
+    pub(super) replaced_node_id: String,
+    pub(super) records_given_up: Option<u64>,
+    pub(super) replaced_position: Option<StoredLogPosition>,
+    pub(super) promoted_position: Option<StoredLogPosition>,
+    pub(super) unix_ms: u64,
 }
 
 impl StoredReplica {
@@ -290,6 +311,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// Promotions forced with ForcePromoteReplica, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) forced_promotions: Vec<StoredForcedPromotion>,
     /// The latest shards that splits and merges have replaced, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replaced: Vec<StoredReplaced>,
@@ -313,6 +337,7 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            forced_promotions: Vec::new(),
             replaced: Vec::new(),
         }
     }

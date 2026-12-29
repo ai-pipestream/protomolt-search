@@ -6,8 +6,8 @@ use tonic::Status;
 
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
-    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
-    StoredRole, StoredState,
+    replica_key, ActionSpec, StoredAction, StoredLogPosition, StoredNodeState, StoredRefusal,
+    StoredReplica, StoredRole, StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -94,8 +94,9 @@ impl DurableControlPlane {
         &self,
         state: &mut StoredState,
         shard_id: &str,
+        now: u64,
     ) -> Result<(), Status> {
-        Self::promote_ready_replica(state, shard_id);
+        Self::promote_ready_replica(state, shard_id, now);
         let primary = state
             .replicas
             .values()
@@ -142,53 +143,93 @@ impl DurableControlPlane {
         Self::holds_a_lease(state, &action.target_node_id)
     }
 
-    /// When the shard's ready primary is missing or its node is lost, the
-    /// ready replica on an active node with the highest generation becomes the
-    /// primary and every other copy a replica. It has to be reported since its node
-    /// registered last, because that can have come back with another disk. That
-    /// takes one more report. A closed primary keeps its place
-    /// until its node's lease ends. One that is to go, because its node is to be
-    /// emptied or it moves, hands the shard over ([`super::super::moves`]): it can
-    /// have writes that no replica has, and take more.
-    fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
+    /// When the shard's ready primary is missing or its node is lost, a ready
+    /// replica on an active node becomes the primary and every other copy a
+    /// replica, but only one reported since its node last registered
+    /// ([`StoredReplica::is_sure`]), because the node can have come back with
+    /// another disk, and that has applied through the primary's last reported
+    /// log position ([`caught_up_replica`]); the furthest along wins, then
+    /// one with no removal queued. With none, the shard stays without a primary
+    /// and the refusal names each replica's position
+    /// (`ClusterPlan.refused_actions`). A closed primary keeps its place until
+    /// its node's lease ends. One that is to go, because its node is to be
+    /// emptied or it moves, hands the shard over ([`super::super::moves`]): it
+    /// can have writes that no replica has, and take more. A primary an operator
+    /// gave up is replaced by the furthest replica in its log
+    /// ([`Self::take_over_from_given_up`]).
+    fn promote_ready_replica(state: &mut StoredState, shard_id: &str, now: u64) {
         if let Some(refusal) = Self::waits_for_its_primary(state, shard_id) {
             state.refused.push(refusal);
             return;
         }
-        let replicas: Vec<StoredReplica> = state
+        let copies: Vec<StoredReplica> = state
             .replicas
             .values()
-            .filter(|replica| replica.shard_id == shard_id && replica.ready)
+            .filter(|replica| replica.shard_id == shard_id)
             .cloned()
             .collect();
-        let primary_available = replicas
+        let primary = copies
             .iter()
-            .find(|replica| replica.role == StoredRole::Primary)
-            .is_some_and(|replica| Self::holds_a_lease(state, &replica.node_id));
-        if primary_available {
+            .find(|replica| replica.role == StoredRole::Primary);
+        if primary
+            .is_some_and(|primary| primary.ready && Self::holds_a_lease(state, &primary.node_id))
+        {
             return;
         }
-        let Some(promote) = replicas
-            .into_iter()
+        let candidates: Vec<&StoredReplica> = copies
+            .iter()
+            // Ready, and reported since the node last registered: a report
+            // from before can describe a disk that came back empty.
             .filter(|replica| replica.role == StoredRole::Replica && replica.is_sure())
             .filter(|replica| Self::active_node(state, &replica.node_id))
             .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
-            .max_by_key(|replica| replica.generation)
-        else {
+            .collect();
+        if candidates.is_empty() {
             return;
+        }
+        let stays = |replica: &StoredReplica| crate::control_plane::replaced::stays(state, replica);
+        let promote = match caught_up_replica(primary, &candidates, stays) {
+            Ok(promote) => promote.node_id.clone(),
+            Err(reason) => {
+                // No copy has every write; an operator can have given the
+                // primary up.
+                if let Some(given_up) = primary.filter(|primary| Self::given_up(primary)) {
+                    Self::take_over_from_given_up(state, given_up, &candidates, now);
+                    return;
+                }
+                state.refused.push(StoredRefusal {
+                    shard_id: shard_id.to_string(),
+                    kind: PlacementActionKind::PromoteReplica as i32,
+                    reason,
+                });
+                return;
+            }
         };
+        Self::make_primary(state, shard_id, &promote);
+    }
+
+    /// Make `node_id`'s copy of `shard_id` the primary and every other
+    /// copy a replica.
+    pub(in crate::control_plane) fn make_primary(
+        state: &mut StoredState,
+        shard_id: &str,
+        node_id: &str,
+    ) {
         for held in state
             .replicas
             .values_mut()
             .filter(|held| held.shard_id == shard_id)
         {
-            held.role = if held.node_id == promote.node_id {
+            held.role = if held.node_id == node_id {
                 StoredRole::Primary
             } else {
                 StoredRole::Replica
             };
         }
-        Self::keep_as_primary(state, &promote);
+        let key = replica_key(shard_id, node_id);
+        if let Some(promoted) = state.replicas.get(&key).cloned() {
+            Self::keep_as_primary(state, &promoted);
+        }
     }
 
     /// The other nodes that take no copy of the shard, because theirs is closed or
@@ -400,4 +441,126 @@ fn reserve_split_ranges(
             primary.shard_id
         )
     })
+}
+
+/// Whether the copy `one` has every record that `other` has.
+fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
+    match (&one.log_position, &other.log_position) {
+        (Some(one), Some(other)) => one.has_all_of(other),
+        _ => false,
+    }
+}
+
+/// The replica to promote in place of `primary`: of the `candidates` whose
+/// log position has every record of the one the primary last reported, with as
+/// many rows, the ones that no other has all of and more ([`has_all_of`]; two
+/// logs compare only over a compaction that made the one from the other).
+/// Among those, which are alike, one that `stays` (no removal of it is
+/// queued) before one that is to go, then the higher generation, then the
+/// lower node id. Copies in two logs of which neither has all of the other
+/// make no choice: the refusal names them. A shard whose primary record is
+/// gone, or stated no position, has no replica the plane can show holds its
+/// acknowledged writes.
+fn caught_up_replica<'a>(
+    primary: Option<&StoredReplica>,
+    candidates: &[&'a StoredReplica],
+    stays: impl Fn(&StoredReplica) -> bool,
+) -> Result<&'a StoredReplica, String> {
+    let shard = &candidates[0].shard_id;
+    let Some(primary) = primary else {
+        return Err(format!(
+            "shard {shard:?} has no primary record, so no replica can be shown to hold the \
+             writes a primary acknowledged; force one with ForcePromoteReplica"
+        ));
+    };
+    let Some(target) = &primary.log_position else {
+        return Err(format!(
+            "shard {shard:?}: primary on node {:?} stated no log position, so no replica can be \
+             shown to hold its acknowledged writes; bring node {:?} back or force a replica \
+             with ForcePromoteReplica",
+            primary.node_id, primary.node_id
+        ));
+    };
+    let caught_up = |replica: &&&StoredReplica| {
+        replica.log_position.as_ref().is_some_and(|position| {
+            // A compaction drops the rows deleted before it.
+            let has_rows = replica.rows >= primary.rows || position.compaction_of(target).is_some();
+            position.has_all_of(target) && has_rows
+        })
+    };
+    let caught: Vec<&StoredReplica> = candidates.iter().filter(caught_up).copied().collect();
+    // Drop each copy that another one has all of and more. Clocks compare only
+    // within one log: a compaction numbers the records anew.
+    let dominated = |one: &&StoredReplica| {
+        (caught.iter()).any(|other| has_all_of(other, one) && !has_all_of(one, other))
+    };
+    let furthest: Vec<&StoredReplica> =
+        caught.iter().filter(|it| !dominated(it)).copied().collect();
+    let alike = |one: &&StoredReplica| furthest.iter().all(|other| has_all_of(one, other));
+    if furthest.iter().all(alike) {
+        let best = furthest.into_iter().max_by_key(|replica| {
+            let node = std::cmp::Reverse(replica.node_id.clone());
+            (stays(replica), replica.generation, node)
+        });
+        if let Some(best) = best {
+            return Ok(best);
+        }
+    } else {
+        let nodes: Vec<&str> = furthest.iter().map(|it| it.node_id.as_str()).collect();
+        return Err(format!(
+            "shard {shard:?} has no primary: the ready copies on nodes {nodes:?} have each \
+             applied through the last report of the primary on node {:?}, but stand in logs of \
+             which neither has all that the other has; the plane waits for a report that \
+             settles it, or force one with ForcePromoteReplica",
+            primary.node_id
+        ));
+    }
+    let positions: Vec<String> = candidates
+        .iter()
+        .map(|replica| describe_lag(replica, target, primary.rows))
+        .collect();
+    Err(format!(
+        "shard {shard:?} has no primary: the primary on node {:?} last reported log generation \
+         {} clock {} with {} rows, and no ready replica on an active node has applied through \
+         it ({}); bring node {:?} back, or force a replica with ForcePromoteReplica, which gives \
+         up the records it lacks",
+        primary.node_id,
+        target.wal_generation,
+        target.clock,
+        primary.rows,
+        positions.join("; "),
+        primary.node_id
+    ))
+}
+
+/// One replica's position against the primary's last reported one.
+fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_rows: u64) -> String {
+    let node = &replica.node_id;
+    let compacted = |position| Some((position, target.compaction_of(position)?));
+    if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
+        return format!(
+            "node {node:?} is at clock {} of the log before the primary's compaction, {} records \
+             before its end, and lacks what the primary wrote in {} records after it",
+            position.clock,
+            from.end_clock.saturating_sub(position.clock),
+            target.clock.saturating_sub(from.clock)
+        );
+    }
+    match &replica.log_position {
+        None => format!("node {node:?} stated no position"),
+        Some(position) if !position.same_log(target) => format!(
+            "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
+             generation {}: not comparable",
+            position.log_id, position.wal_generation, target.log_id, target.wal_generation
+        ),
+        Some(position) if position.clock < target.clock => format!(
+            "node {node:?} is at clock {}, {} records behind",
+            position.clock,
+            target.clock - position.clock
+        ),
+        Some(position) => format!(
+            "node {node:?} is at clock {} but holds {} rows, fewer than the primary's {primary_rows}",
+            position.clock, replica.rows
+        ),
+    }
 }

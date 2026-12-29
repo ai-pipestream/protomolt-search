@@ -127,9 +127,10 @@ impl NodeAgent {
         let built = self
             .build_split_images(&split.state, &split.source, &work)
             .await?;
-        let cutoff = *built
+        let cutoff = built
             .source_cutoffs
             .first()
+            .cloned()
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
         // The log can name a calibration that the source has lost to a restart.
         // A child scores as its source does, so it starts without one then.
@@ -151,6 +152,7 @@ impl NodeAgent {
             source_hash_hi: split.action.hash_hi,
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
+            source_log_id: cutoff.log_id,
             old_topology_generation: topology,
             new_topology_generation: topology.saturating_add(1),
             children: live_children,

@@ -22,6 +22,8 @@ struct PrefixHealth {
     deleted: u64,
     scoring: String,
     slot_offset: u64,
+    /// The log the prefix ends in.
+    log_id: String,
 }
 
 impl PrefixHealth {
@@ -33,6 +35,7 @@ impl PrefixHealth {
             deleted: frame.deleted_docs,
             scoring: frame.scoring_fingerprint,
             slot_offset: frame.slot_offset,
+            log_id: frame.log_id,
         }
     }
 }
@@ -55,11 +58,12 @@ pub(super) struct ReplicaWriter {
     pub(super) unsealed_documents: bool,
 }
 
-/// The health of the primary, whose log is still the one that `cursor` is in.
+/// The health of the primary, whose log is still the one that `cursor` is
+/// in, and the identity of that log ([`followed_log`]).
 async fn followed(
     primary: &mut NodeServiceClient<Channel>,
     cursor: &ReplicaCursor,
-) -> Result<HealthResponse, String> {
+) -> Result<(HealthResponse, String), String> {
     let source = primary
         .health(HealthRequest {})
         .await
@@ -78,14 +82,16 @@ async fn followed(
             cursor.wal_generation
         ));
     }
-    Ok(source)
+    let log_id = followed_log(cursor, &source)?;
+    Ok((source, log_id))
 }
 
-/// The records of the primary's log after `cursor`.
+/// The records of the primary's log `log_id` after `cursor`.
 async fn read_after(
     primary: &mut NodeServiceClient<Channel>,
     cursor: &ReplicaCursor,
     generation: u64,
+    log_id: String,
 ) -> Result<tonic::Streaming<ReadWalResponse>, String> {
     let after_clock = if cursor.wal_generation == generation {
         cursor.clock
@@ -95,6 +101,7 @@ async fn read_after(
     let request = ReadWalRequest {
         generation,
         after_clock,
+        log_id,
     };
     let stream = primary.read_wal(request).await;
     Ok(stream
@@ -110,8 +117,8 @@ async fn read_after(
 /// the feed then.
 pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
     let mut primary = client(&cursor.primary)?;
-    let source = followed(&mut primary, cursor).await?;
-    let mut stream = read_after(&mut primary, cursor, source.wal_generation).await?;
+    let (source, log_id) = followed(&mut primary, cursor).await?;
+    let mut stream = read_after(&mut primary, cursor, source.wal_generation, log_id).await?;
     let mut fed_through = None;
     while let Some(frame) = stream
         .message()
@@ -138,7 +145,7 @@ pub async fn is_behind(cursor: &ReplicaCursor) -> Result<bool, String> {
 pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
     let mut primary = client(&cursor.primary)?;
     let mut replica = client(&cursor.replica)?;
-    let source = followed(&mut primary, cursor).await?;
+    let (source, log_id) = followed(&mut primary, cursor).await?;
     let generation = source.wal_generation;
     let target = replica
         .health(HealthRequest {})
@@ -151,7 +158,7 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
             target.slot_offset, source.slot_offset
         ));
     }
-    let stream = read_after(&mut primary, cursor, generation).await?;
+    let stream = read_after(&mut primary, cursor, generation, log_id).await?;
     let mut writer = ReplicaWriter {
         client: replica,
         target,
@@ -172,7 +179,26 @@ pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> 
         replica: cursor.replica.clone(),
         wal_generation: generation,
         clock: high_watermark,
+        log_id: prefix.log_id,
     })
+}
+
+/// The log the cursor's clock is in, for the primary to check against its
+/// own: after a promotion, after the primary's node is replaced under the
+/// same address and after its folder is restored from a backup, the live
+/// log's clocks number other records and `ReadWal` refuses the position.
+fn followed_log(cursor: &ReplicaCursor, source: &HealthResponse) -> Result<String, String> {
+    if !cursor.log_id.is_empty() {
+        return Ok(cursor.log_id.clone());
+    }
+    if cursor.clock == 0 {
+        return Ok(source.wal_log_id.clone());
+    }
+    Err(format!(
+        "the replica cursor at clock {} names no log: it was written before log identities; \
+         install a new base snapshot from {}",
+        cursor.clock, cursor.primary
+    ))
 }
 
 impl ReplicaWriter {

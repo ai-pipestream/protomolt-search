@@ -33,13 +33,14 @@ const WRITES: [&str; 9] = [
 
 /// The calls that a fenced shard answers. `Flush` puts to disk what the shard
 /// has taken, and `InstallSnapshot` answers every caller that it is not there.
-const OTHERS: [&str; 33] = [
+const OTHERS: [&str; 34] = [
     "AggregateShard",
     "Bm25PhraseQuery",
     "Bm25Query",
     "Bm25QueryStream",
     "Bm25Rescore",
     "BrowseShard",
+    "CheckBackendRows",
     "EvaluateBoolean",
     "ExactVectorRescore",
     "ExpandParents",

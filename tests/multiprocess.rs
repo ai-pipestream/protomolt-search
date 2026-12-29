@@ -38,6 +38,8 @@ use common::{held_port, monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 mod rows_coming_back;
 #[path = "multiprocess/split_fence.rs"]
 mod split_fence;
+#[path = "multiprocess/takeover.rs"]
+mod takeover;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;

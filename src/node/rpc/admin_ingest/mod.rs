@@ -95,11 +95,9 @@ impl NodeServiceImpl {
             .is_some_and(ExactVectorStore::is_mapped);
         let physical_docs = guard.rows_with_the_log();
         let deleted_docs = guard.deleted_with_the_log();
-        let (wal_generation, wal_high_watermark, wal_clocked) =
-            guard.wal.as_ref().map_or((0, 0, false), |wal| {
-                (wal.generation(), wal.high_watermark(), true)
-            });
+        let wal = guard.wal.as_ref();
         let vector_embedding = guard.stated_embedding()?;
+        let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
         // While rows are on their way back from the log, a part that seems to
         // be missing can be the next one to come back.
         let open_rows = match guard.rows_in_the_log() {
@@ -107,6 +105,7 @@ impl NodeServiceImpl {
             None => guard.open_rows(self.config.slot_offset),
         };
         Ok(Response::new(HealthResponse {
+            sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,
@@ -128,9 +127,11 @@ impl NodeServiceImpl {
             live_docs: physical_docs - deleted_docs,
             deleted_docs,
             live_revision: guard.live_docs.revision(),
-            wal_generation,
-            wal_high_watermark,
-            wal_clocked,
+            wal_generation: wal.map_or(0, |wal| wal.generation()),
+            wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
+            wal_clocked: wal.is_some(),
+            wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
+            wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
             document_slots,
             open_rows,
         }))

@@ -5,9 +5,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::pb::{
-    ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
+    ShardReplicaState,
 };
 use crate::replication::{sync_once, ReplicaCursor};
+use crate::wal::MadeFrom;
 
 use super::host::node_health;
 use super::moves::can_take_long;
@@ -199,7 +201,7 @@ impl NodeAgent {
             };
             let followed = match placed.goes_on_from(&primary.node_id) {
                 true => {
-                    let caught_up = self.catch_up(&shard_id, &primary.addr, 1, Duration::ZERO);
+                    let caught_up = self.catch_up(&shard_id, primary, 1, Duration::ZERO);
                     caught_up.await.map(drop)
                 }
                 false => Err("it has rows that are not from there, so it needs its image".into()),
@@ -221,7 +223,7 @@ impl NodeAgent {
     pub(super) async fn catch_up(
         &self,
         shard_id: &str,
-        primary_addr: &str,
+        primary: &ShardReplicaState,
         rounds: u32,
         soon: Duration,
     ) -> Result<Behind, String> {
@@ -231,11 +233,14 @@ impl NodeAgent {
         let placed = shard
             .placed
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
+        // sync_once refuses a primary whose live log is not the cursor's:
+        // after a promotion the new primary numbers its own log.
         let mut cursor = ReplicaCursor {
-            primary: primary_addr.to_string(),
+            primary: primary.addr.clone(),
             replica: shard.addr,
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
+            log_id: placed.cursor_log,
         };
         let mut behind = Behind {
             clocks: u64::MAX,
@@ -247,8 +252,10 @@ impl NodeAgent {
             self.update_placed(shard_id, |placed| {
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
+                placed.cursor_log = cursor.log_id.clone();
             })?;
-            let source = node_health(primary_addr).await?;
+            let source = node_health(&primary.addr).await?;
+            self.note_origin_of_log(shard_id, &source)?;
             behind = Behind {
                 clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
                 since: began.elapsed(),
@@ -258,5 +265,30 @@ impl NodeAgent {
             }
         }
         Ok(behind)
+    }
+
+    /// Write down which log a compaction made the one from that the copy reads,
+    /// by what its source says. When that is in another log by now, it says
+    /// nothing about this one.
+    pub(super) fn note_origin_of_log(
+        &self,
+        shard_id: &str,
+        source: &HealthResponse,
+    ) -> Result<(), String> {
+        let placed = self.placed(shard_id);
+        let Some(placed) = placed.filter(|placed| {
+            placed.cursor_log == source.wal_log_id
+                && placed.cursor_generation == source.wal_generation
+        }) else {
+            return Ok(());
+        };
+        let from = source.wal_made_from.clone().and_then(MadeFrom::stated);
+        if placed.cursor_log_made_from == from {
+            return Ok(());
+        }
+        self.update_placed(shard_id, |placed| {
+            placed.cursor_log_made_from.clone_from(&from);
+        })?;
+        Ok(())
     }
 }

@@ -67,7 +67,7 @@ impl NodeAgent {
         let asks = action.hands_over && source.closed_for != action.action_id;
         let soon = if asks { self.round() } else { Duration::ZERO };
         let behind = self
-            .catch_up(&action.shard_id, &source.addr, CATCH_UP_ROUNDS, soon)
+            .catch_up(&action.shard_id, source, CATCH_UP_ROUNDS, soon)
             .await?;
         let is_level = behind.clocks <= self.inner.config.lag_bound;
         if asks {
@@ -107,8 +107,7 @@ impl NodeAgent {
         if !is_level || !self.has_the_last_rows(action, source) {
             return Ok(());
         }
-        self.complete_caught_up(action, plan, &node, &source.addr)
-            .await
+        self.complete_caught_up(action, plan, &node, source).await
     }
 
     /// Complete only with counts that match the source now: a source
@@ -120,19 +119,20 @@ impl NodeAgent {
         action: &PlacementAction,
         plan: &ClusterPlan,
         node: &NodeServiceImpl,
-        source_addr: &str,
+        source: &ShardReplicaState,
     ) -> Result<(), String> {
         self.before_complete().await;
         for _ in 0..COMPLETION_ROUNDS {
-            match self.complete_copy(action, plan, node, source_addr).await? {
+            match self.complete_copy(action, plan, node, source).await? {
                 Completion::Done => return Ok(()),
                 Completion::SourceMoved => continue,
             }
         }
         Err(format!(
-            "source {source_addr} still has other rows than the copy after {COMPLETION_ROUNDS} \
+            "source {} still has other rows than the copy after {COMPLETION_ROUNDS} \
              completion rounds{}; continuing next tick",
-            waits_there(&action.shard_id, source_addr).await?
+            source.addr,
+            waits_there(&action.shard_id, &source.addr).await?
         ))
     }
 
@@ -198,14 +198,15 @@ impl NodeAgent {
     }
 
     /// Whether the log of `source` goes on from where `placed` has read it. A
-    /// compaction starts another one, without what came before.
+    /// compaction starts another one, without what came before, and so do a
+    /// promotion and a restore: the log's identity tells those apart.
     async fn follows_the_log(
         &self,
         placed: &PlacedShard,
         source: &ShardReplicaState,
     ) -> Result<bool, String> {
         let live = node_health(&source.addr).await?;
-        Ok(placed.cursor_generation == live.wal_generation)
+        Ok(placed.cursor_generation == live.wal_generation && placed.cursor_log == live.wal_log_id)
     }
 
     /// Whether the plan has the copy of `shard_id` here as the primary. It takes
@@ -222,15 +223,15 @@ impl NodeAgent {
         action: &PlacementAction,
         plan: &ClusterPlan,
         node: &NodeServiceImpl,
-        source_addr: &str,
+        source: &ShardReplicaState,
     ) -> Result<Completion, String> {
-        self.catch_up(&action.shard_id, source_addr, 1, Duration::ZERO)
+        self.catch_up(&action.shard_id, source, 1, Duration::ZERO)
             .await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("local health: {e}"))?
             .into_inner();
-        let live = node_health(source_addr).await?;
+        let live = node_health(&source.addr).await?;
         if rows_of(&local) != rows_of(&live) || local.deleted_docs != live.deleted_docs {
             self.inner
                 .stats
@@ -247,7 +248,7 @@ impl NodeAgent {
         };
         output.role = ShardReplicaRole::Replica as i32;
         output.ready = true;
-        self.finish_copy(&mut turn, action, output, source_addr)
+        self.finish_copy(&mut turn, action, output, &source.addr)
             .await?;
         Ok(Completion::Done)
     }
@@ -291,8 +292,8 @@ impl NodeAgent {
             .copies_completed
             .fetch_add(1, Ordering::Relaxed);
         eprintln!(
-            "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
-            self.inner.config.node_id, action.shard_id, action.action_id
+            "node {:?}: replica {:?} bootstrapped from {} (action {})",
+            self.inner.config.node_id, action.shard_id, source_addr, action.action_id
         );
         // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);

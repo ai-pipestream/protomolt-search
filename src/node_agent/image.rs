@@ -76,6 +76,7 @@ impl NodeAgent {
         let cutoff = (
             image.manifest.wal_generation,
             image.manifest.wal_high_watermark,
+            image.manifest.wal_log_id.clone(),
         );
         node.install_image(image)
             .await
@@ -92,7 +93,12 @@ impl NodeAgent {
             placed.image_of = source.node_id.clone();
             placed.leads = false;
             placed.source_generation = action.target_generation;
-            (placed.cursor_generation, placed.cursor_clock) = cutoff;
+            (
+                placed.cursor_generation,
+                placed.cursor_clock,
+                placed.cursor_log,
+            ) = cutoff.clone();
+            placed.cursor_log_made_from = None;
         })?;
         Ok(())
     }

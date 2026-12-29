@@ -3,6 +3,7 @@
 use super::late::Said;
 use super::*;
 use crate::node_agent::moves::closes_for;
+use crate::pb::LogOrigin;
 
 /// The writes that a copy has.
 #[derive(Clone, Default)]
@@ -40,7 +41,8 @@ impl Writes {
 }
 
 impl Cluster {
-    /// A primary has more rows now than one shard may have.
+    /// A primary has more rows now than one shard may have, written through
+    /// its log, so a copy taken before is behind it.
     pub(super) fn grow(&mut self, dice: &mut Dice) {
         let primary = ShardReplicaRole::Primary as i32;
         let mut primaries = self.plan().replicas;
@@ -49,11 +51,22 @@ impl Cluster {
             return;
         }
         let grown = &primaries[dice.below(primaries.len())];
+        self.named += 1;
         let mut nodes = self.nodes.iter_mut();
-        let node = nodes.find(|one| one.lease.node_id == grown.node_id);
-        if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
-            held.rows = SPLIT_ROWS + 1;
+        let Some(node) = nodes.find(|one| one.lease.node_id == grown.node_id) else {
+            return;
+        };
+        let writes = node.writes.entry(grown.shard_id.clone()).or_default();
+        let held = node.disk.get_mut(&grown.shard_id);
+        let Some(held) = held.filter(|held| takes_a_write(held) && !writes.follows) else {
+            return;
+        };
+        held.rows = SPLIT_ROWS + 1;
+        if let Some(position) = held.log_position.as_mut() {
+            position.clock += SPLIT_ROWS + 1;
         }
+        writes.all.push(self.named);
+        self.had.note(&grown.node_id, &grown.shard_id, &writes.all);
     }
 
     /// A client writes to where a route leads, or has led once, if the node takes
@@ -89,10 +102,16 @@ impl Cluster {
         let written = self.named;
         let mut nodes = self.nodes.iter_mut();
         let node = nodes.find(|one| one.lease.node_id == node_id).unwrap();
-        // One that the plane counts without a split.
-        node.disk.get_mut(&shard_id).unwrap().tombstones += 1;
+        // One that the plane counts without a split, one record further in
+        // the log.
+        let held = node.disk.get_mut(&shard_id).unwrap();
+        held.tombstones += 1;
+        if let Some(position) = held.log_position.as_mut() {
+            position.clock += 1;
+        }
         let writes = node.writes.entry(shard_id.clone()).or_default();
         writes.all.push(written);
+        self.had.note(&node_id, &shard_id, &writes.all);
         self.tell(format!("{shard_id} of {node_id} takes a write,"));
         let is_late = !is_primary(&plan, &node_id, &shard_id);
         self.tally.late_writes += u64::from(is_late);
@@ -106,7 +125,19 @@ impl Cluster {
             return;
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
-        node.writes.entry(shard_id.clone()).or_default().log += 1;
+        self.named += 1;
+        node.writes.entry(shard_id.clone()).or_default().log = self.named;
+        // A compaction starts another log.
+        let held = node.disk.get_mut(&shard_id).unwrap();
+        if let Some(position) = held.log_position.as_mut() {
+            position.made_from = Some(LogOrigin {
+                wal_generation: position.wal_generation,
+                log_id: std::mem::take(&mut position.log_id),
+                end_clock: Some(position.clock),
+                clock: Some(0),
+            });
+            (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
+        }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
         self.tell(told);
     }
@@ -267,6 +298,9 @@ impl Cluster {
             configured: false,
             ..held.clone()
         };
+        // A copy made again from an image follows another log.
+        self.named += 1;
+        let fresh = self.named;
         let node = &mut self.nodes[at];
         node.removed.remove(shard_id);
         node.disk.insert(shard_id.clone(), copied.clone());
@@ -276,9 +310,10 @@ impl Cluster {
             true => writes.play(&source),
             false => {
                 writes.all.clone_from(&source.all);
-                writes.log += 1;
+                writes.log = fresh;
             }
         }
+        self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
         (writes.leads, writes.follows) = (false, true);
         (writes.all.len() == source.all.len()).then_some(copied)
@@ -347,13 +382,7 @@ impl Cluster {
         let Some(to) = self.moved.get(&(shard_id.to_string(), from.to_string())) else {
             return;
         };
-        let writes_on = |node_id: &str| {
-            let mut nodes = self.nodes.iter();
-            let node = nodes.find(|one| one.lease.node_id == node_id);
-            let writes = node.and_then(|one| one.writes.get(shard_id));
-            let all = writes.map(|writes| writes.all.iter().copied());
-            all.into_iter().flatten().collect::<BTreeSet<_>>()
-        };
+        let writes_on = |node_id: &str| self.writes_on(node_id, shard_id);
         let is_open = |one: &&Node| one.lease.node_id == *to && one.disk.contains_key(shard_id);
         if !is_primary(&self.plan(), to, shard_id) || !self.nodes.iter().any(|it| is_open(&it)) {
             return;
@@ -393,6 +422,23 @@ impl Cluster {
         }
     }
 
+    /// The writes of `shard_id` on the node now.
+    pub(super) fn writes_on(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
+        let mut nodes = self.nodes.iter();
+        let node = nodes.find(|one| one.lease.node_id == node_id);
+        let writes = node.and_then(|one| one.writes.get(shard_id));
+        let all = writes.map(|writes| writes.all.iter().copied());
+        all.into_iter().flatten().collect()
+    }
+
+    /// The writes of `shard_id` that the node took: those on it now, and the
+    /// last it had, which went with it if it was lost or lost its disk.
+    pub(super) fn acknowledged(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
+        let mut writes = self.writes_on(node_id, shard_id);
+        writes.extend(self.had.by_node(node_id, shard_id));
+        writes
+    }
+
     /// Every shard that a node there can serve takes writes.
     pub(super) fn assert_writes_go_on(&self) {
         let plan = self.plan();
@@ -405,12 +451,29 @@ impl Cluster {
             let mut copies = plan.replicas.iter();
             let primary = copies
                 .find(|it| it.shard_id == copy.shard_id && it.role() == ShardReplicaRole::Primary);
+            if primary.is_some_and(|it| !it.closed.is_empty() || it.ready && it.closed_for == 0) {
+                continue;
+            }
+            // Nobody writes to the shard: that is right only when the copy
+            // lacks a write its primary took, and the plan says so.
+            let lacks = primary.is_some_and(|primary| {
+                let acknowledged = self.acknowledged(&primary.node_id, &copy.shard_id);
+                !self
+                    .writes_on(&copy.node_id, &copy.shard_id)
+                    .is_superset(&acknowledged)
+            });
+            let named = plan.refused_actions.iter().any(|refused| {
+                refused.shard_id == copy.shard_id
+                    && refused.kind() == PlacementActionKind::PromoteReplica
+            });
             assert!(
-                primary.is_some_and(|it| !it.closed.is_empty() || it.ready && it.closed_for == 0),
-                "nobody can write to {}, although {} has it: {primary:?}\n{}",
+                lacks && named,
+                "nobody can write to {}, although {} has it (lacks a write: {lacks}, \
+                 refusal named: {named}): {primary:?}\n{}\n{:?}",
                 copy.shard_id,
                 copy.node_id,
-                self.told
+                self.told,
+                plan.refused_actions
             );
         }
     }

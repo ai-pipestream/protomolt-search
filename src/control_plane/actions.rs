@@ -85,11 +85,13 @@ impl DurableControlPlane {
             analysis_fingerprint: output.analysis_fingerprint,
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
+            log_position: output.log_position.map(Into::into),
             confirmed: true,
             closed: String::new(),
             closed_for: 0,
             asks_to_close_for: output.asks_to_close_for,
             removed: false,
+            given_up: false,
             configured: false,
         })
     }

@@ -124,6 +124,19 @@ impl Shard {
         (repository, exported.into_inner().manifest.unwrap())
     }
 
+    /// Stop the shard in order and serve it from its files again, at a new
+    /// address.
+    pub(super) async fn reopen(&mut self) {
+        self.stop().await;
+        self.start_again(|_| {}).await;
+    }
+
+    /// The identity of the shard's live log.
+    pub(super) async fn log_id(&mut self) -> String {
+        let health = self.client.health(crate::pb::HealthRequest {});
+        health.await.unwrap().into_inner().wal_log_id
+    }
+
     pub(super) async fn add_document(&mut self, row: u64, text: String) {
         let request = keyed_request(document(text), &key(row)).unwrap();
         self.client.add_documents(request).await.unwrap();
@@ -203,6 +216,7 @@ pub(super) fn empty_reshard(source: &str, children: &[&str]) -> LiveReshardState
         source_hash_hi: u64::MAX,
         source_wal_generation: 0,
         source_clock: 0,
+        source_log_id: "source-log".to_string(),
         old_topology_generation: 1,
         new_topology_generation: 2,
         children,

@@ -3,12 +3,15 @@
 mod analysis;
 mod balance;
 mod closed;
+mod compacted;
+mod given_up;
 mod late_reports;
 mod leftover_copies;
 mod lost_primaries;
 mod lost_shards;
 mod moves;
 mod needed_copies;
+mod promotion;
 mod random_clusters;
 mod reconcile;
 mod replaced;
@@ -28,7 +31,7 @@ use crate::pb::{
 use super::*;
 
 /// Above every number that a test has used before.
-fn next_number() -> u64 {
+pub(super) fn next_number() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -59,7 +62,8 @@ fn register(
 }
 
 /// A ready replica of `shard` at generation 7 over `range`, with the
-/// fixture fingerprints.
+/// fixture fingerprints and a log position at clock `rows` of WAL
+/// generation 1, as a copy that applied one record per row states it.
 fn replica_state(
     shard: &str,
     role: ShardReplicaRole,
@@ -78,6 +82,12 @@ fn replica_state(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: segments,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+            log_id: "log-a".into(),
+            made_from: None,
+        }),
         ..Default::default()
     }
 }
@@ -205,6 +215,12 @@ fn action_output(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: 1,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+            log_id: format!("log-{shard_id}"),
+            made_from: None,
+        }),
         ..Default::default()
     }
 }

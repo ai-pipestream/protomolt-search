@@ -54,11 +54,16 @@ async fn a_failed_marker_removal_loses_no_row_a_later_flush_acked_on_the_wal_pat
 /// live in the generation the next open would remove.
 pub(super) fn read_wal_from(node: &NodeServiceImpl, generation: u64) -> Result<(), Status> {
     use crate::pb::node_service_server::NodeService;
+    let log_id = crate::node::read_shard(&node.state)
+        .wal
+        .as_ref()
+        .map_or_else(String::new, |wal| wal.log_id().to_string());
     tokio::runtime::Handle::current()
         .block_on(
             node.read_wal(tonic::Request::new(crate::pb::ReadWalRequest {
                 generation,
                 after_clock: 0,
+                log_id,
             })),
         )
         .map(drop)

@@ -115,11 +115,15 @@ async fn a_lost_primary_with_rows_in_its_log_keeps_its_copy() {
         Ok(())
     });
     let a = started_again(&it, &it.a).await;
+    let rows_are_back = a.shards().get_mut("s0").unwrap().restoration.take();
     compared(&it, &a).await;
     let texts = it.texts_of_c().await;
     drop(goes_on);
     assert!(!texts.contains(&"document last".to_string()));
     assert_eq!(a.shard_ids(), ["s0"]);
+    // Until they are, the node writes to the folder that is deleted here.
+    rows_are_back.expect("a row in the log").await.unwrap();
+    assert!(a.served("s0").unwrap().node.has_its_rows());
     a.stop();
     it.ended();
 }

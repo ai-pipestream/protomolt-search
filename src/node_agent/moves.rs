@@ -330,6 +330,7 @@ impl NodeAgent {
             replica: shard.addr.clone(),
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
+            log_id: placed.cursor_log.clone(),
         };
         if is_behind(&cursor).await? {
             return Err(format!(

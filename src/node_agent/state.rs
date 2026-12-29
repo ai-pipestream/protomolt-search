@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::wal::MadeFrom;
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -45,6 +46,15 @@ pub struct PlacedShard {
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
+    /// The identity of the log the cursor is in (the source's
+    /// `wal_log_id`). Empty in a record written before log identities:
+    /// such a copy states no position and is refused catch-up until it
+    /// is copied again.
+    #[serde(default)]
+    pub cursor_log: String,
+    /// The log that a compaction made that one from, as the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_log_made_from: Option<MadeFrom>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -398,6 +408,9 @@ pub(super) const REMOVED_DIR: &str = "removed-by-agent";
 /// The directory of an agent's root that names each placed shard it removed,
 /// until the plane knows.
 pub(super) const REMOVALS_DIR: &str = "removals";
+/// The marks of copies an operator gave up (give-up-copy), apart from the
+/// removal marks, which a start can write again.
+pub(super) const GIVEN_UP_DIR: &str = "given_up";
 /// The directory of an agent's root that names each shard it closed because
 /// another node takes it over.
 pub(super) const MOVES_DIR: &str = "moves";

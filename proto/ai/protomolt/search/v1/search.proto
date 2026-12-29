@@ -365,6 +365,13 @@ service NodeService {
   // product shard layout. Bit i admits `base_label + i`.
   rpc ResolveFilterBitmap(FilterBitmapRequest) returns (FilterBitmapResponse);
 
+  // Whether this shard still numbers its rows as a clustered vector backend
+  // that was built from them does, and which rows it holds. The coordinator
+  // asks before it reads the backend and again before it answers. A shard
+  // whose rows were numbered anew since refuses with FAILED_PRECONDITION and
+  // the `psearch-refusal-reason` header `backend-out-of-date`.
+  rpc CheckBackendRows(CheckBackendRowsRequest) returns (CheckBackendRowsResponse);
+
   // Exact membership bitmaps for the recursive Boolean planner. Lexical
   // membership is the union of the requested analyzed term postings; vector
   // membership contains every live row backed by a provider vector. Scores
@@ -920,6 +927,12 @@ service ClusterControl {
   rpc ReconcileCluster(ReconcileClusterRequest) returns (ClusterPlan);
   rpc GetClusterPlan(GetClusterPlanRequest) returns (ClusterPlan);
   rpc RollbackCluster(RollbackClusterRequest) returns (ClusterPlan);
+  // Make a named replica the primary of a shard that has none, when no
+  // replica has applied through the primary's last reported log position
+  // and the plane refuses to promote one by itself. The records the
+  // replica lacks are given up: the plan records how many, as far as
+  // the positions show it (docs/cluster-control.md, "Promotion").
+  rpc ForcePromoteReplica(ForcePromoteReplicaRequest) returns (ClusterPlan);
 
   // Balance dry run (docs/bandwidth-budget.md): with each node's observed
   // scan rate and the index bytes it serves, the whole-shard moves that
@@ -1082,6 +1095,49 @@ message FilterBitmapRequest {
   // Mandatory planner-owned view, intersected under the shard read lock.
   // This is not an authorization credential.
   DocumentVisibility visibility = 3;
+  // What the clustered vector backend this filter is resolved for was built
+  // from. The shard refuses as CheckBackendRows does, under the read lock
+  // the bitmap is resolved under, and admits no row past the recorded ones.
+  // Unset for a filter of any other read.
+  BackendRows built_from = 4;
+}
+
+// The first `rows` rows a shard sealed, by what they are: the same rows
+// under the same ids have the same digest on every copy of the shard and
+// after every restart, and a compaction, a split or the installation of
+// another image changes it. Rows that a shard seals later leave the digest
+// of those before them as it is, and so does a delete.
+message SealedRows {
+  // The global id of the first of them.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  // Lower-case hex SHA-256 over the segments that hold them: each one's
+  // first row, row count and the digests of its vector, FP32 and document
+  // images.
+  string sha256 = 3;
+}
+
+// What a clustered vector backend was built from: the sealed rows of every
+// product shard, each as the shard's HealthResponse.sealed_rows stated them
+// when its vectors were read.
+message BackendRows {
+  repeated SealedRows shards = 1;
+}
+
+message CheckBackendRowsRequest {
+  // REQUIRED.
+  BackendRows built_from = 1;
+}
+
+message CheckBackendRowsResponse {
+  // The shard's rows hold the ids from `first_id` to `first_id + rows`.
+  uint64 first_id = 1;
+  uint64 rows = 2;
+  uint64 deleted_rows = 3;
+  // The `first_id` of each entry of the request's record that this shard
+  // still holds, or for a relay that a shard below it does. An entry no
+  // shard names is of a shard that nobody asked serves.
+  repeated uint64 recorded_first_ids = 4;
 }
 
 message FilterBitmapResponse {
@@ -1221,6 +1277,11 @@ message ReadWalRequest {
   uint64 generation = 1;
   // Resume strictly after this generation-wide logical clock.
   uint64 after_clock = 2;
+  // REQUIRED: the identity of the log after_clock is in (HealthResponse
+  // wal_log_id, or the last ReadWalResponse log_id). A log that does not
+  // hold that log's records up to after_clock is refused even when its
+  // generation number matches: its clocks number other records.
+  string log_id = 3;
 }
 
 message ReadWalResponse {
@@ -1237,6 +1298,9 @@ message ReadWalResponse {
   uint64 deleted_docs = 8;
   string scoring_fingerprint = 9;
   uint64 slot_offset = 10;
+  // The identity of the log high_watermark is in: the reader names it with
+  // that clock in its next ReadWalRequest.
+  string log_id = 11;
 }
 
 message ApplyWalBindingRequest {
@@ -1418,11 +1482,40 @@ message HealthResponse {
   // when the shard's configuration states no limit; a split refuses to
   // plan while any shard it can see has none.
   optional uint64 slot_limit = 25;
+  // The identity of the live WAL generation: a random id drawn when the
+  // generation is created, and again by the first record after a restart,
+  // so two logs that number their records alike are still told apart, a
+  // restored or copied data folder and its original among them. The log
+  // still answers for the ids it had before. Empty when wal_clocked is
+  // false.
+  string wal_log_id = 26;
+  // The rows this shard has sealed: what a clustered vector backend built
+  // from the shard names in its `built_from` setting
+  // (docs/clustered-turbovec.md). Unset while the shard has sealed none, and
+  // on a relay, whose shards each state their own.
+  SealedRows sealed_rows = 30;
   // The last rows of the shard, when they lack a part that can still come.
   // A copy or a split of the shard waits for it. Each parallel append leaves
   // some for a moment; rows that stay here were given up by their client, and
   // a Flush call seals them without their vectors. Unset on a relay.
   OpenRows open_rows = 31;
+  // The log that a compaction made the live one from. Unset for a log that
+  // starts in any other way.
+  LogOrigin wal_made_from = 32;
+}
+
+// Where a compaction took a log over. It gives the rows that it keeps new
+// numbers in a log of their own, so nobody goes on from the one in the other.
+// But who has read the log before to its end has every row that the new one
+// had then. One that lacks a part says nothing.
+message LogOrigin {
+  // The generation and the identity of the log before.
+  uint64 wal_generation = 1;
+  string log_id = 2;
+  // The last clock of the log before. The new one has every row up to there.
+  optional uint64 end_clock = 3;
+  // Up to this clock of its own the new log has no other row.
+  optional uint64 clock = 4;
 }
 
 // Rows that have only their document or only their vector.
@@ -1522,6 +1615,10 @@ message ClusteredVectorHealth {
   // profile binds to (docs/dense-quality-profile.md).
   string scoring_fingerprint = 8;
   uint32 dimensions = 9;
+  // How many rows the coordinator's `built_from` records. With more `rows`
+  // than this, the backend holds rows that no answer has until they are
+  // recorded (docs/clustered-turbovec.md).
+  uint64 recorded_rows = 10;
 }
 
 // One message on the client-to-server leg of `SearchShard`. The first
@@ -2472,6 +2569,9 @@ message SnapshotRepositoryManifest {
   uint64 wal_high_watermark = 13;
   bool wal_clocked = 14;
   repeated SnapshotArtifact artifacts = 15;
+  // The identity of the log `wal_generation` names (HealthResponse
+  // wal_log_id); empty when wal_clocked is false.
+  string wal_log_id = 17;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
 }
@@ -7891,6 +7991,21 @@ message ShardReplicaState {
   // The exclusive upper end of the shard's global ids, as its health
   // reports it (HealthResponse.slot_limit). Unset when it has none.
   optional uint64 slot_limit = 17;
+  // How far this copy's log reaches. A primary states its own WAL: its
+  // generation and the clock of the last record it holds. A replica
+  // states the primary's WAL position it has applied through (its
+  // catch-up cursor). Unset when the copy has no clocked WAL to state
+  // one; such a copy is never promoted by the plane on its own.
+  //
+  // The plane promotes a replica only when its position is in the same
+  // generation as the primary's last reported one and at least as far.
+  // Writes the primary acknowledged after its last report cannot be
+  // checked: with asynchronous replication a promotion can still lose
+  // them. The node agent reports every --node-report-ms (10 s unless
+  // set) and after every flush, so the unchecked writes are the ones the
+  // primary acknowledged since its last report that reached the plane
+  // (docs/cluster-control.md, "Promotion").
+  LogPosition log_position = 18;
   // Why the node does not serve this copy although it has not removed it:
   // the record, the files or the listener did not open, or the files are
   // not there, as when a disk is not mounted. Empty for a copy that is
@@ -7922,12 +8037,39 @@ message ShardReplicaState {
   // The node has removed the copy, or an operator has stated that its files are
   // lost. `ready` is false beside it. Nobody can write to such a copy, so
   // nothing waits for its last rows: when it was the primary, a ready replica
-  // takes over at once.
+  // that has applied through its last reported log_position takes over at
+  // once. One that is behind it takes over only by ForcePromoteReplica, which
+  // gives up the records it lacks.
   bool removed = 22;
   // The node serves the shard because its configuration names it. It takes no
   // image for such a copy and does not remove it, so the plane makes no copy of
   // the shard there.
   bool configured = 23;
+  // Beside `removed`: an operator stated with give-up-copy that the copy's files
+  // are lost for good, with the writes only it had. A removal the plane asked
+  // for never sets it. Only a given-up primary lets the furthest replica in its
+  // log take over without ForcePromoteReplica.
+  bool given_up = 24;
+}
+
+// A position in a shard's write-ahead log. Two positions compare only
+// within one log: every generation of every copy's log is its own log,
+// with a random identity drawn when it is created and again when it is
+// written to after a restart. A compaction or a
+// snapshot install starts a new one and renumbers the clock, and two
+// copies number their logs independently, so equal numbers in two logs
+// say nothing about each other.
+message LogPosition {
+  uint64 wal_generation = 1;
+  uint64 clock = 2;
+  // REQUIRED: the identity of the log (HealthResponse wal_log_id). A
+  // primary names its own live log; a replica names the log it has
+  // applied from.
+  string log_id = 3;
+  // The log that a compaction made this one from (HealthResponse
+  // wal_made_from). With it a position in the one shows whether it lacks a
+  // row that a position in the other has.
+  LogOrigin made_from = 4;
 }
 
 message ReportShardRequest {
@@ -8036,6 +8178,34 @@ message PlanBalanceResponse {
   uint32 max_moves = 9;
 }
 
+message ForcePromoteReplicaRequest {
+  // The collection the shard belongs to (docs/collections.md).
+  string collection = 1;
+  string shard_id = 2;
+  // The node whose ready replica becomes the primary.
+  string node_id = 3;
+  // Must be true: the caller accepts that the records the replica has
+  // not applied are lost. Refused with INVALID_ARGUMENT otherwise.
+  bool accept_record_loss = 4;
+}
+
+// A promotion an operator forced with ForcePromoteReplica.
+message ForcedPromotion {
+  string shard_id = 1;
+  // The node made primary, and the primary it replaced.
+  string node_id = 2;
+  string replaced_node_id = 3;
+  // The records given up: the replaced primary's last reported clock
+  // minus the replica's, when both stated a position in one log
+  // generation. Unset when the positions cannot be compared, so the
+  // number is unknown.
+  optional uint64 records_given_up = 4;
+  // Both positions as the plane last saw them.
+  LogPosition replaced_position = 5;
+  LogPosition promoted_position = 6;
+  uint64 unix_ms = 7;
+}
+
 message RollbackClusterRequest {
   // Historical topology generation to restore as a NEW generation. Zero
   // selects the immediately previous published topology.
@@ -8119,6 +8289,8 @@ message ClusterPlan {
   // split while a shard states no slot limit. Each is also logged as a
   // warning.
   repeated RefusedPlacementAction refused_actions = 9;
+  // Every promotion forced with ForcePromoteReplica, oldest first.
+  repeated ForcedPromotion forced_promotions = 10;
 }
 
 // ---------------------------------------------------------------------------

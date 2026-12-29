@@ -85,6 +85,7 @@ with one row per route. Node (shard) routes:
     add_documents  add_vectors  ingest_mapped  delete_documents
     commit_replacements  suggest_terms  compact_shard  export_snapshot
     stream_snapshot  install_snapshot_from  rescore_matryoshka
+    check_backend_rows
 
 Coordinator public routes:
 
@@ -97,7 +98,7 @@ Cluster control routes (`docs/cluster-control.md`):
 
     register_node  renew_node_lease  drain_node  report_shard
     complete_placement_action  reconcile_cluster  get_cluster_plan
-    rollback_cluster
+    rollback_cluster  force_promote_replica
 
 `reconcile_cluster` counts `ReconcileCluster` calls from the network only.
 The coordinator's own `--control-reconcile-ms` timer is not a request: its
