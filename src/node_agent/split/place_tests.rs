@@ -54,6 +54,10 @@ async fn a_child_has_its_record_before_it_takes_its_place() {
     let record = PlacedShard::load(&placing.join(CHILDREN[0])).unwrap();
     let record = record.expect("the child waits with its record");
     assert_eq!(record.split_action, 1);
+    assert!(
+        !record.leads,
+        "it follows its source until the cutover opens it"
+    );
     let image = placing.join(CHILDREN[0]).join("shard");
     assert!(crate::node::segments_root(&image).exists());
     std::fs::remove_file(&place).unwrap();

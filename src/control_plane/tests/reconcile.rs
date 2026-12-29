@@ -147,6 +147,7 @@ fn drain_places_a_copy_across_failure_domains_without_a_competing_rewrite() {
         .unwrap();
     let mut replica = action_output("s0", 7, 0, u64::MAX, 10);
     replica.role = ShardReplicaRole::Replica as i32;
+    stops_writes(&plane, "a", copy.action_id);
     complete(&plane, &target, copy.action_id, vec![replica], 100).unwrap();
     let drop_action = plane
         .plan()
@@ -177,6 +178,7 @@ fn a_report_names_its_own_listener_but_not_another_nodes_address() {
         collection: String::new(),
         node_id: a.node_id.clone(),
         lease_token: a.lease_token,
+        number: next_number(),
         replica: Some(ShardReplicaState {
             shard_id: "s0".into(),
             addr: addr.into(),

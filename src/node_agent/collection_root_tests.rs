@@ -70,6 +70,8 @@ pub(super) fn placement(shard_id: &str, collection: &str) -> PlacedShard {
     PlacedShard {
         shard_id: shard_id.to_string(),
         collection: collection.to_string(),
+        leads: true,
+        open: true,
         ..Default::default()
     }
 }

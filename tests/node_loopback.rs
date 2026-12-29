@@ -1,8 +1,12 @@
-//! NodeService over loopback: a mid-scan floor update injected by the
-//! client must leave the final shard top-k identical to an uninjected scan
-//! (lossless under reactive updates), while provably pruning candidates.
+//! NodeService over loopback: a floor that the client sends after the start of a scan
+//! must leave the final shard top-k identical to a scan without it, while provably
+//! pruning candidates. (`chunked::tests` has one that comes between two chunks.)
 
 mod common;
+
+#[path = "node_loopback/held_scan.rs"]
+mod held_scan;
+use held_scan::HeldNode;
 
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -23,13 +27,8 @@ struct ScanOutcome {
     floor_updates_seen: usize,
 }
 
-/// Drive one SearchShard stream manually: send Start, optionally send one
-/// FloorUpdate immediately after (it lands mid-scan because the node scans
-/// in chunks), then collect responses until Done.
-async fn drive_scan(addr: &str, query: &[f32], inject_floor: Option<f32>) -> ScanOutcome {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
-    let (tx, rx) = mpsc::channel::<SearchShardRequest>(8);
-    tx.send(SearchShardRequest {
+fn start(query: &[f32]) -> SearchShardRequest {
+    SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
             vector_field: "vector".into(),
             embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -40,17 +39,27 @@ async fn drive_scan(addr: &str, query: &[f32], inject_floor: Option<f32>) -> Sca
             collapse_parents: false,
             ..Default::default()
         })),
-    })
-    .await
-    .unwrap();
-    if let Some(floor) = inject_floor {
-        tx.send(SearchShardRequest {
-            payload: Some(search_shard_request::Payload::FloorUpdate(FloorUpdate {
-                floor,
-            })),
-        })
-        .await
-        .unwrap();
+    }
+}
+
+/// Start a scan and then send `floor`, which is there when the scan begins.
+async fn scan_with_floor(node: &HeldNode, query: &[f32], floor: f32) -> ScanOutcome {
+    let floor = search_shard_request::Payload::FloorUpdate(FloorUpdate { floor });
+    let floor = SearchShardRequest {
+        payload: Some(floor),
+    };
+    let requests = vec![start(query), floor];
+    let scan = drive_scan(&node.addr, requests.clone());
+    node.scan_after(&requests, scan).await
+}
+
+/// Drive one SearchShard stream manually: send `requests`, then collect
+/// responses until Done.
+async fn drive_scan(addr: &str, requests: Vec<SearchShardRequest>) -> ScanOutcome {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let (tx, rx) = mpsc::channel::<SearchShardRequest>(8);
+    for request in requests {
+        tx.send(request).await.unwrap();
     }
 
     let mut responses = client
@@ -82,8 +91,12 @@ async fn drive_scan(addr: &str, query: &[f32], inject_floor: Option<f32>) -> Sca
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mid_scan_floor_update_is_lossless() {
+#[test]
+fn a_floor_after_the_start_is_lossless() {
+    held_scan::runtime().block_on(check_a_lossless_floor());
+}
+
+async fn check_a_lossless_floor() {
     let corpus = unit_vectors(N, DIM, 0x10AD_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus[..2_000 * DIM]);
     let mut index = pipestream_search::harness::seeded_index(DIM, 4, &shift, &scale);
@@ -96,9 +109,9 @@ async fn mid_scan_floor_update_is_lossless() {
         .search_unfiltered(&query, K as usize)
         .scores_for_query(0)[(K - 1) as usize];
 
-    // chunk_blocks=2 → 64 vectors per chunk → ~157 chunks: the injected
-    // floor is guaranteed to land before most chunks run.
-    let (addr, handle) = common::start_node(
+    // chunk_blocks=2 → 64 vectors per chunk → ~157 chunks: the floor comes
+    // before the scan has found any of its own.
+    let node = HeldNode::serve(
         index,
         NodeConfig {
             slot_offset: 0,
@@ -110,8 +123,8 @@ async fn mid_scan_floor_update_is_lossless() {
     )
     .await;
 
-    let baseline = drive_scan(&addr, &query, None).await;
-    let injected = drive_scan(&addr, &query, Some(true_kth)).await;
+    let baseline = drive_scan(&node.addr, vec![start(&query)]).await;
+    let injected = scan_with_floor(&node, &query, true_kth).await;
 
     let hits_of = |done: &SearchShardDone| {
         done.hits
@@ -122,7 +135,7 @@ async fn mid_scan_floor_update_is_lossless() {
     assert_eq!(
         hits_of(&baseline.done),
         hits_of(&injected.done),
-        "mid-scan floor changed the shard top-k"
+        "the floor changed the shard top-k"
     );
 
     let base_stats = baseline.done.stats.unwrap();
@@ -141,15 +154,17 @@ async fn mid_scan_floor_update_is_lossless() {
         baseline.floor_updates_seen > 0,
         "node never published its own floor"
     );
-
-    handle.abort();
 }
 
 /// A floor ABOVE the true k-th best is out of contract (lossy by design):
 /// the node must not fabricate candidates — hits are the floor-filtered
 /// set, possibly fewer than k.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn overhigh_floor_yields_fewer_hits() {
+#[test]
+fn overhigh_floor_yields_fewer_hits() {
+    held_scan::runtime().block_on(check_an_overhigh_floor());
+}
+
+async fn check_an_overhigh_floor() {
     let corpus = unit_vectors(4_096, DIM, 0x10AD_0003);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus[..1_024 * DIM]);
     let mut index = pipestream_search::harness::seeded_index(DIM, 4, &shift, &scale);
@@ -158,7 +173,7 @@ async fn overhigh_floor_yields_fewer_hits() {
     let query = unit_vectors(1, DIM, 0x10AD_0004);
     let best = index.search_unfiltered(&query, 1).scores_for_query(0)[0];
 
-    let (addr, handle) = common::start_node(
+    let node = HeldNode::serve(
         index,
         NodeConfig {
             slot_offset: 0,
@@ -170,13 +185,11 @@ async fn overhigh_floor_yields_fewer_hits() {
     )
     .await;
 
-    let outcome = drive_scan(&addr, &query, Some(best + 1.0)).await;
+    let outcome = scan_with_floor(&node, &query, best + 1.0).await;
     assert!(
         outcome.done.hits.is_empty(),
         "floor above every score must yield no hits"
     );
-
-    handle.abort();
 }
 
 /// Sixteen concurrent searches through the coalescing scheduler
@@ -222,7 +235,7 @@ async fn concurrent_coalesced_scans_match_solo() {
         .collect();
     let mut solo = Vec::new();
     for query in &queries {
-        solo.push(drive_scan(&solo_addr, query, None).await.done);
+        solo.push(drive_scan(&solo_addr, vec![start(query)]).await.done);
     }
 
     let (batches_before, jobs_before) = pipestream_search::node::scan_batch_counters();
@@ -231,7 +244,7 @@ async fn concurrent_coalesced_scans_match_solo() {
         .map(|query| {
             let addr = batched_addr.clone();
             let query = query.clone();
-            tokio::spawn(async move { drive_scan(&addr, &query, None).await.done })
+            tokio::spawn(async move { drive_scan(&addr, vec![start(&query)]).await.done })
         })
         .collect();
     let mut batched = Vec::new();

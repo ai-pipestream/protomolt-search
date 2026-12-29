@@ -13,7 +13,8 @@ async fn a_vector_that_follows_its_document_after_the_round_reaches_the_child() 
     let mut source = Shard::start("half-row-source").await;
     let first = Shard::start("half-row-first").await;
     let mut second = Shard::start("half-row-second").await;
-    let state = empty_reshard(&source.addr, &[&first.addr, &second.addr]);
+    let mut state = empty_reshard(&source.addr, &[&first.addr, &second.addr]);
+    state.source_log_id = source.log_id().await;
     let [whole, half] = a_row_for_each_child();
     source.add_document(whole, "a whole row".to_string()).await;
     source.add_vector(whole).await;

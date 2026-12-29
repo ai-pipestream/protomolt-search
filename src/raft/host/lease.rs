@@ -38,8 +38,10 @@ impl LeaseHold {
     }
 }
 
-/// A test and fault-injection hook: the next `with_admission` pauses after
-/// its read barrier and before its grant until `release`.
+/// A test and fault-injection hook: the next `with_admission` pauses where the
+/// gate was armed until `release`, before its read barrier
+/// (`RaftHost::arm_barrier_gate`) or after that and before its grant
+/// (`RaftHost::arm_grant_gate`).
 #[cfg(any(test, feature = "fault-injection"))]
 pub struct GrantGate {
     reached: tokio::sync::watch::Sender<bool>,
@@ -55,7 +57,7 @@ impl GrantGate {
         }
     }
 
-    /// Resolves once an admission has passed its barrier and is paused.
+    /// Resolves once an admission is paused here.
     pub async fn reached(&self) {
         let mut receiver = self.reached.subscribe();
         let _ = receiver.wait_for(|reached| *reached).await;
@@ -63,6 +65,15 @@ impl GrantGate {
 
     pub fn release(&self) {
         self.release.notify_one();
+    }
+
+    /// Pause at the gate armed in `place`, if there is one, and leave none.
+    async fn pass(place: &std::sync::Mutex<Option<Arc<Self>>>) {
+        let gate = place.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.reached.send_replace(true);
+            gate.release.notified().await;
+        }
     }
 }
 
@@ -85,6 +96,7 @@ impl RaftHost {
     /// interval without extending it.
     pub async fn lease(&self, principal: &str) -> Result<LeasedAdmission, Status> {
         let lease = self.new_lease();
+        self.pass_barrier_gate().await;
         match tokio::time::timeout(self.read_timeout, self.raft.ensure_linearizable()).await {
             Ok(Ok(_)) => {}
             Ok(Err(RaftError::APIError(CheckIsLeaderError::ForwardToLeader(forward)))) => {
@@ -191,15 +203,14 @@ impl RaftHost {
         }
     }
 
+    async fn pass_barrier_gate(&self) {
+        #[cfg(any(test, feature = "fault-injection"))]
+        GrantGate::pass(&self.barrier_gate).await;
+    }
+
     pub(super) async fn pass_grant_gate(&self) {
         #[cfg(any(test, feature = "fault-injection"))]
-        {
-            let gate = self.grant_gate.lock().unwrap().take();
-            if let Some(gate) = gate {
-                gate.reached.send_replace(true);
-                gate.release.notified().await;
-            }
-        }
+        GrantGate::pass(&self.grant_gate).await;
     }
 
     /// Run owner-side work under a leased admission on the calling thread:
