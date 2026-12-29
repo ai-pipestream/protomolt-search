@@ -318,6 +318,9 @@ impl ResolvedFilter {
 pub struct DocFilter<'a> {
     /// Generation tombstones. A set bit is rejected before any column work.
     pub deleted: Option<std::sync::Arc<Vec<u64>>>,
+    /// The first row past the version read, when the shard holds rows past
+    /// it: that row and every later one is rejected.
+    pub end: Option<u32>,
     /// The `geo_filters` field, resolved.
     pub geo: crate::geo::GeoFilters,
     /// The `filter` tree, resolved; `None` when the request sent none.
@@ -390,11 +393,13 @@ impl DocFilter<'_> {
     /// predicates have had their chance to reject without a positions
     /// read.
     pub fn passes(&self, doc_id: u32, cols: &dyn NumericRead) -> bool {
-        !self.deleted.as_ref().is_some_and(|words| {
-            words
-                .get(doc_id as usize / 64)
-                .is_some_and(|word| word & (1u64 << (doc_id % 64)) != 0)
-        }) && self.geo.passes(doc_id, cols)
+        self.end.is_none_or(|end| doc_id < end)
+            && !self.deleted.as_ref().is_some_and(|words| {
+                words
+                    .get(doc_id as usize / 64)
+                    .is_some_and(|word| word & (1u64 << (doc_id % 64)) != 0)
+            })
+            && self.geo.passes(doc_id, cols)
             && self
                 .pred
                 .as_ref()

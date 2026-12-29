@@ -138,7 +138,7 @@ async fn a_trigger_racing_a_join_seeds_the_learner_with_the_leader_core_running(
 /// two blank entries under the leader's committed vote with nothing
 /// committed, so the log takes them and the marked store applies none of
 /// them.
-async fn pending_member_with_an_advanced_log(
+pub(super) async fn pending_member_with_an_advanced_log(
     name: &str,
     group: &SourceAuthorityIdentity,
 ) -> (Cluster, std::net::SocketAddr) {

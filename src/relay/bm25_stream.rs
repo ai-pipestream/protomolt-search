@@ -21,7 +21,7 @@ use crate::stats_identity::StatsClaim;
 
 use super::bm25_legs::ChildLegs;
 use super::map::MapSnapshot;
-use super::merge_lexical::{merge_bm25_responses, refuse_bm25_aggregates};
+use super::merge_lexical::{merge_bm25_responses, refuse_unmerged_bm25};
 use super::stream_search::sync_map_changes;
 use super::{grpc_timeout, RelayService};
 
@@ -139,11 +139,7 @@ impl RelayService {
             let mut inbound = ReadToEnd::new(request);
             let start = Bm25Start::read(inbound.message().await?)?;
             let req = start.query();
-            refuse_bm25_aggregates(
-                "Bm25QueryStream",
-                &req.stats_fields,
-                &req.cardinality_fields,
-            )?;
+            refuse_unmerged_bm25("Bm25QueryStream", req)?;
             let (pinned, frozen) = self.pin();
             let claims = self.child_claims(
                 req.expected_stats_epoch,

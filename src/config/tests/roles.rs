@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use super::{args, with};
+use super::{args, config_flag, temp_file, with};
 use crate::config::{parse, ClusteredTurboVecConfig, Role};
 use crate::MAX_MESSAGE_BYTES;
 
@@ -341,4 +341,21 @@ fn demo_vectors_are_the_width_of_the_declared_embedding() {
             && error.contains("is 128 (--vector-embedding-dims)"),
         "{error}"
     );
+}
+
+/// A node that is named twice is refused at the start, not in each search.
+#[test]
+fn a_node_that_is_named_twice_fails() {
+    for nodes in ["--nodes=a:1,b:1,a:1", "--nodes=a:1,b:1,http://a:1"] {
+        let error = parse(&args(&["--role=coordinator", nodes])).unwrap_err();
+        let both = "shards 0 and 2 are both at http://a:1";
+        assert!(error.contains(both), "{error}");
+    }
+    let path = temp_file(
+        "pipestream_search_node_twice",
+        "role = \"coordinator\"\nnodes = [\"a:1\", \"a:1\"]\n",
+    );
+    let error = parse(&args(&[&config_flag(&path)])).unwrap_err();
+    let _ = std::fs::remove_file(&path);
+    assert!(error.contains("shards 0 and 1 are both at"), "{error}");
 }

@@ -3401,6 +3401,25 @@ message TermStatsResponse {
   // True only for a version-only probe: counts are zero and shares are empty,
   // not measurements of an empty corpus. Ordinary stats consumers refuse it.
   bool version_only = 9;
+  // The rows these statistics count, to echo as Bm25QueryRequest.as_of.
+  // Absent from a version-only probe and from a relay, whose children each
+  // hold a version of their own.
+  RowsAsOf rows = 10;
+}
+
+// The document rows one copy of a shard held at one moment. The shard keeps
+// nothing for it. A row belongs to it when it is below `documents` and was
+// not retired by `revision`, so rows added later stay out and rows deleted
+// later stay in. It ends, and a call that names it is refused as a stale
+// statistics claim is, once rows are numbered anew (a compaction, a load, a
+// snapshot install) or more were deleted since than the shard remembers.
+message RowsAsOf {
+  // The copy's 32-byte lifetime identity, as TermStatsResponse.stats_incarnation.
+  bytes lifetime = 1;
+  // The changes to its rows so far, other than appends.
+  uint64 revision = 2;
+  // The document rows it held, deleted ones included.
+  uint32 documents = 3;
 }
 
 // Phase (c) of the distributed BM25 flow: score with GLOBAL stats.
@@ -3542,6 +3561,11 @@ message Bm25QueryRequest {
   // 32-byte opaque lifetime identity, paired with the statistics epoch.
   // Nonzero claims require both; replacements generate a fresh identity.
   bytes expected_stats_incarnation = 24;
+  // Score the rows the shard held when it gave this, whatever was added or
+  // deleted since. The global statistics must be of the same version. When
+  // present, the shard checks this instead of expected_stats_epoch, which a
+  // node that does not know this field still enforces. A relay refuses it.
+  RowsAsOf as_of = 25;
 }
 
 // Internal exact phrase scoring request. `phrase_leg` indexes `query.fields`.
