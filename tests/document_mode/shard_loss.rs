@@ -298,18 +298,22 @@ async fn lose_each_shard(fleet: &Fleet, kind: &str, rpc: Option<&'static str>) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_dense_document_page_goes_on_without_a_shard_lost_at_any_phase() {
-    let fleet = fleet().await;
-    for rpc in [None, Some("SearchShard"), Some("ExpandParents")] {
+    let mut fleet = fleet().await;
+    for rpc in [None, Some("StreamSearch"), Some("ExpandParents")] {
         lose_each_shard(&fleet, "dense", rpc).await;
     }
+    fleet.coordinator = fleet.coordinator.clone().with_stream_search(false);
+    lose_each_shard(&fleet, "dense", Some("SearchShard")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lexical_document_page_goes_on_without_a_shard_lost_at_any_phase() {
-    let fleet = fleet().await;
-    for rpc in [None, Some("Bm25Query"), Some("ExpandParents")] {
+    let mut fleet = fleet().await;
+    for rpc in [None, Some("Bm25QueryStream"), Some("ExpandParents")] {
         lose_each_shard(&fleet, "lexical", rpc).await;
     }
+    fleet.coordinator = fleet.coordinator.clone().with_bm25_stream(false);
+    lose_each_shard(&fleet, "lexical", Some("Bm25Query")).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
