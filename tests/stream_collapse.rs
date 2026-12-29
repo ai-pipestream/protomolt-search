@@ -10,6 +10,7 @@
 mod common;
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService as _;
@@ -111,9 +112,8 @@ async fn start_shard(
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
     feeder.await.unwrap();
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest::vectors_only(vectors, DIM as u32))
-        .await
-        .unwrap();
+    let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
+    tx.send(batch).await.unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
     (addr, handle)
@@ -158,9 +158,8 @@ async fn start_fixture() -> Fixture {
     Fixture {
         stream: CoordinatorServiceImpl::new(addrs.clone())
             .with_stream_search(true)
-            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
-        bidi: CoordinatorServiceImpl::new(addrs)
-            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+            .with_vector_field("vector", TEST_MODEL),
+        bidi: CoordinatorServiceImpl::new(addrs).with_vector_field("vector", TEST_MODEL),
         corpus,
         handles,
         mock,
@@ -184,7 +183,7 @@ async fn document_search(
     coordinator
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             request_id: String::new(),
             k,
             vector: query.to_vec(),
@@ -357,7 +356,7 @@ async fn plain_streaming_search_is_untouched() {
         .stream
         .search(tonic::Request::new(SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             request_id: String::new(),
             k: 5,
             vector: query.clone(),
@@ -394,15 +393,14 @@ async fn lineage_free_shards_self_parent() {
         .await
         .unwrap();
     let (tx, rx) = mpsc::channel(4);
-    tx.send(AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32))
-        .await
-        .unwrap();
+    let batch = AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32, TEST_MODEL);
+    tx.send(batch).await.unwrap();
     drop(tx);
     client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
 
     let coordinator = CoordinatorServiceImpl::new(vec![addr])
         .with_stream_search(true)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
     let streamed = document_search(&coordinator, &corpus[..DIM], 3).await;
     assert_eq!(streamed.hits.len(), 3);
     const SELF_PARENT_TAG: u64 = 1 << 63;

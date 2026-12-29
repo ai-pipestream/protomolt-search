@@ -457,7 +457,8 @@ async fn the_real_planes_policy_length_reaches_an_agent_that_asked_for_none() {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         lease_ms: 15_000,
         ..Default::default()
-    });
+    })
+    .with_a_still_clock();
     let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
     let agent = agent_over(channel_to(service), "policy");
     run_loops(&agent, Duration::from_secs(61)).await;

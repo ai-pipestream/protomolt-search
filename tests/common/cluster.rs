@@ -2,6 +2,7 @@
 //! its documents, then its vectors (so document ids and vector slots align).
 
 use pipestream_search::harness::start_empty_node;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::{
@@ -75,6 +76,7 @@ pub async fn load_linked_shard(mut client: NodeLink, spec: ShardSpec) {
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 spec.vectors,
                 spec.dim,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();

@@ -7,6 +7,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
 use common::mock::start_mock_analysis;
@@ -32,6 +33,8 @@ use tonic::Request;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "placement_plan/the_optional_filter_narrows_the_dry_run.rs"]
+mod the_optional_filter_narrows_the_dry_run;
 use dir::tempdir;
 
 const BITS: u32 = 9;
@@ -139,6 +142,7 @@ fn config(shard: usize) -> NodeConfig {
         integers.push("placement".to_string());
     }
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: None,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".to_string()],
@@ -287,17 +291,6 @@ async fn the_dry_run_counts_what_a_hand_evaluation_counts() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_optional_filter_narrows_the_dry_run() {
-    let (coordinator, _handles) = cluster().await;
-    let response = plan(&coordinator, &tree(), "court == \"ca9\"")
-        .await
-        .unwrap();
-    check(&response, &expected(|r| r.court == "ca9"));
-    let response = plan(&coordinator, &tree(), "!has(year)").await.unwrap();
-    check(&response, &expected(|r| r.year.is_none()));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_dry_run_refuses_by_name() {
     let (coordinator, _handles) = cluster().await;
     let mut default_first = tree();
@@ -397,6 +390,7 @@ async fn logged_shard(dir: &Path, analysis_addr: &str, corpus: &[f32]) -> (PathB
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &corpus[..DIM * 64]);
     let index_path = dir.join("shard.tv");
     let (addr, _handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.clone()),
         analysis_addr: Some(analysis_addr.to_string()),
         wal: true,
@@ -443,9 +437,8 @@ async fn logged_shard(dir: &Path, analysis_addr: &str, corpus: &[f32]) -> (PathB
     let vectors = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in vectors.chunks(50 * DIM) {
-            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
-                .await
-                .unwrap();
+            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
+            tx.send(batch).await.unwrap();
         }
     });
     let added = client
@@ -654,6 +647,7 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &corpus[..DIM * 64]);
     let index_path = dir.join("archive.tv");
     let (addr, _handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path.clone()),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         wal: true,
@@ -708,9 +702,8 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
     let vectors = corpus.to_vec();
     tokio::spawn(async move {
         for chunk in vectors.chunks(50 * DIM) {
-            tx.send(AddVectorsRequest::vectors_only(chunk.to_vec(), 0))
-                .await
-                .unwrap();
+            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
+            tx.send(batch).await.unwrap();
         }
     });
     let added = client

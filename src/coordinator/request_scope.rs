@@ -75,6 +75,8 @@ struct ScopeState {
     /// Whether a relay shard reported a timeout below it in this run.
     relay_timed_out: Vec<bool>,
     lost_targets: HashSet<String>,
+    /// The nodes a relay's caller already goes on without.
+    told_left_out: Vec<String>,
     issues: Vec<QueryIssue>,
     stats: Vec<ShardQueryStats>,
     /// Rows kept from shards that stopped answering, each with the
@@ -161,6 +163,7 @@ impl RequestScope {
                 relayed: vec![Vec::new(); shards],
                 relay_timed_out: vec![false; shards],
                 lost_targets: HashSet::new(),
+                told_left_out: Vec::new(),
                 issues: Vec::new(),
                 stats: Vec::new(),
                 retained: HashMap::new(),
@@ -402,6 +405,12 @@ impl RequestScope {
         let partial =
             self.allows_partial() || (self.serves_without_rows() && issues.iter().all(lacks_rows));
         complete_or_refused(shard, status, &issues, partial)?;
+        // A node the relay was told to leave out is listed already.
+        let known = self.state().left_out(shard);
+        let issues: Vec<QueryIssue> = issues
+            .into_iter()
+            .filter(|issue| !(is_shard_loss(issue) && known.contains(&issue.target)))
+            .collect();
         for reason in issues.iter().map(|issue| issue.reason) {
             if let Ok(reason) = QueryIssueReason::try_from(reason) {
                 self.ledger.issue(&self.primaries[shard], reason);
@@ -528,6 +537,7 @@ impl RequestScope {
 mod coming_back;
 #[cfg(test)]
 mod coverage_tests;
+mod left_out;
 mod lexical_basis;
 mod stages;
 

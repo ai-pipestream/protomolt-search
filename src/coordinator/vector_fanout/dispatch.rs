@@ -341,6 +341,7 @@ impl CoordinatorServiceImpl {
             filters: Arc::new(filters.clone()),
             share_floors: ask.stage != QueryStage::DenseSeed,
             shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
+            left_out: Arc::new((0..n_nodes).map(|shard| self.left_out(shard)).collect()),
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),

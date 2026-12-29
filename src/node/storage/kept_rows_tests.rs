@@ -46,7 +46,8 @@ async fn shard_that_kept_at(
 /// What the process tries by itself, and what the shard says to it.
 fn own_writes(config: &NodeConfig, node: &NodeServiceImpl) -> Vec<Result<(), Status>> {
     let backend = crate::harness::embedded_backend_request(DIM, 4, &[0.0; DIM], &[1.0; DIM]);
-    let vector = AddVectorsRequest::vectors_only(vec![0.5; DIM], DIM as u32);
+    let vector =
+        AddVectorsRequest::vectors_only(vec![0.5; DIM], DIM as u32, crate::harness::TEST_MODEL);
     let document = MaterializedDocument {
         doc: AddDocumentsRequest::default(),
         analyzed: crate::analyzer::analyze_document_native("text", Some(&body_spec())).unwrap(),
@@ -318,7 +319,7 @@ async fn a_deleted_row_in_the_log_counts_as_deleted() {
             }
             let request = tonic::Request::new(HealthRequest {});
             let health = node.health(request).await.unwrap().into_inner();
-            let request = tonic::Request::new(GetVectorBackendRequest {});
+            let request = tonic::Request::new(GetVectorBackendRequest::default());
             let backend = node.get_vector_backend(request).await.unwrap().into_inner();
             let counts = (health.live_docs, health.deleted_docs, backend.deleted_docs);
             assert_eq!(counts, (2, 1, 1), "offset {offset}, restored {restored}");

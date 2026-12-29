@@ -77,8 +77,7 @@ positions.
 Phrases are served on the flat and fused lexical routes, on the single
 lexical leaf, on the clauses of a Boolean query, and on the lexical leg of a
 hybrid search, where they gate that leg alone. Boosts reject them.
-Score stages, stats, cardinality, and projections are rejected alongside a
-phrase.
+Score stages, stats, cardinality, and projections are served beside a phrase.
 
 There is also a separate glossary feature: `SearchService.PhraseSearch` adds
 BM25 evidence for **registered** multiword concepts loaded from a TSV file

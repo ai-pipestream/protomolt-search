@@ -40,7 +40,11 @@ async fn write_two_rows(port: u16) {
         analysis: Some(crate::analyzer::body_spec()),
         ..Default::default()
     };
-    let vector = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 1), DIM as u32);
+    let vector = AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, 1),
+        DIM as u32,
+        crate::harness::TEST_MODEL,
+    );
     let documents = tokio_stream::iter([document.clone(), document]);
     client.add_documents(documents).await.unwrap();
     let vectors = tokio_stream::iter([vector]);

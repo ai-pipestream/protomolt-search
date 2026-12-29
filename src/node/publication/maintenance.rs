@@ -228,7 +228,7 @@ impl NodeServiceImpl {
             }
             Status::failed_precondition(error)
         })?;
-        install_prepared_serving_state(&mut guard, prepared, stats_epoch);
+        install_prepared_serving_state(&mut guard, prepared, stats_epoch, None);
         self.verify_maintenance_decision(source, index_key, catalog, &intent)?;
         drop(guard);
         Ok(intent)

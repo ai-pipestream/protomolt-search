@@ -50,14 +50,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut client = NodeServiceClient::connect(format!("http://{node}")).await?;
 
     let single = Bm25QueryRequest {
-        analysis_fingerprint: 0,
-        explain: false,
-        highlight: None,
-        projections: Vec::new(),
-        filter: None,
-        map_facet_fields: Vec::new(),
-        score_stages: Vec::new(),
-        facet_fields: Vec::new(),
         terms: terms.clone(),
         k,
         global_doc_count: doc_count,
@@ -65,35 +57,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         global_doc_frequencies: dfs.clone(),
         k1: 1.2,
         b: 0.75,
-        min_score: 0.0,
-        fields: Vec::new(),
-        expected_stats_epoch: 0,
-        expected_stats_incarnation: Vec::new(),
-        range_facet_fields: Vec::new(),
-        geo_filters: Vec::new(),
-        stats_fields: Vec::new(),
-        cardinality_fields: Vec::new(),
-        phrase: None,
+        ..Default::default()
     };
     // Exactly what `fanout_bm25_fused` sends: the per-field stats move
     // into the leg and the flat fields go empty.
     let fused = Bm25QueryRequest {
-        analysis_fingerprint: 0,
-        explain: false,
-        highlight: None,
-        projections: Vec::new(),
-        filter: None,
-        map_facet_fields: Vec::new(),
-        score_stages: Vec::new(),
-        facet_fields: Vec::new(),
-        terms: Vec::new(),
         k,
         global_doc_count: doc_count,
-        global_total_doc_length: 0,
-        global_doc_frequencies: Vec::new(),
-        k1: 0.0,
-        b: 0.0,
-        min_score: 0.0,
         fields: vec![Bm25FieldLeg {
             field: field.clone(),
             terms: terms.clone(),
@@ -110,15 +80,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             analysis_fingerprint: 0,
             phrase: None,
         }],
-        // Same reasoning as the fingerprint: hand-typed stats carry no
-        // epoch claim.
-        expected_stats_epoch: 0,
-        expected_stats_incarnation: Vec::new(),
-        range_facet_fields: Vec::new(),
-        geo_filters: Vec::new(),
-        stats_fields: Vec::new(),
-        cardinality_fields: Vec::new(),
-        phrase: None,
+        // Nor do hand-typed stats carry an epoch claim.
+        ..Default::default()
     };
 
     println!("{node}  terms {terms:?}  k={k}");

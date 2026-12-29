@@ -31,8 +31,8 @@ use validate::{first_existing_artifact, validate_config};
 pub struct EmbeddedSearch {
     coordinator: CoordinatorServiceImpl,
     collections: crate::collections::CollectionSet,
-    /// The shards, reached in-process through [`crate::link::NodeWay::Local`]:
-    /// the same handlers the network serves, with no HTTP/2 between.
+    /// The shards, reached in-process through [`NodeLink::local`]: the
+    /// same handlers the network serves, with no HTTP/2 between.
     nodes: Vec<Arc<NodeServiceImpl>>,
     document_catalog: Option<Arc<DocumentCatalog>>,
 }

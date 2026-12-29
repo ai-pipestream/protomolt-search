@@ -11,6 +11,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_empty_node, start_opened_node, unit_vectors};
@@ -84,10 +85,7 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         let (addr, handle) = start_empty_node(NodeConfig {
             index_path: Some(index_path.clone()),
             slot_offset: start as u64,
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         })
         .await;
         let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -99,6 +97,7 @@ async fn start_fixture(tag: &str, rows_per_shard: &[usize]) -> Fixture {
         node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             fixture.corpus[start * DIM..(start + rows) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -129,10 +128,7 @@ impl Fixture {
             let (addr, handle) = start_opened_node(NodeConfig {
                 index_path: Some(index_path.clone()),
                 slot_offset: *slot_offset,
-                ..pipestream_search::harness::stated_embedding(
-                    pipestream_search::harness::TEST_MODEL,
-                    DIM,
-                )
+                ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
             })
             .await;
             self.addrs.push(addr);
@@ -159,7 +155,7 @@ impl Fixture {
             field: "vector",
             collection: String::new(),
             profile_id: "held-out-4096".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             queries: &self.queries,
             dimensions: DIM as u32,
             ks: vec![K],
@@ -187,7 +183,7 @@ fn dense_leaf(
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 execution_mode: execution as i32,
                 precision: precision as i32,

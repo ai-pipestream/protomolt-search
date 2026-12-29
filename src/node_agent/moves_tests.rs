@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use tonic::transport::Channel;
 
@@ -39,6 +38,7 @@ pub(super) enum Writes {
 pub(super) struct Move {
     dir: PathBuf,
     pub(super) plane: Channel,
+    clock: DurableControlPlane,
     pub(super) a: NodeAgent,
     pub(super) old_addr: String,
     pub(super) c: NodeAgent,
@@ -65,7 +65,9 @@ impl Move {
             compact_segments: u32::MAX,
             merge_rows: 0,
             ..Default::default()
-        });
+        })
+        .with_a_still_clock();
+        let clock = plane.clone();
         let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
         let [a, c] = ["a", "c"].map(|node_id| {
             let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
@@ -87,6 +89,7 @@ impl Move {
         let it = Arc::new(Self {
             dir,
             plane,
+            clock,
             a,
             old_addr,
             c,
@@ -167,7 +170,7 @@ impl Move {
     }
 
     pub(super) async fn lose(&self, node: &NodeAgent) {
-        lose(&mut self.control(), node).await;
+        lose(&self.clock, node).await;
     }
 
     /// What says that the shard of `a` is closed.
@@ -212,7 +215,8 @@ impl Move {
 }
 
 /// The plane hears nothing from `node` any more, and takes it for lost.
-pub(super) async fn lose(control: &mut ClusterControlClient<Channel>, node: &NodeAgent) {
+pub(super) async fn lose(clock: &DurableControlPlane, node: &NodeAgent) {
+    let mut control = node.control().await.unwrap();
     let last = RenewNodeLeaseRequest {
         node_id: node.node_id().into(),
         lease_token: node.lease().unwrap().lease_token,
@@ -220,17 +224,13 @@ pub(super) async fn lose(control: &mut ClusterControlClient<Channel>, node: &Nod
         lease_ms: 1_000,
         ..Default::default()
     };
-    control.renew_node_lease(last).await.unwrap();
+    let lease = control.renew_node_lease(last).await.unwrap().into_inner();
+    clock.let_pass(lease.lease_ms);
+    let request = ReconcileClusterRequest::default();
+    let plan = control.reconcile_cluster(request).await.unwrap();
     let is_lost =
         |it: &ClusterNode| it.node_id == node.node_id() && it.state() == ClusterNodeState::Expired;
-    loop {
-        let request = ReconcileClusterRequest::default();
-        let plan = control.reconcile_cluster(request).await.unwrap();
-        if plan.into_inner().nodes.iter().any(is_lost) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    assert!(plan.into_inner().nodes.iter().any(is_lost));
 }
 
 /// The move comes to its end while a client writes to where the route leads,

@@ -70,7 +70,11 @@ impl Restarted {
         link.flush(FlushRequest {}).await.unwrap();
         let kept = [N_DOCS, N_DOCS + 1].map(|id| fleet_document(id, false));
         link.add_documents(tokio_stream::iter(kept)).await.unwrap();
-        let near = AddVectorsRequest::vectors_only(fleet_corpus()[..DIM].to_vec(), DIM as u32);
+        let near = AddVectorsRequest::vectors_only(
+            fleet_corpus()[..DIM].to_vec(),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
         link.add_vectors(tokio_stream::iter([near])).await.unwrap();
         let last = node.flush_before_exit().await;
         last.flushed.unwrap();
