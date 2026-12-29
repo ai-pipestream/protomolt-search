@@ -86,6 +86,7 @@ impl DurableControlPlane {
             tombstones: output.tombstones,
             confirmed: true,
             closed: String::new(),
+            is_of_an_earlier_primary: false,
         })
     }
 

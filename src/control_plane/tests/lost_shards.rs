@@ -105,8 +105,8 @@ fn a_new_primary_is_routed_to_while_another_shard_is_lost() {
     assert_eq!(cluster.routes(LONG), [route(("b", "left"), "c"), lost]);
     let a = join(&cluster.plane, "a", LONG);
     cluster.report(&a, "right", ShardReplicaRole::Primary, LONG);
-    // The plane has not forgotten the copy of `left` there either.
-    let both = [route(("b", "left"), "a"), route(("a", "right"), "")];
+    // The copy of `left` there does not have what `b` has taken since.
+    let both = [route(("b", "left"), "c"), route(("a", "right"), "")];
     assert_eq!(cluster.routes(LONG), both);
 }
 

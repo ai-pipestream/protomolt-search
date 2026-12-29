@@ -81,6 +81,9 @@ mod ingest;
 mod shard;
 use shard::{client, counts, flush, health, ingest_documents, ingest_range, signature};
 
+#[path = "replica_bootstrap/former_primary.rs"]
+mod former_primary;
+
 const DOCS: usize = 40;
 
 fn shard_config(index_path: PathBuf) -> NodeConfig {

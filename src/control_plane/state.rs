@@ -119,6 +119,11 @@ pub(super) struct StoredReplica {
     /// when it does. A closed copy is never ready.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub(super) closed: String,
+    /// Whether another copy has become the primary since this one was made. It
+    /// does not get the rows that the primary has taken from then on, so no search
+    /// goes to it before it is made again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) is_of_an_earlier_primary: bool,
 }
 
 impl StoredReplica {

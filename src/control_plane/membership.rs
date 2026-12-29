@@ -182,8 +182,9 @@ impl DurableControlPlane {
         }
         // The plane gives the roles. A node reads its own from a plan, and
         // another copy can have become the primary since.
-        let recorded = state.replicas.get(&key).map(|held| held.role);
-        let role = recorded.unwrap_or(role);
+        let recorded = state.replicas.get(&key);
+        let role = recorded.map_or(role, |held| held.role);
+        let is_of_an_earlier_primary = recorded.is_some_and(|held| held.is_of_an_earlier_primary);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -205,6 +206,7 @@ impl DurableControlPlane {
                 tombstones: replica.tombstones,
                 confirmed: true,
                 closed: replica.closed,
+                is_of_an_earlier_primary,
             },
         );
         state.revision = revision;
