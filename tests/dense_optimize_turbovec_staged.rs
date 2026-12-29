@@ -7,7 +7,7 @@ mod common;
 #[path = "common/one_trial.rs"]
 mod one_trial;
 
-use common::policy::{assert_auto_follows, with_staged_faster};
+use common::policy::{assert_auto_follows, with_latencies};
 use common::{start_node, unit_vectors};
 use libtest_mimic::{Completion, Failed, Trial};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
@@ -163,9 +163,13 @@ async fn run_staged_turbovec_optimize() {
     // Whether the engine's staged scan timed faster than its exhaustive scan
     // on this host decided the answers above. The staged points themselves
     // serve once their latencies are fixed.
-    let serving = CoordinatorServiceImpl::new(vec![addr])
-        .with_dense_execution_policy(with_staged_faster(doc));
+    let bare = CoordinatorServiceImpl::new(vec![addr]);
+    let faster = with_latencies(doc.clone(), true);
+    let serving = bare.clone().with_dense_execution_policy(faster);
     assert_staged_auto_serves(&serving).await;
+    let slower = with_latencies(doc, false);
+    let refused = bare.with_dense_execution_policy(slower.clone());
+    assert_installed_policy_answers(&refused, &slower).await;
     let _ = std::fs::remove_dir_all(dir);
     handle.abort();
 }
