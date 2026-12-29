@@ -224,7 +224,7 @@ impl CoordinatorServiceImpl {
             }
             let (exact, held) = (
                 health.exact_vector_rows,
-                health.num_vectors.max(health.bm25_docs),
+                crate::node_agent::host::rows_of(&health),
             );
             sidecar.rows = sidecar.rows.saturating_add(exact);
             if exact < held {

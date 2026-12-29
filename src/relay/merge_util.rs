@@ -6,7 +6,8 @@ use tonic::Status;
 use crate::coordinator::RequestFilters;
 use crate::pb::HealthResponse;
 
-use super::health::{health_span, merge_health};
+use super::health::merge_health;
+use crate::node_agent::host::rows_of;
 
 /// OR one child's per-column flags into the accumulator, which every
 /// child must size the same way.
@@ -154,7 +155,7 @@ pub(super) fn child_ranges(
     merge_health(collection, children, reports)?;
     Ok(reports
         .iter()
-        .map(|r| (r.slot_offset, health_span(r)))
+        .map(|r| (r.slot_offset, rows_of(r)))
         .collect())
 }
 

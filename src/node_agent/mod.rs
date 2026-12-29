@@ -23,7 +23,7 @@ mod files;
 pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;
-mod host;
+pub(crate) mod host;
 mod image;
 mod layout;
 #[cfg(test)]
