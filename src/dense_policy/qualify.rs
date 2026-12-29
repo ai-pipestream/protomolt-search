@@ -35,7 +35,34 @@ pub enum Qualification {
     Unqualified(String),
 }
 
+/// How near a policy's points come to a request, nearest last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Measured {
+    /// No point has the key's shape.
+    Nothing,
+    /// A point has the shape, for another request.
+    Shape,
+    /// A point describes the request, whether it qualifies or not.
+    Request,
+}
+
 impl DenseExecutionPolicy {
+    /// How near the points come to `key`: of two shapes a request could run
+    /// in, the one measured nearer is the one whose verdict explains it.
+    pub fn measured(&self, key: &RequestKey) -> Measured {
+        let nearness = |point: &DensePolicyPoint| {
+            if matches(point, key) {
+                Measured::Request
+            } else if point.shape == key.shape as i32 {
+                Measured::Shape
+            } else {
+                Measured::Nothing
+            }
+        };
+        let points = self.points().iter().map(nearness);
+        points.max().unwrap_or(Measured::Nothing)
+    }
+
     /// The fastest point the key matches exactly whose measured recall meets
     /// the target and whose approximate p50 is at most the document's
     /// `max_speed_ratio_ppm` of the exhaustive one: lowest p50, then fewest

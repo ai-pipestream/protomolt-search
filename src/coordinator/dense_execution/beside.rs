@@ -5,6 +5,10 @@
 //! whole round trip to the farthest shard. The scan needs none of it: once the
 //! coordinator has heard from every shard, the two go out together, and the
 //! scan's answer counts only when the shards' answers allow it.
+//!
+//! One thing it does need: whether the shards walk a graph, where walks do not
+//! stream. They said so with their last answer, and the scan goes by that.
+//! When an answer says otherwise, the scan runs again on the right transport.
 
 use std::future::Future;
 use std::pin::pin;
@@ -13,24 +17,28 @@ use super::fleet::ShardRead;
 use super::*;
 
 impl CoordinatorServiceImpl {
-    /// Run `scan` over the shards, and return what it found with the rows
-    /// the fleet holds. `scan` runs beside the read of the shards' vector
-    /// backends when the coordinator knows them all, and after it otherwise.
-    /// It runs again when a shard's primary did not answer that read: what the
-    /// read says of such a shard decides who is asked. A relay that refused is
-    /// asked once more without the nodes below it that `scan` lost.
+    /// Run `scan` over the shards on the transport that `transport` names for
+    /// a fleet that walks a graph or does not, and return what it found with
+    /// the rows the fleet holds. `scan` runs beside the read of the shards'
+    /// vector backends when the coordinator knows them all, and after it
+    /// otherwise. It runs again when a shard's primary did not answer that
+    /// read, as what the read says of such a shard decides who is asked, and
+    /// when the read names another transport than the shards did before. A
+    /// relay that refused is asked once more without the nodes below it that
+    /// `scan` lost.
     pub(in crate::coordinator) async fn scan_checked<T, S>(
         &self,
-        scan: impl Fn() -> S,
+        transport: impl Fn(bool) -> DenseTransport,
+        scan: impl Fn(DenseTransport) -> S,
     ) -> Result<(T, u64), Status>
     where
         S: Future<Output = Result<T, Status>>,
     {
-        if !self.knows_every_shard() {
-            let rows = self.search_vector_identity().await?.rows;
-            return Ok((scan().await?, rows));
-        }
-        let mut early = Box::pin(scan());
+        let Some(expected) = self.expected_transport(&transport) else {
+            let fleet = self.search_vector_identity().await?;
+            return Ok((scan(transport(fleet.walks)).await?, fleet.rows));
+        };
+        let mut early = Box::pin(scan(expected));
         let mut found = None;
         let mut reads = {
             let mut reads = pin!(self.read_backends(true, self.request_deadline()));
@@ -50,18 +58,43 @@ impl CoordinatorServiceImpl {
             }
             reads = self.read_without_lost_nodes(reads).await?;
         }
-        if reads.iter().all(ShardRead::by_primary) {
-            let rows = self.agreed_identity(reads, true)?.rows;
-            let answer = match found {
-                Some(answer) => answer,
-                None => early.await,
-            };
-            return Ok((answer?, rows));
+        // Without a failure, judging the answers records nothing that a
+        // dropped run would take with it.
+        let by_primaries = reads.iter().all(ShardRead::by_primary);
+        if !by_primaries {
+            drop(early);
+            self.forget_dropped_run();
+            let fleet = self.agreed_identity(reads, true)?;
+            return Ok((scan(transport(fleet.walks)).await?, fleet.rows));
         }
-        drop(early);
-        self.forget_dropped_run();
-        let rows = self.agreed_identity(reads, true)?.rows;
-        Ok((scan().await?, rows))
+        let fleet = self.agreed_identity(reads, true)?;
+        let actual = transport(fleet.walks);
+        if actual != expected {
+            drop(early);
+            self.forget_dropped_run();
+            return Ok((scan(actual).await?, fleet.rows));
+        }
+        let answer = match found {
+            Some(answer) => answer,
+            None => early.await,
+        };
+        Ok((answer?, fleet.rows))
+    }
+
+    /// The transport a scan may start on before the shards are asked, by
+    /// what they said last. `None` when that is not known, or when the scan
+    /// has to wait for the shards for another reason.
+    fn expected_transport(
+        &self,
+        transport: impl Fn(bool) -> DenseTransport,
+    ) -> Option<DenseTransport> {
+        if !self.knows_every_shard() {
+            return None;
+        }
+        match self.health.walks(&self.node_addrs) {
+            Some(walks) => Some(transport(walks)),
+            None => Some(transport(false)).filter(|only| *only == transport(true)),
+        }
     }
 
     /// Whether every shard has said before what it holds, and no failure
@@ -117,7 +150,7 @@ mod tests {
                     vector: vec![0.25; DIM],
                     ..Default::default()
                 };
-                let searched = coordinator.search_with_evidence(request, false).await;
+                let searched = coordinator.search_with_evidence(request, false, None).await;
                 let (_, exec) = searched.unwrap();
                 let case = format!("streamed {streamed}, beside {beside}");
                 assert_eq!(exec.evidence.rows, 5, "{case}");

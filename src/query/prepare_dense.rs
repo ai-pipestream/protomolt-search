@@ -39,9 +39,7 @@ impl PolicyKnobs {
             patience_hops: patience.map(|(_, hops)| hops),
             filter_strategy: plan.filter_strategy as i32,
             enumerate_all: plan.route == Route::EnumerateAll,
-            staged_selection: plan.route == Route::Staged
-                || (plan.route == Route::Fp32Pool
-                    && plan.pool_selection == crate::pb::DenseTechnique::BitplaneStaged),
+            staged_selection: crate::coordinator::plan_is_staged(plan),
         }
     }
 }
@@ -56,6 +54,9 @@ pub(super) struct DensePlan {
     pub(super) policy_depth: Option<u32>,
     /// Physical rows across the fleet, the depth an FP32 row scan fetches.
     pub(super) rows: u64,
+    /// The transport the planned selection runs over; `None` without a
+    /// dense leaf.
+    pub(super) transport: Option<crate::coordinator::DenseTransport>,
     pub(super) knobs: PolicyKnobs,
     /// Whether the single dense leaf rescores a quantized candidate pool
     /// in FP32.
@@ -92,6 +93,7 @@ pub(super) async fn resolve_dense(base: &Base<'_>, filter: &str) -> Result<Dense
             plan: None,
             policy_depth: None,
             rows: 0,
+            transport: None,
             knobs: PolicyKnobs::default(),
             fp32_pool: false,
             quality: None,
@@ -120,6 +122,7 @@ pub(super) async fn resolve_dense(base: &Base<'_>, filter: &str) -> Result<Dense
         policy_depth: point.map(|p| p.candidates),
         execution: Some(planned.outcome),
         rows: planned.rows,
+        transport: Some(planned.transport),
         fp32_pool: false,
         plan: Some(planned.plan),
         quality: None,

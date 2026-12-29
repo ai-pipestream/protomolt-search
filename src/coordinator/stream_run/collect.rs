@@ -6,8 +6,8 @@ use crate::coordinator::stream_transport::{
 };
 
 impl StreamRun<'_> {
-    /// A stream ends at its summary unless a row stream resolves rerank
-    /// candidates afterwards.
+    /// A stream ends at its summary unless the rerank candidates of the
+    /// answer's hits are resolved afterwards.
     fn ends_at_summary(&self) -> bool {
         self.identity_limits.is_none()
     }
@@ -352,6 +352,7 @@ impl StreamRun<'_> {
         batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
         let update = self.collector.batch(shard, batch, self.query.k)?;
+        (self.fanout.held).identities(self.collector.identity_bytes())?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }

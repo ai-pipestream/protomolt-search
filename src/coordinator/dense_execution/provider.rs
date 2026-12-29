@@ -79,12 +79,17 @@ impl DenseProviderFacts {
 
     /// Whether the provider exposes a configured approximate traversal.
     pub(super) fn configured_ann(&self) -> bool {
-        matches!(
-            self.quality,
-            crate::pb::VectorQualityContract::ConfiguredAnn
-                | crate::pb::VectorQualityContract::ProbabilisticBound
-        )
+        is_configured_ann(self.quality)
     }
+}
+
+/// Whether a quality contract is that of a configured approximate traversal.
+pub(super) fn is_configured_ann(quality: crate::pb::VectorQualityContract) -> bool {
+    matches!(
+        quality,
+        crate::pb::VectorQualityContract::ConfiguredAnn
+            | crate::pb::VectorQualityContract::ProbabilisticBound
+    )
 }
 
 /// Per-shard descriptors folded into one fleet-wide agreement.

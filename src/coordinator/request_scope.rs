@@ -145,6 +145,8 @@ pub(crate) struct RequestScope {
     primaries: Vec<String>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
+    /// The memory of the rows its finished streams collected.
+    results: Mutex<Vec<super::ResultHold>>,
 }
 
 impl RequestScope {
@@ -161,6 +163,7 @@ impl RequestScope {
             query_deadline: now + policy.budget,
             primaries,
             ledger,
+            results: Mutex::default(),
             state: Mutex::new(ScopeState {
                 shards: vec![Coverage::Unplanned; shards],
                 below: vec![None; shards],
@@ -180,6 +183,27 @@ impl RequestScope {
                 behind_backend: vec![false; shards],
             }),
         }
+    }
+
+    /// Hold the rows of a finished stream until the request has its answer.
+    pub(crate) fn hold_results(&self, hold: super::ResultHold) {
+        let mut results = self.results.lock().expect("request scope poisoned");
+        results.push(hold);
+    }
+
+    /// Gives back what [`Self::hold_results`] holds when it is dropped. Tasks
+    /// that still close streams keep the scope itself for longer.
+    pub(crate) fn until_answered(&self) -> impl Drop + '_ {
+        struct Answered<'a>(&'a RequestScope);
+        impl Drop for Answered<'_> {
+            fn drop(&mut self) {
+                let results = self.0.results.lock();
+                results
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+            }
+        }
+        Answered(self)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ScopeState> {

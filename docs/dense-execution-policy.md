@@ -172,8 +172,42 @@ advertising `staged_top_k` fleet-wide.
 segmented shard advertises `staged_top_k` only while the writable tail itself
 holds at least `32,768` eligible rows; after sealing a segment, staging stays
 off until the tail regrows past `32,768` rows. Staged selection is `UNARY`
-only: streaming coordinators do not advertise it, and nodes refuse it on the
-streaming route.
+only: nodes refuse it on the streaming route.
+
+## Transport of a single dense leaf
+
+`--stream-search` is on by default. A single dense leaf on such a
+coordinator streams, unless its plan needs a technique only the unary route
+has; that request runs unary and returns what a unary coordinator returns:
+
+| The plan | Runs | `DenseExecutionOutcome.unary_reason` |
+|---|---|---|
+| `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
+| `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
+| an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`, the default) | `UNARY` | `HNSW_WALK` |
+| any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
+| the dense leg of an `RRF`, `SCORE_BLEND` or `CASCADE` composite | `UNARY` | `COMPOSITE_LEG` |
+| anything else | `STREAMING` | `UNSPECIFIED` |
+
+The planner asks the streaming route first. Only when it qualifies no point
+(and the policy did not drift) does it ask the unary route, so a point
+measured on either route keeps serving after the default changed, and a
+drift is counted once. On a provider that can only approximate, the streaming
+route may have no plan at all; a `UNARY` point still serves there.
+When no point qualifies on either route, the exhaustive scan streams and
+`fallback_reason` is the verdict on the route whose points come nearest to the
+request: those measured for it, then those measured for another `k`, filter or
+precision.
+`DenseExecutionOutcome.shape` names the transport that ran.
+
+A walk gets one answer per shard by default because streaming made it slower:
+1.7 to 3.2 times as long for the same rows (#251). `--stream-hnsw` streams it.
+`optimize()` measures the transport the fleet's searches run over. `QueryStream`
+always streams, because its progress comes from the stream.
+
+`tests/stream_search_default.rs` holds the streamed and unary
+answers to each other and to an exhaustive monolithic reference on shards
+past the 32,768-row bit-plane threshold.
 
 ## optimize()
 
@@ -185,6 +219,10 @@ produces the policy:
   fleet's dimension, at least 64 of them: a sweep with fewer is refused
   (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
   serves on a p50 that over a handful of queries is noise.
+- **Shape.** The points carry the shape the coordinator serves the measured
+  techniques in: `STREAMING` for graph walks under `--stream-search` and
+  `--stream-hnsw`, `UNARY` for every other walk and for staged selection,
+  which no stream has.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
   fleet discovery reported the `fp32_sidecar` capability, reranked `FP32`),
   the coordinator runs an untimed exhaustive warm-up `Query` before timing

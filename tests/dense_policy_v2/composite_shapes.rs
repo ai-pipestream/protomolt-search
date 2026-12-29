@@ -6,8 +6,8 @@ use common::fit_calibration;
 use pipestream_search::harness::{fake_ann, seeded_index};
 use pipestream_search::pb::{
     selection_score_strategy as strat, BlendScore, CascadeScore, CompositeSearchStrategy,
-    DecomposedScore, FusionMode, HybridLegOptions, HybridSearchRequest, LexicalQuery, RrfScore,
-    SelectionOperator, SelectionScoreStrategy,
+    DecomposedScore, DenseUnaryReason, FusionMode, HybridLegOptions, HybridSearchRequest,
+    LexicalQuery, RrfScore, SelectionOperator, SelectionScoreStrategy,
 };
 
 fn composite_request(
@@ -282,6 +282,7 @@ async fn composite_and_hybrid_routes_classify_decomposed_streaming_and_unary_leg
             .coordinator
             .clone()
             .with_stream_search(stream)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         assert_decomposed_avoids_staged(&coordinator, &qvec).await;
         for strategy in [
@@ -328,6 +329,7 @@ async fn a_streaming_point_qualifies_single_leaf_streams_only() {
             .coordinator
             .clone()
             .with_stream_search(stream)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         // A decomposed composite streams its dense leg whatever the
         // coordinator's own transport is, under a floor the lexical leg
@@ -364,5 +366,39 @@ async fn a_streaming_point_qualifies_single_leaf_streams_only() {
         // A route no point measures and a point that does not qualify are
         // fallbacks under a policy that still describes the fleet.
         assert_eq!(dense_policy_drifts(&coordinator), 0, "stream={stream}");
+    }
+}
+
+/// Where walks do not stream, AUTO serves a walk from the point measured on
+/// the unary route, and streams it only when no such point was measured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_auto_walk_takes_the_unary_point_where_walks_do_not_stream() {
+    let fleet = start_hnsw_fleet(2, 1200, 0x4A5E_8103, false).await;
+    let live = fleet.coordinator.live_dense_identity().await.unwrap();
+    let qvec = unit_vectors(1, DIM, 0x4A5E_8104);
+    let both = graph_policy(&live, 5, 24, None);
+    let only_streaming = streaming_walk_policy(&live, 5, 24);
+    let streams = (
+        DenseExecutionShape::Streaming,
+        DenseUnaryReason::Unspecified,
+    );
+    let walks = (DenseExecutionShape::Unary, DenseUnaryReason::HnswWalk);
+    for (policy, stream_hnsw, ran) in [
+        (&both, true, streams),
+        (&both, false, walks),
+        (&only_streaming, true, streams),
+        (&only_streaming, false, streams),
+    ] {
+        let coordinator = (fleet.coordinator.clone())
+            .with_stream_search(true)
+            .with_stream_hnsw(stream_hnsw)
+            .with_dense_execution_policy(policy.clone());
+        let request = dense_request(&qvec, 5, DenseExecutionMode::Auto);
+        let out = auto_outcome(&coordinator, request).await;
+        let case = format!("{}, stream_hnsw={stream_hnsw}", out.policy_id);
+        assert!(out.policy_qualified, "{case}: {}", out.fallback_reason);
+        assert_eq!((out.shape(), out.unary_reason()), ran, "{case}");
+        assert_eq!(out.policy_point.unwrap().shape(), ran.0, "{case}");
+        assert_eq!(dense_policy_drifts(&coordinator), 0, "{case}");
     }
 }

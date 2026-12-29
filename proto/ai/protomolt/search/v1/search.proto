@@ -2001,7 +2001,7 @@ message StartStreamSearch {
   bool exact_fp32_scan = 23;
   // When true, every batch carries the imported identity of each of its
   // rows, read from the same snapshot the scan scores (see
-  // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
+  // `StreamSearchBatch.identities`).
   bool inline_identities = 24;
   // The nodes below a relay that this request already goes on without, by
   // the address an issue of an earlier scan named (`QueryIssue.target`). A
@@ -2034,7 +2034,7 @@ message StreamIdentityLimits {
   // At most 1,000,000; duplicates are refused.
   uint32 max_rows = 1;
   // Maximum encoded StreamSearchResponse containing identities, including
-  // framing within that protobuf message. At most 64 MiB; transport limits
+  // framing within that protobuf message. At most 256 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
   // Time for the exchange, through delivering identities and Summary. It
@@ -2071,7 +2071,9 @@ message StreamIdentity {
   uint64 vector_id = 1;
   // Absent explicitly means this captured row has no imported identity.
   DocumentIdentity identity = 2;
-  // Present when `StartStreamSearch.include_rerank_candidate` was set.
+  // Present when `StartStreamSearch.include_rerank_candidate` was set, for a
+  // row the scan sent. Absent for one under the best `keep_rows` rows, or
+  // `keep_parents` parents, of its shard: it is in no answer.
   RerankCandidatePayload rerank_candidate = 3;
 }
 
@@ -6951,6 +6953,32 @@ message DenseExecutionOutcome {
   bool policy_qualified = 27;
   // Why the resolved mode differs from the requested one; empty otherwise.
   string fallback_reason = 28;
+  // The transport the dense selection ran over: STREAMING (shards emit
+  // rows above a floor the coordinator shares) or UNARY (each shard
+  // answers once).
+  DenseExecutionShape shape = 29;
+  // Why the selection ran UNARY; UNSPECIFIED when it streamed.
+  DenseUnaryReason unary_reason = 30;
+}
+
+// Why a dense selection ran over the unary transport instead of the
+// streaming one, which is the default (`--stream-search`).
+enum DenseUnaryReason {
+  DENSE_UNARY_REASON_UNSPECIFIED = 0;
+  // The coordinator runs with `--stream-search=false`.
+  DENSE_UNARY_REASON_STREAMING_DISABLED = 1;
+  // The dense leg of an RRF, score blend or cascade composite, which runs
+  // unary leg rounds.
+  DENSE_UNARY_REASON_COMPOSITE_LEG = 2;
+  // The plan selects by staged bit-plane top-k, which exists on the unary
+  // route only.
+  DENSE_UNARY_REASON_STAGED_SELECTION = 3;
+  // The measured policy point that qualified the request was measured on
+  // the unary route, and no streaming point qualified it.
+  DENSE_UNARY_REASON_UNARY_POLICY_POINT = 4;
+  // The plan walks an HNSW graph, and the coordinator streams no walks
+  // (`--stream-hnsw=false`).
+  DENSE_UNARY_REASON_HNSW_WALK = 5;
 }
 
 // One measured point of a dense execution policy

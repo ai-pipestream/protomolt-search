@@ -73,7 +73,7 @@ enum StreamCollector {
 impl StreamCollector {
     fn new(k: u32, collapse: bool) -> Self {
         if collapse {
-            Self::Parents(ParentCollector::new(k))
+            Self::Parents(ParentCollector::new(k, true))
         } else {
             Self::Rows(RowCollector::new(k, true))
         }
@@ -87,10 +87,14 @@ impl StreamCollector {
     ) -> Result<BatchUpdate, Status> {
         match self {
             Self::Rows(rows) => rows.batch(shard, batch),
-            Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
-                "shard {shard} sent identities on a collapse stream"
-            ))),
-            Self::Parents(parents) => parents.batch(shard, &batch.hits, k),
+            Self::Parents(parents) => parents.batch(shard, batch, k),
+        }
+    }
+
+    fn identity_bytes(&self) -> usize {
+        match self {
+            Self::Rows(rows) => rows.identity_bytes(),
+            Self::Parents(parents) => parents.identity_bytes(),
         }
     }
 
@@ -114,10 +118,7 @@ impl StreamCollector {
     fn restore(&mut self, stash: Stash) -> Result<(), Status> {
         match (self, stash) {
             (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held),
-            (Self::Parents(parents), Stash::Parents(held)) => {
-                parents.restore(held);
-                Ok(())
-            }
+            (Self::Parents(parents), Stash::Parents(held)) => parents.restore(held),
             _ => Err(Status::internal(
                 "a stash restored into another kind of collector",
             )),
@@ -342,16 +343,17 @@ struct StreamRun<'a> {
 }
 
 impl StreamQuery<'_> {
-    /// A row stream resolves its rows' rerank candidates after the scan,
-    /// in an exchange of its own. Identities travel with the rows.
+    /// The rerank candidates of the answer's hits are resolved after the
+    /// scan, in an exchange of its own. Identities travel with the rows. The
+    /// exchange may be as large as the message the answer goes out in, so no
+    /// answer that fits one is refused here.
     fn identity_limits(&self, timeout_ms: u32) -> Option<crate::pb::StreamIdentityLimits> {
-        (!self.collapse && self.filters.include_rerank_candidate).then_some(
-            crate::pb::StreamIdentityLimits {
-                max_rows: self.k,
-                max_response_bytes: 32 * 1024 * 1024,
-                timeout_ms,
-            },
-        )
+        let limits = || crate::pb::StreamIdentityLimits {
+            max_rows: self.k.min(crate::query_identity::MAX_SELECTED_ROWS),
+            max_response_bytes: crate::query_identity::MAX_RESPONSE_BYTES,
+            timeout_ms,
+        };
+        self.filters.include_rerank_candidate.then(limits)
     }
 
     fn open_context(&self, timeout_ms: u32) -> Result<StreamOpen<'_>, Status> {
@@ -364,12 +366,14 @@ impl StreamQuery<'_> {
             self.filters,
             self.identity_limits(timeout_ms),
         )?
-        .with_replica_failover();
-        if self.collapse {
-            Ok(open.keeping(None, Some(self.k)))
+        .with_replica_failover()
+        .with_inline_identities();
+        let keep = Some(self.k);
+        Ok(if self.collapse {
+            open.keeping(None, keep)
         } else {
-            open.keeping(Some(self.k), None).with_inline_identities()
-        }
+            open.keeping(keep, None)
+        })
     }
 }
 

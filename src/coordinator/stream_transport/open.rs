@@ -40,11 +40,6 @@ impl<'a> StreamOpen<'a> {
         }
         if let Some(limits) = &identity_limits {
             crate::query_identity::validate_limits(limits)?;
-            if collapse_parents {
-                return Err(Status::invalid_argument(
-                    "collapse streams do not support identity limits",
-                ));
-            }
         }
         Ok(Self {
             request_id,
@@ -64,14 +59,9 @@ impl<'a> StreamOpen<'a> {
 
     /// Ask every shard to attach each row's identity to the batch that
     /// carries the row, so a row is whole the moment it arrives.
-    pub(crate) fn with_inline_identities(mut self) -> Result<Self, Status> {
-        if self.collapse_parents {
-            return Err(Status::invalid_argument(
-                "collapse streams do not carry inline identities",
-            ));
-        }
+    pub(crate) fn with_inline_identities(mut self) -> Self {
         self.inline_identities = true;
-        Ok(self)
+        self
     }
 
     /// Tell every shard that the caller keeps no more than `rows` rows, and
@@ -241,6 +231,7 @@ impl CoordinatorServiceImpl {
             scope: self.request_scope.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
+            held: self.result_memory.hold(),
             failovers,
             broke_after_scan: None,
         })

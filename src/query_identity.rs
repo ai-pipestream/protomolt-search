@@ -35,13 +35,20 @@ pub(crate) fn charge_candidate_identity(
     Ok(())
 }
 
+/// The most ids one identity selection may name.
+pub(crate) const MAX_SELECTED_ROWS: u32 = 1_000_000;
+
+/// The largest identity response, whose rows may carry rerank texts: what a
+/// message may hold.
+pub(crate) const MAX_RESPONSE_BYTES: u32 = crate::MAX_MESSAGE_BYTES as u32;
+
 pub(crate) fn validate_limits(limits: &StreamIdentityLimits) -> Result<Duration, Status> {
-    if !(1..=1_000_000).contains(&limits.max_rows)
-        || !(1..=64 * 1024 * 1024).contains(&limits.max_response_bytes)
+    if !(1..=MAX_SELECTED_ROWS).contains(&limits.max_rows)
+        || !(1..=MAX_RESPONSE_BYTES).contains(&limits.max_response_bytes)
         || !(1..=crate::query_status::MAX_TIMEOUT_MS).contains(&limits.timeout_ms)
     {
         return Err(Status::invalid_argument(
-            "identity limits require max_rows=1..1000000, max_response_bytes=1..67108864, \
+            "identity limits require max_rows=1..1000000, max_response_bytes=1..268435456, \
              timeout_ms=1..3600000",
         ));
     }

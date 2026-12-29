@@ -144,11 +144,6 @@ async fn read_validated_stream_start(
         (start.collapse_parents, start.exact_fp32_scan),
     )?;
     check_kept(&start)?;
-    if start.inline_identities && start.collapse_parents {
-        return Err(Status::invalid_argument(
-            "collapse streams do not carry inline identities",
-        ));
-    }
     let timeout = start
         .identity_limits
         .as_ref()

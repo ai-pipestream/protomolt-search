@@ -434,6 +434,25 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
     const NAME: &'static str = S::NAME;
 }
 
+impl<S> Faulty<S>
+where
+    S: Service<http::Request<Body>, Response = http::Response<Body>> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    /// The node's answer to `request`: that of the node that came back in
+    /// its place, once one did.
+    async fn pass(mut self, request: http::Request<Body>) -> Result<S::Response, S::Error> {
+        let restarted = self.faults.plan().restarted.clone();
+        match restarted {
+            Some(mut restarted) => match restarted.call(request).await {
+                Ok(answer) => Ok(answer),
+                Err(never) => match never {},
+            },
+            None => self.node.call(request).await,
+        }
+    }
+}
+
 impl<S> Service<http::Request<Body>> for Faulty<S>
 where
     S: Service<http::Request<Body>, Response = http::Response<Body>> + Clone + Send + 'static,
@@ -474,7 +493,7 @@ where
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {
-                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                let (faults, answer) = (self.faults.clone(), self.clone().pass(request));
                 Box::pin(async move {
                     faults.let_go(&rpc).await;
                     answer.await
@@ -483,47 +502,40 @@ where
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
             Some(Fault::StallAfterRows) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
             Some(Fault::RowsThenFail(cut, code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move {
                     tokio::time::sleep(delay).await;
                     answer.await
                 })
             }
             Some(Fault::SlowAnswer(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
             None => {
-                let (faults, mut node) = (self.faults.clone(), self.node.clone());
-                let change = faults.due(&rpc);
+                let node = self.clone();
+                let change = node.faults.due(&rpc);
                 Box::pin(async move {
                     if let Some(change) = change {
                         change.work.await;
                     }
-                    let restarted = faults.plan().restarted.clone();
-                    match restarted {
-                        Some(mut restarted) => match restarted.call(request).await {
-                            Ok(answer) => Ok(answer),
-                            Err(never) => match never {},
-                        },
-                        None => node.call(request).await,
-                    }
+                    node.pass(request).await
                 })
             }
         }

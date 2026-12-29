@@ -9,6 +9,10 @@ mod fleet;
 mod provider;
 mod quality;
 mod resolve;
+mod transport;
+
+pub(crate) use transport::{plan_is_staged, DenseTransport};
+pub use transport::{BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT};
 
 pub(in crate::coordinator) use at_pin::BackendsAtPin;
 
@@ -268,6 +272,8 @@ pub struct FleetVectorIdentity {
     pub scoring_fingerprint: String,
     pub dimensions: u32,
     pub rows: u64,
+    /// Whether the provider answers a plain search by walking a graph.
+    pub walks: bool,
 }
 
 /// Execution transport of the query route resolving a dense leaf.
