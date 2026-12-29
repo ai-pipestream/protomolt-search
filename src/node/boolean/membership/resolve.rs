@@ -12,6 +12,8 @@ pub(super) struct BooleanMembership<'a> {
     pub(in crate::node) guard: &'a ShardState,
     pub(in crate::node) req: &'a crate::pb::BooleanShardRequest,
     pub(in crate::node) n: usize,
+    /// The vector rows of the read: a document may still wait for its own.
+    pub(in crate::node) vectors: usize,
     pub(in crate::node) prune_enabled: bool,
     pub(in crate::node) positive: &'a [bool],
     pub(in crate::node) domains: &'a [Option<crate::boolean_bits::Bits>],
@@ -139,6 +141,11 @@ impl BooleanMembership<'_> {
             },
             VectorIndex::vector_rows,
         );
+        // A vector that came after the read is none of its rows.
+        let ranges: Vec<_> = ranges
+            .into_iter()
+            .map(|(base, rows)| (base, rows.min(self.vectors.saturating_sub(base))))
+            .collect();
         let mut membership = Bits::ranges(self.n, &ranges);
         membership.and_with(self.authority);
         self.leaves[index] = LeafSlot::Done(EvaluatedLeaf {

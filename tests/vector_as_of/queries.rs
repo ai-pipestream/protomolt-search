@@ -250,6 +250,8 @@ pub(super) async fn check(queries: Vec<(&'static str, QueryRequest)>) {
     for (what, query) in queries {
         for cached in ["nothing", "the version", "a newer version"] {
             let fleet = fleet().await;
+            // One document always waits for its vector, which a write brings.
+            add_documents(&fleet.nodes[0], 0..1, 1 << 40).await;
             for passed in 1.. {
                 let case = format!("{what}, cached {cached}, a write before call {passed}");
                 let coordinator = cold(&fleet, passed % 2 == 0);

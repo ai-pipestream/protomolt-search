@@ -187,6 +187,7 @@ pub(crate) fn evaluate_boolean_membership(
         guard,
         req,
         n,
+        vectors: read.vectors(guard.vector_rows() as usize),
         prune_enabled,
         positive: &positive,
         domains: &domains,

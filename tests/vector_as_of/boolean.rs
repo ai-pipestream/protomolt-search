@@ -317,6 +317,33 @@ async fn a_boolean_tree_reads_rows_that_have_a_vector_or_a_document_alone() {
     assert_eq!(alone(&now), [1]);
 }
 
+/// A document whose vector comes after a version is none of the rows of a vector
+/// clause there, though the row itself is one of the version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boolean_tree_reads_a_document_without_the_vector_it_got_later() {
+    let fleet = fleet().await;
+    let node = &fleet.nodes[0];
+    document(node, "row 5 7late").await;
+    let first = version(node).await;
+    let before = reads(node, &first).await.unwrap();
+    vector(node).await;
+    assert_eq!(reads(node, &first).await.unwrap(), before);
+
+    // The same by a whole query: the next document waits for its vector when
+    // the version is read, and gets it before the shard is searched.
+    for (what, query) in of_clauses() {
+        document(node, "row 5 7late").await;
+        let still = answer(&cold(&fleet, false), &query).await.unwrap();
+        let late = node.clone();
+        let write = async move { vector(&late).await };
+        fleet.faults[0].change_after("EvaluateBoolean", 0, write);
+        let read = answer(&cold(&fleet, false), &query).await.unwrap();
+        assert!(fleet.faults[0].changed(), "{what}");
+        assert_eq!(read.hits, still.hits, "{what}");
+        assert_eq!(read.aggregate, still.aggregate, "{what}");
+    }
+}
+
 /// A new word with the beginning asked for is none of the words searched, and
 /// the answer names those it did search.
 #[tokio::test(flavor = "multi_thread")]
