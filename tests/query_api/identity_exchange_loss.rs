@@ -1,23 +1,27 @@
 //! A relay's identity exchange: the rows its parent selects are resolved by
 //! the child that sent them, so that child's part cannot be left out, even
-//! when the parent accepts a partial answer.
+//! when the parent accepts a partial answer. A child that is still bringing
+//! back rows has its part in the exchange for the rows it does hold.
 
 use super::*;
 use common::faulty_node::serve_faulty;
 use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
-use pipestream_search::harness::start_relay;
+use pipestream_search::harness::{serve_node, start_relay};
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
-    stream_search_request, stream_search_response, DocumentIdentity, ResolveStreamIdentities,
-    StartStreamSearch, StreamIdentityLimits, StreamSearchRequest, StreamSearchResponse,
-    StreamSearchSummary,
+    stream_search_request, stream_search_response, DocumentIdentity, QueryIssueReason,
+    ResolveStreamIdentities, StartStreamSearch, StreamIdentityLimits, StreamSearchRequest,
+    StreamSearchResponse, StreamSearchSummary,
 };
 use tonic::Code;
 
 /// The two ids `ResolveIdentities` asks the relay for in each test: one row
 /// of each shard. Both have an identity.
 const SELECTED: [u64; 2] = [1, SHARD_DOCS as u64 + 1];
+
+/// A way for shard 1 to break off, named by when it does.
+type Break = fn(&Faults, Code);
 
 /// Open a `StreamSearch` with an identity exchange on the relay at `relay`,
 /// and read it up to the point where its candidates may be asked for.
@@ -131,7 +135,7 @@ async fn a_child_lost_during_an_identity_exchange_fails_it() {
     assert_eq!(found, want());
     assert!(summary.certified(), "{summary:?}");
 
-    let breaks: [(&str, fn(&Faults, Code)); 2] = [
+    let breaks: [(&str, Break); 2] = [
         ("in its scan", Faults::fail_after_rows),
         ("after its scan", Faults::scan_then_fail),
     ];
@@ -151,4 +155,52 @@ async fn a_child_lost_during_an_identity_exchange_fails_it() {
         assert_eq!(refused.code(), Code::Unavailable, "lost {when}: {refused}");
         faults.heal();
     }
+}
+
+/// Shard 1 has started again and is still bringing back two rows. The rows
+/// it does hold take part in the exchange and get their identities; the
+/// summary names the shard. A parent that refuses a partial answer is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_bringing_back_rows_resolves_the_rows_it_holds() {
+    let dir = dir::tempdir("identity-exchange-coming-back");
+    let (addr_0, _shard_0) = start_shard(fleet_shard_spec(0, true, TURBO_ANALYSIS_BACKEND)).await;
+    let mut spec = fleet_shard_spec(1, true, TURBO_ANALYSIS_BACKEND);
+    spec.config.index_path = Some(dir.join("shard.tv"));
+    spec.config.wal = true;
+    let config = spec.config.clone();
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let mut link = NodeLink::local(std::sync::Arc::new(node.clone()));
+    load_linked_shard(link.clone(), spec).await;
+    link.flush(FlushRequest {}).await.unwrap();
+    let kept = [N_DOCS, N_DOCS + 1].map(|id| fleet_document(id, true));
+    link.add_documents(tokio_stream::iter(kept)).await.unwrap();
+    let near = AddVectorsRequest::vectors_only(fleet_corpus()[..DIM].to_vec(), DIM as u32);
+    link.add_vectors(tokio_stream::iter([near])).await.unwrap();
+    let last = node.flush_before_exit().await;
+    last.flushed.unwrap();
+    last.kept.unwrap();
+    assert_eq!(last.unsealed, 2);
+    drop((link, node));
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    let (addr_1, _shard_1) = serve_node(node).await;
+    let (relay, _, _relay) = start_relay(vec![addr_0, addr_1]).await;
+
+    let (tx, inbound) = ready_exchange(&relay, true).await.unwrap();
+    let (found, summary) = resolve(tx, inbound).await.unwrap();
+    assert_eq!(found, want());
+    assert!(!summary.certified(), "{summary:?}");
+    let reason = QueryIssueReason::RowsComingBack as i32;
+    let named: Vec<_> = summary.issues.iter().map(|i| (i.reason, i.shard)).collect();
+    assert_eq!(named, [(reason, Some(1))], "{:?}", summary.issues);
+
+    let refused = match ready_exchange(&relay, false).await {
+        Ok((tx, inbound)) => resolve(tx, inbound).await.unwrap_err(),
+        Err(refused) => refused,
+    };
+    assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+    assert!(
+        refused.message().contains("bringing back 2 rows"),
+        "{refused}"
+    );
 }
