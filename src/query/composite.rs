@@ -71,10 +71,17 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     };
     let t_sel = std::time::Instant::now();
     let request = hybrid_request(&mut run, &legs, &leg_opts, legacy.as_ref().map(|(_, b)| b))?;
-    let (response, exec) = base
-        .coordinator
-        .execute_hybrid_with_evidence(request)
-        .await?;
+    // The plan has chosen the transport of its dense leg already.
+    let coordinator = match run.dense.transport {
+        Some(crate::coordinator::DenseTransport::Unary(_)) => {
+            &base.coordinator.clone().with_stream_search(false)
+        }
+        Some(crate::coordinator::DenseTransport::Streaming) => {
+            &base.coordinator.clone().with_stream_hnsw(true)
+        }
+        None => base.coordinator,
+    };
+    let (response, exec) = coordinator.execute_hybrid_with_evidence(request).await?;
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
         p.shards_skipped = exec.shards_skipped;

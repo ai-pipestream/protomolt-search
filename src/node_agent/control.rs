@@ -36,11 +36,20 @@ impl NodeAgent {
 
     /// The bytes of the disk that the node's shards are on, and those in use.
     fn disk(&self) -> (u64, u64) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-disk"))]
         if let Some(disk) = self.inner.disk.get() {
             return *disk;
         }
         filesystem_bytes(&self.inner.config.data_dir)
+    }
+
+    /// Report `disk_bytes` with `used_disk_bytes` of them in use from now on, in
+    /// place of the filesystem's numbers: test nodes share one disk that others
+    /// write to, so the plane's choice of target would follow those writes. Only
+    /// the first call counts.
+    #[cfg(any(test, feature = "test-disk"))]
+    pub fn report_disk(&self, disk_bytes: u64, used_disk_bytes: u64) {
+        let _ = self.inner.disk.set((disk_bytes, used_disk_bytes));
     }
 
     /// Disk, memory, and thread capacity for the register/renew calls.

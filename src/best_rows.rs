@@ -58,7 +58,7 @@ impl<T: Ranked> BestRows<T> {
 
     /// Part the best from the rest when enough rows came in, and give back
     /// the rest.
-    pub(crate) fn select(&mut self) -> impl Iterator<Item = T> + '_ {
+    pub(crate) fn select(&mut self) -> std::vec::Drain<'_, T> {
         let new = self.rows.len() - if self.full { self.keep } else { 0 };
         let due = if self.full {
             new.saturating_mul(KEPT_PER_NEW) >= self.keep
@@ -70,7 +70,7 @@ impl<T: Ranked> BestRows<T> {
 
     /// Part the best from the rest however few rows came in, and give back
     /// the rest.
-    pub(crate) fn settle(&mut self) -> impl Iterator<Item = T> + '_ {
+    pub(crate) fn settle(&mut self) -> std::vec::Drain<'_, T> {
         self.part(self.rows.len() >= self.keep)
     }
 

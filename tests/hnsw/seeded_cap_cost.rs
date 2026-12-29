@@ -216,6 +216,7 @@ async fn seeded_cap_cost() {
     let addrs = fleet(&corpus, &factor).await;
     let coordinator = CoordinatorServiceImpl::new(addrs)
         .with_stream_search(true)
+        .with_stream_hnsw(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     println!("{N_SHARDS} graph shards of {ROWS} rows, {QUERIES} streamed queries a case");
     let modes = [

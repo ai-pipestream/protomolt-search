@@ -23,6 +23,8 @@ mod failover_tests;
 mod late_delivery_tests;
 #[path = "race_exchange_tests.rs"]
 mod race_exchange_tests;
+#[path = "result_memory_tests.rs"]
+mod result_memory_tests;
 #[path = "stale_copy_tests.rs"]
 mod stale_copy_tests;
 
@@ -69,11 +71,12 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
         copies: vec![Default::default(); 2],
+        held: crate::coordinator::ResultMemory::default().hold(),
     };
     let run = StreamRun {
         query,
         fanout,
-        collector: StreamCollector::new(query.k, query.collapse),
+        collector: StreamCollector::new(query.k, query.collect),
         completion: StreamCompletion::new(2, |_| None, None),
         known: CoordinatorServiceImpl::filter_known(query.filters, None),
         identity_limits: None,
@@ -165,7 +168,7 @@ async fn run_until_shard_a_times_out(
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, mut shards) = two_shard_run(query);
     let (pruned_tx, pruned_rx) = oneshot::channel();
@@ -292,7 +295,7 @@ async fn a_shard_error_that_is_not_about_availability_fails_even_a_lenient_reque
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     for fatal in [
         Status::permission_denied("document grant refused"),
@@ -357,7 +360,7 @@ async fn a_shard_that_keeps_sending_rows_past_the_shard_timeout_has_timed_out() 
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run_over(query, LANE);
     let done = certified_scan(0);
@@ -417,7 +420,7 @@ async fn a_certificate_that_was_delivered_before_the_shard_timeout_counts() {
         k: 1,
         initial_floor: None,
         filters: &filters,
-        collapse: false,
+        collect: Collect::Rows,
     };
     let (mut run, shards) = two_shard_run(query);
     let collect = async {

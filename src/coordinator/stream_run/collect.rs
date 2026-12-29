@@ -6,8 +6,8 @@ use crate::coordinator::stream_transport::{
 };
 
 impl StreamRun<'_> {
-    /// A stream ends at its summary unless a row stream resolves rerank
-    /// candidates afterwards.
+    /// A stream ends at its summary unless the rerank candidates of the
+    /// answer's hits are resolved afterwards.
     fn ends_at_summary(&self) -> bool {
         self.identity_limits.is_none()
     }
@@ -323,7 +323,7 @@ impl StreamRun<'_> {
                     "stream ended without snapshot-bound identity support or completion",
                 ));
             }
-            None if self.query.collapse => return Ok(()),
+            None if self.query.collect.parents() => return Ok(()),
             _ => {
                 return Err(Status::internal(if ends_at_summary {
                     "unexpected identity exchange on a stream that ends at its summary"
@@ -352,6 +352,7 @@ impl StreamRun<'_> {
         batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
         let update = self.collector.batch(shard, batch, self.query.k)?;
+        (self.fanout.held).identities(self.collector.identity_bytes())?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }
@@ -382,7 +383,7 @@ impl StreamRun<'_> {
             summary.coverage,
             summary.issues.clone(),
         )?;
-        if !self.query.collapse {
+        if !self.query.collect.parents() {
             let told = format_args!("shard {shard}");
             summary.join_score_space(told, &mut self.scoring_fingerprint)?;
         }

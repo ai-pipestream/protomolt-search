@@ -484,7 +484,7 @@ fn caught_up_replica<'a>(
     let caught_up = |replica: &&&StoredReplica| {
         replica.log_position.as_ref().is_some_and(|position| {
             // A compaction drops the rows deleted before it.
-            let has_rows = replica.rows >= primary.rows || position.compaction_of(target).is_some();
+            let has_rows = replica.rows >= primary.rows || position.can_have_fewer_rows(target);
             position.has_all_of(target) && has_rows
         })
     };

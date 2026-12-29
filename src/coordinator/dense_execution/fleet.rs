@@ -1,5 +1,6 @@
 //! Live filter selectivity and fleet-wide vector identity preflights.
 
+use super::provider::is_configured_ann;
 use super::*;
 use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
 use crate::pb::QueryStage;
@@ -92,6 +93,7 @@ impl FleetAgreement {
                 seen.dimensions
             )));
         }
+        held.walks |= seen.walks;
         held.rows = held
             .rows
             .checked_add(seen.rows)
@@ -253,7 +255,10 @@ impl CoordinatorServiceImpl {
                 continue;
             };
             self.note_vector_rows(shard, backend.num_vectors);
+            let walks = is_configured_ann(descriptor.quality_contract());
+            self.health.walks_reported(addr, walks);
             let seen = FleetVectorIdentity {
+                walks,
                 provider: descriptor.backend_kind,
                 scoring_fingerprint: descriptor.scoring_fingerprint,
                 dimensions: descriptor.dim,

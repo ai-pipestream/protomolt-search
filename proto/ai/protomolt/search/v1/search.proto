@@ -271,6 +271,9 @@ service NodeService {
   // scoring fingerprint. Cancellation, deadline, transport loss, or a
   // missing shard therefore cannot be mistaken for a complete answer. Flat and fused multi-field
   // block-max scorers both consume the live inclusive floor.
+  // A client sends its start with the call, and floors as they rise, without
+  // waiting for the response to open: a relay opens it after the start, and a
+  // node whose scan is under way opens it with the first message of the scan.
   rpc Bm25QueryStream(stream Bm25QueryStreamRequest) returns (stream Bm25QueryStreamResponse);
 
   // Reads raw document texts from the shard's doc store (the highlight
@@ -2039,7 +2042,7 @@ message StartStreamSearch {
   bool exact_fp32_scan = 23;
   // When true, every batch carries the imported identity of each of its
   // rows, read from the same snapshot the scan scores (see
-  // `StreamSearchBatch.identities`). Not served with `collapse_parents`.
+  // `StreamSearchBatch.identities`).
   bool inline_identities = 24;
   // The nodes below a relay that this request already goes on without, by
   // the address an issue of an earlier scan named (`QueryIssue.target`). A
@@ -2072,7 +2075,7 @@ message StreamIdentityLimits {
   // At most 1,000,000; duplicates are refused.
   uint32 max_rows = 1;
   // Maximum encoded StreamSearchResponse containing identities, including
-  // framing within that protobuf message. At most 64 MiB; transport limits
+  // framing within that protobuf message. At most 256 MiB; transport limits
   // still apply. Overflow refuses the whole selection, never truncates it.
   uint32 max_response_bytes = 2;
   // Time for the exchange, through delivering identities and Summary. It
@@ -2109,7 +2112,9 @@ message StreamIdentity {
   uint64 vector_id = 1;
   // Absent explicitly means this captured row has no imported identity.
   DocumentIdentity identity = 2;
-  // Present when `StartStreamSearch.include_rerank_candidate` was set.
+  // Present when `StartStreamSearch.include_rerank_candidate` was set, for a
+  // row the scan sent. Absent for one under the best `keep_rows` rows, or
+  // `keep_parents` parents, of its shard: it is in no answer.
   RerankCandidatePayload rerank_candidate = 3;
 }
 
@@ -2266,6 +2271,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
+  // As `ShardLegsResponse.data_version`, read under this scan's lock.
+  bytes data_version = 60;
 }
 
 // How a provider that can steer its search by the filter answered: one
@@ -5088,6 +5095,11 @@ enum FusionMode {
   // rank <= global rank), so the union of shard lists contains the exact
   // global top-leg_k and merging by score reconstructs it. Rows that tie
   // where a leg is cut stay in ascending doc id, whichever shard holds them.
+  //
+  // On a streaming coordinator the vector leg is a stream of its own: the
+  // shards share the leg's leg_k-th best score so far as a floor and skip
+  // the rows below it, and the lexical legs run beside it. The hits and
+  // their scores are the same.
   FUSION_MODE_GLOBAL_RANK = 1;
 
   // Fallback for incomparable scores: each shard RRF-fuses its legs
@@ -5123,6 +5135,7 @@ enum FusionMode {
   // A shard sends every row that ties its leg_k-th, and refuses the search
   // when more do than ShardLegsRequest.tie_complete allows.
   // Requires globally comparable scores per leg, same as GLOBAL_RANK.
+  // The vector leg streams as in GLOBAL_RANK.
   FUSION_MODE_SCORE_BLEND = 4;
 
   // EXACT fused top-k over the raw weighted sum
@@ -5701,6 +5714,14 @@ message ShardLegsResponse {
   VectorReadReceipt read_receipt = 5;
   // Per-part execution stats reported by the vector leg when it ran.
   ShardScanStats vector_scan = 6;
+  // Names the shard copy that answered and the state of its data, read under
+  // the same lock as the legs. Two answers with equal, nonempty values came
+  // from one copy in one lifetime, and nothing was written to it in between,
+  // appended rows included. Opaque. A relay combines its children's, and
+  // leaves it empty when any child it asked gave none or was left out. Empty
+  // proves nothing. A coordinator that asks a shard for its two legs in two
+  // calls fuses them only when their versions are equal.
+  bytes data_version = 7;
 }
 
 message BroadcastVectorBackendRequest {
@@ -6992,6 +7013,34 @@ message DenseExecutionOutcome {
   bool policy_qualified = 27;
   // Why the resolved mode differs from the requested one; empty otherwise.
   string fallback_reason = 28;
+  // The transport the dense selection ran over: STREAMING (shards emit
+  // rows above a floor the coordinator shares) or UNARY (each shard
+  // answers once).
+  DenseExecutionShape shape = 29;
+  // Why the selection ran UNARY; UNSPECIFIED when it streamed.
+  DenseUnaryReason unary_reason = 30;
+}
+
+// Why a dense selection ran over the unary transport instead of the
+// streaming one, which is the default (`--stream-search`).
+enum DenseUnaryReason {
+  DENSE_UNARY_REASON_UNSPECIFIED = 0;
+  // The coordinator runs with `--stream-search=false`.
+  DENSE_UNARY_REASON_STREAMING_DISABLED = 1;
+  // The dense leg of a composite that runs unary leg rounds: a cascade, or
+  // an RRF or score blend that needs both legs in one call per shard
+  // (rerank candidates, clustered vectors, a caller whose reads are
+  // restricted).
+  DENSE_UNARY_REASON_COMPOSITE_LEG = 2;
+  // The plan selects by staged bit-plane top-k, which exists on the unary
+  // route only.
+  DENSE_UNARY_REASON_STAGED_SELECTION = 3;
+  // The measured policy point that qualified the request was measured on
+  // the unary route, and no streaming point qualified it.
+  DENSE_UNARY_REASON_UNARY_POLICY_POINT = 4;
+  // The plan walks an HNSW graph, and the coordinator streams no walks
+  // (`--stream-hnsw=false`).
+  DENSE_UNARY_REASON_HNSW_WALK = 5;
 }
 
 // One measured point of a dense execution policy

@@ -59,8 +59,8 @@ fn build_doc_view_policy(
     .unwrap()
 }
 
-/// A coordinator over one shard that walks a graph, and that shard's
-/// scoring fingerprint.
+/// A coordinator over one shard that walks a graph and gives one answer, as
+/// the policies here were measured, and that shard's scoring fingerprint.
 fn fake_ann_coordinator() -> (CoordinatorServiceImpl, String) {
     let node = node(0, false);
     let fingerprint = {
@@ -71,7 +71,7 @@ fn fake_ann_coordinator() -> (CoordinatorServiceImpl, String) {
         fingerprint
     };
     (
-        CoordinatorServiceImpl::with_local_nodes(vec![node]),
+        CoordinatorServiceImpl::with_local_nodes(vec![node]).with_stream_search(false),
         fingerprint,
     )
 }

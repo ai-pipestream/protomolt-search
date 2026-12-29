@@ -97,12 +97,26 @@ pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, S
     (node, addr, server)
 }
 
-/// Give the shard at `addr` the rows of `s0`, all on disk.
-pub(in crate::node_agent) async fn fill(addr: &str) {
+/// A served shard with the vector backend of `s0` and no rows.
+pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, server) = serve_node(node.clone()).await;
+    configure(&addr).await;
+    (node, addr, server)
+}
+
+/// Set the vector backend of `s0` on the shard at `addr`.
+async fn configure(addr: &str) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
     client.configure_vector_backend(backend).await.unwrap();
+}
+
+/// Give the shard at `addr` the rows of `s0`, all on disk.
+pub(in crate::node_agent) async fn fill(addr: &str) {
+    configure(addr).await;
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The number comes first, or every key hashes into the same child.
     let keys = (0..ROWS).map(|i| format!("{i} of the cases"));
     add_rows(addr, &keys.collect::<Vec<_>>()).await.unwrap();

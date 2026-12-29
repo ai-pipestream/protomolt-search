@@ -81,9 +81,12 @@ impl<'a> Products<'a> {
         }
     }
 
-    /// The answer all three coordinators give to `request`.
+    /// The answer all three coordinators give to `request`. The segments that
+    /// the shards read are theirs alone: the provider has none.
     async fn search(&self, request: SearchRequest) -> SearchResponse {
-        let embedded = search(&self.embedded, &request).await.unwrap();
+        let mut embedded = search(&self.embedded, &request).await.unwrap();
+        assert_ne!(std::mem::take(&mut embedded.segments_total), 0);
+        embedded.segments_skipped = 0;
         for clustered in [&self.in_process, &self.external] {
             assert_eq!(search(clustered, &request).await.unwrap(), embedded);
         }

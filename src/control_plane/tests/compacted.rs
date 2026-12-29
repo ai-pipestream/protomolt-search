@@ -46,8 +46,13 @@ fn refusal(primary: LogPosition, copy: LogPosition) -> Option<String> {
         ("c", copy, ShardReplicaRole::Replica),
     ] {
         let lease = register(&plane, node, &format!("http://{node}"), node, 100);
-        // Two rows were deleted before the compaction, which has dropped them.
-        let rows = if position.log_id == "after" { 8 } else { 10 };
+        // Two rows were deleted before the compaction, which has dropped them;
+        // "fewer" is a compaction that dropped two more.
+        let rows = match position.log_id.as_str() {
+            "after" => 8,
+            "fewer" => 6,
+            _ => 10,
+        };
         let held = ShardReplicaState {
             log_position: Some(position),
             ..replica_state("s0", role, rows, 1, 0..=u64::MAX)
@@ -93,6 +98,43 @@ fn a_copy_in_the_compacted_log_takes_over_from_the_log_before() {
     refusal(before(15), after(7, Some(ORIGIN()))).unwrap();
     // The primary went on in the log before, as after a compaction undone.
     refusal(before(16), after(8, Some(ORIGIN()))).unwrap();
+}
+
+/// Compactions made the logs of the primary and of the copy from one. The primary
+/// has written nothing since, so it has the rows that the log before ended with.
+#[test]
+fn a_copy_in_another_compaction_of_the_same_log_takes_over_from_an_unchanged_one() {
+    let other = |clock, end_clock, origin| LogPosition {
+        log_id: "other".into(),
+        ..after(
+            clock,
+            Some(LogOrigin {
+                end_clock: Some(end_clock),
+                clock: Some(5),
+                ..origin
+            }),
+        )
+    };
+    let primary = || after(8, Some(ORIGIN()));
+    for (clock, end_clock) in [(5, 15), (7, 15), (5, 16)] {
+        assert_eq!(refusal(primary(), other(clock, end_clock, ORIGIN())), None);
+    }
+    // It lacks the end of the log before, or has not read all that came from there.
+    refusal(primary(), other(9, 14, ORIGIN())).unwrap();
+    refusal(primary(), other(4, 15, ORIGIN())).unwrap();
+    // The primary has written since.
+    refusal(after(9, Some(ORIGIN())), other(9, 15, ORIGIN())).unwrap();
+    let unknown = LogOrigin {
+        log_id: "another".into(),
+        ..ORIGIN()
+    };
+    refusal(primary(), other(5, 15, unknown)).unwrap();
+    // Its compaction dropped more deleted rows than that of the primary.
+    let fewer = LogPosition {
+        log_id: "fewer".into(),
+        ..other(5, 15, ORIGIN())
+    };
+    assert_eq!(refusal(primary(), fewer), None);
 }
 
 /// A log says nothing about another one without a whole note that names it.
@@ -232,4 +274,38 @@ fn the_copy_with_more_rows_takes_over_whichever_log_it_is_in() {
     let last_reported = [after(8, Some(ORIGIN())), before(15), before(12)];
     let chosen = last_reported.map(|primary| successor(primary, before(15), d()));
     assert_eq!(chosen, ["d", "d", "d"]);
+}
+
+/// A copy with fewer rows than its primary does not take over at the same clock
+/// of the same log, compacted or not.
+#[test]
+fn a_copy_with_fewer_rows_in_the_compacted_log_does_not_take_over() {
+    for made_from in [None, Some(ORIGIN())] {
+        let plane = DurableControlPlane::in_memory(ControlPolicy {
+            lease_ms: 10_000,
+            replication_factor: 2,
+            ..Default::default()
+        });
+        for (node, rows, role) in [
+            ("a", 15, ShardReplicaRole::Primary),
+            ("c", 14, ShardReplicaRole::Replica),
+        ] {
+            let lease = register(&plane, node, &format!("http://{node}"), node, 100);
+            let held = ShardReplicaState {
+                log_position: Some(after(12, made_from.clone())),
+                ..replica_state("s0", role, rows, 1, 0..=u64::MAX)
+            };
+            report_replica(&plane, &lease, held, 100);
+            if node == "c" {
+                renew(&plane, &lease, 5_000);
+            }
+        }
+        let (plan, _) = plane.reconcile(false, 10_101).unwrap();
+        let refused = plan.refused_actions.first().map(|it| it.reason.clone());
+        let refused = refused.unwrap_or_else(|| panic!("promoted, made from {made_from:?}"));
+        assert!(
+            refused.contains("holds 14 rows, fewer than the primary's 15"),
+            "{refused}"
+        );
+    }
 }

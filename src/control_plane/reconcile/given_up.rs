@@ -84,7 +84,7 @@ fn complete_copy(state: &StoredState, given_up: &StoredReplica) -> Option<String
             && !copy.removed
             && copy.log_position.as_ref().is_some_and(|it| {
                 // A compaction drops the rows deleted before it.
-                let has_rows = copy.rows >= given_up.rows || it.compaction_of(target).is_some();
+                let has_rows = copy.rows >= given_up.rows || it.can_have_fewer_rows(target);
                 it.has_all_of(target) && has_rows
             })
     };

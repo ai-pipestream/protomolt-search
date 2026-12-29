@@ -118,6 +118,10 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         preset: _,
         policy_qualified: _,
         fallback_reason: _,
+        // The transport and why it was unary describe the request's route,
+        // not the physical layout, so they stay visible.
+        shape: _,
+        unary_reason: _,
     } = execution;
     // Counts per segment/shard searched: the physical layout. Which
     // techniques ran stays visible; how many parts ran each does not.

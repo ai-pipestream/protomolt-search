@@ -68,7 +68,8 @@ async fn unsealed_tail_enumerates_until_flushed() {
                 Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 Default::default(),
             )
-            .with_stream_search(streaming);
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         let unsealed = query(
             &coordinator,
             dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
@@ -93,7 +94,8 @@ async fn unsealed_tail_enumerates_until_flushed() {
                 Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 Default::default(),
             )
-            .with_stream_search(streaming);
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         let sealed = query(
             &coordinator,
             dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
@@ -120,7 +122,11 @@ async fn fast_walks_under_the_speed_preset_and_reports_patience() {
     let fixture = start_fixture().await;
     let queries = unit_vectors(8, DIM, 0x4A5E_00FA);
     for streaming in [false, true] {
-        let coordinator = fixture.coordinator.clone().with_stream_search(streaming);
+        let coordinator = fixture
+            .coordinator
+            .clone()
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         for query_vector in queries.as_chunks::<DIM>().0 {
             let answer = query(
                 &coordinator,

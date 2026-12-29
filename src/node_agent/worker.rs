@@ -250,6 +250,13 @@ impl NodeAgent {
             let began = Instant::now();
             cursor = sync_once(&cursor).await?;
             self.update_placed(shard_id, |placed| {
+                // The note belongs to the log it was read for: under another name
+                // it says nothing until the source states it for that one.
+                if placed.cursor_log != cursor.log_id
+                    || placed.cursor_generation != cursor.wal_generation
+                {
+                    placed.cursor_log_made_from = None;
+                }
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
                 placed.cursor_log = cursor.log_id.clone();

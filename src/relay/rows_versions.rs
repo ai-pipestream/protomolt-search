@@ -1,4 +1,5 @@
-//! The children's `rows_version`s as the one value their relay answers.
+//! The children's `rows_version`s, or their `data_version`s, as the one value
+//! their relay answers.
 
 use std::collections::BTreeMap;
 

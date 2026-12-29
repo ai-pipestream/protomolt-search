@@ -181,6 +181,7 @@ impl EmbeddedTurboVec {
             }
             PreparedSearch::Active { allow } => allow,
         };
+        let mask = options.allow;
         let summary = self
             .index
             .try_search_streaming_chunked_controlled(
@@ -199,10 +200,13 @@ impl EmbeddedTurboVec {
                 || Self::map_control(control()),
             )
             .map_err(|e| VectorError::new(e.to_string()))?;
+        let read = |_| crate::chunked::chunk_rows_streamed(mask, 0, self.index.len());
+        let rows_scanned = summary.completed.then_some(()).and_then(read).unwrap_or(0);
         Ok(VectorStreamSummary {
             query_count: summary.nq,
             emitted: summary.emitted,
             units_scanned: summary.blocks_scanned,
+            rows_scanned,
             completed: summary.completed,
             end_reason: if summary.completed {
                 VectorStreamEndReason::Exhausted
@@ -243,6 +247,7 @@ fn empty_stream_summary(query_count: usize, parts: PartCounts) -> VectorStreamSu
         query_count,
         emitted: 0,
         units_scanned: 0,
+        rows_scanned: 0,
         completed: true,
         end_reason: VectorStreamEndReason::Exhausted,
         parts,

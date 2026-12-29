@@ -1,8 +1,9 @@
 //! Which shards a query found unhealthy, and whether they have answered
 //! cleanly since. Events are ordered by a counter, never by a clock, so the
 //! same sequence of queries and probes always reads the same way. The
-//! ledger also keeps how many leaf shards each target last said it answers
-//! for, so that losing a relay counts the leaves behind it.
+//! ledger also keeps what each target last said of itself: how many leaf
+//! shards it answers for, so that losing a relay counts the leaves behind
+//! it, and whether it walks a graph.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -18,6 +19,8 @@ struct ShardRecord {
     query_ok: u64,
     /// The leaf shards the target last reported; 0 before any report.
     leaves: u32,
+    /// Whether its vector backend walks a graph, once it has said so.
+    walks: Option<bool>,
 }
 
 /// One coordinator's record, keyed by each shard's primary address and
@@ -80,6 +83,21 @@ impl HealthLedger {
         primaries.iter().map(|p| reported(p).max(1)).collect()
     }
 
+    /// The target at `primary` reported whether its vector backend answers a
+    /// plain search by walking a graph.
+    pub(crate) fn walks_reported(&self, primary: &str, walks: bool) {
+        let mut shards = self.shards.lock().expect("health ledger poisoned");
+        shards.entry(primary.to_string()).or_default().walks = Some(walks);
+    }
+
+    /// Whether any of `primaries` walks a graph, by what each reported last;
+    /// `None` while one of them has reported nothing.
+    pub(crate) fn walks(&self, primaries: &[String]) -> Option<bool> {
+        let shards = self.shards.lock().expect("health ledger poisoned");
+        let mut reported = primaries.iter().map(|p| shards.get(p)?.walks);
+        reported.try_fold(false, |any, walks| Some(any | walks?))
+    }
+
     /// The issue that stands against a shard: the last one recorded, until
     /// the primary has answered both a probe and a query after it.
     pub(crate) fn standing(&self, primary: &str) -> Option<QueryIssueReason> {
@@ -97,6 +115,22 @@ mod tests {
     use super::*;
 
     const SHARD: &str = "http://shard-a";
+
+    #[test]
+    fn whether_shards_walk_is_known_once_each_of_them_said_so() {
+        let ledger = HealthLedger::default();
+        let fleet = [SHARD.to_string(), "http://shard-b".to_string()];
+        assert_eq!(ledger.walks(&fleet), None);
+        ledger.walks_reported(&fleet[0], true);
+        assert_eq!(ledger.walks(&fleet), None, "one has said nothing");
+        assert_eq!(ledger.walks(&fleet[..1]), Some(true));
+        ledger.walks_reported(&fleet[1], false);
+        assert_eq!(ledger.walks(&fleet), Some(true), "one that walks counts");
+        ledger.walks_reported(&fleet[0], false);
+        assert_eq!(ledger.walks(&fleet), Some(false), "the last word counts");
+        ledger.issue(&fleet[0], QueryIssueReason::ShardTimeout);
+        assert_eq!(ledger.walks(&fleet), Some(false));
+    }
 
     #[test]
     fn an_issue_stands_until_a_probe_and_a_query_both_succeed_after_it() {

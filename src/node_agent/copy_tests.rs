@@ -4,7 +4,7 @@ use super::*;
 use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
 use crate::node_agent::split::retry_tests::{
-    add_rows, agent_with, directory, filled, keyed, DIM, ROWS,
+    add_rows, agent_with, directory, empty, filled, keyed, DIM, ROWS,
 };
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;

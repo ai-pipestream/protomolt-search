@@ -28,7 +28,6 @@ use tonic::Request;
 
 use common::faulty_node::Faults;
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
-use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
@@ -51,6 +50,8 @@ mod clustered_generation;
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_routes.rs"]
+mod clustered_routes;
 #[path = "query_api/clustered_second_run.rs"]
 mod clustered_second_run;
 #[path = "query_api/clustered_shard_reads.rs"]
@@ -67,6 +68,8 @@ mod collapse_shard_loss;
 mod composites_and_validation;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
+#[path = "query_api/default_route.rs"]
+mod default_route;
 #[path = "query_api/document_expansion_loss.rs"]
 mod document_expansion_loss;
 #[path = "query_api/document_identities.rs"]
@@ -75,6 +78,8 @@ mod document_identities;
 mod filter_limits;
 #[path = "query_api/health_marks.rs"]
 mod health_marks;
+#[path = "query_api/hybrid_stream_loss.rs"]
+mod hybrid_stream_loss;
 #[path = "query_api/late_loss.rs"]
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]

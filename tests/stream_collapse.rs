@@ -159,7 +159,9 @@ async fn start_fixture() -> Fixture {
         stream: CoordinatorServiceImpl::new(addrs.clone())
             .with_stream_search(true)
             .with_vector_field("vector", TEST_MODEL),
-        bidi: CoordinatorServiceImpl::new(addrs).with_vector_field("vector", TEST_MODEL),
+        bidi: CoordinatorServiceImpl::new(addrs)
+            .with_stream_search(false)
+            .with_vector_field("vector", TEST_MODEL),
         corpus,
         handles,
         mock,

@@ -359,16 +359,16 @@ impl NodeServiceImpl {
         shadow: &mut Shadow,
         watermark: u64,
     ) -> Result<(), Status> {
-        // Reading the name of the live log changes nothing in the shard.
-        let log_id = {
+        // Reading what the live log is changes nothing in the shard.
+        let origin = {
             let guard = crate::node::read_shard(&self.state);
             let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
             still_compacted(wal, pre)?;
-            wal.log_id().to_string()
+            wal.origin_at(watermark)
         };
         let wal = shadow.state.wal.as_mut();
         wal.expect("the shadow keeps its writer")
-            .takes_over_from(pre.cutoff_generation, log_id, watermark)
+            .takes_over_from(origin)
             .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
     }
 }
