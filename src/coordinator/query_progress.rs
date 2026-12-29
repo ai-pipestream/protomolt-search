@@ -243,7 +243,7 @@ impl CoordinatorServiceImpl {
         }
         match reader.progress_revision(progress, revision).await {
             Ok(revision) => Ok(Some(revision)),
-            Err(error) if reader.any_shard_lost() || reader.fanout_terms().may_lose(&error) => {
+            Err(error) if !reader.answer_is_whole() || reader.fanout_terms().may_lose(&error) => {
                 Ok(None)
             }
             Err(error) => Err(error),

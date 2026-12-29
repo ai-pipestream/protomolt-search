@@ -232,6 +232,7 @@ impl CoordinatorServiceImpl {
                 field: field.to_string(),
                 terms: terms.to_vec(),
             }],
+            ..Default::default()
         };
         let replies = self
             .ask_shards(

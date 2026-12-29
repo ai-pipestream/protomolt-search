@@ -48,6 +48,7 @@ impl NodeServiceImpl {
 }
 
 /// What the rows `open` of `shard` wait for, in words: `shard` with its article.
+#[cfg(feature = "net")]
 pub(crate) fn told(open: &OpenRows, shard: &str) -> String {
     let (there, awaited) = match open.awaited() {
         crate::pb::RowPart::Document => ("vector", "document"),

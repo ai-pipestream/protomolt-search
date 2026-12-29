@@ -928,12 +928,11 @@ the shard's error, and so does a decomposed hybrid, which
 [needs every shard](query-status.md#routes-that-need-every-shard). A primary that is down when the query admits its
 versions is read through its replica for both phases.
 
-A relay that answered the selection without one of its nodes is still asked
-to list the chunks. When it can, the groups may list that node's chunks too,
-but still report `complete` = false, because the selection never saw them. A
-relay lists and scores chunks only with every node below it: if the node is
-still away, the lineage read fails the request, and a node that fails during
-the expansion alone takes its whole relay out of the answer.
+A node below a relay that is lost during the selection counts like a shard: the
+relay is asked for the lineage, the chunks and their scores without that node,
+so no group lists the node's chunks and every group has `complete` = false. A
+node that first fails during the expansion takes its whole relay out of the
+answer.
 
 Expansion cost: each shard part keeps the rows of every lineage parent,
 so expanding a page costs about the chunks it returns, whatever the shard

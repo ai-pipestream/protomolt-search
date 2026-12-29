@@ -98,6 +98,7 @@ fn child_start(
         prune_floor: filters.prune_floor,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
+        left_out: start.left_out.clone(),
     }
 }
 
@@ -423,7 +424,9 @@ impl RelayService {
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
             let args = ShardArgs {
-                coordinator: frozen.relaying(start.allow_partial_results),
+                coordinator: frozen
+                    .relaying(start.allow_partial_results)
+                    .leaving_out(&start.left_out),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,
