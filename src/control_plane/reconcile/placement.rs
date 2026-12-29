@@ -435,8 +435,8 @@ fn reserve_split_ranges(
 }
 
 /// The replica to promote in place of `primary`: of the `candidates` whose
-/// log position is in the log and the generation the primary last reported
-/// and at least as far, with as many rows, one that `stays` (no removal of
+/// log position has every record of the one the primary last reported, with as
+/// many rows, one that `stays` (no removal of
 /// it is queued) before one that is to go, then the furthest along, then the
 /// higher generation and node id, as before log positions. A
 /// shard whose primary record is gone, or stated no position, has no
@@ -462,11 +462,11 @@ fn caught_up_replica<'a>(
         ));
     };
     let caught_up = |replica: &&&StoredReplica| {
-        replica
-            .log_position
-            .as_ref()
-            .is_some_and(|position| position.same_log(target) && position.clock >= target.clock)
-            && replica.rows >= primary.rows
+        replica.log_position.as_ref().is_some_and(|position| {
+            // A compaction drops the rows deleted before it.
+            let has_rows = replica.rows >= primary.rows || position.compaction_of(target).is_some();
+            position.has_all_of(target) && has_rows
+        })
     };
     if let Some(best) = candidates.iter().filter(caught_up).max_by_key(|replica| {
         (
@@ -499,6 +499,16 @@ fn caught_up_replica<'a>(
 /// One replica's position against the primary's last reported one.
 fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_rows: u64) -> String {
     let node = &replica.node_id;
+    let compacted = |position| Some((position, target.compaction_of(position)?));
+    if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
+        return format!(
+            "node {node:?} is at clock {} of the log before the primary's compaction, {} records \
+             before its end, and lacks what the primary wrote in {} records after it",
+            position.clock,
+            from.end_clock.saturating_sub(position.clock),
+            target.clock.saturating_sub(from.clock)
+        );
+    }
     match &replica.log_position {
         None => format!("node {node:?} stated no position"),
         Some(position) if !position.same_log(target) => format!(

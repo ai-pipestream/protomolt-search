@@ -201,6 +201,9 @@ impl WalWriter {
         };
         self.last_crc = result?;
         self.fence.record(clock, &op);
+        if !matches!(op, wal_record::Op::Flush(_)) {
+            self.last_change = clock;
+        }
         self.next_clock = self.next_clock.saturating_add(1);
         self.dirty = true;
         Ok(())

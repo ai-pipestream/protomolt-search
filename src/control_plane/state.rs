@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::pb::{NodeCapacity, PlacementActionKind};
 
+pub(super) use super::log_position::StoredLogPosition;
 use super::storage;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -141,43 +142,6 @@ pub(super) struct StoredReplica {
     /// The node's configuration names the shard, so it takes no copy of it.
     #[serde(default)]
     pub(super) configured: bool,
-}
-
-/// A WAL position: comparable only within one log, named by its random
-/// identity.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub(super) struct StoredLogPosition {
-    pub(super) log_id: String,
-    pub(super) wal_generation: u64,
-    pub(super) clock: u64,
-}
-
-impl StoredLogPosition {
-    /// Whether the two positions number the same log.
-    pub(super) fn same_log(&self, other: &Self) -> bool {
-        self.log_id == other.log_id && self.wal_generation == other.wal_generation
-    }
-}
-
-impl From<crate::pb::LogPosition> for StoredLogPosition {
-    fn from(position: crate::pb::LogPosition) -> Self {
-        Self {
-            log_id: position.log_id,
-            wal_generation: position.wal_generation,
-            clock: position.clock,
-        }
-    }
-}
-
-impl From<StoredLogPosition> for crate::pb::LogPosition {
-    fn from(position: StoredLogPosition) -> Self {
-        Self {
-            log_id: position.log_id,
-            wal_generation: position.wal_generation,
-            clock: position.clock,
-        }
-    }
 }
 
 /// A promotion an operator forced, with what it gave up.

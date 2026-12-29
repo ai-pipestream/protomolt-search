@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 use super::layout::{manifest_path, FORMAT_VERSION};
+use super::origin::MadeFrom;
 
 /// The shard shape of one WAL generation (`manifest.toml`). Resharding a
 /// generation requires complete provider configuration that reproduces its
@@ -92,6 +93,10 @@ pub struct WalManifest {
     /// identity ended ([`WalManifest::holds_position`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<EarlierLog>,
+    /// The log that a compaction made this one from. `None` in every other
+    /// log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made_from: Option<MadeFrom>,
 }
 
 /// An identity a log wrote under before it was reopened
@@ -246,6 +251,7 @@ impl WalManifest {
         for earlier in &mut self.earlier {
             earlier.end_clock = earlier.end_clock.min(end_clock);
         }
+        self.drop_origin_past(end_clock);
         Ok(())
     }
 

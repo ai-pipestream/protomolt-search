@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod closed;
+mod compacted;
 mod late_reports;
 mod leftover_copies;
 mod lost_primaries;
@@ -84,6 +85,7 @@ fn replica_state(
             wal_generation: 1,
             clock: rows,
             log_id: "log-a".into(),
+            made_from: None,
         }),
         ..Default::default()
     }
@@ -216,6 +218,7 @@ fn action_output(
             wal_generation: 1,
             clock: rows,
             log_id: format!("log-{shard_id}"),
+            made_from: None,
         }),
         ..Default::default()
     }

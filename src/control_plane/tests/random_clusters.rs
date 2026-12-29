@@ -30,6 +30,7 @@ mod late;
 mod lease;
 mod moves;
 mod nightly;
+mod refused;
 mod routes;
 mod tally;
 mod work;
@@ -105,6 +106,8 @@ struct Cluster {
     nodes: Vec<Node>,
     now: u64,
     named: usize,
+    /// The writes that each node had last of each shard, also of what is lost.
+    had: refused::Had,
     split_sources: BTreeSet<String>,
     /// How often each node copied each shard since they were left in peace.
     copied: BTreeMap<(String, String), usize>,
@@ -134,6 +137,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         nodes: Vec::new(),
         now: 1_000,
         named: 0,
+        had: Default::default(),
         split_sources: BTreeSet::new(),
         copied: BTreeMap::new(),
         led_to: BTreeSet::new(),
@@ -434,6 +438,7 @@ fn play(seed: u64) -> Tally {
         cluster.assert_new_primaries_are_there();
     }
     cluster.settle(&mut dice);
+    cluster.assert_refused_copies_lack_writes();
     cluster.assert_served();
     cluster.assert_all_open();
     cluster.assert_writes_go_on();

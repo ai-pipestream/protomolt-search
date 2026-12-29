@@ -350,6 +350,24 @@ impl NodeServiceImpl {
         compacted_wal(&mut guard, pre)?.note_synced(synced);
         Ok(through)
     }
+
+    /// Note in the shadow's log that it holds the rows of the live one up to
+    /// `watermark`. The cutover does not happen when that one has gone on since.
+    pub(in crate::compaction) fn note_log_before(
+        &self,
+        pre: &Preflight,
+        shadow: &mut Shadow,
+        watermark: u64,
+    ) -> Result<(), Status> {
+        let log_id = {
+            let mut guard = crate::node::write_shard(&self.state);
+            compacted_wal(&mut guard, pre)?.log_id().to_string()
+        };
+        let wal = shadow.state.wal.as_mut();
+        wal.expect("the shadow keeps its writer")
+            .takes_over_from(pre.cutoff_generation, log_id, watermark)
+            .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
+    }
 }
 
 /// The live WAL under the caller's write guard, while it is still the
