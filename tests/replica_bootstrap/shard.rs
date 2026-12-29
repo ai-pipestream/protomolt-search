@@ -41,7 +41,11 @@ pub(crate) async fn ingest_range(addr: &str, from: usize, to: usize) {
     let last = to - 1;
     ingest_documents(addr, from, last).await;
     let vectors = unit_vectors(last, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
-    let vectors = tokio_stream::iter([AddVectorsRequest::vectors_only(vectors, DIM as u32)]);
+    let vectors = tokio_stream::iter([AddVectorsRequest::vectors_only(
+        vectors,
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    )]);
     let added = client(addr).await.add_vectors(vectors).await.unwrap();
     assert_eq!(added.into_inner().added as usize, last - from);
     flush(addr).await;

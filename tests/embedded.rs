@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -34,6 +35,8 @@ use prost_types::{DescriptorProto, FieldDescriptorProto, FileDescriptorProto, Fi
 use tokio_stream::StreamExt;
 use tonic::Request;
 
+#[path = "embedded/authorized_named_embedded_service_defaults_and_routes_to_its_collection.rs"]
+mod authorized_named_embedded_service_defaults_and_routes_to_its_collection;
 #[path = "common/scratch.rs"]
 mod scratch;
 use scratch::{scratch_path, ScratchPath};
@@ -69,7 +72,7 @@ fn lexical_query(text: &str) -> QueryRequest {
 fn dense_query(vector: Vec<f32>) -> QueryRequest {
     let d = DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector,
         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
         ..Default::default()
@@ -81,9 +84,8 @@ fn local_shards() -> Vec<EmbeddedShardConfig> {
     [0, 100]
         .into_iter()
         .map(|slot_offset| {
-            let mut shard = EmbeddedShardConfig::in_memory(slot_offset).with_vector_embedding(
-                pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-            );
+            let mut shard = EmbeddedShardConfig::in_memory(slot_offset)
+                .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM));
             shard.node.integer_fields = vec!["year".into()];
             shard
         })
@@ -95,7 +97,8 @@ fn named_shards(names: &[&str]) -> Vec<EmbeddedShardConfig> {
         .iter()
         .enumerate()
         .map(|(slot, name)| {
-            let mut shard = EmbeddedShardConfig::in_memory((slot * 100) as u64);
+            let mut shard = EmbeddedShardConfig::in_memory((slot * 100) as u64)
+                .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM));
             shard.node.collection = (*name).into();
             shard
         })
@@ -160,27 +163,6 @@ async fn populated_named_embedded() -> EmbeddedSearch {
             .unwrap();
     }
     embedded
-}
-
-#[tokio::test]
-async fn authorized_named_embedded_service_defaults_and_routes_to_its_collection() {
-    let embedded = populated_named_embedded().await;
-    let service = embedded.authorized_service(named_principals());
-    let default =
-        SearchService::query(&service, authorized(lexical_query("zebra"), "books-reader"))
-            .await
-            .unwrap()
-            .into_inner();
-    assert_eq!(default.hits.len(), 2);
-
-    let mut explicit = lexical_query("zebra");
-    explicit.collection = "books".into();
-    let explicit = SearchService::query(&service, authorized(explicit, "books-reader"))
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(explicit.hits, default.hits);
-    assert_eq!(explicit.executed, default.executed);
 }
 
 #[tokio::test]
@@ -275,6 +257,7 @@ async fn populate_embedded(runtime: &EmbeddedSearch, corpus: &[f32]) {
                 vec![AddVectorsRequest::vectors_only(
                     corpus[start..end].to_vec(),
                     DIM as u32,
+                    TEST_MODEL,
                 )],
             )
             .await
@@ -317,6 +300,7 @@ async fn populate_network(addrs: &[String], corpus: &[f32], shift: &[f32], scale
             .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 corpus[start..end].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -459,7 +443,12 @@ async fn write_keep_delete_and_replace(runtime: &EmbeddedSearch, corpus: Vec<f32
         .await
         .unwrap();
     runtime
-        .add_vectors(0, vec![AddVectorsRequest::vectors_only(corpus, DIM as u32)])
+        .add_vectors(
+            0,
+            vec![AddVectorsRequest::vectors_only(
+                corpus, DIM as u32, TEST_MODEL,
+            )],
+        )
         .await
         .unwrap();
     runtime
@@ -495,7 +484,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     let corpus = unit_vectors(4, DIM, 0xF105_0001);
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let runtime = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .unwrap();
@@ -512,7 +502,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     assert!(flushed[0].written);
     drop(runtime);
     let reopened = EmbeddedSearch::open(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .unwrap();
@@ -526,7 +517,8 @@ async fn local_mutations_and_persistence_survive_reopen() {
     );
     drop(reopened);
     let refusal = EmbeddedSearch::create(EmbeddedSearchConfig::single(
-        EmbeddedShardConfig::persistent(&index, 0),
+        EmbeddedShardConfig::persistent(&index, 0)
+            .with_vector_embedding(pipestream_search::harness::embedding(TEST_MODEL, DIM)),
     ))
     .await
     .err()

@@ -463,10 +463,8 @@ async fn facet_ingest_validation_refuses_bad_values() {
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let stats = client
         .term_stats(pipestream_search::pb::TermStatsRequest {
-            version_only: false,
-            visibility: None,
             terms: vec!["some".into()],
-            fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap()
@@ -534,7 +532,7 @@ async fn spilled_shard_serves_facets_after_flush() {
             geo_filters: Vec::new(),
             stats_fields: Vec::new(),
             cardinality_fields: Vec::new(),
-            phrase: None,
+            ..Default::default()
         })
         .await
         .unwrap()

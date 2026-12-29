@@ -112,6 +112,7 @@ impl Fixture {
                 .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                     vectors.clone(),
                     DIM as u32,
+                    pipestream_search::harness::TEST_MODEL,
                 )]))
                 .await
                 .unwrap();
@@ -534,6 +535,7 @@ async fn absent_optional_field_keeps_its_query_contract_after_restart() {
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             fixture.vector.clone(),
             DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
         )]))
         .await
         .unwrap();

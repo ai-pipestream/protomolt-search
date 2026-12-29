@@ -146,6 +146,7 @@ pub(in crate::node_agent) async fn add_vectors_of(
     let vectors = (0..keys.len() as u64).map(|i| AddVectorsRequest {
         vectors: unit_vectors(1, DIM, i),
         dim: DIM as u32,
+        embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
     let request = keyed(vectors.collect(), &bytes_of(keys));

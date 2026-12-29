@@ -3,6 +3,7 @@
 //! wire-score tie-breaking with post-sort `highlight_top_k`.
 #![cfg(feature = "net")]
 
+use pipestream_search::harness::TEST_MODEL;
 use std::sync::Arc;
 
 use pipestream_search::{
@@ -63,14 +64,14 @@ async fn build_cluster() -> (CoordinatorServiceImpl, Vec<f32>) {
         link.add_documents(tokio_stream::iter(docs)).await.unwrap();
         let slice = vectors[base * DIM..(base + 3) * DIM].to_vec();
         link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            slice, DIM as u32,
+            slice, DIM as u32, TEST_MODEL,
         )]))
         .await
         .unwrap();
         nodes.push(node);
     }
     let coord = CoordinatorServiceImpl::with_local_nodes(nodes)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default());
     (coord, vectors[..DIM].to_vec())
 }
@@ -113,7 +114,7 @@ fn dense_sel(q_vec: &[f32], fp32: bool) -> SelectionQuery {
     };
     let q = DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: q_vec.to_vec(),
         execution_mode: m as i32,
         precision: p as i32,
@@ -250,7 +251,7 @@ fn sample_boosts(q_vec: &[f32]) -> [BoostQuery; 2] {
     };
     let vq = DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: q_vec.to_vec(),
         ..Default::default()
     };

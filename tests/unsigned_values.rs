@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     cel,
@@ -398,6 +399,7 @@ async fn write_row(
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, row as u64 + 891),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -407,6 +409,7 @@ async fn write_row(
 /// document, with the counter columns declared.
 fn shard_config(temp: &std::path::Path, shard: u64) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(temp.join(format!("{shard}.tv"))),
         wal: true,
         wal_buckets: 2,

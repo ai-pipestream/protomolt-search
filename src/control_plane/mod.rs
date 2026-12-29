@@ -82,6 +82,9 @@ pub struct DurableControlPlane {
     // acquiring that same lock, so a queued operation cannot miss the failure.
     persistence_uncertain: Arc<AtomicBool>,
     writer: StateWriter,
+    /// The time of a test's plane, which goes on only by [`Self::let_pass`].
+    #[cfg(test)]
+    stands_at_ms: Option<Arc<std::sync::atomic::AtomicU64>>,
     // Every clone holds the same lock through its lifetime, and a state write
     // borrows its clone until the write is synced or has failed. So the lock
     // is released after the last write of the last clone.
@@ -135,6 +138,8 @@ impl DurableControlPlane {
             policy,
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
+            #[cfg(test)]
+            stands_at_ms: None,
             _ownership_lock: Some(ownership_lock),
         };
         this.persist()?;
@@ -148,8 +153,33 @@ impl DurableControlPlane {
             policy,
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
+            #[cfg(test)]
+            stands_at_ms: None,
             _ownership_lock: None,
         }
+    }
+
+    /// The time by which leases end.
+    pub(super) fn now_ms(&self) -> u64 {
+        #[cfg(test)]
+        if let Some(stands_at_ms) = &self.stands_at_ms {
+            return stands_at_ms.load(std::sync::atomic::Ordering::SeqCst);
+        }
+        state::now_ms()
+    }
+
+    /// No lease of this plane ends because the test's host is slow.
+    #[cfg(test)]
+    pub(crate) fn with_a_still_clock(mut self) -> Self {
+        self.stands_at_ms = Some(Arc::new(state::now_ms().into()));
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn let_pass(&self, ms: u64) {
+        let order = std::sync::atomic::Ordering::SeqCst;
+        let clock = self.stands_at_ms.as_ref().expect("a still clock");
+        clock.fetch_add(ms, order);
     }
 
     /// Bind this plane to a collection. State written before

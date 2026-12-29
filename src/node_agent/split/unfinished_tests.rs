@@ -39,7 +39,8 @@ impl Plane {
             history_limit: 8,
         };
         let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
-        let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
+        let service = ClusterControlService::new(plane.with_a_still_clock())
+            .into_server(crate::MAX_MESSAGE_BYTES);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let server = tonic::transport::Server::builder().add_service(service);

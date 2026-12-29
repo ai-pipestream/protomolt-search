@@ -82,7 +82,7 @@ async fn shard_of_documents(backlog: StreamBacklog) -> NodeServiceImpl {
         .unwrap();
     let vectors = sorted
         .chunks(8192 * DIM)
-        .map(|rows| AddVectorsRequest::vectors_only(rows.to_vec(), DIM as u32));
+        .map(|rows| AddVectorsRequest::vectors_only(rows.to_vec(), DIM as u32, TEST_MODEL));
     link.add_vectors(tokio_stream::iter(vectors.collect::<Vec<_>>()))
         .await
         .unwrap();
