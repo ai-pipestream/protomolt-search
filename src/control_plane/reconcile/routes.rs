@@ -58,7 +58,8 @@ impl DurableControlPlane {
 
     /// The route to the primary among `copies` of one shard, ready or closed, if
     /// its node is there. One that is to be emptied still serves what no other node has
-    /// taken over, such as the halves of a split that it had begun.
+    /// taken over, such as the halves of a split that it had begun. The replica is
+    /// asked when the primary fails or is slow, so it has to follow that one.
     fn route_to_primary(state: &StoredState, copies: &[&StoredReplica]) -> Option<StoredRoute> {
         let is_there = |copy: &&&StoredReplica| {
             let node = state.nodes.get(&copy.node_id);
@@ -73,6 +74,7 @@ impl DurableControlPlane {
             .find(|copy| copy.role == StoredRole::Primary)?;
         let replica = copies.iter().find(|replica| {
             replica.ready
+                && !replica.is_of_an_earlier_primary
                 && replica.role == StoredRole::Replica
                 && Self::active_node(state, &replica.node_id)
                 && replica.generation == primary.generation

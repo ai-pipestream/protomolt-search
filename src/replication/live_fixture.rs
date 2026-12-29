@@ -55,7 +55,9 @@ pub(super) async fn rows_kept_by_a_stop(node: &NodeServiceImpl) -> u64 {
 }
 
 pub(super) async fn health(shard: &Shard) -> HealthResponse {
-    health_of(&shard.addr, "shard").await.unwrap()
+    health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap()
 }
 
 impl Shard {
@@ -84,7 +86,7 @@ impl Shard {
         Self {
             dir,
             index_path,
-            client: client(&addr).unwrap(),
+            client: client(&addr, Default::default()).unwrap(),
             addr,
             node,
             server,
@@ -111,7 +113,7 @@ impl Shard {
         change(&mut config);
         self.node = NodeServiceImpl::open(config, None).unwrap();
         (self.addr, self.server) = serve_node(self.node.clone()).await;
-        self.client = client(&self.addr).unwrap();
+        self.client = client(&self.addr, Default::default()).unwrap();
     }
 
     /// Export a snapshot into the directory `name` beside the shard.
@@ -122,6 +124,19 @@ impl Shard {
         };
         let exported = self.client.export_snapshot(request).await.unwrap();
         (repository, exported.into_inner().manifest.unwrap())
+    }
+
+    /// Stop the shard in order and serve it from its files again, at a new
+    /// address.
+    pub(super) async fn reopen(&mut self) {
+        self.stop().await;
+        self.start_again(|_| {}).await;
+    }
+
+    /// The identity of the shard's live log.
+    pub(super) async fn log_id(&mut self) -> String {
+        let health = self.client.health(crate::pb::HealthRequest {});
+        health.await.unwrap().into_inner().wal_log_id
     }
 
     pub(super) async fn add_document(&mut self, row: u64, text: String) {
@@ -203,6 +218,7 @@ pub(super) fn empty_reshard(source: &str, children: &[&str]) -> LiveReshardState
         source_hash_hi: u64::MAX,
         source_wal_generation: 0,
         source_clock: 0,
+        source_log_id: "source-log".to_string(),
         old_topology_generation: 1,
         new_topology_generation: 2,
         children,

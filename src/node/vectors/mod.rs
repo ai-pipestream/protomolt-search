@@ -154,7 +154,7 @@ impl NodeServiceImpl {
             segment_staging_hook::run_in_call(Point::Calibrating, self, path)?;
         }
         let mut guard = write_shard(&self.state);
-        self.check_ingest_fence()?;
+        self.check_fence_for(Brings::Other)?;
         self.check_takes_writes(&guard)?;
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {

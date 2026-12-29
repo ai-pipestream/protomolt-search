@@ -67,6 +67,7 @@ async fn a_shard_without_its_analysis_server_keeps_the_rows_and_takes_no_write()
         replica: replica.addr.clone(),
         wal_generation: 0,
         clock: 0,
+        log_id: String::new(),
     };
     sync_once(&cursor).await.unwrap();
     assert_eq!(replica.counts().await, (1, 1, 1, 0));

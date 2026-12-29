@@ -27,6 +27,8 @@ use crate::pb::{
     ShardReplicaState,
 };
 
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
 /// the scripted lease lengths in order, the last one from then on,
 /// answers a registration after `register_after`, a renewal after
@@ -52,6 +54,8 @@ pub(super) struct ScriptedPlane {
     pub(super) completed: Arc<Mutex<Vec<u64>>>,
     pub(super) reported: Arc<Mutex<Vec<ShardReplicaState>>>,
     pub(super) refused: &'static [&'static str],
+    /// The next report finds that the lease has ended, and this happens meanwhile.
+    pub(super) ends_the_lease: Arc<Mutex<Option<Meanwhile>>>,
 }
 
 impl ScriptedPlane {
@@ -71,6 +75,7 @@ impl ScriptedPlane {
             completed: Arc::default(),
             reported: Arc::default(),
             refused: &[],
+            ends_the_lease: Arc::default(),
         }
     }
 
@@ -139,6 +144,10 @@ impl ClusterControl for ScriptedPlane {
 
     async fn report_shard(&self, request: Request<ReportShardRequest>) -> Plan {
         let replica = request.into_inner().replica.unwrap();
+        if let Some(happens) = self.ends_the_lease.lock().unwrap().take() {
+            happens();
+            return Err(Status::failed_precondition("the lease has ended"));
+        }
         if self.refused.contains(&replica.shard_id.as_str()) {
             return Err(Status::invalid_argument("scripted"));
         }
@@ -160,6 +169,13 @@ impl ClusterControl for ScriptedPlane {
     }
 
     async fn rollback_cluster(&self, _: Request<RollbackClusterRequest>) -> Plan {
+        not_served()
+    }
+
+    async fn force_promote_replica(
+        &self,
+        _: Request<crate::pb::ForcePromoteReplicaRequest>,
+    ) -> Plan {
         not_served()
     }
 
