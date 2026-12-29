@@ -121,10 +121,13 @@ mod tests {
     }
 
     #[test]
-    fn a_connection_closed_for_its_load_still_went_away() {
+    fn a_connection_closed_for_its_load_is_still_a_lost_shard() {
         let mut closed = Status::resource_exhausted("too many resets");
         closed.set_source(Arc::new(std::io::Error::other("ENHANCE_YOUR_CALM")));
-        assert!(went_away(&naming("http://relay", closed)));
+        let named = naming("http://relay", closed.clone());
+        assert!(went_away(&named));
+        let lost = crate::pb::QueryIssueReason::ShardUnavailable;
+        assert_eq!(crate::query_status::shard_reason(&named), lost);
     }
 
     #[test]

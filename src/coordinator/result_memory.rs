@@ -223,6 +223,15 @@ mod tests {
     }
 
     #[test]
+    fn the_listed_setting_is_the_limit_in_use() {
+        let coordinator = crate::coordinator::CoordinatorServiceImpl::new(vec!["unused".into()])
+            .with_result_memory(ResultMemory::new(12_345));
+        let listed = coordinator.knobs.list().knobs;
+        let mut listed = listed.iter().filter(|k| k.name == "result_memory_bytes");
+        assert_eq!(listed.next().unwrap().value, "12345");
+    }
+
+    #[test]
     fn the_default_has_room_for_the_largest_answer() {
         let memory = ResultMemory::default();
         memory.hold().texts(crate::MAX_MESSAGE_BYTES).unwrap();
