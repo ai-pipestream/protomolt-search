@@ -13,8 +13,8 @@ use super::{PlacedShard, TestPoint};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    DeleteDocumentsRequest, GetDocumentsRequest, PlacementAction, PlacementActionKind,
-    ShardReplicaRole,
+    DeleteDocumentsRequest, FlushRequest, GetDocumentsRequest, PlacementAction,
+    PlacementActionKind, ShardReplicaRole,
 };
 
 /// The texts of the first rows of the shard at `addr`.
@@ -26,6 +26,13 @@ pub(super) async fn texts_at(addr: &str) -> Vec<String> {
     };
     let found = client.get_documents(request).await.unwrap().into_inner();
     found.documents.into_iter().map(|it| it.text).collect()
+}
+
+/// Seal the rows of the shard at `addr`. A start of a test stops a shard as a crash
+/// does, which keeps no others.
+pub(super) async fn seal_at(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
 }
 
 /// A copy of `s0` from `a` to `c`, as the plane would send it.

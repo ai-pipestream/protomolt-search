@@ -147,8 +147,9 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = self.write_unfenced(brings)?;
-            self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
-                .map(Response::new)
+            let generation = req.expected_wal_generation;
+            let deleted = self.delete_documents_locked(&mut guard, &req.doc_ids, generation)?;
+            self.confirmed(brings, Response::new(deleted))
         })
         .await
     }
@@ -162,12 +163,12 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = self.write_unfenced(brings)?;
-            self.commit_replacements_locked(
+            let committed = self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,
                 req.expected_wal_generation,
-            )
-            .map(Response::new)
+            )?;
+            self.confirmed(brings, Response::new(committed))
         })
         .await
     }

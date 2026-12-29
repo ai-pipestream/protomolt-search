@@ -28,7 +28,7 @@ pub(crate) const OVERSIZED: &[(&str, usize)] = &[
     ("tests/candidate_fetch.rs", 621),
     ("tests/cel_filters.rs", 1054),
     ("tests/cel_values.rs", 801),
-    ("tests/collections.rs", 651),
+    ("tests/collections.rs", 650),
     ("tests/compaction_from_segments.rs", 796),
     ("tests/console.rs", 607),
     ("tests/control_adversarial/kit.rs", 891),

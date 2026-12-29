@@ -73,6 +73,7 @@ pub(super) async fn until<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
 
 pub(super) fn over(channel: Channel, config: NodeAgentConfig) -> NodeAgent {
     let agent = NodeAgent::new(config, Vec::new());
+    agent.inner.grants.stand_still();
     *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(channel));
     agent
 }

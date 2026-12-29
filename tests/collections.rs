@@ -383,6 +383,7 @@ fn register(collection: &str) -> RegisterNodeRequest {
         }),
         lease_ms: 60_000,
         collection: collection.to_string(),
+        ..Default::default()
     }
 }
 
@@ -403,12 +404,10 @@ async fn the_control_plane_governs_one_collection() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
+    let message = error.message();
     assert!(
-        error
-            .message()
-            .contains("governs collection \"a\", not \"b\""),
-        "{}",
-        error.message()
+        message.contains("governs collection \"a\", not \"b\""),
+        "{message}"
     );
     let lease = ClusterControl::register_node(&control, Request::new(register("a")))
         .await

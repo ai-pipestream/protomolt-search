@@ -28,7 +28,8 @@ impl DurableControlPlane {
                 "node {node_id:?} lease token does not match"
             )));
         }
-        if node.expires_unix_ms <= now {
+        // Another call can have found it expired while this one waited for the lock.
+        if node.expires_unix_ms <= now || node.state == StoredNodeState::Expired {
             return Err(Status::failed_precondition(format!(
                 "node {node_id:?} lease expired at {}",
                 node.expires_unix_ms
@@ -69,6 +70,9 @@ impl DurableControlPlane {
             .checked_add(duration)
             .ok_or_else(|| Status::resource_exhausted("lease expiry overflow"))?;
         let before = state.clone();
+        let heard = request.grants_revision;
+        let held = state.nodes.remove(&request.node_id);
+        let expires = expires.max(held.as_ref().map_or(0, |held| held.expires_unix_ms));
         state.next_token = next_token;
         state.nodes.insert(
             request.node_id.clone(),
@@ -78,14 +82,17 @@ impl DurableControlPlane {
                 state: StoredNodeState::Active,
                 lease_token: token,
                 expires_unix_ms: expires,
+                lease_ms: expires - now,
                 capacity: request.capacity.unwrap_or_default().into(),
                 heard: 0,
+                grants: held.map(|held| held.grants).unwrap_or_default(),
             },
         );
         let copies = state.replicas.values_mut();
         for copy in copies.filter(|copy| copy.node_id == request.node_id) {
             copy.confirmed = false;
         }
+        let write_grants = Self::grant_writes(&mut state, &request.node_id, heard, revision);
         state.revision = revision;
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
@@ -97,6 +104,7 @@ impl DurableControlPlane {
             expires_unix_ms: expires,
             control_revision: state.revision,
             lease_ms: duration,
+            write_grants,
         })
     }
 
@@ -113,19 +121,24 @@ impl DurableControlPlane {
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
         let before = state.clone();
         let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let heard = request.grants_revision;
         node.expires_unix_ms = now
             .checked_add(duration)
-            .ok_or_else(|| Status::resource_exhausted("lease expiry overflow"))?;
+            .ok_or_else(|| Status::resource_exhausted("lease expiry overflow"))?
+            .max(node.expires_unix_ms);
+        node.lease_ms = node.expires_unix_ms - now;
         if let Some(capacity) = request.capacity {
             node.capacity = capacity.into();
         }
-        let lease = NodeLease {
+        let mut lease = NodeLease {
             node_id: node.node_id.clone(),
             lease_token: node.lease_token,
             expires_unix_ms: node.expires_unix_ms,
             control_revision: revision,
             lease_ms: duration,
+            write_grants: Vec::new(),
         };
+        lease.write_grants = Self::grant_writes(&mut state, &request.node_id, heard, revision);
         state.revision = revision;
         if let Err(error) = self.persist_locked(&state) {
             *state = before;
