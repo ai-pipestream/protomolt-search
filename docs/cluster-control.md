@@ -564,7 +564,12 @@ last one that decided the role of the shard. The revisions are kept in memory. S
   up the rows that the new primary took since: the restored plan names the
   old primary again. To keep them, force the copy that took them to be the
   primary (`ForcePromoteReplica`) before the agents take the restored plans.
-  Issue #355 tracks keeping the revisions across starts, so that a restore
+  When the disks were restored together with the state, rows can also be
+  lost after it: a copy newer than the backup, of a shard that was split
+  since, can go on taking rows that no search reads. The plan names the
+  shard as replaced at the generation of the backup, and the plane, which
+  refuses the copy's reports, does not learn the newer one. The node's log
+  says each round why its removal is refused. Issue #355 tracks keeping the revisions across starts, so that a restore
   cannot do that.
 
 ## Moving a shard

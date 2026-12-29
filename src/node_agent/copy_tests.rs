@@ -124,6 +124,7 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
     let dir = directory("image-over-a-primary");
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
+    crate::node_agent::takeover_report_tests::with_a_plane(&agent);
     let (action, source) = copy_from("a", &a_addr);
     let before = crate::node_agent::named_plan();
     let node = agent.install_copy(&action, &source, &before).await.unwrap();

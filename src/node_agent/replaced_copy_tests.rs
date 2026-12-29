@@ -308,6 +308,50 @@ async fn a_replaced_copy_forced_to_lead_after_a_start_takes_rows_again() {
     a_replaced_copy_forced_to_lead(true).await;
 }
 
+/// `c` is closed as replaced. The plane comes back from a state with no note
+/// of the replaced shard and no record of `s0` at all: no plan makes `c` the
+/// primary, so the note stays and `c` takes no rows, also once the plane's
+/// revision passes the one that made `c` lead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_plane_without_the_note_or_the_shard_does_not_open_a_replaced_copy() {
+    let it = two_copies("replaced-unnamed").await;
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    it.c.report_all().await.unwrap();
+    it.lose(&it.c).await;
+    it.a.register().await.unwrap();
+    let _ = it.a.report_all().await;
+    on_record_as_primary(&mut it.control(), "s0", "a").await;
+    it.a.run_once().await.unwrap();
+    let _ = it.a.report_all().await;
+    it.clock.restore(&with_a_split(&it.clock.backup(), "a"));
+    rounds(&[&it.a], 3).await;
+    it.c.register().await.unwrap();
+    it.c.run_once().await.unwrap();
+    assert!(it.c.placed("s0").unwrap().replaced, "c is not closed");
+    let mut state: Value = serde_json::from_str(&it.clock.backup()).unwrap();
+    state["replicas"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, it| it["shard_id"] != "s0");
+    state["actions"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|it| it["shard_id"] != "s0");
+    state["replaced"] = json!([]);
+    it.clock.restore(&state.to_string());
+    for _ in 0..40 {
+        it.c.register().await.unwrap();
+    }
+    rounds(&[&it.c], 3).await;
+    assert!(it.c.placed("s0").unwrap().replaced, "the note was lifted");
+    let why = refusal(&it.c, "after").await.expect("c takes rows again");
+    assert!(why.contains(REPLACED), "{why}");
+    it.c.stop();
+    it.a.stop();
+    it.ended();
+}
+
 /// A replaced shard of the name of the copy here is its own only with the same
 /// hash range and first document id, at the copy's generation or above it: a
 /// shard built again under the name has a higher generation or other ids.

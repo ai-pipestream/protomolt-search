@@ -230,6 +230,11 @@ impl NodeAgent {
         if reopened {
             self.open_again(shard, plan).await?;
         }
+        if !reopened {
+            // open_again has told the plane already, with the same report.
+            let mut turn = self.turn().await;
+            self.report_before_leading(&mut turn, shard, plan).await?;
+        }
         Ok(self.lead(shard).await? || reopened)
     }
 

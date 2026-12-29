@@ -48,6 +48,8 @@ mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
+mod takeover_report_tests;
+#[cfg(test)]
 mod takeover_tests;
 
 /// The control state of hand-made test plans.
@@ -96,6 +98,7 @@ mod split;
 mod state;
 #[cfg(test)]
 mod stop_tests;
+mod takeover_report;
 #[cfg(test)]
 mod turn_tests;
 mod worker;

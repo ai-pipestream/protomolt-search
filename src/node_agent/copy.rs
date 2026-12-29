@@ -316,7 +316,8 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {} (action {})",
             self.inner.config.node_id, action.shard_id, source_addr, action.action_id
         );
-        // The writes of the shard wait for this.
+        // The writes of the shard wait for this. The completion has told the
+        // plane where the copy's log stands, so no report comes first here.
         let shard = self.served(&action.shard_id);
         let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
         if let Some(shard) = shard.filter(|_| role.admits(&plan, self)) {
