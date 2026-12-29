@@ -142,14 +142,22 @@ fn stream_profile_provider() {
     }
 }
 
+fn per_query(sum: Option<u64>, n: usize) -> String {
+    sum.map_or_else(
+        || "n/a".into(),
+        |sum| format!("{:.0}", sum as f64 / n as f64),
+    )
+}
+
 #[derive(Default)]
 struct RouteCase {
     millis: Vec<f64>,
     recall: f64,
     /// Recall of each query, for the worst tenth.
     per_query: Vec<f64>,
-    emitted: u64,
-    scanned: u64,
+    /// Rows sent and rows scored. `None` where the route does not report them.
+    emitted: Option<u64>,
+    scanned: Option<u64>,
     /// Shard walks of the measured pass: paused, went on past the bar,
     /// whose wait ended without a bar, widened at once, and all of them.
     walks: [u64; 5],
@@ -179,11 +187,11 @@ impl RouteCase {
         let tenth = (recalls.len() / 10).max(1).min(recalls.len());
         let worst = recalls[..tenth].iter().sum::<f64>() / tenth.max(1) as f64;
         format!(
-            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  p95 {p95:>8.2} ms  p99 {p99:>8.2} ms  recall {:.4}  worst 10% {worst:.4}  lowest {:.4}  rows scanned/query {:>9.0}  rows emitted/query {:>9.0}",
+            "{label:<10} mean {mean:>8.2} ms  p50 {p50:>8.2} ms  p95 {p95:>8.2} ms  p99 {p99:>8.2} ms  recall {:.4}  worst 10% {worst:.4}  lowest {:.4}  rows scanned/query {:>9}  rows emitted/query {:>9}",
             self.recall / n as f64,
             recalls.first().copied().unwrap_or(0.0),
-            self.scanned as f64 / n as f64,
-            self.emitted as f64 / n as f64,
+            per_query(self.scanned, n),
+            per_query(self.emitted, n),
         )
     }
 }
@@ -225,6 +233,8 @@ async fn start_fleet(data: &super::profile_data::ProfileData) -> Vec<String> {
     let mut addrs = Vec::new();
     for shard in 0..data.starts.len() - 1 {
         let mut config = NodeConfig {
+            // The shards are graphs, and a node opens only what its settings name.
+            vector_backend: HNSW.to_string(),
             vector_embedding: pipestream_search::harness::test_embedding(data.dim),
             slot_offset: data.starts[shard] as u64,
             ..Default::default()
@@ -354,7 +364,7 @@ async fn profile_k(
                     u_ids = r.hits.iter().map(|h| h.vector_id).collect();
                     let recall = recall_of(&u_ids, exact, k);
                     unary.recall += recall;
-                    unary.scanned += r
+                    *unary.scanned.get_or_insert(0) += r
                         .shard_stats
                         .iter()
                         .flatten()
@@ -378,8 +388,10 @@ async fn profile_k(
                     let recall = recall_of(&s_ids, exact, k);
                     streamed.recall += recall;
                     streamed.per_query.push(recall);
-                    streamed.emitted += r.summaries.iter().map(|s| s.emitted).sum::<u64>();
-                    streamed.scanned += r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
+                    *streamed.emitted.get_or_insert(0) +=
+                        r.summaries.iter().map(|s| s.emitted).sum::<u64>();
+                    *streamed.scanned.get_or_insert(0) +=
+                        r.summaries.iter().map(|s| s.blocks_scanned).sum::<u64>();
                     for w in r.summaries.iter() {
                         let n = w.widening.unwrap_or_default();
                         let counts = [n.paused, n.went_on, n.skipped_wait_ended, n.at_once, 1];
