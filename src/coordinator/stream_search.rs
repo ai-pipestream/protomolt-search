@@ -90,6 +90,11 @@ impl RowCollector {
         }
     }
 
+    /// The encoded bytes of the identities held.
+    pub(super) fn identity_bytes(&self) -> usize {
+        self.identity_bytes
+    }
+
     /// The best `k` rows held so far, in no order. No row is dropped for it.
     pub(super) fn snapshot(&self) -> Vec<(u64, f32)> {
         let mut hits: Vec<&MergedHit> = self.best.rows().iter().map(|row| &row.hit).collect();

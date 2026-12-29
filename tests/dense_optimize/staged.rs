@@ -6,8 +6,8 @@ use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey};
 use pipestream_search::harness::{fake_ann, fit_calibration, seeded_index, start_node};
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    DenseExecutionMode as Mode, DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest,
-    DenseScorePrecision, DenseTechnique, DenseUnaryReason, OptimizeDensePolicyRequest,
+    DenseExecutionShape, DenseFilterStrategy, DensePrecisionRequest, DenseScorePrecision,
+    DenseTechnique, DenseUnaryReason, OptimizeDensePolicyRequest,
 };
 use tonic::Request;
 

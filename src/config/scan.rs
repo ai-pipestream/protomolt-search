@@ -1,6 +1,7 @@
 //! Scan execution, floor publication, request limits, and streaming options.
 
 use crate::chunked::DEFAULT_CHUNK_BLOCKS;
+use crate::coordinator::ResultMemory;
 use crate::http2::{Keepalive, DEFAULT_KEEPALIVE_MS, DEFAULT_KEEPALIVE_TIMEOUT_MS};
 use crate::node::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 use crate::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
@@ -37,6 +38,7 @@ pub(super) struct Limits {
     pub(super) max_search_message_bytes: usize,
     pub(super) max_concurrent_streams: u32,
     pub(super) stream_backlog: StreamBacklog,
+    pub(super) result_memory: ResultMemory,
     pub(super) keepalive: Keepalive,
     pub(super) max_k: u32,
     pub(super) signal_batch: u32,
@@ -195,11 +197,16 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
         Some(mib) => mib_to_bytes("stream-backlog-mib", mib)?,
         None => DEFAULT_STREAM_BACKLOG_BYTES,
     };
+    let result_memory = match o.value("result-memory-mib", file.result_memory_mib)? {
+        Some(mib) => mib_to_bytes("result-memory-mib", mib)?,
+        None => crate::coordinator::DEFAULT_RESULT_MEMORY_BYTES,
+    };
     Ok(Limits {
         max_message_bytes,
         max_search_message_bytes,
         max_concurrent_streams,
         stream_backlog: StreamBacklog::new(stream_backlog),
+        result_memory: ResultMemory::new(result_memory),
         keepalive: resolve_keepalive(o, file)?,
         max_k,
         signal_batch,

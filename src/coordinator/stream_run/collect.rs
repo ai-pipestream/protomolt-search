@@ -352,6 +352,7 @@ impl StreamRun<'_> {
         batch: crate::pb::StreamSearchBatch,
     ) -> Result<(), Status> {
         let update = self.collector.batch(shard, batch, self.query.k)?;
+        (self.fanout.held).identities(self.collector.identity_bytes())?;
         if let Some(floor) = self.completion.batch(update) {
             coordinator.push_stream_floor(&self.fanout, floor);
         }

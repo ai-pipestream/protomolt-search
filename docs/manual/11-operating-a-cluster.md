@@ -33,6 +33,15 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--result-memory-mib` (512) is what one coordinator or relay process keeps in
+  memory for the document identities and texts of the rows that its streamed
+  vector searches collect. One search may hold up to 256 MiB of each. All
+  searches of the process share this limit, from the moment the coordinator
+  reads the rows until the request is answered, and one that finds no room is
+  refused with RESOURCE_EXHAUSTED, naming the flag. The first MiB of each
+  search is not counted, so ordinary searches are answered even while large
+  ones hold it all. Not counted: messages that are still arriving, answers on
+  their way to the client, and searches that get one answer per shard.
 - `--stream-backlog-mib` (256) is what one node process keeps in memory for
   results that clients have not read yet. A scan never waits for its client,
   because it holds its shard's lock and every write would wait with it. What

@@ -54,6 +54,7 @@ impl CoordinatorServiceImpl {
                 Vec::new(),
             )),
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
+            result_memory: Default::default(),
             links: Arc::new(Mutex::new(HashMap::new())),
             allow_network: true,
             floor_socket: Arc::new(std::sync::OnceLock::new()),
@@ -201,6 +202,13 @@ impl CoordinatorServiceImpl {
 
     pub fn with_max_rerank_bytes(mut self, bytes: u64) -> Self {
         self.max_rerank_bytes = bytes;
+        self
+    }
+
+    /// Draw on `memory` for the document identities and texts that streamed
+    /// searches hold. The coordinators of one process share one.
+    pub fn with_result_memory(mut self, memory: ResultMemory) -> Self {
+        self.result_memory = memory;
         self
     }
 

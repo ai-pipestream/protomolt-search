@@ -101,6 +101,7 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         .with_signal_batch(cfg.signal_batch)
         .with_shard_pruning(cfg.shard_pruning)
         .with_max_rerank_bytes(cfg.max_rerank_bytes)
+        .with_result_memory(cfg.result_memory.clone())
         .with_topology_generation(dataset.shard_map.map_or(0, |map| map.generation))
         .with_collection(dataset.name);
     if let Some(tls) = &cfg.client_tls {

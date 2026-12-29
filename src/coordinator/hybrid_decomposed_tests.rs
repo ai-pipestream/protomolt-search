@@ -74,6 +74,7 @@ fn two_shard_fanout() -> StreamFanout {
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
         copies: vec![Default::default(); 2],
+        held: crate::coordinator::ResultMemory::default().hold(),
     }
 }
 

@@ -95,15 +95,19 @@ impl StreamRun<'_> {
         Ok(Resolved { result, kept })
     }
 
-    /// Refuse a filter on a column no shard knows, unless the scan had no
-    /// shard to say so: with every shard lost, no column is misspelled.
+    /// Refuse a filter on a column no shard knows, unless no scan finished
+    /// that could say so: with every shard lost, no column is misspelled.
     fn refuse_unknown_columns(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
         let done = &self.completion;
         let scanned = |(asked, scan): (&bool, &Option<StreamSearchSummary>)| {
             *asked && scan.as_ref().is_some_and(|scan| !scan.no_scan_finished())
         };
         if !done.asked.iter().zip(&done.summaries).any(scanned) {
-            if done.lost.iter().any(Option::is_some) {
+            // A relay may have rows of shards that broke off, and no finished
+            // scan below it: it knows as little as a shard that was lost.
+            let broken = |scan: &StreamSearchSummary| scan.no_scan_finished();
+            let mut scans = done.summaries.iter().flatten();
+            if done.lost.iter().any(Option::is_some) || scans.any(broken) {
                 return Ok(());
             }
             // The shards were lost before this scan, or a filter's placement
@@ -115,10 +119,11 @@ impl StreamRun<'_> {
 
     /// The finished answer, told to the request.
     pub(super) fn answer(
-        self,
+        mut self,
         coordinator: &CoordinatorServiceImpl,
         Resolved { result, kept }: Resolved,
     ) -> StreamRunResult {
+        self.fanout.hand_over_held();
         let shared_floor = self.shared_floor();
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);

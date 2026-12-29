@@ -122,6 +122,13 @@ impl StreamCollector {
         }
     }
 
+    fn identity_bytes(&self) -> usize {
+        match self {
+            Self::Rows(rows) => rows.identity_bytes(),
+            Self::Parents(parents) => parents.identity_bytes(),
+        }
+    }
+
     /// Take every row of `shard` out, for a failover to its other copy.
     fn take_shard(&mut self, shard: usize) -> Stash {
         match self {
