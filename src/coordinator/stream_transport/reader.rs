@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::coordinator::request_entry::FanoutTerms;
+use crate::query_status::went_away;
 
 type StreamInboundSender = mpsc::Sender<super::CopyDelivery>;
 
@@ -42,9 +43,11 @@ impl StreamReader {
 }
 
 /// A refusal for want of memory names the process that has to be given more:
-/// its caller has limits of the same names.
+/// its caller has limits of the same names. A connection that a peer closed
+/// for its load may have the same code. That is no refusal, and only the
+/// error behind its status tells ([`went_away`]), so it stays as it is.
 fn naming(addr: &str, error: Status) -> Status {
-    if error.code() != tonic::Code::ResourceExhausted {
+    if error.code() != tonic::Code::ResourceExhausted || went_away(&error) {
         return error;
     }
     Status::with_details_and_metadata(
@@ -99,5 +102,34 @@ async fn forward_stream_reader(
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_for_want_of_memory_names_its_node() {
+        let mut refusal = Status::resource_exhausted("4 MiB is not free");
+        refusal.metadata_mut().insert("kept", "1".parse().unwrap());
+        let named = naming("http://relay", refusal);
+        assert_eq!(named.code(), tonic::Code::ResourceExhausted);
+        assert_eq!(named.message(), "node http://relay: 4 MiB is not free");
+        assert!(named.metadata().contains_key("kept"));
+        assert!(!went_away(&named));
+    }
+
+    #[test]
+    fn a_connection_closed_for_its_load_still_went_away() {
+        let mut closed = Status::resource_exhausted("too many resets");
+        closed.set_source(Arc::new(std::io::Error::other("ENHANCE_YOUR_CALM")));
+        assert!(went_away(&naming("http://relay", closed)));
+    }
+
+    #[test]
+    fn another_failure_is_passed_on_as_it_is() {
+        let other = naming("http://relay", Status::internal("broken"));
+        assert_eq!(other.message(), "broken");
     }
 }
