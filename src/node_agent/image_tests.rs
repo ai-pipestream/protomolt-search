@@ -4,7 +4,6 @@
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
-use std::time::Duration;
 
 use tonic::codegen::{http, Service};
 use tonic::server::NamedService;
@@ -16,7 +15,7 @@ use crate::node_agent::lifecycle_tests::channel_over;
 use crate::node_agent::split::retry_tests::Server;
 use crate::node_agent::{Hook, ServedShard};
 use crate::pb::{
-    ClusterNode, ClusterNodeState, CompactShardRequest, GetClusterPlanRequest,
+    ClusterNode, ClusterNodeState, CompactShardRequest, FlushRequest, GetClusterPlanRequest,
     ReconcileClusterRequest, RenewNodeLeaseRequest,
 };
 
@@ -61,6 +60,7 @@ where
 struct Scene {
     dir: std::path::PathBuf,
     plane: Channel,
+    clock: DurableControlPlane,
     a: NodeAgent,
     a_addr: String,
     a_server: Mutex<Option<Server>>,
@@ -90,7 +90,9 @@ impl Scene {
             compact_segments: u32::MAX,
             merge_rows: 0,
             ..Default::default()
-        });
+        })
+        .with_a_still_clock();
+        let clock = plane.clone();
         let plane = ClusterControlService::new(plane).into_server(1 << 20);
         let a = agent_with(&dir.join("a-node"), "a", "http://plane", vec![shard]);
         let b = agent_with(&dir.join("b-node"), "b", "http://plane", Vec::new());
@@ -120,6 +122,7 @@ impl Scene {
             Self {
                 dir,
                 plane: channel_to(plane),
+                clock,
                 a,
                 a_addr,
                 a_server: Mutex::new(Some(server)),
@@ -174,17 +177,13 @@ impl Scene {
             lease_ms: 1_000,
             ..Default::default()
         };
-        control.renew_node_lease(last).await.unwrap();
+        let lease = control.renew_node_lease(last).await.unwrap().into_inner();
+        self.clock.let_pass(lease.lease_ms);
+        let request = ReconcileClusterRequest::default();
+        let plan = control.reconcile_cluster(request).await.unwrap();
         let is_lost =
             |it: &ClusterNode| it.node_id == "a" && it.state() == ClusterNodeState::Expired;
-        loop {
-            let request = ReconcileClusterRequest::default();
-            let plan = control.reconcile_cluster(request).await.unwrap();
-            if plan.into_inner().nodes.iter().any(is_lost) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
+        assert!(plan.into_inner().nodes.iter().any(is_lost));
     }
 
     async fn stop_a(&self) {
@@ -269,6 +268,54 @@ async fn a_ready_copy_gets_another_image_and_what_came_since() {
     all.sort();
     assert_eq!(texts_of(&copy).await, all);
     scene.end();
+}
+
+/// The copy of a primary whose last two documents have no vector. It says at
+/// every try which rows it waits for, and goes on being one that can take over.
+async fn waiting(tag: &str) -> Arc<Scene> {
+    let scene = Scene::new(tag, |scene| async move {
+        add_documents(&scene.a_addr, LATER).await;
+    })
+    .await;
+    let first = ROWS + FIRST.len() as u64;
+    let waits = format!(
+        "a document of shard \"s0\" has no vector yet (rows {first} to {})",
+        first + 1
+    );
+    for _ in 0..2 {
+        let told = scene.b.run_once().await.unwrap_err();
+        assert!(told.contains("still 2 clocks behind"), "{told}");
+        assert!(told.contains(&waits), "{told}");
+        scene.b_can_take_over().await;
+        assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
+    }
+    scene
+}
+
+async fn has_all_rows(scene: Arc<Scene>) {
+    scene.is_copied().await;
+    let mut all = [FIRST, LATER].concat();
+    all.sort();
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, all);
+    scene.end();
+}
+
+#[tokio::test]
+async fn a_copy_names_the_rows_that_wait_for_their_vectors() {
+    let scene = waiting("waits-for-vectors").await;
+    add_vectors(&scene.a_addr, LATER).await;
+    has_all_rows(scene).await;
+}
+
+/// The client never sends them, and says so.
+#[tokio::test]
+async fn a_flush_call_ends_the_waiting_of_a_copy() {
+    let scene = waiting("vectors-never-come").await;
+    let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
+        .await
+        .unwrap();
+    primary.flush(FlushRequest {}).await.unwrap();
+    has_all_rows(scene).await;
 }
 
 /// `a` is lost right after the image has gone over the copy. The rows that only

@@ -286,7 +286,7 @@ The pieces that differ from the log replay:
   build's (`tests/compaction_from_segments.rs`), and a plan over the 70
   KiB/row estimate refuses by name, nothing lowered to fit.
 - **The tail** is caught up through the same seal ingest uses
-  (`seal_tail`), never a log replay: writes that arrive after the cutoff
+  (`seal_tail_aligned`), never a log replay: writes that arrive after the cutoff
   land in the live catalog as ordinary unordered segments and the
   cutover re-bases them behind the dense partitions (a seal refuses a
   tail whose documents wait for their vectors, so a run that meets one

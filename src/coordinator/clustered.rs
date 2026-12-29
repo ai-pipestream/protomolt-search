@@ -92,9 +92,10 @@ impl CoordinatorServiceImpl {
     /// Resolve a product filter into one packed stable-id bitmap per product
     /// shard for a vector provider that owns neither document columns nor
     /// tombstones. No filter remains `None` while every row of the fleet is
-    /// live and every shard is asked. Otherwise the bitmaps carry the live
-    /// rows of the shards the request still asks, since the provider would
-    /// answer with the deleted rows and with those of a lost shard. An
+    /// live and there, and every shard is asked. Otherwise the bitmaps carry the
+    /// live rows of the shards the request still asks, since the provider would
+    /// answer with the deleted rows, with those of a lost shard and with those
+    /// a shard is still bringing back. An
     /// explicitly present empty bitmap set is an intentional match-none set
     /// and stays distinguishable at the provider boundary. `mask` is the
     /// caller's reading of the skip mask, so a round that also fans out by
@@ -109,7 +110,11 @@ impl CoordinatorServiceImpl {
     ) -> Result<Option<ClusteredLabelFilter>, Status> {
         let unfiltered =
             filters.geo.is_empty() && filters.tree.is_none() && self.document_visibility.is_none();
-        if unfiltered && !self.any_product_row_deleted(stage).await? && !self.any_shard_lost() {
+        if unfiltered
+            && !self.any_product_row_deleted(stage).await?
+            && !self.any_shard_lost()
+            && !self.any_shard_lacks_rows()
+        {
             return Ok(None);
         }
 

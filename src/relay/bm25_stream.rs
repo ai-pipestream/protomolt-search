@@ -82,6 +82,7 @@ impl Progress {
             response: None,
             scoring_fingerprint: self.fingerprint.clone().unwrap_or_default(),
             candidates_emitted: self.forwarded,
+            rows_coming_back: None,
         }
     }
 }
@@ -117,6 +118,10 @@ impl RelayService {
             }
         };
         drop(legs);
+        let completion = Bm25StreamCompletion {
+            rows_coming_back: self.told.together(),
+            ..completion
+        };
         send_up(
             &args.tx,
             bm25_query_stream_response::Payload::Completion(completion),
@@ -401,6 +406,7 @@ fn certify(
         response,
         scoring_fingerprint: progress.fingerprint.unwrap_or_default(),
         candidates_emitted: forwarded,
+        rows_coming_back: None,
     })
 }
 

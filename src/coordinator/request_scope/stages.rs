@@ -41,11 +41,13 @@ impl RequestScope {
     /// reported (their statistics, a replica that answered for its primary,
     /// and what a relay said of the shards below it) goes too: the next run
     /// asks them again. A replica that stood in at admission stays told: the
-    /// request reads that copy in every run.
+    /// request reads that copy in every run. That a shard lacks rows stays
+    /// too: what this run read of it may outlive the run.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;
         state.shards_held = false;
+        state.every_row_needed = false;
         state.lexical_basis = None;
         state.retained.clear();
         for issue in &mut state.issues {

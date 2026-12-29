@@ -53,7 +53,7 @@ pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, refuse_unnamed_logs,
-    segments_root, unnamed_log,
+    segments_root, unnamed_log, LastFlush,
 };
 pub use self::vectors::MatryoshkaRead;
 pub(crate) use self::write_memory::UnsealedRows;
@@ -82,7 +82,7 @@ pub(crate) use self::shard::{
     ShardState,
 };
 pub(crate) use self::storage::{
-    generation_tmp_dir, heap_store, wal_append_or_degrade, wal_manifest, RowPart,
+    generation_tmp_dir, heap_store, open_rows_told, wal_append_or_degrade, wal_manifest, RowPart,
 };
 
 pub(in crate::node) use self::aggregate::{rankable_bits, resolve_rankable};
@@ -132,8 +132,8 @@ pub(in crate::node) use self::shard::{
 pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{
     check_wal_tables, durable_live_docs, export_staging_dir, internal_backend_config, open_wal,
-    refuse_rows_without_manifest, sealed_rows, segments_old_dir, wire_backend_config,
-    wire_backend_descriptor, SealedRows,
+    persist_live_docs, refuse_rows_without_manifest, sealed_rows, segments_old_dir, unsealed_rows,
+    wire_backend_config, wire_backend_descriptor, SealedRows,
 };
 pub(crate) use self::storage::{probe_path_exists, sealed_row_tip};
 
