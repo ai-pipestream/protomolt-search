@@ -106,11 +106,9 @@ async fn a_collapse_that_loses_a_shard_forgets_the_floor_its_rows_raised() {
     let first = vector_node(SHARD_DOCS + 1..N_DOCS, None).await;
     let second = vector_node(0..SHARD_DOCS + 1, Some(fleet.faults.clone())).await;
     let provider = CoordinatorService::new(NodeTable::new(vec![first, second]));
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        ClusteredTurboVecBackend::in_process(provider),
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet
+        .over(ClusteredTurboVecBackend::in_process(provider))
+        .await;
     // Halfway between rows 4 and 5, and far from every other row.
     let corpus = fleet_corpus();
     let row = |id: usize| &corpus[id * DIM..(id + 1) * DIM];

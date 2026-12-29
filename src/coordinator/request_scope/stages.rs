@@ -50,6 +50,8 @@ impl RequestScope {
         state.shards_held = false;
         state.every_row_needed = false;
         state.lexical_basis = None;
+        #[cfg(feature = "net")]
+        state.behind_backend.fill(false);
         state.retained.clear();
         for issue in &mut state.issues {
             issue.rows_retained = 0;

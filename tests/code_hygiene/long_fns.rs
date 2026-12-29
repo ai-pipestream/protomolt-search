@@ -54,7 +54,6 @@ const MODEL_FIELD_EXCEPTIONS: &[(&str, &str, usize)] = &[
     ("examples/v7_verify.rs", "main", 656),
     ("examples/wiki_shakedown.rs", "main", 183),
     ("tests/boolean_pushdown.rs", "uneven_fleet", 88),
-    ("tests/clustered_turbovec.rs", "embedded_in_process_and_external_transports_are_bit_exact", 557),
     ("tests/collapse.rs", "collapse_returns_distinct_parents_and_matches_reference", 160),
     ("tests/compaction/block_sealing_and_summaries.rs", "a_plain_seal_records_column_summaries", 82),
     ("tests/compaction/block_sealing_and_summaries.rs", "blocks_seal_with_their_vectors_and_documents_first_is_refused_by_name", 113),

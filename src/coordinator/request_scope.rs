@@ -97,6 +97,10 @@ struct ScopeState {
     /// scores more rows for it reads these: summed again after a loss, the
     /// statistics would lack the lost shard and no score would compare.
     lexical_basis: Option<LexicalBasis>,
+    /// Which shards' rows the answer may hold under the ids the clustered
+    /// vector backend knows them by.
+    #[cfg(feature = "net")]
+    behind_backend: Vec<bool>,
 }
 
 impl ScopeState {
@@ -172,6 +176,8 @@ impl RequestScope {
                 every_row_needed: false,
                 coming_back: vec![None; shards],
                 lexical_basis: None,
+                #[cfg(feature = "net")]
+                behind_backend: vec![false; shards],
             }),
         }
     }
@@ -231,6 +237,20 @@ impl RequestScope {
             self.state().shards.get(shard),
             Some(Coverage::Partial | Coverage::Missing)
         )
+    }
+
+    /// Note whether rows of `shard` may stand in the answer under the ids
+    /// the clustered vector backend knows them by: they have to be the
+    /// shard's until the answer is complete.
+    #[cfg(feature = "net")]
+    pub(crate) fn stands_behind_backend(&self, shard: usize, stands: bool) {
+        self.state().behind_backend[shard] = stands;
+    }
+
+    /// Whether each shard was noted by [`Self::stands_behind_backend`].
+    #[cfg(feature = "net")]
+    pub(crate) fn behind_backend(&self) -> Vec<bool> {
+        self.state().behind_backend.clone()
     }
 
     /// Whether the request goes on without any shard.

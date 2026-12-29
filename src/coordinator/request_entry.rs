@@ -135,7 +135,7 @@ impl CoordinatorServiceImpl {
         scoped
     }
 
-    fn entered(&self) -> Result<&Arc<RequestScope>, Status> {
+    pub(super) fn entered(&self) -> Result<&Arc<RequestScope>, Status> {
         self.request_scope
             .as_ref()
             .ok_or_else(|| Status::internal("a request ran outside its scope"))
@@ -186,6 +186,27 @@ impl CoordinatorServiceImpl {
             Some(scope) => scope.require_an_answer(),
             None => Ok(()),
         }
+    }
+
+    /// Run `search` until every shard whose rows its answer took from the
+    /// clustered vector backend confirms them. A shard that does not is left
+    /// out of the next run, so losses run it again at most once per shard.
+    pub(super) async fn run_confirmed<T, Fut>(
+        &self,
+        search: impl Fn(Self) -> Fut,
+    ) -> Result<T, Status>
+    where
+        Fut: Future<Output = Result<T, Status>>,
+    {
+        #[cfg(feature = "net")]
+        loop {
+            let answer = Box::pin(search(self.clone())).await?;
+            if self.backend_rows_confirmed().await? {
+                return Ok(answer);
+            }
+        }
+        #[cfg(not(feature = "net"))]
+        Box::pin(search(self.clone())).await
     }
 
     /// The outcome as this request's response states it: a caller under a
