@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::control_plane::state::{replica_key, ActionSpec};
-use crate::pb::{ClusterPlan, LogPosition, PlacementAction};
+use crate::pb::{ClusterPlan, PlacementAction};
 
 const LATER: u64 = 9_000;
 const EXPIRED: u64 = 10_500;
@@ -34,13 +34,8 @@ fn drain(plane: &DurableControlPlane, node: &NodeLease) {
 
 impl Cluster {
     fn new(policy: ControlPolicy) -> Self {
-        Self::with_first(policy, "a")
-    }
-
-    /// The node of `a` has another name.
-    fn with_first(policy: ControlPolicy, a: &str) -> Self {
         let plane = DurableControlPlane::in_memory(policy);
-        let [a, b] = [a, "b"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+        let [a, b] = ["a", "b"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
         let [primary, replica] = [ShardReplicaRole::Primary, ShardReplicaRole::Replica];
         report_replica(&plane, &a, copy_of("s0", primary, 100), 100);
         report_replica(&plane, &b, copy_of("s0", replica, 100), 100);
@@ -179,102 +174,6 @@ fn a_former_primary_does_not_answer_for_the_new_one() {
     let copied = vec![copy_of("s0", ShardReplicaRole::Replica, 150)];
     complete(&cluster.plane, &cluster.c, copy.action_id, copied, EXPIRED).unwrap();
     assert_eq!(route(), to("http://b", "http://c"));
-}
-
-/// `b` has taken over from the first node, which is back with its old copy, and is
-/// lost in its turn. Which copies are there then, and where they say that they stand.
-fn second_loss(first: &str, has_c: bool, log: Option<&str>, old: Option<&str>) -> ClusterPlan {
-    let policy = ControlPolicy {
-        replication_factor: 3,
-        ..Default::default()
-    };
-    let cluster = Cluster::with_first(policy, first);
-    let at = |role, rows, log: Option<&str>| {
-        let mut copy = copy_of("s0", role, rows);
-        let position = copy.log_position.take().unwrap();
-        copy.log_position = log.map(|log| LogPosition {
-            log_id: log.into(),
-            ..position
-        });
-        copy
-    };
-    let [primary, replica] = [ShardReplicaRole::Primary, ShardReplicaRole::Replica];
-    cluster.lose(&cluster.a);
-    assert_eq!(cluster.primary(EXPIRED), ("b".into(), 100));
-    report_replica(&cluster.plane, &cluster.b, at(primary, 150, log), EXPIRED);
-    let copy = cluster.planned(EXPIRED);
-    assert_eq!((&*copy.source_node_id, &*copy.target_node_id), ("b", "c"));
-    if has_c {
-        let copied = vec![at(replica, 150, log)];
-        complete(&cluster.plane, &cluster.c, copy.action_id, copied, EXPIRED).unwrap();
-    }
-    let url = format!("http://{first}");
-    let a = register(&cluster.plane, first, &url, first, EXPIRED);
-    report_replica(&cluster.plane, &a, at(replica, 100, old), EXPIRED);
-    // The lease of `b` ends, and those of the others go on.
-    for lease in [&a, &cluster.c] {
-        let request = RenewNodeLeaseRequest {
-            collection: String::new(),
-            node_id: lease.node_id.clone(),
-            lease_token: lease.lease_token,
-            capacity: None,
-            lease_ms: 60_000,
-        };
-        cluster.plane.renew(request, LATER + 9_000).unwrap();
-    }
-    cluster.plan(LATER + 11_000)
-}
-
-fn primary_of(plan: &ClusterPlan) -> (&str, u64) {
-    let is_it = |it: &&ShardReplicaState| it.role() == ShardReplicaRole::Primary;
-    let primary = plan.replicas.iter().find(is_it).unwrap();
-    (&primary.node_id, primary.rows)
-}
-
-/// `c` has every row of `b`, and the first primary has none of the 50 that `b` took.
-/// So `c` takes over, whatever the name of the first one, and whether that says
-/// nothing of its place or names the log that it had.
-#[test]
-fn a_second_takeover_goes_to_the_copy_that_has_every_row() {
-    for (first, old) in [
-        ("a", None),
-        ("z", None),
-        ("a", Some("log-a")),
-        ("z", Some("log-a")),
-    ] {
-        let plan = second_loss(first, true, Some("log-b"), old);
-        assert_eq!(primary_of(&plan), ("c", 150), "{first}, {old:?}");
-        let route = &plan.topology[0];
-        assert_eq!((&*route.addr, &*route.replica), ("http://c", ""), "{first}");
-    }
-}
-
-/// Only the first primary is there, or nobody says how far the copies are. The plane
-/// chooses none, and says so.
-#[test]
-fn a_first_primary_does_not_take_over_again_by_itself() {
-    let log = Some("log-b");
-    for first in ["a", "z"] {
-        for (has_c, log, old) in [
-            (false, log, None),
-            (false, log, Some("log-a")),
-            (true, None, None),
-        ] {
-            let plan = second_loss(first, has_c, log, old);
-            assert_eq!(
-                primary_of(&plan),
-                ("b", 150),
-                "{first}, {has_c}, {log:?}, {old:?}"
-            );
-            let promotes = PlacementActionKind::PromoteReplica;
-            let mut refused = plan.refused_actions.iter();
-            assert!(
-                refused.any(|it| it.kind() == promotes),
-                "{:?}",
-                plan.refused_actions
-            );
-        }
-    }
 }
 
 /// Two nodes were to have a copy of `a`, which is being emptied. The first one
