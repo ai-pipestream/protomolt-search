@@ -502,12 +502,11 @@ async fn the_servers_synonyms_reach_no_boost_and_no_hybrid_leg() {
 
 /// The statistics a boost's scores are made of are kept from search to
 /// search, and a write between two searches replaces them. When a write
-/// comes after the selection was ranked, the node refuses the boost's
-/// statistics. The terms of its prefix are those of the index as it stands,
-/// so no version is left that the whole answer is true of, and the search is
-/// refused rather than answered from two.
+/// comes after the selection was ranked, the boost, the terms of its prefix
+/// and its statistics are those of the version the search pinned, so the
+/// answer is the one from before the write.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_boost_after_a_write_is_scored_with_the_statistics_after_it() {
+async fn a_boost_is_scored_with_the_statistics_of_the_version_its_search_pinned() {
     let faults = Faults::default();
     let config = proximity_config(0, NATIVE_ANALYSIS_BACKEND);
     let (node, handle) = serve_faulty(NodeServiceImpl::new(None, config), faults.clone()).await;
@@ -554,11 +553,13 @@ async fn a_boost_after_a_write_is_scored_with_the_statistics_after_it() {
     };
     faults.change_after("Bm25Rescore", 0, late);
     let asked = faults.calls("Bm25Rescore");
-    let refused = ask(&known, york, boost).await.unwrap_err();
+    let beside = ask(&known, york.clone(), boost.clone()).await.unwrap();
     assert!(faults.changed());
     let asked = faults.calls("Bm25Rescore") - asked;
-    assert_eq!(asked, 1, "nothing is scored at a version not pinned");
-    assert_eq!(refused.code(), Code::FailedPrecondition, "{refused}");
-    assert!(refused.message().contains("data changed"), "{refused}");
+    assert_eq!(asked, 1, "it is scored once, at the version pinned");
+    assert_eq!(boost_signals(&beside), boost_signals(&answer));
+    assert_eq!(ranking(&beside), ranking(&answer));
+    let next = ask(&known, york, boost).await.unwrap();
+    assert_ne!(ranking(&next), ranking(&answer), "the write is seen next");
     handle.abort();
 }

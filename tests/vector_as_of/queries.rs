@@ -5,7 +5,7 @@ use super::hybrid::{cold, cold_over};
 use super::*;
 use std::sync::OnceLock;
 
-fn search(query: search_query::Query) -> SelectionQuery {
+pub(super) fn search(query: search_query::Query) -> SelectionQuery {
     let id = match &query {
         search_query::Query::Lexical(_) => "t",
         search_query::Query::Dense(_) => "v",
@@ -18,7 +18,7 @@ fn search(query: search_query::Query) -> SelectionQuery {
     }
 }
 
-fn lexical(text: &str) -> LexicalQuery {
+pub(super) fn lexical(text: &str) -> LexicalQuery {
     LexicalQuery {
         text: text.into(),
         analysis: Some(body_spec()),
@@ -26,18 +26,18 @@ fn lexical(text: &str) -> LexicalQuery {
     }
 }
 
-fn words(text: &str) -> SelectionQuery {
+pub(super) fn words(text: &str) -> SelectionQuery {
     search(search_query::Query::Lexical(lexical(text)))
 }
 
-fn vectors() -> SelectionQuery {
+pub(super) fn vectors() -> SelectionQuery {
     dense(
         DenseExecutionMode::Exhaustive,
         DensePrecisionRequest::Quantized,
     )
 }
 
-fn red() -> SelectionQuery {
+pub(super) fn red() -> SelectionQuery {
     SelectionQuery {
         node: Some(selection_query::Node::Filter(FilterQuery {
             id: "red".into(),
@@ -46,7 +46,7 @@ fn red() -> SelectionQuery {
     }
 }
 
-fn both(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
+pub(super) fn both(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
     let operator = match strategy {
         selection_score_strategy::Strategy::Cascade(_) => SelectionOperator::Unspecified,
         _ => SelectionOperator::Or,
@@ -63,7 +63,7 @@ fn both(strategy: selection_score_strategy::Strategy) -> SelectionQuery {
 }
 
 /// Counts by color, and a sum, a histogram and percentiles over `size`.
-fn facets() -> Option<AggregateRequest> {
+pub(super) fn facets() -> Option<AggregateRequest> {
     Some(AggregateRequest {
         aggregations: vec![Aggregation {
             name: "sum".into(),
@@ -89,7 +89,7 @@ fn by_size() -> Vec<QuerySort> {
     }]
 }
 
-fn boost(selection: SelectionQuery, own_analysis: bool) -> Vec<BoostQuery> {
+pub(super) fn boost(selection: SelectionQuery, own_analysis: bool) -> Vec<BoostQuery> {
     let Some(selection_query::Node::Search(mut query)) = selection.node else {
         panic!("a boost is one search");
     };
@@ -107,7 +107,7 @@ fn boost(selection: SelectionQuery, own_analysis: bool) -> Vec<BoostQuery> {
     }]
 }
 
-fn of(selection: SelectionQuery) -> QueryRequest {
+pub(super) fn of(selection: SelectionQuery) -> QueryRequest {
     QueryRequest {
         k: K,
         selection_k: 20,
@@ -246,7 +246,7 @@ fn beside(fleet: &Fleet, streams: bool) -> CoordinatorServiceImpl {
 /// the shard written to right before that call: once of a coordinator that has
 /// cached nothing, once of one whose statistics are of the version it pins, and
 /// once of one that another query gives those of the new version meanwhile.
-async fn check(queries: Vec<(&'static str, QueryRequest)>) {
+pub(super) async fn check(queries: Vec<(&'static str, QueryRequest)>) {
     for (what, query) in queries {
         for cached in ["nothing", "the version", "a newer version"] {
             let fleet = fleet().await;

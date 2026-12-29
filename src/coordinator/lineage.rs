@@ -125,6 +125,7 @@ impl CoordinatorServiceImpl {
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
                 left_out: self.left_out(shard),
+                as_of: self.pinned_rows(shard),
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();

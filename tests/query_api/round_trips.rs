@@ -138,25 +138,40 @@ async fn a_backend_read_older_than_the_pinned_version_is_read_again() {
     assert_eq!(answer.dense_execution, after.dense_execution);
 }
 
+fn hit_of_shard_1(answer: &QueryResponse) -> u64 {
+    let mut rows = answer.hits.iter().map(|hit| hit.doc_id);
+    rows.find(|row| *row >= SHARD_DOCS as u64)
+        .expect("a hit of shard 1")
+}
+
+/// Every call of a shard asked directly names the rows it pinned. A relay names
+/// none, so a query beside one reads the versions again, and is refused when a
+/// row went before that. The identities are read at the same moment, of the
+/// rows as pinned.
 #[tokio::test(start_paused = true)]
-async fn a_row_deleted_while_the_answer_is_certified_refuses_it() {
+async fn a_row_deleted_while_the_answer_is_certified_is_never_left_half_in_it() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator();
-    // The validation is the second read of the versions; the identities are
-    // read with the first values.
-    for (row, (rpc, passed)) in [(VERSIONS, 1), (IDENTITIES, 0)].into_iter().enumerate() {
-        let row = (SHARD_DOCS + row) as u64;
+    let request = || asking(dense_leaf("vec", &fleet.qvec));
+    for coordinator in [fleet.coordinator(), fleet.beside_a_relay()] {
+        let before = query(&coordinator, request()).await.unwrap();
+        let row = hit_of_shard_1(&before);
         fleet
             .faults
-            .change_after(rpc, passed, delete_a_row(&fleet, row));
-        let request = one_per_year(asking(dense_leaf("vec", &fleet.qvec)));
-        let refused = query(&coordinator, request.clone()).await.unwrap_err();
-        assert!(fleet.faults.changed(), "{rpc}");
-        assert_eq!(
-            refused.code(),
-            tonic::Code::FailedPrecondition,
-            "{rpc}: {refused}"
-        );
-        query(&coordinator, request).await.unwrap();
+            .change_after(IDENTITIES, 0, delete_a_row(&fleet, row));
+        let answer = query(&coordinator, request()).await.unwrap();
+        assert!(fleet.faults.changed());
+        assert_eq!(rows(&answer), rows(&before), "of the version it pinned");
+        let after = query(&coordinator, request()).await.unwrap();
+        assert_ne!(rows(&after), rows(&before));
     }
+
+    let relayed = fleet.beside_a_relay();
+    let row = hit_of_shard_1(&query(&relayed, request()).await.unwrap());
+    fleet
+        .faults
+        .change_after(VERSIONS, 1, delete_a_row(&fleet, row));
+    let refused = query(&relayed, request()).await.unwrap_err();
+    assert!(fleet.faults.changed());
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
+    query(&relayed, request()).await.unwrap();
 }

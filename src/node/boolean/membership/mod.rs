@@ -6,7 +6,7 @@ mod prepass;
 mod resolve;
 
 pub(in crate::node) use domains::filter_leaf_domains;
-use prepass::{check_leaf_bindings, filter_domains, shard_authority, universe, LexicalPrepass};
+use prepass::{check_leaf_bindings, filter_domains, shard_authority, LexicalPrepass};
 use resolve::BooleanMembership;
 
 // Shard-side recursive Boolean evaluation: the planned tree arrives, every
@@ -37,6 +37,8 @@ pub(crate) struct EvaluatedBoolean {
     /// Sealed segments consulted and ruled out, summed over the leaves,
     /// plus the live-document seed where the group rule consulted it.
     pub(in crate::node) prune: crate::segment_prune::PruneStats,
+    /// The rows it was resolved over.
+    pub(in crate::node) read: RowsRead,
 }
 
 fn boolean_leaf(
@@ -140,14 +142,20 @@ impl LeafSlot {
         }
     }
 }
-/// Resolve the planned tree's membership on this shard under `guard`.
+/// Resolve the planned tree's membership on this shard, whose first row id is
+/// `slot_offset`, under `guard`.
 pub(crate) fn evaluate_boolean_membership(
     guard: &ShardState,
     req: &crate::pb::BooleanShardRequest,
+    slot_offset: u64,
     prune_enabled: bool,
 ) -> Result<EvaluatedBoolean, Status> {
     use crate::boolean_bits::Bits;
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, _) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), slot_offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
     check_leaf_bindings(guard, req)?;
     let root = req
@@ -156,19 +164,19 @@ pub(crate) fn evaluate_boolean_membership(
         .ok_or_else(|| Status::invalid_argument("Boolean plan has no root group"))?;
     let mut positive = vec![false; req.leaves.len()];
     mark_positive(req, root, true, 1, &mut positive)?;
-    let docs = guard
-        .bm25
-        .as_ref()
-        .map_or(0, |store| store.next_doc_id() as usize);
-    let n = universe(guard);
-    let deleted = guard.live_docs.words();
-    let authority = shard_authority(guard, req, &deleted, (n, docs), prune_enabled)?;
+    // The universe is the rows of the read: its documents (some without a
+    // vector) and its vectors (some without a document yet), whichever
+    // reaches further.
+    let docs = read.documents(guard);
+    let n = read.rows(guard) as usize;
+    let authority = shard_authority(guard, req, &read.deleted, (n, docs), prune_enabled)?;
     let mut live = Bits::prefix(n, docs);
     live.and_with(&authority);
     let mut prune = crate::segment_prune::PruneStats::default();
     let leaves = LexicalPrepass {
         guard,
         n,
+        docs,
         prune_enabled,
         authority: &authority,
         positive: &positive,
@@ -182,7 +190,7 @@ pub(crate) fn evaluate_boolean_membership(
         prune_enabled,
         positive: &positive,
         domains: &domains,
-        deleted: &deleted,
+        deleted: &read.deleted,
         authority: &authority,
         live: &live,
         prune,
@@ -191,5 +199,11 @@ pub(crate) fn evaluate_boolean_membership(
     };
     let members = eval.resolve_group(root, true, 1)?;
     eval.resolve_unreferenced()?;
-    eval.finish(members)
+    let (leaves, prune) = eval.finish()?;
+    Ok(EvaluatedBoolean {
+        members,
+        leaves,
+        prune,
+        read,
+    })
 }

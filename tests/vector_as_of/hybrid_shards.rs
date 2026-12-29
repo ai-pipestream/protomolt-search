@@ -329,3 +329,41 @@ async fn a_boosted_hybrid_beside_a_relay_reads_one_version() {
         }
     }
 }
+
+/// A relay names no rows, so a query over one is of one state only when its
+/// shards still stand where they did: it is refused otherwise.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_over_a_relay_is_of_one_state_or_refused() {
+    let grouped = QueryRequest {
+        collapse: Some(CollapseSpec {
+            column: "parent_id".into(),
+            ..Default::default()
+        }),
+        ..super::queries::of(super::queries::words("row 5"))
+    };
+    let fleet = fleet().await;
+    let links = [relayed(&fleet.links[0]).await, fleet.links[1].clone()];
+    let mut refused = 0;
+    for passed in 1.. {
+        let case = format!("a write before call {passed}");
+        let before = answer(&cold_over(&links, false), &grouped).await.unwrap();
+        let gone = before.hits.iter().find(|hit| hit.doc_id < 1000);
+        let write = overtake(fleet.nodes[0].clone(), gone.expect(&case).doc_id);
+        fleet.faults[0].change_after_any(passed, write);
+        let read = answer(&cold_over(&links, false), &grouped).await;
+        if !fleet.faults[0].changed() {
+            break;
+        }
+        let after = answer(&cold_over(&links, false), &grouped).await.unwrap();
+        assert_ne!(after, before, "{case}");
+        match read {
+            Ok(read) => assert!(read == before || read == after, "{case}: {read:?}"),
+            Err(error) => {
+                let code = error.code();
+                assert_eq!(code, tonic::Code::FailedPrecondition, "{case}: {error}");
+                refused += 1;
+            }
+        }
+    }
+    assert!(refused > 1, "{refused} writes fell between two reads");
+}

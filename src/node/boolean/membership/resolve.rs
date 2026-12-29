@@ -382,11 +382,10 @@ impl BooleanMembership<'_> {
         Ok(())
     }
 
-    /// The evaluation's result once every leaf is resolved.
+    /// The leaves once every one is resolved, and the segments they pruned.
     pub(super) fn finish(
         self,
-        members: crate::boolean_bits::Bits,
-    ) -> Result<EvaluatedBoolean, Status> {
+    ) -> Result<(Vec<EvaluatedLeaf>, crate::segment_prune::PruneStats), Status> {
         let bm25 = self.guard.bm25.as_ref();
         let BooleanMembership {
             mut prune,
@@ -410,10 +409,6 @@ impl BooleanMembership<'_> {
                 segments_skipped: 0,
             });
         }
-        Ok(EvaluatedBoolean {
-            members,
-            leaves,
-            prune,
-        })
+        Ok((leaves, prune))
     }
 }

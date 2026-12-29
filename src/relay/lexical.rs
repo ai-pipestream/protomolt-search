@@ -68,6 +68,7 @@ impl RelayService {
         crate::metrics::timed(Route::ExpandTermPrefix, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            refuse_as_of("ExpandTermPrefix", req.as_of.as_ref())?;
             let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
             let (pinned, frozen, children) = self.pin_children()?;
             let requests = same_requests(&req, children.len());

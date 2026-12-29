@@ -42,6 +42,12 @@ impl RowsRead {
         self.end.unwrap_or_else(|| guard.document_rows()) as usize
     }
 
+    /// The rows of the read, of a document or of a vector.
+    pub(in crate::node) fn rows(&self, guard: &ShardState) -> u64 {
+        let vectors = self.vectors(guard.vector_rows() as usize);
+        vectors.max(self.documents(guard)) as u64
+    }
+
     /// The vector rows of the read among a shard's first `held` ones.
     pub(in crate::node) fn vectors(&self, held: usize) -> usize {
         self.vector_end.map_or(held, |end| held.min(end as usize))

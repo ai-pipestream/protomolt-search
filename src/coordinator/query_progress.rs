@@ -102,8 +102,9 @@ impl CoordinatorServiceImpl {
         crate::query::require_dense_targets(&request)?;
         let dense = crate::query::plans_a_dense_leaf(&request);
         let (mut scoped, reads) = self.pin_for_plan(dense).await?;
-        scoped.reads_at_pin =
-            crate::query::reads_at_one_version(&request) && scoped.names_pinned_rows();
+        // Every call a query makes reads the rows of the version it names, so
+        // its answer is of one state where every shard named one.
+        scoped.reads_at_pin = scoped.names_pinned_rows();
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
         if !self.any_shard_lost() {

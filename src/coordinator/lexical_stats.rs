@@ -143,9 +143,13 @@ impl CoordinatorServiceImpl {
             field: field.to_string(),
             prefix: normalized.to_string(),
             cap: cap as u32,
+            as_of: None,
         };
-        let ask = |_, mut client: crate::link::NodeLink| {
-            let request = request.clone();
+        let ask = |shard, mut client: crate::link::NodeLink| {
+            let request = crate::pb::ExpandTermPrefixRequest {
+                as_of: self.pinned_rows(shard),
+                ..request.clone()
+            };
             async move { client.expand_term_prefix(request).await }
         };
         let shards = 0..self.node_addrs.len();

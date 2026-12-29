@@ -35,11 +35,13 @@ retention or MVCC: the caller starts again when data changes.
 
 ## Queries under writes
 
-Most queries do not start again. The admission probe also names the rows each
+A query does not start again. The admission probe also names the rows each
 shard held (`TermStatsResponse.rows`), and every later call names them as
 `as_of`: the statistics, the text search or the scan, both legs of a composite,
 the rescore of a pool, boosts, aggregations with their percentile rounds, the
-walk of a column order, stored values and identities. A shard then reads exactly
+walk of a column order, a boolean tree, the words that begin with a prefix, the
+parents of a collapse, the rows of whole documents, a reranker's texts, stored
+values and identities. A shard then reads exactly
 those rows: rows added since stay out, and rows deleted since stay in. Nothing
 can have moved under such a query, so there is no closing probe, and a shard that goes away once it has answered
 everything no longer fails it.
@@ -52,14 +54,15 @@ everything no longer fails it.
   The query is then refused with `FailedPrecondition`.
 - When documents arrive after their vectors, a filtered scan of a version from
   between the two is refused the same way: the filter would judge those rows by
-  values they did not have yet. Unfiltered scans are not affected. The identity
-  and the parent of such a row are told as they stand now.
-- Some shapes still take the closing probe: a boolean root, a collapse, document
-  mode, and a term prefix in the selection or a boost, since the dictionary is
-  read as it stands. So does any query through a relay, which names no rows
-  because each child holds a version of its own, and any query over a clustered
-  vector provider. The texts of a second-stage reranker are read under the
-  pinned claim, so a write before that read refuses the query.
+  values they did not have yet. Unfiltered scans are not affected. A collapse, an
+  expansion and a boolean tree read such a row as it was: its own parent, and in
+  no filter. Its identity, and its parent in a scan that collapses, are told as
+  they stand now.
+- A prefix costs one lookup per word that begins with it, and while rows were
+  added since, a second one for how many of those have the word.
+- A query through a relay still takes the closing probe. A relay names no rows,
+  because each child holds a version of its own. So does any query over a
+  clustered vector provider.
 - `Aggregate`, and a `HybridSearch` with a boost, pin the versions of their
   shards and read them the same way. Beside a relay both read the versions again
   at their end.

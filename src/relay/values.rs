@@ -29,6 +29,7 @@ impl RelayService {
         crate::metrics::timed(Route::GetDocuments, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("GetDocuments", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "GetDocuments",
                 req.visibility.as_ref(),
@@ -52,6 +53,7 @@ impl RelayService {
                         visibility: req.visibility.clone(),
                         expected_stats_epoch: claim.epoch,
                         expected_stats_incarnation: claim.incarnation(),
+                        as_of: None,
                     })
                 })
                 .collect();
@@ -92,6 +94,7 @@ impl RelayService {
         crate::metrics::timed(Route::ResolveParents, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("ResolveParents", req.as_of.as_ref())?;
             let opened = self.open_children_without(
                 "ResolveParents",
                 req.visibility.as_ref(),
@@ -109,6 +112,7 @@ impl RelayService {
                     expected_stats_incarnation: claim.incarnation(),
                     fields: req.fields.clone(),
                     left_out: req.left_out.clone(),
+                    as_of: None,
                 }
             });
             let shares = fan_out(

@@ -3,9 +3,13 @@
 //! in, and every score is the one the shard gave before. A version that ended
 //! is refused by name, never answered from other rows.
 
+#[path = "vector_as_of/boolean.rs"]
+mod boolean;
 mod common;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "vector_as_of/documents.rs"]
+mod documents;
 #[path = "vector_as_of/hybrid.rs"]
 mod hybrid;
 #[path = "vector_as_of/hybrid_shards.rs"]
@@ -273,28 +277,6 @@ async fn writes_do_not_refuse_or_change_a_vector_query() {
             }
         }
     }
-}
-
-/// A query that also reads what does not name its version yet is refused, as
-/// before, when a write lands under it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_query_that_reads_more_than_its_scan_is_still_checked_at_its_end() {
-    let fleet = fleet().await;
-    let query = QueryRequest {
-        collapse: Some(CollapseSpec {
-            column: "color".into(),
-            ..Default::default()
-        }),
-        ..queries().remove(0).1
-    };
-    let coordinator = &fleet.coordinator;
-    let quiet = ask(coordinator, query.clone(), false).await.unwrap();
-    assert_eq!(quiet.len(), 2, "one row of each color");
-    let write = overtake(fleet.nodes[0].clone(), 0);
-    fleet.faults[0].change_after("StreamSearch", 0, write);
-    let refused = ask(coordinator, query, false).await.unwrap_err();
-    assert!(fleet.faults[0].changed());
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
 }
 
 type Rows = Vec<(u64, u32, u64)>;

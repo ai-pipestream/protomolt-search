@@ -177,7 +177,7 @@ impl CoordinatorServiceImpl {
                         visibility: self.document_visibility.clone(),
                         expected_stats_epoch: claims[shard].epoch,
                         expected_stats_incarnation: claims[shard].incarnation(),
-                        as_of: None,
+                        as_of: plan.as_of.clone(),
                         filter: None,
                         geo_filters: Vec::new(),
                         exprs: exprs.to_vec(),

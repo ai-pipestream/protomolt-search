@@ -300,7 +300,7 @@ impl<'a> Evaluation<'a> {
                 leaf.membership.test(slot as usize)
                     || leaf.filter_recheck.as_ref().is_some_and(|filter| {
                         guard.bm25.as_ref().is_some_and(|store| {
-                            slot < store.next_doc_id()
+                            (slot as usize) < self.evaluated.read.documents(guard)
                                 && filter.passes(slot, &ShardNumericRead(store))
                         })
                     })
@@ -365,7 +365,7 @@ impl<'a> Evaluation<'a> {
                     percentiles: spec.percentiles.clone(),
                     doc_ids: Vec::new(),
                     restrict_doc_ids: false,
-                    as_of: None,
+                    as_of: req.as_of.clone(),
                 },
                 Some(&self.evaluated.members),
             )?)),
@@ -388,7 +388,7 @@ impl NodeServiceImpl {
         }
         let depth = req.depth as usize;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let as_of = AsOf::named(req.as_of.as_ref(), self.config.slot_offset);
         let (_, receipt) = guard.vector_read_receipt(VectorRead {
             field: None,
             model: "",
@@ -397,10 +397,14 @@ impl NodeServiceImpl {
                 expected_stats_epoch: req.expected_stats_epoch,
                 expected_stats_incarnation: req.expected_stats_incarnation.clone(),
             }),
-            as_of: None,
+            as_of,
         })?;
-        let evaluated: EvaluatedBoolean =
-            evaluate_boolean_membership(&guard, &req, self.knobs.segment_pruning())?;
+        let evaluated: EvaluatedBoolean = evaluate_boolean_membership(
+            &guard,
+            &req,
+            self.config.slot_offset,
+            self.knobs.segment_pruning(),
+        )?;
         let eval = Evaluation {
             node: self,
             guard: &guard,
@@ -430,7 +434,7 @@ impl NodeServiceImpl {
             matched: evaluated.members.count(),
             segments_total: evaluated.prune.segments_total,
             segments_skipped: evaluated.prune.segments_skipped,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch: as_of.map_or(guard.stats_epoch, |_| req.expected_stats_epoch),
             filters_known: evaluated
                 .leaves
                 .iter()
