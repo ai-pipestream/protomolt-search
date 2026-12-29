@@ -94,7 +94,7 @@ impl ShardState {
 
     /// A shard that keeps the original vectors of a clustered collection has
     /// no index of its own.
-    fn vector_rows(&self) -> u32 {
+    pub(in crate::node) fn vector_rows(&self) -> u32 {
         let indexed = self.index.as_ref().map_or(0, VectorIndex::len);
         let exact = self.exact_vectors.as_ref().map_or(0, ExactVectorStore::len);
         indexed.max(exact) as u32

@@ -215,9 +215,10 @@ impl CoordinatorServiceImpl {
     }
 
     /// Read every shard again and refuse an answer whose data moved under
-    /// it, unless every read was of the pinned versions. A shard the request went on without holds nothing to compare; a
-    /// shard that answered the query and cannot be read now fails it, since
-    /// its rows can no longer be certified.
+    /// it, unless every read was of the pinned versions. A shard the request
+    /// went on without holds nothing to compare; a shard that answered the
+    /// query and cannot be read now fails it, since its rows can no longer be
+    /// certified.
     pub(in crate::coordinator) async fn validate_read_versions(
         &self,
         reads: &[(String, StatsClaim)],

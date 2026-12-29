@@ -6,6 +6,8 @@
 mod common;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "vector_as_of/named_versions.rs"]
+mod named_versions;
 
 use std::sync::Arc;
 
@@ -507,33 +509,4 @@ async fn documents_that_follow_their_vectors_end_a_version_for_filters_only() {
     assert_eq!(again, all);
     let refused = shard_search(&mut link, &first, modes, red).await;
     assert!(is_stale_stats_epoch(&refused.unwrap_err()));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_version_is_named_with_the_claim_it_came_with() {
-    let node = node(0, None).await;
-    let good = version(&node).await;
-    let request = |stats: &TermStatsResponse| VectorRescoreRequest {
-        vector: target(),
-        candidate_ids: vec![1],
-        field: "vector".into(),
-        embedding_model: TEST_MODEL.into(),
-        expected_stats_epoch: stats.stats_epoch,
-        expected_stats_incarnation: stats.stats_incarnation.clone(),
-        as_of: stats.rows.clone(),
-        ..Default::default()
-    };
-    let mut unclaimed = good.clone();
-    unclaimed.stats_epoch = 0;
-    unclaimed.stats_incarnation = Vec::new();
-    let mut ahead = good.clone();
-    ahead.stats_epoch += 1;
-    let mut more = good.clone();
-    more.rows.as_mut().unwrap().vectors += 1;
-    let mut link = NodeLink::local(node.clone());
-    link.vector_rescore(request(&good)).await.unwrap();
-    for (case, wrong) in [("unclaimed", unclaimed), ("ahead", ahead), ("more", more)] {
-        let refused = link.vector_rescore(request(&wrong)).await.unwrap_err();
-        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{case}");
-    }
 }

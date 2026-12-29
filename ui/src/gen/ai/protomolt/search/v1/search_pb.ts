@@ -7261,9 +7261,10 @@ export const TermStatsResponseSchema: GenMessage<TermStatsResponse> = /*@__PURE_
  * The rows one copy of a shard held at one moment. The shard keeps nothing
  * for it. A document row belongs to it when it is below `documents` and was
  * not retired by `revision`, and a vector row when it is below `vectors` and
- * was not, so rows added later stay out and rows deleted later stay in. It ends, and a call that names it is refused as a stale
- * statistics claim is, once rows are numbered anew (a compaction, a load, a
- * snapshot install) or more were deleted since than the shard remembers.
+ * was not, so rows added later stay out and rows deleted later stay in. It
+ * ends, and a call that names it is refused as a stale statistics claim is,
+ * once rows are numbered anew (a compaction, a load, a snapshot install) or
+ * more were deleted since than the shard remembers.
  *
  * @generated from message ai.protomolt.search.v1.RowsAsOf
  */

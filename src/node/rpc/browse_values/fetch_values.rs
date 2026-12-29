@@ -19,15 +19,13 @@ impl FetchScope<'_> {
                 "identity fetch exceeds 1000000 input IDs",
             ));
         }
-        let held = usize::try_from(physical_rows(guard)).map_err(|_| {
-            Status::failed_precondition("identity row span exceeds this host address space")
-        })?;
+        let vectors = self.read.vectors(guard.vector_rows() as usize);
         let slots = guard.visible_candidate_slots(
             self.read,
             req.visibility.as_ref(),
             &req.candidate_ids,
             offset,
-            self.read.vectors(held).max(self.read.documents(guard)),
+            vectors.max(self.read.documents(guard)),
         )?;
         let mut bytes = 0usize;
         for slot in slots {

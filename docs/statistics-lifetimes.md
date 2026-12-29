@@ -38,8 +38,8 @@ replaced since stay in. The scores are the ones it would have given before the
 writes.
 
 - Nothing is held for a search. The shard remembers which rows were retired by
-  which change, in at most 4 MiB: about 260,000 single deletes, or one bulk
-  delete over 25 million rows.
+  which change, in at most 4 MiB: 262,144 single deletes, or one bulk
+  delete over 33 million rows.
 - The version ends when rows are numbered anew (a compaction, a load, a snapshot
   install, a restart) or when more rows were deleted since than the shard
   remembers. The call is then refused as a stale claim is, and retried once.
