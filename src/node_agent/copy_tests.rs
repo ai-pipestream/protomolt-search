@@ -36,6 +36,7 @@ async fn add_vectors(addr: &str, texts: [&str; 2]) {
     let vectors = [ROWS, ROWS + 1].map(|row| AddVectorsRequest {
         vectors: unit_vectors(1, DIM, row),
         dim: DIM as u32,
+        embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
     client

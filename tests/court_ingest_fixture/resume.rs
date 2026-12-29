@@ -51,6 +51,7 @@ pub(super) async fn left_behind(addr: &str, kept: &[usize], rows: &[usize], vect
                 end: chunk.text.len() as u32,
             })
             .collect(),
+        embedding_model: super::MODEL.into(),
     };
     client
         .add_vectors(tokio_stream::iter([batch]))
@@ -73,6 +74,7 @@ async fn resumed(name: &str, docs: usize, vectors: usize) {
         &dir,
         &[
             format!("--nodes={node}"),
+            format!("--embedding-model={}", super::MODEL),
             format!("--analysis-addr={analysis}"),
             "--resume".into(),
             "--ingest-block=48".into(),
@@ -121,6 +123,7 @@ async fn a_resume_refuses_a_vector_of_another_chunk() {
         &dir,
         &[
             format!("--nodes={node}"),
+            format!("--embedding-model={}", super::MODEL),
             format!("--analysis-addr={analysis}"),
             "--resume".into(),
         ],

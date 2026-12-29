@@ -94,7 +94,9 @@ pub(super) fn resolve_topology(o: Options, file: &FileConfig) -> Result<Topology
                 || file.nodes.clone().unwrap_or_default(),
                 |s| split_list(&s),
             );
-            (normalize_addrs(nodes), Vec::new())
+            let nodes = normalize_addrs(nodes);
+            refuse_a_node_named_twice(&nodes)?;
+            (nodes, Vec::new())
         }
     };
     Ok(Topology {
@@ -107,6 +109,20 @@ pub(super) fn resolve_topology(o: Options, file: &FileConfig) -> Result<Topology
         shard_map_path,
         shard_map_reload_ms,
     })
+}
+
+/// Each node is one shard. One that is named twice is asked twice, and a search
+/// that finds one of its rows fails over the second copy.
+fn refuse_a_node_named_twice(nodes: &[String]) -> Result<(), String> {
+    for (i, node) in nodes.iter().enumerate() {
+        if let Some(first) = nodes[..i].iter().position(|it| it == node) {
+            return Err(format!(
+                "--nodes: shards {first} and {i} are both at {node}; each shard has an address \
+                 of its own"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The replica cursor file defaults to one beside the shard map.

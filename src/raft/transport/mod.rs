@@ -25,7 +25,7 @@ pub(crate) use self::stage::ListenerHost;
 use self::wire::*;
 
 use super::reasons;
-use super::state_machine::{SnapshotCompletion, SnapshotStaging};
+use super::state_machine::{SharedStore, SnapshotCompletion, SnapshotStaging};
 use super::types::{
     entry_from_proto, entry_to_proto, log_id_from_proto, log_id_to_proto,
     stored_membership_from_proto, stored_membership_to_proto, vote_from_proto, vote_to_proto,
@@ -103,6 +103,7 @@ pub struct Isolation {
 /// The RPC service in front of one node's Raft instance.
 pub struct RaftTransportService {
     raft: Raft<ControlRaft>,
+    store: SharedStore,
     node_id: NodeId,
     directory: Arc<PeerDirectory>,
     isolation: Isolation,

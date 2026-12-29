@@ -1,4 +1,5 @@
 mod common;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -189,6 +190,7 @@ async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, ro
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 746 + row as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -205,6 +207,7 @@ async fn exact_column_stats_survive_partition_order_reopen_and_compaction() {
     let mut handles = vec![];
     for shard in 0..4 {
         let config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             index_path: Some(dir.join(format!("{shard}.tv"))),
             wal: true,
             wal_buckets: 2,
@@ -281,6 +284,7 @@ async fn stats_refuse_cross_shard_type_conflicts_even_when_no_values_match() {
         let mut handles = vec![];
         for ty in pair {
             let (addr, h) = common::start_empty_node(NodeConfig {
+                vector_embedding: pipestream_search::harness::test_embedding(8),
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
                 integer_fields: if ty == Type::Integer {
                     vec!["value".into()]

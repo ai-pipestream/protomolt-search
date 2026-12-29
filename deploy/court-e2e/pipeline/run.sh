@@ -68,6 +68,7 @@ court_ingest \
   --chunks="$WORK/chunks.ndjson" \
   --embeddings="$WORK/embeddings.bin" \
   --analysis-addr="$ANALYSIS" \
+  --embedding-model="${EMBED_MODEL:?set EMBED_MODEL to the model that produced the embeddings}" \
   --vector-backend=turbovec
 
 echo "== gate: end-to-end verification =="

@@ -219,7 +219,7 @@ async fn load(addr: &str, vectors: Vec<f32>, first: u64, dim: usize) -> Result<(
     let batch = 4_096 * dim;
     let batches = (0..vectors.len()).step_by(batch).map(move |start| {
         let rows = &vectors[start..vectors.len().min(start + batch)];
-        AddVectorsRequest::vectors_only(rows.to_vec(), dim as u32)
+        AddVectorsRequest::vectors_only(rows.to_vec(), dim as u32, TEST_MODEL)
     });
     let added = client.add_vectors(tokio_stream::iter(batches)).await;
     added.map_err(|e| e.to_string())?;
