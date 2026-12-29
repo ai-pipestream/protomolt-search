@@ -230,3 +230,37 @@ async fn a_plane_left_for_another_decides_no_shard_any_more() {
     c.stop();
     it.ended();
 }
+
+/// A plan from before `c` took over, as a plane restored from an older backup
+/// sends it, orders `c` to copy, split or remove the shard that it leads now.
+/// None of that starts: `c` keeps its one shard and takes rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_plan_starts_no_action_on_a_copy_decided_since() {
+    use crate::pb::{PlacementAction, PlacementActionKind as Kind};
+    let it = two_copies("plane-older-actions").await;
+    let older = it.plan().await;
+    many_plans(&it).await;
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    it.c.lead_once().await.unwrap();
+    assert!(takes_a_row(&it.c).await, "c leads");
+    for kind in [Kind::CopyReplica, Kind::SplitShard, Kind::DropReplica] {
+        let action = PlacementAction {
+            action_id: 77,
+            kind: kind as i32,
+            shard_id: "s0".into(),
+            source_node_id: "a".into(),
+            target_node_id: "c".into(),
+            ..Default::default()
+        };
+        let mut plan = older.clone();
+        plan.actions = vec![action.clone()];
+        let done = it.c.carry_out(&action, &plan).await;
+        let why = done.expect_err("an action of an older plan was carried out");
+        assert!(why.contains("is not carried out"), "{kind:?}: {why}");
+        assert_eq!(it.c.shard_ids(), ["s0"], "{kind:?}");
+        assert!(takes_a_row(&it.c).await, "{kind:?}: c takes no rows");
+    }
+    it.a.stop();
+    it.ended();
+}
