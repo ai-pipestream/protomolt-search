@@ -37,11 +37,33 @@ pub fn is_stale_stats_epoch(status: &Status) -> bool {
 }
 
 /// One shard's fenced statistics version. The default means no claim.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct StatsClaim {
     pub epoch: u64,
     incarnation: Option<[u8; 32]>,
+    /// Set on statistics a request read for itself: the shard may score the
+    /// rows they count, whatever changed since. Never set on cached ones,
+    /// whose rows may be long out of date.
+    rows: Option<ReadRows>,
 }
+
+/// The revision and document rows of [`crate::pb::RowsAsOf`]; its lifetime is
+/// the claim's incarnation.
+#[derive(Clone, Copy, Debug)]
+struct ReadRows {
+    revision: u64,
+    documents: u32,
+}
+
+/// The epoch and the lifetime name one state of a shard, its rows included,
+/// so the rows a claim may also carry are not compared.
+impl PartialEq for StatsClaim {
+    fn eq(&self, other: &Self) -> bool {
+        (self.epoch, self.incarnation) == (other.epoch, other.incarnation)
+    }
+}
+
+impl Eq for StatsClaim {}
 
 impl StatsClaim {
     pub fn from_wire(epoch: u64, incarnation: &[u8]) -> Result<Self, Status> {
@@ -56,6 +78,34 @@ impl StatsClaim {
         Ok(Self {
             epoch,
             incarnation: Some(incarnation),
+            rows: None,
+        })
+    }
+
+    /// The claim of statistics just read from a shard, with the rows they
+    /// count when it named them.
+    pub(crate) fn just_read(stats: &crate::pb::TermStatsResponse) -> Result<Self, Status> {
+        let mut claim = Self::required(stats.stats_epoch, &stats.stats_incarnation)?;
+        if let Some(rows) = &stats.rows {
+            if rows.lifetime != stats.stats_incarnation {
+                return Err(Status::internal(
+                    "a shard's statistics and the rows they count name two lifetimes",
+                ));
+            }
+            claim.rows = Some(ReadRows {
+                revision: rows.revision,
+                documents: rows.documents,
+            });
+        }
+        Ok(claim)
+    }
+
+    /// The rows a scoring call under this claim may name as its version.
+    pub(crate) fn as_of(self) -> Option<crate::pb::RowsAsOf> {
+        self.rows.map(|rows| crate::pb::RowsAsOf {
+            lifetime: self.incarnation(),
+            revision: rows.revision,
+            documents: rows.documents,
         })
     }
 

@@ -3,6 +3,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::sync::Arc;
 
 use common::{access_policy, dense_selection, fit_calibration, unit_vectors};
@@ -125,7 +126,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
         let docs = (0..4).map(move |i| make_doc(s * 4 + i, years[s * 4 + i], auds[s * 4 + i]));
         link.add_documents(tokio_stream::iter(docs)).await.unwrap();
         let vectors = corpus[s * 4 * DIM..(s + 1) * 4 * DIM].to_vec();
-        let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+        let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
         link.add_vectors(tokio_stream::iter([vreq])).await.unwrap();
         nodes.push(node);
     }
@@ -135,7 +136,7 @@ async fn build_cluster(col: &str, mixed: bool) -> (Vec<Arc<NodeServiceImpl>>, Ve
 async fn quota_coord() -> (CoordinatorServiceImpl, Vec<f32>) {
     let (nodes, qvec) = build_cluster("", false).await;
     let c = CoordinatorServiceImpl::with_local_nodes(nodes)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
         .with_cursor_signing_key(KEY);
     (c, qvec)
@@ -204,7 +205,7 @@ async fn principal_max_k_enforced_on_hybrid_default_rrf_and_resumed_leaf_cursors
     let set50 = capped_set(&coord, 1000, 50);
     let make_h = |legs| HybridSearchRequest {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         text: "alpha".into(),
         vector: qvec.clone(),
         k: 4,
@@ -254,7 +255,7 @@ async fn cascade_hybrid_ignores_inert_rrf_k_above_principal_max_k() {
     let set50 = capped_set(&coord, 1000, 50);
     let make_h = |legs| HybridSearchRequest {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         text: "alpha".into(),
         vector: qvec.clone(),
         k: 4,
@@ -308,7 +309,7 @@ async fn build_quality_profile(coord: &CoordinatorServiceImpl, rows: u64) -> Den
     let id = coord.live_dense_identity().await.unwrap();
     let head = format!(
         "format_version = 2\nprofile_id = \"q\"\nembedding_model = \"{}\"\ncorpus_generation = {}\ncorpus_rows = {rows}\ndimensions = {}\nprovider_backend = {:?}\nscoring_fingerprint = {:?}\nmeasured_queries = 4\ndefault_target_recall_ppm = 990000\n",
-        pipestream_search::harness::TEST_MODEL,
+        TEST_MODEL,
         id.corpus_generation,
         id.dimensions,
         id.provider_backend,

@@ -75,7 +75,7 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
 /// Who takes the write lock of a shard without asking for the fence on the
 /// way, how often, and what keeps the write of a client out there. Everything
 /// else goes through `write_unfenced` or `write_in_stream`.
-const OTHER_WAYS: [(&str, usize, &str); 13] = [
+const OTHER_WAYS: [(&str, usize, &str); 16] = [
     ("compaction/cutover.rs", 1, "asks right before it installs"),
     (
         "compaction/from_segments.rs",
@@ -90,6 +90,16 @@ const OTHER_WAYS: [(&str, usize, &str); 13] = [
     ("node/service/fence.rs", 1, "is the way that asks"),
     ("node/service/mod.rs", 1, "keeps what it read from the rows"),
     ("node/service/open.rs", 1, "opens the shard"),
+    (
+        "node/storage/kept_rows.rs",
+        2,
+        "brings back what its log has",
+    ),
+    (
+        "node/storage/last_flush.rs",
+        2,
+        "puts to disk what the shard has",
+    ),
     ("node/storage/seal.rs", 2, "puts to disk what the shard has"),
     (
         "node/storage/seal_flush.rs",
@@ -97,6 +107,7 @@ const OTHER_WAYS: [(&str, usize, &str); 13] = [
         "puts to disk what the shard has",
     ),
     ("node/vectors/mod.rs", 1, "asks on the next line"),
+    ("replication/live_fixture.rs", 1, "belongs to tests"),
 ];
 
 /// A write that takes the lock in a new place fails here until somebody has

@@ -5,7 +5,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::wal::{wal_record::Op, WalRecord};
 use crate::pb::{ReadWalRequest, ReadWalResponse};
 
-fn append_row(node: &NodeServiceImpl, text: String, vector: Option<Vec<f32>>) {
+pub(super) fn append_row(node: &NodeServiceImpl, text: String, vector: Option<Vec<f32>>) {
     let analysis = Some(body_spec());
     let analyzed = crate::analyzer::analyze_document_native(&text, analysis.as_ref()).unwrap();
     let row = crate::node::MaterializedDocument {
@@ -29,7 +29,7 @@ fn delete(node: &NodeServiceImpl, row: u64) {
         .unwrap();
 }
 
-fn end_of_log(node: &NodeServiceImpl) -> u64 {
+pub(super) fn end_of_log(node: &NodeServiceImpl) -> u64 {
     let guard = read_shard(&node.state);
     guard.wal.as_ref().unwrap().high_watermark()
 }
@@ -127,7 +127,7 @@ async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
     let refused = fixture.node.read_wal(Request::new(request)).await;
     let refused = refused.map(|_| ()).unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(refused.message().contains("next flush"), "{refused}");
+    assert!(refused.message().contains("retry once"), "{refused}");
     let (read, _) = read_log(&fixture.node, after_clock).await;
     assert_eq!(read, ["third", "fourth"]);
 }

@@ -167,6 +167,7 @@ impl<'a> TreeSpill<'a> {
                     vectors: vector,
                     dim,
                     source_spans: span.into_iter().collect(),
+                    embedding_model: String::new(),
                 }),
                 stable_routing_keys: row.keys,
             });

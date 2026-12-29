@@ -75,7 +75,7 @@ pub(crate) fn fleet_corpus() -> Vec<f32> {
     unit_vectors(N_DOCS, DIM, 0xC0FE_0001)
 }
 
-fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
+pub(crate) fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
     let text = if id.is_multiple_of(2) {
         format!("zebra document {id}")
     } else {

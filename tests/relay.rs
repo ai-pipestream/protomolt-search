@@ -133,6 +133,8 @@ mod child_loss;
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]
 mod fetches_and_bitmaps;
+#[path = "relay/fetches_by_id.rs"]
+mod fetches_by_id;
 #[path = "relay/in_process_tree.rs"]
 mod in_process_tree;
 #[path = "relay/leaf_count.rs"]

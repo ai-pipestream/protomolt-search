@@ -239,6 +239,7 @@ impl CoordinatorServiceImpl {
                 filter: Self::shard_filter_tree(filters, mask, shard),
                 geo_filters: filters.geo.clone(),
                 max_rows_per_parent: max_chunks,
+                left_out: self.left_out(shard),
             };
             let client = self.node_client(node);
             let asked = self.shard_call(shard, deadline);
@@ -319,6 +320,8 @@ impl CoordinatorServiceImpl {
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             merge.add(shard, &response)?;
         }
+        // With every shard lost no column is known, and none is misspelled.
+        self.require_an_answer()?;
         self.check_visibility_columns(&visibility_known)?;
         known.refuse_unknown(filters)?;
         merge.finish(parent_ids, self.answer_is_whole())

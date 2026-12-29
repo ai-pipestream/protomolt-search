@@ -27,13 +27,31 @@ impl EmptyImage {
             return Ok(());
         }
         self.0 = None;
-        tail.write(path)
-            .map_err(|e| e.to_string())
-            .and_then(|()| crate::postings::fsync_parent(path).map_err(|e| e.to_string()))
-            .map_err(|e| Status::internal(format!("write {}: {e}", path.display())))?;
+        write_empty_image(tail, path)?;
         self.0 = Some(state);
         Ok(())
     }
+}
+
+fn write_empty_image(empty: &VectorIndex, path: &Path) -> Result<(), Status> {
+    empty
+        .write(path)
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::postings::fsync_parent(path).map_err(|e| e.to_string()))
+        .map_err(|e| Status::internal(format!("write {}: {e}", path.display())))
+}
+
+/// Write the image of an empty index that takes vectors as `index` does.
+pub(in crate::node) fn write_empty_image_of(
+    index: &VectorIndex,
+    path: &Path,
+) -> Result<(), Status> {
+    let Some(dim) = index.dim_opt() else {
+        return Ok(());
+    };
+    let empty = VectorIndex::from_backend_config(dim, &backend_config(index)?)
+        .map_err(|e| Status::internal(format!("empty vector index: {e}")))?;
+    write_empty_image(&empty, path)
 }
 
 fn backend_config(index: &VectorIndex) -> Result<VectorBackendConfig, Status> {

@@ -84,7 +84,8 @@ impl CoordinatorServiceImpl {
             let req = request.into_inner();
             let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
             let compiled = compile_aggregations(&req)?;
-            self.fanout_aggregate(&filters, &compiled, None)
+            self.on_every_row()
+                .fanout_aggregate(&filters, &compiled, None)
                 .await
                 .map(Response::new)
         })

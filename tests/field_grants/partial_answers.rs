@@ -3,6 +3,7 @@
 use super::*;
 use common::{unit_vectors, BIT_WIDTH, DIM};
 use pipestream_search::harness::staged_scan::{staged_scan_index, ScanStage};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::vector::{VectorIndex, EMBEDDED_TURBOVEC};
 
 const SHARD_ROWS: usize = 4;
@@ -43,6 +44,7 @@ async fn vector_fleet(stage: &Arc<ScanStage>) -> (CoordinatorServiceImpl, Vec<f3
         link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             rows.to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -127,7 +129,7 @@ async fn a_restricted_readers_boost_scores_the_rows_of_the_shards_its_query_stil
     let exhaustive = DenseExecutionMode::Exhaustive as i32;
     let dense = search_query::Query::Dense(DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: vector.clone(),
         ..Default::default()
     });

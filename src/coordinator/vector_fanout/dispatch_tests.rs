@@ -1,7 +1,7 @@
 //! Which passes of a vector fan-out stand.
 
 use super::*;
-use crate::link::NodeLink;
+use crate::link::{NodeLink, NodeWay};
 use crate::pb::ScoredHit;
 
 /// A shard's answer: its rows, and how many of its graph walks ended at
@@ -150,7 +150,8 @@ async fn a_shard_tied_to_one_copy_is_asked_through_that_copy_alone() {
         let link = |node: &Arc<crate::node::NodeServiceImpl>| NodeLink::local(Arc::clone(node));
         (link(&primary), Some(link(&replica)))
     };
-    let is = |link: &NodeLink, node| matches!(link, NodeLink::Local(it) if Arc::ptr_eq(it, node));
+    let is =
+        |link: &NodeLink, node| matches!(link.way(), NodeWay::Local(it) if Arc::ptr_eq(it, node));
     let mut alone = AskedAlone::default();
     // Shard 1's primary answered first in a hedge race: its replica was
     // only outrun, and has no error to weigh.

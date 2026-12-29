@@ -1,6 +1,7 @@
 //! Lockstep vector/document block sealing, un-flushed reopen sharing, and seal summaries.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// The batched form of the legacy append: one AddDocuments stream for
 /// `rows`, then one AddVectors stream for the same rows, unkeyed (ids
@@ -34,7 +35,7 @@ async fn add_block(client: &mut NodeServiceClient<Channel>, rows: &[Row]) {
     let vectors: Vec<f32> = rows.iter().flat_map(|row| row.vector.clone()).collect();
     let added = client
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vectors, DIM as u32,
+            vectors, DIM as u32, TEST_MODEL,
         )]))
         .await
         .unwrap()
@@ -112,7 +113,7 @@ async fn documents_first_then_vectors_is_refused(
     let vectors: Vec<f32> = rows[..250].iter().flat_map(|r| r.vector.clone()).collect();
     let status = docs_first
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vectors, DIM as u32,
+            vectors, DIM as u32, TEST_MODEL,
         )]))
         .await
         .expect_err("vectors after document-only seals");

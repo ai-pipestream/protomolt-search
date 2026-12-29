@@ -158,6 +158,7 @@ fn assert_geo_decayed_region(
         }],
     };
     let filters = pipestream_search::filter::DocFilter {
+        end: None,
         deleted: None,
         geo: GeoFilters {
             filters: vec![pipestream_search::geo::GeoFilter {
@@ -229,6 +230,7 @@ fn assert_geo_fused_region(
         docs.iter().map(|d| (d.doc_id, d.score.to_bits())).collect()
     };
     let filters = pipestream_search::filter::DocFilter {
+        end: None,
         deleted: None,
         geo: GeoFilters {
             filters: vec![pipestream_search::geo::GeoFilter {

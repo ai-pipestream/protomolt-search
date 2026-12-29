@@ -4,9 +4,11 @@
 use super::*;
 
 /// The host-owned state a transport listener serves: the Raft handle, the
-/// lease hold, snapshot staging and rejections, and the read-barrier bound.
+/// store, the lease hold, snapshot staging and rejections, and the
+/// read-barrier bound.
 pub(crate) struct ListenerHost {
     pub(crate) raft: Raft<ControlRaft>,
+    pub(crate) store: SharedStore,
     pub(crate) hold: LeaseHold,
     pub(crate) staging: Arc<SnapshotStaging>,
     pub(crate) rejections: Arc<SnapshotRejections>,
@@ -24,6 +26,7 @@ impl RaftTransportService {
     ) -> Self {
         let ListenerHost {
             raft,
+            store,
             hold,
             staging,
             rejections,
@@ -31,6 +34,7 @@ impl RaftTransportService {
         } = host;
         Self {
             raft,
+            store,
             node_id,
             directory,
             isolation,

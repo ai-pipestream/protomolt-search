@@ -10,6 +10,7 @@ use prost::Message;
 
 use super::fence::FenceLedger;
 use super::frames::{scan_records, write_frame, RecordScan};
+use super::kept::{remove_note, KeptRows};
 use super::layout::{
     bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
 };
@@ -51,8 +52,8 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 /// Open a shard's WAL the way a starting node does: resume the newest
 /// generation, cut back to the last durable point of a catalog that
 /// seals `sealed_rows` rows (buffered appends that outlived a crash go,
-/// from every file) or, when no log exists, create generation 0 from
-/// `fresh`.
+/// from every file; what an orderly stop kept stays, see [`super::kept`])
+/// or, when no log exists, create generation 0 from `fresh`.
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
 /// files can cold-start together. A peer's create is visible (the
@@ -95,7 +96,7 @@ fn resume_at_durable_point(
 ) -> io::Result<WalWriter> {
     check_manifest_tables(&manifest, fresh)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let recovery = cut_to_durable_point(gen, &manifest, sealed_rows)?;
+    let (recovery, mut kept) = cut_to_durable_point(gen, &manifest, sealed_rows)?;
     if recovery.dropped > 0 {
         eprintln!(
             "wal: cut {} record(s) past clock {} in {} (appends after the last durable point \
@@ -105,8 +106,16 @@ fn resume_at_durable_point(
             gen.display()
         );
     }
+    let ledger = match kept.as_mut() {
+        Some(kept) => kept.take_ledger(),
+        None => {
+            remove_note(gen)?;
+            FenceLedger::reopened(recovery.fence_clock, sealed_rows)
+        }
+    };
     let mut writer = WalWriter::resume(gen, manifest)?;
-    writer.fence = FenceLedger::reopened(recovery, sealed_rows);
+    writer.fence = ledger.retiring(recovery.tombstones);
+    writer.hold_kept(kept);
     Ok(writer)
 }
 
@@ -135,15 +144,16 @@ impl BucketWriter {
         })
     }
 
-    pub(super) fn append(&mut self, clock: u64, op: &wal_record::Op) -> io::Result<()> {
+    /// Returns the checksum in the record's frame.
+    pub(super) fn append(&mut self, clock: u64, op: &wal_record::Op) -> io::Result<u32> {
         let record = WalRecord {
             seq: self.next_seq,
             clock,
             op: Some(op.clone()),
         };
-        write_frame(&mut self.file, &record.encode_to_vec())?;
+        let crc = write_frame(&mut self.file, &record.encode_to_vec())?;
         self.next_seq += 1;
-        Ok(())
+        Ok(crc)
     }
 
     pub(super) fn sync(&mut self) -> io::Result<()> {
@@ -186,9 +196,13 @@ pub struct WalWriter {
     /// Whether one of those records is a vector.
     pub(super) holds_vectors: bool,
     pub(super) next_clock: u64,
+    /// The checksum of the last record appended.
+    pub(super) last_crc: u32,
     pub(super) dirty: bool,
     pub(super) sources: Option<sources::Writer>,
     pub(super) fence: FenceLedger,
+    /// Records behind the durable point that the shard has yet to apply.
+    pub(super) kept: Option<KeptRows>,
 }
 
 impl WalWriter {
@@ -218,8 +232,10 @@ impl WalWriter {
             records_appended: 0,
             holds_vectors: false,
             next_clock: 1,
+            last_crc: 0,
             dirty: false,
             sources: None,
+            kept: None,
         })
     }
 
@@ -276,8 +292,10 @@ impl WalWriter {
                         records_appended: 0,
                         holds_vectors: false,
                         next_clock: 1,
+                        last_crc: 0,
                         dirty: false,
                         sources: None,
+                        kept: None,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -331,9 +349,11 @@ impl WalWriter {
             records_appended,
             holds_vectors,
             next_clock: max_clock.saturating_add(1).max(1),
+            last_crc: 0,
             dirty: false,
             sources: None,
             fence: FenceLedger::default(),
+            kept: None,
         })
     }
 
