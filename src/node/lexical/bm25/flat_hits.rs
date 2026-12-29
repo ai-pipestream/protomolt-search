@@ -1,86 +1,11 @@
-//! Flat query hits: known columns, projections, scoring, rendering.
+//! Flat query hits: scoring and rendering.
 
+use super::columns::projected_row;
 use super::{explain_stages, min_score_floor, FlatRun, FlatView};
 use crate::node::*;
 use crate::scorefn::NumericRead;
 
 impl FlatRun<'_> {
-    pub(super) fn known_columns(
-        &self,
-        store: Option<&Bm25Shard>,
-        response: &mut Bm25QueryResponse,
-    ) -> Result<(), Status> {
-        response.stage_columns_known = match store {
-            Some(store) => store
-                .resolve_chain(&self.stages)
-                .stages
-                .iter()
-                .map(|stage| stage.column.is_some())
-                .collect(),
-            None => vec![false; self.stages.len()],
-        };
-        response.geo_columns_known = store.map_or_else(
-            || vec![false; self.req.geo_filters.len()],
-            |store| store.geo_columns_known(&self.req.geo_filters),
-        );
-        response.filter_columns_known = match (store, self.req.filter.as_ref()) {
-            (Some(store), Some(filter)) => store.filter_columns_known(filter),
-            (None, Some(filter)) => vec![false; crate::filter::leaf_count(filter)],
-            (_, None) => Vec::new(),
-        };
-        let mut leaves = Vec::new();
-        for projection in &self.req.projections {
-            if let Some(expression) = projection.expr.as_ref() {
-                crate::values::column_leaves(expression, &mut leaves);
-            }
-        }
-        response.projection_leaves_known = store.map_or_else(
-            || vec![false; leaves.len()],
-            |store| {
-                leaves
-                    .iter()
-                    .map(|leaf| crate::values::leaf_known(leaf, store))
-                    .collect()
-            },
-        );
-        Ok(())
-    }
-
-    pub(super) fn projections(
-        &self,
-        store: Option<&Bm25Shard>,
-        response: &mut Bm25QueryResponse,
-    ) -> Result<Vec<crate::values::ResolvedValue>, Status> {
-        let empty = crate::values::NumericTypes {
-            numerics: &[],
-            integers: &[],
-            unsigned_integers: &[],
-            map_numerics: &[],
-            map_integers: &[],
-            map_unsigned_integers: &[],
-            facets: &[],
-        };
-        let columns: &dyn crate::values::ColumnLookup =
-            store.map_or(&empty as &dyn crate::values::ColumnLookup, |store| store);
-        let (projections, types) = self
-            .req
-            .projections
-            .iter()
-            .map(|projection| {
-                let expression = projection.expr.as_ref().ok_or_else(|| {
-                    Status::invalid_argument("projection: empty compiled expression")
-                })?;
-                crate::values::resolve(expression, columns)
-                    .map_err(Status::from)
-                    .map(|(value, ty)| (value, crate::pb::ScalarValueType::from(ty) as i32))
-            })
-            .collect::<Result<Vec<_>, Status>>()?
-            .into_iter()
-            .unzip();
-        response.projection_types = types;
-        Ok(projections)
-    }
-
     pub(super) fn hits(
         &self,
         view: FlatView<'_>,
@@ -179,13 +104,7 @@ impl FlatHits<'_> {
             identity: self.store.document_identity(doc.doc_id),
             explain,
             snippets,
-            projected: self
-                .projections
-                .iter()
-                .map(|value| {
-                    projected_value(crate::values::eval(value, doc.doc_id, &columns), self.store)
-                })
-                .collect(),
+            projected: projected_row(self.projections, self.store, doc.doc_id),
             doc_id: self.slot_offset + u64::from(doc.doc_id),
             score: doc.score as f32,
             terms: doc

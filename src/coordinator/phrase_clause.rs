@@ -30,7 +30,7 @@ impl PhraseClause {
             synonyms_off: clause.synonyms_off,
             ..Default::default()
         };
-        let query = FusedLexicalQuery::body_phrase(&request, 0, None)?;
+        let query = FusedLexicalQuery::body_phrase(&request, 0, &[], None)?;
         let mut synonyms = Vec::new();
         let expansions = LexicalExpansions {
             prefixes: &mut Vec::new(),
@@ -55,7 +55,7 @@ impl PhraseClause {
         let globals = coordinator
             .fused_stats_probing(self.probe.stats_fields(), fresh, self.probe.probe_from())
             .await?;
-        let query = FusedLexicalQuery::body_phrase(&self.request, 0, None)?;
+        let query = FusedLexicalQuery::body_phrase(&self.request, 0, &[], None)?;
         let mut resolved = self.probe.resolve(query.fields(), &globals)?;
         let leg = LexicalLeg {
             field: resolved.fields.remove(0).field,

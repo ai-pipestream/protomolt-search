@@ -20,7 +20,8 @@ per-shard shares and additive, so the merge is a plain sum.
 A query that wants any of the three costs one full traversal of each query
 term's document run on every shard, once. Asking for none costs no extra work.
 
-Two more, over the same filtered match set and flat-route only:
+Two more, over the same filtered match set, and like the counts whatever `k` and
+`min_score` are:
 
 - `stats_fields`: per column, the count of documents holding a value plus min,
   max, and sum, with mean computed at the coordinator. Signed and unsigned

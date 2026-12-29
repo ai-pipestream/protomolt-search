@@ -12,7 +12,6 @@ type Summaries = (
 
 pub(super) struct RoundMerge<'a> {
     request: &'a Bm25QueryRequest,
-    flat: bool,
     all: Vec<(u32, Bm25Hit)>,
     prune: crate::segment_prune::PruneStats,
     facets: Vec<Vec<crate::pb::FacetFieldCounts>>,
@@ -30,7 +29,7 @@ pub(super) struct RoundMerge<'a> {
 }
 
 impl<'a> RoundMerge<'a> {
-    pub(super) fn new(request: &'a Bm25QueryRequest, flat: bool) -> Self {
+    pub(super) fn new(request: &'a Bm25QueryRequest) -> Self {
         let mut leaves = Vec::new();
         for projection in &request.projections {
             if let Some(expr) = &projection.expr {
@@ -39,7 +38,6 @@ impl<'a> RoundMerge<'a> {
         }
         Self {
             request,
-            flat,
             all: Vec::new(),
             prune: Default::default(),
             facets: Vec::new(),
@@ -69,9 +67,7 @@ impl<'a> RoundMerge<'a> {
         } = reply;
         self.shard_millis.push((shard, millis));
         self.accept_fingerprint(shard, fingerprint)?;
-        if self.flat {
-            self.accept_projections(&response)?;
-        }
+        self.accept_projections(&response)?;
         self.all
             .extend(response.hits.into_iter().map(|hit| (shard, hit)));
         self.facets.push(response.facets);
@@ -94,14 +90,12 @@ impl<'a> RoundMerge<'a> {
             "filter-leaf",
             "leaves",
         )?;
-        if self.flat {
-            merge_known(
-                &mut self.stage_known,
-                &response.stage_columns_known,
-                "stage-column",
-                "stages",
-            )?;
-        }
+        merge_known(
+            &mut self.stage_known,
+            &response.stage_columns_known,
+            "stage-column",
+            "stages",
+        )?;
         Ok(())
     }
 
@@ -213,16 +207,8 @@ impl<'a> RoundMerge<'a> {
             true,
         )?;
         let ranges = merge_range_counts(&self.request.range_facet_fields, &self.ranges)?;
-        let stats = if self.flat {
-            merge_column_stats(&self.request.stats_fields, &self.stats)?
-        } else {
-            Vec::new()
-        };
-        let cardinality = if self.flat {
-            merge_cardinality(&self.request.cardinality_fields, &self.distinct)?
-        } else {
-            Vec::new()
-        };
+        let stats = merge_column_stats(&self.request.stats_fields, &self.stats)?;
+        let cardinality = merge_cardinality(&self.request.cardinality_fields, &self.distinct)?;
         Ok((facets, ranges, stats, cardinality))
     }
 
