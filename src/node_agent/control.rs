@@ -34,9 +34,18 @@ impl NodeAgent {
         Ok(client)
     }
 
+    /// The bytes of the disk that the node's shards are on, and those in use.
+    fn disk(&self) -> (u64, u64) {
+        #[cfg(test)]
+        if let Some(disk) = self.inner.disk.get() {
+            return *disk;
+        }
+        filesystem_bytes(&self.inner.config.data_dir)
+    }
+
     /// Disk, memory, and thread capacity for the register/renew calls.
     pub fn capacity(&self) -> NodeCapacity {
-        let (disk_bytes, used_disk_bytes) = filesystem_bytes(&self.inner.config.data_dir);
+        let (disk_bytes, used_disk_bytes) = self.disk();
         let search_threads = if self.inner.config.scan_parallel == 0 {
             std::thread::available_parallelism()
                 .map(|n| (n.get() / 2).max(1))
