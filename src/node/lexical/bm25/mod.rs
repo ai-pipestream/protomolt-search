@@ -237,6 +237,7 @@ fn rescore_store(
     // Route global ids to this shard's local range.
     let mut local: Vec<u32> = guard
         .visible_candidate_slots(
+            &guard.rows_now(),
             req.visibility.as_ref(),
             &req.candidate_ids,
             offset,

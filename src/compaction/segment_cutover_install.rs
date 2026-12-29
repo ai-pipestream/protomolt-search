@@ -64,7 +64,7 @@ fn install_fenced(
         bm25: Some(Bm25Shard::Segmented(shard)),
         live_docs: prepared.overlay.clone(),
         wal: None,
-        parents: None,
+        parents: Default::default(),
         mapped_binding,
         vector_field: guard.vector_field.clone(),
         vector_embedding: guard.vector_embedding.clone(),

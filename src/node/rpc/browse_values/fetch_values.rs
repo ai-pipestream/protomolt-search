@@ -6,6 +6,7 @@ use crate::node::*;
 struct FetchScope<'a> {
     req: &'a crate::pb::FetchValuesRequest,
     guard: &'a ShardState,
+    read: &'a RowsRead,
     offset: u64,
     visibility: Option<&'a crate::pb::FilterExpr>,
 }
@@ -18,13 +19,15 @@ impl FetchScope<'_> {
                 "identity fetch exceeds 1000000 input IDs",
             ));
         }
+        let held = usize::try_from(physical_rows(guard)).map_err(|_| {
+            Status::failed_precondition("identity row span exceeds this host address space")
+        })?;
         let slots = guard.visible_candidate_slots(
+            self.read,
             req.visibility.as_ref(),
             &req.candidate_ids,
             offset,
-            usize::try_from(physical_rows(guard)).map_err(|_| {
-                Status::failed_precondition("identity row span exceeds this host address space")
-            })?,
+            self.read.vectors(held).max(self.read.documents(guard)),
         )?;
         let mut bytes = 0usize;
         for slot in slots {
@@ -107,9 +110,9 @@ impl FetchScope<'_> {
         store: &Bm25Shard,
         doc_filter: &crate::filter::DocFilter<'_>,
     ) -> Vec<u64> {
-        let (req, guard, offset) = (self.req, self.guard, self.offset);
+        let (req, read, offset) = (self.req, self.read, self.offset);
         let numeric_read = ShardNumericRead(store);
-        let n = u64::from(store.next_doc_id());
+        let n = read.documents(self.guard) as u64;
         let mut ids: Vec<u64> = req
             .candidate_ids
             .iter()
@@ -117,7 +120,7 @@ impl FetchScope<'_> {
             .filter(|&id| {
                 id >= offset
                     && id - offset < n
-                    && !guard.live_docs.is_deleted((id - offset) as usize)
+                    && !read.is_deleted((id - offset) as usize)
                     && doc_filter.passes((id - offset) as u32, &numeric_read)
             })
             .collect();
@@ -202,10 +205,14 @@ fn fetch_values(
         .as_ref()
         .and_then(|view| view.filter.as_ref());
     let guard = read_shard(state);
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, stats_epoch) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), config.slot_offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     let (_, visibility_columns_known) = filter_known_flags(guard.bm25.as_ref(), &[], visibility);
     let mut response = crate::pb::FetchValuesResponse {
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
         visibility_columns_known,
@@ -214,6 +221,7 @@ fn fetch_values(
     let fetch = FetchScope {
         req,
         guard: &guard,
+        read: &read,
         offset: config.slot_offset,
         visibility,
     };

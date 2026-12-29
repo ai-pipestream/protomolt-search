@@ -70,6 +70,7 @@ impl BatchContext<'_> {
                 field: Some(&job.vector_field),
                 model: &job.embedding_model,
                 context: job.read_context.as_ref(),
+                as_of: AsOf::named(job.as_of.0.as_ref(), job.as_of.1),
             },
             self.segment_pruning,
         )?;

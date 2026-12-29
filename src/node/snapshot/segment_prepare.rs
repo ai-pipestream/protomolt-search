@@ -236,7 +236,7 @@ impl PreparedSegments {
         guard.exact_vectors = self.exact;
         guard.multi_res_vectors = self.retained;
         guard.live_docs = self.live;
-        guard.parents = None;
+        guard.parents = Default::default();
         guard.unsealed = Default::default();
         guard.advance_stats_epoch();
         counts

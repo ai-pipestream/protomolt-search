@@ -47,12 +47,13 @@ pub struct StatsClaim {
     rows: Option<ReadRows>,
 }
 
-/// The revision and document rows of [`crate::pb::RowsAsOf`]; its lifetime is
+/// The revision and the row counts of [`crate::pb::RowsAsOf`]; its lifetime is
 /// the claim's incarnation.
 #[derive(Clone, Copy, Debug)]
 struct ReadRows {
     revision: u64,
     documents: u32,
+    vectors: u32,
 }
 
 /// The epoch and the lifetime name one state of a shard, its rows included,
@@ -95,6 +96,7 @@ impl StatsClaim {
             claim.rows = Some(ReadRows {
                 revision: rows.revision,
                 documents: rows.documents,
+                vectors: rows.vectors,
             });
         }
         Ok(claim)
@@ -106,6 +108,7 @@ impl StatsClaim {
             lifetime: self.incarnation(),
             revision: rows.revision,
             documents: rows.documents,
+            vectors: rows.vectors,
         })
     }
 
