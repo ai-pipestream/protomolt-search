@@ -78,7 +78,7 @@ BM25-only leg request names no field and no model.
 
 A clustered TurboVec collection answers reads that no product shard sees,
 so the coordinator checks them itself: `with_clustered_turbovec(backend,
-field, embedding)` takes the embedding the collection's vectors came from
+field, embedding, built_from)` takes the embedding the collection's vectors came from
 (the serving binary takes it from `--vector-embedding-*` and refuses to
 start a clustered collection without one), and a clustered Search, hybrid
 leg, dense boost or rescore whose model is missing or differs is refused

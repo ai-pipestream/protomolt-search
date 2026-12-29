@@ -85,6 +85,7 @@ with one row per route. Node (shard) routes:
     add_documents  add_vectors  ingest_mapped  delete_documents
     commit_replacements  suggest_terms  compact_shard  export_snapshot
     stream_snapshot  install_snapshot_from  rescore_matryoshka
+    check_backend_rows
 
 Coordinator public routes:
 

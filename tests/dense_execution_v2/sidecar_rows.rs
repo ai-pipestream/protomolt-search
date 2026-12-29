@@ -13,26 +13,33 @@ async fn with_sidecar(
 ) -> (
     CoordinatorServiceImpl,
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
+    DirGuard,
 ) {
     let (shift, scale) = fit_calibration(DIM, 4, calibration);
+    let dir = DirGuard::new("sidecar");
     let cfg = NodeConfig {
+        index_path: Some(dir.0.join("shard.tv")),
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],
         ..Default::default()
     };
     let (addr, handle) = start_node(seeded_index(DIM, 4, &shift, &scale), cfg).await;
-    let mut start_id = 0;
-    for rows in sidecar {
-        append_rows(&addr, rows, start_id, "ca9").await;
+    let addrs = [addr];
+    append_rows(&addrs[0], sidecar[0], 0, "ca9").await;
+    let built_from = sealed_backend_rows_at(&addrs).await;
+    let mut start_id = sidecar[0].len() / DIM;
+    for rows in &sidecar[1..] {
+        append_rows(&addrs[0], rows, start_id, "ca9").await;
         start_id += rows.len() / DIM;
     }
-    let coord = CoordinatorServiceImpl::new(vec![addr]).with_clustered_turbovec(
+    let coord = CoordinatorServiceImpl::new(addrs.to_vec()).with_clustered_turbovec(
         backend.clone(),
         "vector",
         pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        built_from.clone(),
     );
-    (coord, handle)
+    (coord, handle, dir)
 }
 
 fn fp32(qvec: &[f32], mode: Mode, selection_k: u32) -> QueryRequest {
@@ -45,33 +52,29 @@ fn fp32(qvec: &[f32], mode: Mode, selection_k: u32) -> QueryRequest {
 }
 
 /// A product-shard sidecar holding fewer rows than the clustered backend
-/// cannot certify it: FP32 EXHAUSTIVE refuses and names both counts, and a
-/// BALANCED pool refuses the first candidate it has no row to rescore.
+/// cannot certify it: FP32 EXHAUSTIVE refuses and names both counts. A
+/// BALANCED pool leaves out the rows that no shard recorded, so the sidecar
+/// has each row it rescores.
 pub(super) async fn assert_sidecar_behind_refuses(
     backend: &ClusteredTurboVecBackend,
     partial: &[f32],
     qvec: &[f32],
 ) {
-    let (coord, handle) = with_sidecar(backend, partial, &[partial]).await;
+    let (coord, handle, _dir) = with_sidecar(backend, partial, &[partial]).await;
     let rows = partial.len() / DIM;
     let exhaustive = coord
         .query(Request::new(fp32(qvec, Mode::Exhaustive, 0)))
         .await
         .unwrap_err();
-    // A pool of every clustered row holds the rows the sidecar lacks.
-    let balanced = coord
-        .query(Request::new(fp32(qvec, Mode::Balanced, 2 * rows as u32)))
-        .await
-        .unwrap_err();
+    // A pool of every clustered row would hold the rows the sidecar lacks.
+    let balanced = run_query(&coord, fp32(qvec, Mode::Balanced, 2 * rows as u32)).await;
     handle.abort();
-    for (err, named) in [
-        (&exhaustive, format!("holds {rows} rows")),
-        (&exhaustive, format!("serves {}", rows * 2)),
-        (&balanced, "has no exact-vector row".to_string()),
-    ] {
-        assert_eq!(err.code(), Code::FailedPrecondition, "{}", err.message());
-        assert!(err.message().contains(&named), "{}", err.message());
+    for named in [format!("holds {rows} rows"), format!("serves {}", rows * 2)] {
+        assert_eq!(exhaustive.code(), Code::FailedPrecondition, "{exhaustive}");
+        assert!(exhaustive.message().contains(&named), "{exhaustive}");
     }
+    assert_eq!(balanced.hits.len(), 5);
+    assert!(balanced.hits.iter().all(|hit| (hit.doc_id as usize) < rows));
 }
 
 /// Product shards that ingested ahead of the clustered backend still hold
@@ -84,7 +87,7 @@ pub(super) async fn assert_sidecar_ahead_serves_balanced_only(
 ) {
     const AHEAD: usize = 8;
     let ahead = unit_vectors(AHEAD, DIM, 0xC105_9902);
-    let (coord, handle) = with_sidecar(backend, corpus, &[corpus, &ahead]).await;
+    let (coord, handle, _dir) = with_sidecar(backend, corpus, &[corpus, &ahead]).await;
     let rows = corpus.len() / DIM;
     let balanced = run_query(&coord, fp32(qvec, Mode::Balanced, 10)).await;
     assert_eq!(balanced.hits.len(), 5);

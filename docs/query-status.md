@@ -536,8 +536,8 @@ replica gets rows from the log up to the last sealed one, so it lacks the same
 rows and does not know it. When it answers for a reason of its own, because the
 primary is slower than the hedge delay, the answer says nothing of them, as it
 says nothing of other rows that a replica is behind with. The health summary
-has no mark for a shard that is bringing back rows. `Health` and
-`ResolveParents` say it too. Other reads of rows by their ids, as the stages
+has no mark for a shard that is bringing back rows. `Health`,
+`CheckBackendRows` and `ResolveParents` say it too. Other reads of rows by their ids, as the stages
 after a selection make, say nothing, since the ids come from an answer that
 did. `PreviewDocuments`, which takes ids from its caller, leaves out a row that
 is not back.
@@ -582,11 +582,21 @@ The clustered vector backend is one index over the whole fleet, and it knows
 nothing of deletes or of shards that are away. Before it is asked, each
 shard says whether it holds deleted rows, or which of its rows pass the
 filter. A shard that fails that read, or was lost before it, has its rows
-left out of what the backend may return, and is counted as missing. Once a
+left out of what the backend may return, and is counted as missing. So is a
+shard whose rows are not those the backend was built from, with the reason
+`QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE`
+([why](clustered-turbovec.md#a-backend-that-is-out-of-date)). Once a
 shard says that it is still bringing back rows, every shard lists the rows it
-has, and the backend may return only those. A shard
-lost after that read still stands behind a plain vector `Search`, which asks
-it nothing more. A `Search` that collapses rows into parents reads each
+has, and the backend may return only those.
+
+Each shard behind the answer is asked for its rows again when the search has
+all its reads. One that was renumbered meanwhile fails the search with
+`UNAVAILABLE`. One that is gone by then cannot confirm the rows it gave: a
+`Search` or `HybridSearch` runs again without them, the shard is counted as
+missing, and a strict request fails. A `Query` keeps them, since it read
+every row at the versions it began with.
+
+A `Search` that collapses rows into parents reads each
 batch's lineage from its shards: when one fails that read, the pass runs
 again without its rows. A later read of a `Query`, such as its closing
 version read, fails the request, as it does over the shards' own vectors.
