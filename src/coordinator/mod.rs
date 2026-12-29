@@ -389,6 +389,9 @@ pub struct CoordinatorServiceImpl {
     clustered_vectors: Option<ClusteredTurboVecBackend>,
     /// The name the clustered collection's vectors are read as.
     clustered_vector_field: String,
+    /// The product shards' rows the clustered backend was built from.
+    #[cfg(feature = "net")]
+    clustered_built_from: Arc<crate::pb::BackendRows>,
     /// The embedding the clustered collection's vectors came from. No
     /// shard sees a clustered read, so the coordinator checks the model.
     clustered_embedding: Option<crate::pb::VectorEmbedding>,

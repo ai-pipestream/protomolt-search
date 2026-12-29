@@ -11,6 +11,9 @@ use pipestream_search::pb::{
 /// Nothing listens on port 1: a connection to it is refused at once.
 const DEAD: &str = "http://127.0.0.1:1";
 
+/// Nor on port 2.
+const ALSO_DEAD: &str = "http://127.0.0.1:2";
+
 /// The two-shard fleet alone, and the same two shards with a third address
 /// that is dead: once under a coordinator that accepts partial answers
 /// unless a request says otherwise, once under one that refuses them.
@@ -286,7 +289,7 @@ async fn a_route_that_needs_every_shard_counts_each_one_and_fails_without_one() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fleet_none_of_whose_shards_answers_fails_whatever_the_request_accepts() {
     let fleets = fleets().await;
-    let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), DEAD.into()])
+    let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), ALSO_DEAD.into()])
         .with_allow_partial_results(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let request = asking(dense_leaf("vec", &fleets.qvec), Some(true));

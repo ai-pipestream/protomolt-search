@@ -2,6 +2,7 @@
 //! diagnostics and cluster control, and the console facade on loopback.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 const DIM: usize = 32;
 const SHARD_DOCS: usize = 6;
@@ -26,6 +27,7 @@ async fn start_shard(
     scale: &[f32],
 ) -> (String, ServerTask) {
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: (shard * SHARD_DOCS) as u64,
         analysis_addr: Some(analysis.to_string()),
         integer_fields: vec!["year".into()],
@@ -70,6 +72,7 @@ async fn start_shard(
     vtx.send(AddVectorsRequest::vectors_only(
         corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     ))
     .await
     .unwrap();

@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -301,6 +302,7 @@ async fn seed_map_presence_shard(
     tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 ) {
     let config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(16),
         index_path: Some(root.join(format!("segments-{shards}-{shard}.tv"))),
         wal: true,
         slot_offset: (shard * 3) as u64,
@@ -327,6 +329,7 @@ async fn seed_map_presence_shard(
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(rows, 16, 135),
             16,
+            TEST_MODEL,
         )]))
         .await
         .unwrap()

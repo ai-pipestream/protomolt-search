@@ -9,6 +9,7 @@
 
 use super::*;
 use pipestream_search::harness::mock_analysis::start_mock_analysis_prioritized;
+use pipestream_search::harness::TEST_MODEL;
 
 const SERVING: usize = 2;
 const BULK_NODES: usize = 12;
@@ -56,6 +57,7 @@ async fn node(
     link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
         vectors[start..start + 2 * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -127,7 +129,7 @@ async fn reranked_query(coordinator: &CoordinatorServiceImpl, vector: &[f32]) ->
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                        embedding_model: TEST_MODEL.into(),
                         vector: vector.to_vec(),
                         execution_mode: DenseExecutionMode::Exhaustive as i32,
                         query_text: "appellate jurisdiction".into(),

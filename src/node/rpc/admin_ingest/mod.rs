@@ -100,6 +100,7 @@ impl NodeServiceImpl {
                 (wal.generation(), wal.high_watermark(), true)
             });
         let vector_embedding = guard.stated_embedding()?;
+        let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
         // While rows are on their way back from the log, a part that seems to
         // be missing can be the next one to come back.
         let open_rows = match guard.rows_in_the_log() {
@@ -107,6 +108,7 @@ impl NodeServiceImpl {
             None => guard.open_rows(self.config.slot_offset),
         };
         Ok(Response::new(HealthResponse {
+            sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,
@@ -213,7 +215,11 @@ impl NodeServiceImpl {
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
-            while let Some(batch) = inbound.message().await? {
+            while let Some(mut batch) = inbound.message().await? {
+                if !batch.vectors.is_empty() {
+                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                }
+                batch.embedding_model.clear();
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
                 let _in_flight = self.vector_room(&batch).await?;

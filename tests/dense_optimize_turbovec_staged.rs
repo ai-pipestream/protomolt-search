@@ -12,6 +12,7 @@ use common::{start_node, unit_vectors};
 use libtest_mimic::{Completion, Failed, Trial};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::dense_policy::{DenseExecutionPolicy, RequestKey, MIN_MEASURED_QUERIES};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{fit_calibration, seeded_index};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
@@ -32,7 +33,7 @@ async fn send_vectors(addr: &str, vectors: Vec<f32>) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = vectors
         .chunks(10_000 * TV_DIM)
-        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), TV_DIM as u32))
+        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), TV_DIM as u32, TEST_MODEL))
         .collect();
     client
         .add_vectors(tokio_stream::iter(batches))
@@ -51,7 +52,7 @@ async fn run_auto(
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: unit_vectors(1, TV_DIM, 0x0971_0003),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -118,10 +119,7 @@ async fn run_staged_turbovec_optimize() {
     let (shift, scale) = fit_calibration(TV_DIM, 4, &corpus[..1024 * TV_DIM]);
     let (addr, handle) = start_node(
         seeded_index(TV_DIM, 4, &shift, &scale),
-        pipestream_search::harness::stated_embedding(
-            pipestream_search::harness::TEST_MODEL,
-            TV_DIM,
-        ),
+        pipestream_search::harness::stated_embedding(TEST_MODEL, TV_DIM),
     )
     .await;
     send_vectors(&addr, corpus).await;
@@ -134,7 +132,7 @@ async fn run_staged_turbovec_optimize() {
     let req = OptimizeDensePolicyRequest {
         field: "vector".into(),
         policy_id: "tv-opt".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         target_recall_ppm: 500_000,
         k: vec![10],
         query_vectors: unit_vectors(MIN_MEASURED_QUERIES as usize, TV_DIM, 0x7B04_0002),

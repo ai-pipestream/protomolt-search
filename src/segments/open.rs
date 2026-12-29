@@ -103,6 +103,7 @@ impl OpenedSegmentSet {
             binding,
             declaration,
             analysis,
+            sealed: Default::default(),
             manifest,
             segments,
         })

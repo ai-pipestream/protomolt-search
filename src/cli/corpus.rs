@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
-use pipestream_search::config::{ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap};
+use pipestream_search::config::{
+    ClusteredTransportConfig, ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap,
+};
 use pipestream_search::control_plane::ClusterControlService;
 use pipestream_search::coordinator::{shard_map_routes, CoordinatorServiceImpl};
 
@@ -191,8 +193,8 @@ fn clustered_backend(
     cfg: &Config,
     clustered: &ClusteredTurboVecConfig,
 ) -> Result<ClusteredTurboVecBackend, Box<dyn std::error::Error>> {
-    Ok(match clustered {
-        ClusteredTurboVecConfig::InProcess {
+    Ok(match &clustered.transport {
+        ClusteredTransportConfig::InProcess {
             nodes,
             state,
             allow_ephemeral,
@@ -215,7 +217,7 @@ fn clustered_backend(
             };
             ClusteredTurboVecBackend::in_process(service)
         }
-        ClusteredTurboVecConfig::External { endpoint } => {
+        ClusteredTransportConfig::External { endpoint } => {
             ClusteredTurboVecBackend::external(endpoint, cfg.max_message_bytes)?
         }
     })
@@ -276,7 +278,12 @@ pub(super) async fn build_corpus(
             "a clustered TurboVec collection requires the embedding its vectors came from \
              (--vector-embedding-model, -dims, -similarity, -normalize); there is no default",
         )?;
-        coordinator = coordinator.with_clustered_turbovec(backend, field, embedding);
+        coordinator = coordinator.with_clustered_turbovec(
+            backend,
+            field,
+            embedding,
+            clustered.built_from.clone(),
+        );
     }
     if let Some(map) = dataset.shard_map {
         coordinator = with_shard_map(&dataset, map, coordinator)?;

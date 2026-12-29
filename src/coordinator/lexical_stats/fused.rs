@@ -26,7 +26,7 @@ fn fused_share_of(
 ) -> Result<crate::stats_cache::FusedShare, Status> {
     Ok(crate::stats_cache::FusedShare {
         visibility_columns_known: resp.visibility_columns_known.clone(),
-        epoch: StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?,
+        epoch: StatsClaim::just_read(resp)?,
         doc_count: resp.doc_count,
         fields: resp
             .field_stats

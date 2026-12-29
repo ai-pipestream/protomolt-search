@@ -20,13 +20,14 @@ pub fn whole_body_span(chunk_id: u64, text: &str) -> Result<OffsetSpan, String> 
 }
 
 /// `AddVectors` batches of at most `rows_per_batch` rows, each batch with
-/// the spans of its own rows. `vectors` is row-major at `dim`, one span per
-/// row.
+/// the spans of its own rows and naming `model`. `vectors` is row-major at
+/// `dim`, one span per row.
 pub fn vector_batches(
     vectors: &[f32],
     spans: &[OffsetSpan],
     dim: usize,
     rows_per_batch: usize,
+    model: &str,
 ) -> Result<Vec<AddVectorsRequest>, String> {
     if dim == 0 || rows_per_batch == 0 || vectors.len() != spans.len() * dim {
         return Err(format!(
@@ -43,6 +44,7 @@ pub fn vector_batches(
             dim: dim as u32,
             materialized_rows: Vec::new(),
             source_spans: spans.to_vec(),
+            embedding_model: model.to_string(),
         })
         .collect())
 }

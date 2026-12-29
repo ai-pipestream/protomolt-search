@@ -17,7 +17,12 @@ impl NodeServiceImpl {
         let regions = validate_fused_request(req)?;
         let stages = parse_score_stages(&req.score_stages)?;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let rows = guard.rows_for(
+            req.as_of.as_ref(),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+            self.config.slot_offset,
+        )?;
         for leg in &req.fields {
             guard.check_query_analysis(&leg.field, leg.analysis_fingerprint)?;
         }
@@ -30,12 +35,11 @@ impl NodeServiceImpl {
                 let execution = FusedExecution {
                     service: self,
                     req,
-                    guard: &guard,
                     store,
                     chain: store.resolve_chain(&stages),
                     projections: &projections,
                 };
-                execution.run(&regions, phrase, live, candidate)?
+                execution.run(rows, &regions, phrase, live, candidate)?
             }
             _ => empty_aggregates(req),
         };
@@ -60,7 +64,6 @@ impl NodeServiceImpl {
 struct FusedExecution<'a> {
     service: &'a NodeServiceImpl,
     req: &'a Bm25QueryRequest,
-    guard: &'a ShardState,
     store: &'a Bm25Shard,
     chain: crate::scorefn::ScoreChain,
     projections: &'a [crate::values::ResolvedValue],
@@ -69,6 +72,7 @@ struct FusedExecution<'a> {
 impl FusedExecution<'_> {
     fn run(
         &self,
+        rows: RowsRead,
         regions: &[crate::geo::GeoRegion],
         phrase: Option<(usize, &[f32])>,
         live: Option<bm25::LiveFloorHook>,
@@ -87,7 +91,8 @@ impl FusedExecution<'_> {
         fields.apply_mask(store, prune.mask.as_ref());
         let phrase_gates = fields.phrase_gates()?;
         let doc_filter = crate::filter::DocFilter {
-            deleted: self.guard.live_docs.words(),
+            deleted: rows.deleted,
+            end: rows.end,
             geo: store.resolve_geo_filters(&req.geo_filters, regions),
             pred,
             phrase: phrase_gates,
@@ -95,6 +100,7 @@ impl FusedExecution<'_> {
         let filter = if req.geo_filters.is_empty()
             && doc_filter.pred.is_none()
             && doc_filter.deleted.is_none()
+            && doc_filter.end.is_none()
             && doc_filter.phrase.is_empty()
         {
             None

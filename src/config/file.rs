@@ -188,6 +188,7 @@ pub(super) struct FileClusteredTurboVec {
     pub(super) nodes: Option<Vec<String>>,
     pub(super) state: Option<String>,
     pub(super) allow_ephemeral: Option<bool>,
+    pub(super) built_from: Option<Vec<String>>,
 }
 
 /// One `[[shards]]` table in the TOML file.

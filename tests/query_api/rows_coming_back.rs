@@ -54,8 +54,11 @@ impl Restarted {
     /// The same, with `phrases` as the glossary of the second shard.
     async fn start_with(name: &str, phrases: Option<Arc<PhraseIndex>>) -> Self {
         let dir = dir::tempdir(name);
-        let spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+        let mut spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+        spec.config.index_path = Some(dir.join("whole.tv"));
         let (addr_0, shard_0) = start_shard(spec).await;
+        let mut whole = NodeServiceClient::connect(addr_0.clone()).await.unwrap();
+        whole.flush(FlushRequest {}).await.unwrap();
         let mut spec = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
         spec.config.index_path = Some(dir.join("shard.tv"));
         spec.config.wal = true;
@@ -71,7 +74,11 @@ impl Restarted {
         link.flush(FlushRequest {}).await.unwrap();
         let kept = [N_DOCS, N_DOCS + 1].map(|id| fleet_document(id, false));
         link.add_documents(tokio_stream::iter(kept)).await.unwrap();
-        let near = AddVectorsRequest::vectors_only(fleet_corpus()[..DIM].to_vec(), DIM as u32);
+        let near = AddVectorsRequest::vectors_only(
+            fleet_corpus()[..DIM].to_vec(),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        );
         link.add_vectors(tokio_stream::iter([near])).await.unwrap();
         let last = node.flush_before_exit().await;
         last.flushed.unwrap();

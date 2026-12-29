@@ -4,13 +4,14 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::exact_vectors::dot;
-use pipestream_search::harness::seeded_index;
+use pipestream_search::harness::{sealed_backend_rows_at, seeded_index};
 use pipestream_search::hnsw::{HnswConfig, HnswIndex, HNSW};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
@@ -91,7 +92,7 @@ pub(crate) async fn append_rows(addr: &str, vectors: &[f32], start_id: usize, co
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
+    let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32, TEST_MODEL);
     client
         .add_vectors(tokio_stream::iter(vec![batch]))
         .await
