@@ -175,8 +175,9 @@ fn renew(plane: &DurableControlPlane, node: &NodeLease, now: u64) {
     plane.renew(request, now).unwrap();
 }
 
-/// Why a copy is made: there are too few, or the shard moves.
+/// Why a copy is made when there are too few.
 const MISSING: &str = "replication deficit";
+/// Why one is made when the shard moves.
 const MOVES: &str = "capacity rebalance";
 
 /// The first node names no place in a log, as it does since it led, or that of its own
