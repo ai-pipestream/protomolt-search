@@ -72,9 +72,15 @@ fn a_primary_that_may_be_removed_already_does_not_stand_in_for_another_copy() {
         let lost = b.expires_unix_ms;
         let [a, c] =
             ["a", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, lost - 1));
-        let copy = |role| replica_state("s0", role, 10, 1, 0..=u64::MAX);
-        for node in [&a, &c] {
-            report_replica(&plane, node, copy(ShardReplicaRole::Replica), lost - 1);
+        // `c` has read a row that `b` had not told the plane of yet.
+        let copy = |role, rows| replica_state("s0", role, rows, 1, 0..=u64::MAX);
+        for (node, rows) in [(&a, 10), (&c, 11)] {
+            report_replica(
+                &plane,
+                node,
+                copy(ShardReplicaRole::Replica, rows),
+                lost - 1,
+            );
         }
         let (of_a, mut before) = (vec!["a".to_string()], vec!["a".to_string()]);
         if was_to_go {
@@ -84,7 +90,7 @@ fn a_primary_that_may_be_removed_already_does_not_stand_in_for_another_copy() {
         assert_eq!(removals_at(&plane, lost - 1), (before, "b".into()));
         let after = if was_to_go { vec![] } else { of_a.clone() };
         assert_eq!(removals_at(&plane, lost), (after, "c".into()));
-        report_replica(&plane, &c, copy(ShardReplicaRole::Primary), lost);
+        report_replica(&plane, &c, copy(ShardReplicaRole::Primary, 11), lost);
         assert_eq!(removals_at(&plane, lost), (of_a, "c".into()));
     }
 }
