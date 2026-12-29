@@ -184,6 +184,9 @@ impl NodeAgent {
     ) -> Result<bool, String> {
         let (node_id, shard_id) = (&self.inner.config.node_id, &shard.shard_id);
         if let Some(action) = closes_for(node_id, shard_id, plan) {
+            if action.kind() == PlacementActionKind::DropReplica {
+                self.may_go(shard)?;
+            }
             if self.is_primary_of(shard_id, plan) && !self.closes_behind_whole_rows(shard)? {
                 return Ok(true);
             }
@@ -269,11 +272,13 @@ impl NodeAgent {
             .as_ref()
             .filter(|placed| !placed.leads)
             .map(|placed| (placed.cursor_log.clone(), placed.cursor_generation));
-        let wrote = placed.is_some_and(|placed| !placed.leads || !placed.open);
+        let wrote = placed
+            .is_some_and(|placed| !placed.leads || !placed.open || placed.closed_for_move != 0);
         if wrote {
             self.update_placed(&shard.shard_id, |placed| {
                 placed.leads = true;
                 placed.open = true;
+                placed.closed_for_move = 0;
             })?;
         }
         let node = shard.node.clone();
@@ -323,6 +328,9 @@ impl NodeAgent {
     /// The turn ends after it, so the next one who tells the plane of the shard
     /// finds it open.
     fn lift(&self, _turn: Turn<'_>, shard: &ServedShard) -> Result<(), String> {
+        if self.placed(&shard.shard_id).is_some() {
+            self.update_placed(&shard.shard_id, |placed| placed.closed_for_move = 0)?;
+        }
         self.forget_move(&shard.shard_id)?;
         shard.node.lift_ingest_fence(MOVES);
         Ok(())
@@ -334,6 +342,9 @@ impl NodeAgent {
         if self.closed_for(shard) == action {
             return Ok(());
         }
+        if self.placed(&shard.shard_id).is_some() {
+            self.update_placed(&shard.shard_id, |placed| placed.closed_for_move = action)?;
+        }
         let record = self.record_of_move(&shard.shard_id)?;
         let dir = record.parent().expect("it is in the folder of the moves");
         let text = toml::to_string(&Closed { action });
@@ -341,6 +352,24 @@ impl NodeAgent {
         publish_toml(dir, &record, &text)?;
         shard.node.close_for_a_move(MOVES);
         Ok(())
+    }
+
+    /// Why the copy of `shard` here may not be removed, if it may not: clients
+    /// write to it. A copy that a move or a takeover replaces is closed, or
+    /// follows, before the plane asks for its removal. One that does neither has
+    /// its removal from a plan that does not know of its rows, such as one of a
+    /// control plane restored from an older backup.
+    pub(super) fn may_go(&self, shard: &ServedShard) -> Result<(), String> {
+        let placed = self.placed(&shard.shard_id);
+        let open = placed.is_some_and(|it| it.open && it.closed_for_move == 0);
+        match open && self.closed_for(shard) == 0 {
+            true => Err(format!(
+                "the copy of shard {:?} here takes rows from clients, and no move has closed \
+                 it, so it is not removed",
+                shard.shard_id
+            )),
+            false => Ok(()),
+        }
     }
 
     /// The action that `shard` is closed for, and 0 when clients can write to it

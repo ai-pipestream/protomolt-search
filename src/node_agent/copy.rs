@@ -174,6 +174,9 @@ impl NodeAgent {
             if !role.admits(plan, self) {
                 return Err(super::worker::not_admitted(action, plan));
             }
+            if let Some(shard) = self.served(&action.shard_id) {
+                self.may_go(&shard)?;
+            }
             let dropped = self.drop_placed(&action.shard_id).await;
             role.decided(plan);
             dropped?;
@@ -350,6 +353,9 @@ impl NodeAgent {
         let mut role = self.role_of(&action.shard_id).await;
         if !role.admits(plan, self) {
             return Err(super::worker::not_admitted(action, plan));
+        }
+        if let Some(shard) = self.served(&action.shard_id) {
+            self.may_go(&shard)?;
         }
         let dropped = self.drop_placed(&action.shard_id).await;
         role.decided(plan);
