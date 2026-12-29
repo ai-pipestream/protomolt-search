@@ -443,6 +443,14 @@ fn reserve_split_ranges(
     })
 }
 
+/// Whether the copy `one` has every record that `other` has.
+fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
+    match (&one.log_position, &other.log_position) {
+        (Some(one), Some(other)) => one.has_all_of(other),
+        _ => false,
+    }
+}
+
 /// The replica to promote in place of `primary`: of the `candidates` whose
 /// log position has every record of the one the primary last reported, with as
 /// many rows, the ones that no other has all of and more ([`has_all_of`]; two
@@ -453,14 +461,6 @@ fn reserve_split_ranges(
 /// make no choice: the refusal names them. A shard whose primary record is
 /// gone, or stated no position, has no replica the plane can show holds its
 /// acknowledged writes.
-/// Whether the copy `one` has every record that `other` has.
-fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
-    match (&one.log_position, &other.log_position) {
-        (Some(one), Some(other)) => one.has_all_of(other),
-        _ => false,
-    }
-}
-
 fn caught_up_replica<'a>(
     primary: Option<&StoredReplica>,
     candidates: &[&'a StoredReplica],

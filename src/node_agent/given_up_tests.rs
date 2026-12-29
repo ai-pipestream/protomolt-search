@@ -68,7 +68,10 @@ async fn a_give_up_after_the_removal_was_reported_is_reported() {
     assert_eq!(round(&agent, &plane, &plan).await, [], "the plane has it");
     give_up_copy(&data_dir, "", "s0").unwrap();
     let given_up = gone(&plan, true);
-    assert_eq!(round(&agent, &plane, &plan).await, [given_up.clone()]);
+    assert_eq!(
+        round(&agent, &plane, &plan).await,
+        std::slice::from_ref(&given_up)
+    );
     plan.replicas[0] = given_up;
     assert_eq!(round(&agent, &plane, &plan).await, [], "the plane has it");
     std::fs::remove_dir_all(&data_dir).unwrap();
