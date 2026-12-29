@@ -77,6 +77,7 @@ fn child_start(
         vector_field: start.vector_field.clone(),
         embedding_model: start.embedding_model.clone(),
         read_context: None,
+        as_of: None,
         request_id: start.request_id.clone(),
         k: start.k,
         vector: start.vector.clone(),

@@ -19,6 +19,7 @@ impl RelayService {
         crate::metrics::timed(Route::FetchValues, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("FetchValues", req.as_of.as_ref())?;
             if req.include_identities && req.candidate_ids.len() > 1_000_000 {
                 return Err(Status::resource_exhausted(
                     "identity fetch exceeds 1000000 input IDs",
@@ -50,6 +51,7 @@ impl RelayService {
                     expected_stats_epoch: claim.epoch,
                     expected_stats_incarnation: claim.incarnation(),
                     left_out: req.left_out.clone(),
+                    as_of: None,
                 }
             });
             let shares = fan_out(

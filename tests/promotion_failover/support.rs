@@ -412,8 +412,20 @@ impl Cluster {
     /// A node `id` with no shard of its own, registered and serving
     /// whatever copies its data directory already holds.
     pub async fn placed_agent(&self, id: &str, lease: u64) -> NodeAgent {
+        self.placed_agent_with(id, lease, Default::default()).await
+    }
+
+    /// [`Cluster::placed_agent`], whose calls to other nodes and to the plane
+    /// go unanswered for at most what `keepalive` allows.
+    pub async fn placed_agent_with(
+        &self,
+        id: &str,
+        lease: u64,
+        keepalive: pipestream_search::http2::Keepalive,
+    ) -> NodeAgent {
         let data = self.dir.join(format!("{id}-data"));
-        let config = agent_config(id, data, &self.control, &format!("http://{id}:1"), lease);
+        let mut config = agent_config(id, data, &self.control, &format!("http://{id}:1"), lease);
+        config.keepalive = keepalive;
         let agent = NodeAgent::new(config, Vec::new());
         agent.report_disk(DISK.0, DISK.1);
         agent.register().await.unwrap();
@@ -440,6 +452,21 @@ impl Cluster {
     pub fn kill_a(&self) {
         for server in &self.servers_a {
             server.abort();
+        }
+    }
+
+    /// Node a's server of shard `s` stops, and its address is free once this
+    /// returns: the aborted task has dropped its listener.
+    pub async fn stop_server(&self, s: usize) {
+        let server = &self.servers_a[s];
+        server.abort();
+        let began = std::time::Instant::now();
+        while !server.is_finished() {
+            assert!(
+                began.elapsed() < Duration::from_secs(5),
+                "server {s} ran on"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     }
 

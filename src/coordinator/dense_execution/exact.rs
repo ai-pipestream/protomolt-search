@@ -84,10 +84,8 @@ impl CoordinatorServiceImpl {
     ) -> Result<super::super::ExactRerankScores, Status> {
         self.for_vector_field(field, model)?;
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.exact_vector_scores(vector, ids, field, model)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.exact_vector_scores(vector, ids, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
@@ -158,6 +156,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 vector: vector.to_vec(),
                 candidate_ids: requested.to_vec(),
                 max_logical_bytes: self.max_rerank_bytes,

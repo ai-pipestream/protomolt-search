@@ -30,7 +30,7 @@ async fn a_stream_does_not_get_past_a_fence_that_it_has_not_seen() {
         Ok(())
     });
     assert_fenced(add_vector(&mut client, ROWS).await, "a late stream");
-    let source = node_health(&addr).await.unwrap();
+    let source = node_health(&addr, Default::default()).await.unwrap();
     assert_eq!((source.num_vectors, source.ingest_active), (ROWS, false));
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();

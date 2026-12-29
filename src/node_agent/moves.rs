@@ -25,12 +25,14 @@ use crate::pb::{
     ClusterNodeState, ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole,
     ShardReplicaState,
 };
-use crate::replication::{is_behind, ReplicaCursor};
+use crate::replication::{is_behind_within, ReplicaCursor};
 
 use super::files::{is_absent, remove_mark};
+use super::host::node_health;
 use super::reports::Turn;
+use super::state::OpenedWith;
 use super::state::{check_path_component, collection_root, load_toml, publish_toml, MOVES_DIR};
-use super::{NodeAgent, ServedShard};
+use super::{NodeAgent, PlacedShard, ServedShard};
 
 /// Why such a shard takes no writes.
 pub(super) const MOVES: &str = "the shard moves to another node";
@@ -158,30 +160,74 @@ impl NodeAgent {
         }
     }
 
+    /// [`Self::settle_move_by`], unless the role of the shard was decided by a
+    /// plan newer than `plan` in the meantime.
     async fn settle_move(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
+        let mut role = self.role_of(&shard.shard_id).await;
+        if !role.admits(plan, self) {
+            return Ok(());
+        }
+        let shard = self
+            .served(&shard.shard_id)
+            .unwrap_or_else(|| shard.snapshot());
+        let settled = self.settle_move_by(&shard, plan).await;
+        role.decided(plan);
+        settled.map(drop)
+    }
+
+    /// Close the shard, open it, or let it follow, as `plan` has it. Whether
+    /// that changed what clients can do.
+    async fn settle_move_by(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
         let (node_id, shard_id) = (&self.inner.config.node_id, &shard.shard_id);
         if let Some(action) = closes_for(node_id, shard_id, plan) {
             if self.is_primary_of(shard_id, plan) && !self.closes_behind_whole_rows(shard)? {
-                return Ok(());
+                return Ok(true);
             }
             self.close(shard, action.action_id)?;
             return match action.kind() {
-                PlacementActionKind::DropReplica => Ok(()),
+                PlacementActionKind::DropReplica => Ok(true),
                 // The move waits for this report.
-                _ => self.report_shard_with(shard_id, plan).await.map(drop),
+                _ => self.report_shard_with(shard_id, plan).await.map(|_| true),
             };
         }
         if self.is_primary_of(shard_id, plan) {
-            shard.node.let_new_rows_in();
-            if shard.node.keeps_clients_out(MOVES) {
-                self.open_again(shard, plan).await?;
-            }
-            return self.lead(shard);
+            return self.take_the_lead(shard, plan).await;
         }
-        if self.record_here(shard_id, plan).is_some() {
-            shard.node.follow_a_primary();
+        let follows = self.record_here(shard_id, plan).is_some();
+        Ok(follows && self.follow(shard).await?)
+    }
+
+    /// The copy here follows another. Its node writes down first that it takes
+    /// no rows of clients any more: one that starts again in between does not
+    /// let them in. Whether it took rows from clients before. The caller holds
+    /// the shard's [`super::roles::Role`].
+    pub(super) async fn follow(&self, shard: &ServedShard) -> Result<bool, String> {
+        if self
+            .placed(&shard.shard_id)
+            .is_some_and(|placed| placed.open)
+        {
+            self.update_placed(&shard.shard_id, |placed| placed.open = false)?;
         }
-        Ok(())
+        follow(&shard.node).await
+    }
+
+    /// The copy here is the primary in `plan`, and no move closes it: clients
+    /// write to it. Whether they could not before.
+    pub(super) async fn take_the_lead(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
+        shard.node.let_new_rows_in();
+        let reopened = shard.node.keeps_clients_out(MOVES);
+        if reopened {
+            self.open_again(shard, plan).await?;
+        }
+        Ok(self.lead(shard).await? || reopened)
     }
 
     /// Whether the primary is closed for clients now. While a row lacks its vector
@@ -213,13 +259,50 @@ impl NodeAgent {
     }
 
     /// The copy here is the primary one. From now on it can have rows that no other
-    /// has, so its node writes that down before it lets clients in.
-    pub(super) fn lead(&self, shard: &ServedShard) -> Result<(), String> {
-        if shard.placed.as_ref().is_some_and(|placed| !placed.leads) {
-            self.update_placed(&shard.shard_id, |placed| placed.leads = true)?;
+    /// has, so its node writes that down before it lets clients in; what an image
+    /// or a catch-up writes after that does not say otherwise, because it goes by
+    /// the turn that this ends. Whether the copy followed another before. The
+    /// caller holds the shard's [`super::roles::Role`].
+    pub(super) async fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
+        let placed = self.placed(&shard.shard_id);
+        let followed = placed
+            .as_ref()
+            .filter(|placed| !placed.leads)
+            .map(|placed| (placed.cursor_log.clone(), placed.cursor_generation));
+        let wrote = placed.is_some_and(|placed| !placed.leads || !placed.open);
+        if wrote {
+            self.update_placed(&shard.shard_id, |placed| {
+                placed.leads = true;
+                placed.open = true;
+            })?;
         }
-        shard.node.lead();
-        Ok(())
+        let node = shard.node.clone();
+        let led = tokio::task::spawn_blocking(move || node.lead_holding()).await;
+        let held = led.map_err(|error| format!("open the shard: {error}"))?;
+        // The copy leads from here on, so no error. Without the counts the copy
+        // action of the old primary waits for an operator, as it did before.
+        let opened = held
+            .zip(followed)
+            .filter(|((vectors, documents, _), _)| vectors + documents > 0);
+        if let Some(((vector_slots, document_slots, deleted), (log, generation))) = opened {
+            let held = OpenedWith {
+                log,
+                generation,
+                vector_slots,
+                document_slots,
+                deleted,
+            };
+            let noted = |placed: &mut PlacedShard| placed.opened_with = Some(held);
+            if let Err(error) = self.update_placed(&shard.shard_id, noted) {
+                eprintln!(
+                    "node {:?}: shard {:?} leads, and what it held then is not written down: \
+                     {error}. A copy action that the opening cut off waits for an operator",
+                    self.node_id(),
+                    shard.shard_id
+                );
+            }
+        }
+        Ok(held.is_some() || wrote)
     }
 
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
@@ -312,6 +395,12 @@ impl NodeAgent {
         plan: &ClusterPlan,
     ) -> Result<(), String> {
         let shard_id = &action.shard_id;
+        let mut role = self.role_of(shard_id).await;
+        if !role.admits(plan, self) {
+            return Err(format!(
+                "a newer plan has decided the role of shard {shard_id:?} here; continuing next tick"
+            ));
+        }
         let shard = self.served(shard_id);
         let shard = shard.ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
         let (from, addr) = (&source.node_id, &source.addr);
@@ -332,17 +421,70 @@ impl NodeAgent {
             clock: placed.cursor_clock,
             log_id: placed.cursor_log.clone(),
         };
-        if is_behind(&cursor).await? {
-            return Err(format!(
-                "node {from:?} has taken writes for shard {shard_id:?} that the primary lacks, so \
-                 the old copy there is not given up"
-            ));
+        let behind = is_behind_within(&cursor, self.keepalive()).await?;
+        if behind {
+            if let Some(why) = self.why_the_source_has_more(&placed, addr).await? {
+                return Err(format!(
+                    "node {from:?} has taken writes for shard {shard_id:?} that the primary may \
+                     lack ({why}), so the old copy there is not given up"
+                ));
+            }
         }
         let mut turn = self.turn().await;
         let Some(mut output) = self.replica_state(&shard, plan).await? else {
             return Err(format!("shard {shard_id:?} has no hash range"));
         };
         output.role = ShardReplicaRole::Replica as i32;
-        self.finish_copy(&mut turn, action, output, addr).await
+        self.finish_copy((&mut turn, &mut role), action, output, addr)
+            .await
     }
+}
+
+impl NodeAgent {
+    /// Why the node at `addr` may have rows that the copy lacks, if it may. A
+    /// catch-up that the opening cut off leaves the cursor behind what the copy
+    /// applied; [`OpenedWith`] says why the counts in the same log tell what the
+    /// cursor does not, and why they tell nothing in another.
+    async fn why_the_source_has_more(
+        &self,
+        placed: &PlacedShard,
+        addr: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(held) = &placed.opened_with else {
+            return Ok(Some("its log goes on past the cursor".to_string()));
+        };
+        let source = node_health(addr, self.keepalive()).await?;
+        if !source.wal_clocked
+            || source.wal_log_id != held.log
+            || source.wal_generation != held.generation
+        {
+            return Ok(Some(format!(
+                "it writes log {:?} generation {} now, and the primary opened on log {:?} \
+                 generation {}: a compaction, restart or restore since, so its rows can't be \
+                 counted against the primary's",
+                source.wal_log_id, source.wal_generation, held.log, held.generation
+            )));
+        }
+        let now = (
+            source.num_vectors,
+            source.document_slots,
+            source.deleted_docs,
+        );
+        let then = (held.vector_slots, held.document_slots, held.deleted);
+        Ok((now != then).then(|| {
+            format!(
+                "it holds vector slots, document slots and deleted rows {now:?}, and the primary \
+                 opened with {then:?} of the same log"
+            )
+        }))
+    }
+}
+
+/// Let `node` follow a primary, on a thread that may wait for the shard's
+/// writes. Whether it took rows from clients before.
+pub(super) async fn follow(node: &crate::node::NodeServiceImpl) -> Result<bool, String> {
+    let node = node.clone();
+    tokio::task::spawn_blocking(move || node.follow_a_primary())
+        .await
+        .map_err(|error| format!("let the shard follow: {error}"))
 }

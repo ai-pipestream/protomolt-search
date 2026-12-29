@@ -32,6 +32,35 @@ whole query with `FailedPrecondition`. On covered shards, the unchanged read
 intervals overlap between the two fan-outs. There is no historical image
 retention or MVCC: the caller starts again when data changes.
 
+## Vector queries under writes
+
+A query that is one dense leaf, filtered or not, does not start again. Its
+admission probe also names the rows each shard held (`TermStatsResponse.rows`),
+and the scan, the FP32 rescore of its pool and the identity fetch each name them
+as `as_of`. A shard then reads exactly those rows: rows added since stay out,
+and rows deleted since stay in. Nothing can have moved under such a query, so
+there is no closing probe, and a shard that goes away once it has answered
+everything no longer fails it.
+
+- The shard keeps no copy of anything. A scan is cut at the last row of the
+  version, with one bit per row while it runs, and rows deleted since come from
+  the [history of deletes](statistics-lifetimes.md#the-rows-the-statistics-counted)
+  that text search uses.
+- The version ends as it does for text search, with a compaction for example.
+  The query is then refused with `FailedPrecondition`.
+- When documents arrive after their vectors, a filtered scan of a version from
+  between the two is refused the same way: the filter would judge those rows by
+  values they did not have yet. Unfiltered scans are not affected. The identity
+  and the parent of such a row are told as they stand now.
+- Every other shape still takes the closing probe: text, composite and boolean
+  selections, and a dense leaf with a collapse, document mode, boosts, a scorer,
+  projections or an aggregation. So does any query through a relay, which names
+  no rows because each child holds a version of its own.
+- The next page of a cursor still needs unchanged data.
+- With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
+  the planner first counts the rows the filter keeps. That count still checks
+  the version as it stands, so a write before it refuses the query.
+
 The adapter in `query.rs` is crate-private; public handlers own these checks.
 Other public routes and internal node operations retain their existing protocol
 guarantees. Versions describe the product shards' physical rows. Independently
@@ -41,8 +70,8 @@ these probes do not establish a new cross-provider snapshot guarantee.
 ## Metadata-only probes
 
 `TermStatsRequest.version_only = true` requires empty terms and fields. Nodes
-return only their version, canonical visibility fingerprint and column-known
-flags, with `TermStatsResponse.version_only = true`. Corpus counts and lengths
+return only their version, the row counts it stands for, canonical visibility
+fingerprint and column-known flags, with `TermStatsResponse.version_only = true`. Corpus counts and lengths
 are zero and statistics shares are empty. The node does not walk rows, postings
 or tombstones for this probe, and can report its version during a bulk build;
 that does not make the unfinished build searchable.

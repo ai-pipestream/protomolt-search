@@ -24,7 +24,8 @@ pub(in crate::node) use self::filters::{
     ShardFilterInputs,
 };
 pub(in crate::node) use self::state::{
-    active_artifact_rows, live_document_count, live_field_stats, IngestGuard, RowsRead, VectorRead,
+    active_artifact_rows, live_document_count, live_field_stats, AsOf, IngestGuard, RowsRead,
+    VectorRead,
 };
 pub(crate) use self::state::{physical_rows, read_shard, write_shard, ParentMap, ShardState};
 

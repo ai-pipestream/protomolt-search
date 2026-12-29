@@ -11,7 +11,7 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::{ClusterPlan, DrainNodeRequest, PlacementActionKind, ShardReplicaRole};
 
 /// `a` has the shard, and `c` a copy of it.
-async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
+pub(super) async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
     let it = Move::to_come(tag, Writes::AsRouted, 2).await;
     it.c.set_before_complete(None);
     it.a.report_all().await.unwrap();
@@ -21,7 +21,7 @@ async fn two_copies(tag: &str) -> std::sync::Arc<Move> {
 }
 
 /// A client with an old route writes to the shard at `agent`.
-async fn refusal(agent: &NodeAgent) -> String {
+pub(super) async fn refusal(agent: &NodeAgent) -> String {
     let addr = agent.shard_addr("s0").unwrap();
     let refused = add_rows(&addr, &["by an old route".into()]).await;
     refused.unwrap_err().message().to_string()
@@ -61,6 +61,30 @@ async fn a_copy_takes_rows_from_clients_once_it_is_the_primary() {
     let addr = c.shard_addr("s0").unwrap();
     add_rows(&addr, &["to the primary".into()]).await.unwrap();
     c.stop();
+    it.ended();
+}
+
+/// `a` is lost and `c` takes over; `a` is back and follows `c`. A plan read
+/// before, in which `a` was the primary, does not let clients write to `a` again:
+/// the lead loop can have read it before the worker set the role by a newer one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_plan_older_than_the_role_does_not_let_a_former_primary_lead() {
+    let it = two_copies("older-plan").await;
+    let before = it.plan().await;
+    assert!(it.a.is_primary_of("s0", &before));
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    assert_eq!(it.primary().await, "c");
+    it.a.register().await.unwrap();
+    let _ = it.a.run_once().await;
+    let why = "another node has the primary copy of the shard";
+    assert!(refusal(&it.a).await.contains(why));
+    it.a.lead_by(&before).await.unwrap();
+    assert!(refusal(&it.a).await.contains(why));
+    // The plan of now leaves it so too.
+    it.a.lead_once().await.unwrap();
+    assert!(refusal(&it.a).await.contains(why));
+    it.a.stop();
     it.ended();
 }
 

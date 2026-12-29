@@ -106,6 +106,17 @@ impl NodeServiceImpl {
         tmp_dir: &Path,
         manifest: &RepositoryManifest,
     ) -> Result<InstallSnapshotResponse, Status> {
+        self.apply_image_of(tmp_dir, manifest, Brings::Image(None))
+    }
+
+    /// [`Self::apply_segment_snapshot`] of an image that `brings`: the fence
+    /// decides on it under the shard's lock, right before the swap.
+    pub(in crate::node) fn apply_image_of(
+        &self,
+        tmp_dir: &Path,
+        manifest: &RepositoryManifest,
+        brings: Brings,
+    ) -> Result<InstallSnapshotResponse, Status> {
         let _seal = self.seal_lock.lock().expect("seal lock poisoned");
         {
             let guard = read_shard(&self.state);
@@ -126,7 +137,7 @@ impl NodeServiceImpl {
             .map_err(|error| {
                 Status::failed_precondition(format!("the snapshot does not fit: {error}"))
             })?;
-        let mut guard = self.write_unfenced(Brings::Image)?;
+        let mut guard = self.write_unfenced(brings)?;
         guard.check_index_owned_write()?;
         check_pending_compaction(&guard)?;
         self.check_no_stranded_marker(&guard)?;

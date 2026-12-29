@@ -237,6 +237,7 @@ pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPla
     };
     let plan = ClusterPlan {
         replicas: vec![source],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     };
     (action, plan)
@@ -332,7 +333,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     let mut rows = 0;
     for id in CHILDREN {
         let addr = agent.shard_addr(id).expect("the child is served");
-        let in_child = rows_of(&node_health(&addr).await.unwrap());
+        let in_child = rows_of(&node_health(&addr, Default::default()).await.unwrap());
         assert!(in_child > 0, "{id} got none of the rows");
         rows += in_child;
     }

@@ -44,6 +44,7 @@ impl DurableControlPlane {
         ClusterPlan {
             collection: state.collection.clone(),
             control_revision: state.revision,
+            control_history: state.state_id.clone(),
             topology_generation: state.topology.generation,
             nodes: Self::plan_nodes(state),
             replicas: Self::plan_replicas(state),

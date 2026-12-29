@@ -77,7 +77,7 @@ impl NodeAgent {
                  is {clocks} clocks behind"
             )));
         }
-        let live = node_health(addr).await?;
+        let live = node_health(addr, self.keepalive()).await?;
         let whole_rows = live.num_vectors.min(live.document_slots);
         let before = self.asks_of(shard_id, |asks| asks.whole_rows.replace(whole_rows));
         let goes_on = before.is_some_and(|before| whole_rows > before);

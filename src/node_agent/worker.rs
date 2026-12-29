@@ -8,7 +8,7 @@ use crate::pb::{
     ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
     ShardReplicaState,
 };
-use crate::replication::{sync_once, ReplicaCursor};
+use crate::replication::{sync_once_within, ReplicaCursor};
 use crate::wal::MadeFrom;
 
 use super::host::node_health;
@@ -21,6 +21,8 @@ pub(super) struct Behind {
     pub(super) clocks: u64,
     /// How long ago the primary had no more than the copy has now.
     pub(super) since: Duration,
+    /// The turn the copy followed in: that of every round.
+    pub(super) turn: u64,
 }
 
 impl NodeAgent {
@@ -179,11 +181,12 @@ impl NodeAgent {
     }
 
     /// Placed replicas that finished their bootstrap keep following their
-    /// primary between plan changes. Every replica is tried; the first
+    /// primary between plan changes. Every replica is tried, all at once, so a
+    /// primary that does not answer holds up only its own copies; the first
     /// failure is returned.
     pub(super) async fn follow_primaries(&self, plan: &ClusterPlan) -> Result<(), String> {
         let node_id = &self.inner.config.node_id;
-        let mut first_error = None;
+        let mut following = Vec::new();
         for shard_id in self.shard_ids() {
             let Some(placed) = self.placed(&shard_id) else {
                 continue;
@@ -199,22 +202,31 @@ impl NodeAgent {
             }) else {
                 continue;
             };
-            let followed = match placed.goes_on_from(&primary.node_id) {
-                true => {
-                    let caught_up = self.catch_up(&shard_id, primary, 1, Duration::ZERO);
-                    caught_up.await.map(drop)
-                }
-                false => Err("it has rows that are not from there, so it needs its image".into()),
-            };
-            if let Err(error) = followed {
-                eprintln!(
-                    "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
-                    primary.addr
-                );
-                first_error.get_or_insert(error);
-            }
+            let goes_on = placed.goes_on_from(&primary.node_id);
+            following.push(Box::pin(async move {
+                let followed =
+                    match goes_on {
+                        true => self
+                            .catch_up(&shard_id, primary, 1, Duration::ZERO)
+                            .await
+                            .map(drop),
+                        false => Err("it has rows that are not from there, so it needs its image"
+                            .to_string()),
+                    };
+                followed.map_err(|error| {
+                    eprintln!(
+                        "node {node_id:?}: replica {shard_id:?} catch-up from {}: {error}",
+                        primary.addr
+                    );
+                    error
+                })
+            }));
         }
-        first_error.map_or(Ok(()), Err)
+        let followed = crate::analyzer::join_all(&mut following).await;
+        followed
+            .into_iter()
+            .find_map(Result::err)
+            .map_or(Ok(()), Err)
     }
 
     /// Run `sync_once` from the persisted cursor until the primary's
@@ -230,8 +242,13 @@ impl NodeAgent {
         let shard = self
             .served(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
-        let placed = shard
-            .placed
+        // The turn first: a cursor or a count read before it can be of a copy
+        // that clients wrote to since.
+        let turn = shard.node.follow_turn().ok_or_else(|| {
+            format!("the copy of shard {shard_id:?} here is the primary, and follows no other")
+        })?;
+        let placed = self
+            .placed(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
         // sync_once refuses a primary whose live log is not the cursor's:
         // after a promotion the new primary numbers its own log.
@@ -245,10 +262,18 @@ impl NodeAgent {
         let mut behind = Behind {
             clocks: u64::MAX,
             since: Duration::MAX,
+            turn,
         };
         for _ in 0..rounds {
             let began = Instant::now();
-            cursor = sync_once(&cursor).await?;
+            cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
+            let _role = self.role_of(shard_id).await;
+            if shard.node.follow_turn() != Some(turn) {
+                return Err(format!(
+                    "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
+                     its catch-up; its cursor stays where it was"
+                ));
+            }
             self.update_placed(shard_id, |placed| {
                 // The note belongs to the log it was read for: under another name
                 // it says nothing until the source states it for that one.
@@ -261,11 +286,12 @@ impl NodeAgent {
                 placed.cursor_clock = cursor.clock;
                 placed.cursor_log = cursor.log_id.clone();
             })?;
-            let source = node_health(&primary.addr).await?;
+            let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
             behind = Behind {
                 clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
                 since: began.elapsed(),
+                turn,
             };
             if behind.clocks <= self.inner.config.lag_bound || behind.since < soon {
                 break;
