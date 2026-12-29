@@ -351,7 +351,13 @@ impl DurableControlPlane {
             } else {
                 return Ok(());
             };
-        let Some(target_generation) = primary.generation.checked_add(1) else {
+        let base = match kind {
+            PlacementActionKind::SplitShard => {
+                super::super::replaced::highest_generation(state, &primary.shard_id)
+            }
+            _ => primary.generation,
+        };
+        let Some(target_generation) = base.max(primary.generation).checked_add(1) else {
             return Ok(());
         };
         let mut child_slot_ranges = Vec::new();

@@ -19209,7 +19209,9 @@ export type ReplacedShard = Message<"ai.protomolt.search.v1.ReplacedShard"> & {
   shardId: string;
 
   /**
-   * The generation it was replaced at. Every output has a higher one.
+   * The highest generation of the shard as it was replaced and of the copies
+   * it left behind. The outputs of a split or a merge start above every copy
+   * of their sources, so above this too.
    *
    * @generated from field: uint64 generation = 2;
    */
