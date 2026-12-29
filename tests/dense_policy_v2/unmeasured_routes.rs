@@ -72,3 +72,37 @@ async fn a_named_depth_falls_back_exhaustively_when_no_point_serves_it() {
         assert!(refused.message().contains("silent no-op"), "{refused}");
     }
 }
+
+/// With points measured for both shapes and none fast enough, the receipt of
+/// a streamed scan gives the verdict on the `STREAMING` ones. It gives the
+/// one on the `UNARY` points only when nothing else was measured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_names_the_shape_that_ran_when_both_were_measured_too_slow() {
+    let fleet = start_hnsw_fleet(2, 64, 0x4A5E_9203, false).await;
+    let live = fleet.coordinator.live_dense_identity().await.unwrap();
+    let qvec = unit_vectors(1, DIM, 0x4A5E_9204);
+    let measured = |shapes: &[DenseExecutionShape]| {
+        let mut document = graph_policy(&live, 5, 24, None).document().clone();
+        let points = &mut document.points;
+        points.retain(|point| shapes.contains(&point.shape()));
+        for point in points {
+            point.approximate_p50_us = point.exhaustive_p50_us;
+            point.approximate_p99_us = point.exhaustive_p99_us;
+        }
+        DenseExecutionPolicy::from_document(document).unwrap()
+    };
+    let (unary, streaming) = (DenseExecutionShape::Unary, DenseExecutionShape::Streaming);
+    for (shapes, told) in [
+        (&[unary, streaming][..], streaming),
+        (&[streaming], streaming),
+        (&[unary], unary),
+    ] {
+        let coordinator = (fleet.coordinator.clone())
+            .with_stream_search(true)
+            .with_dense_execution_policy(measured(shapes));
+        let answer = auto_at(&coordinator, &qvec, 24).await;
+        assert_exhaustive_because(&answer, told.as_str_name());
+        let ran = answer.dense_execution.unwrap().shape();
+        assert_eq!(ran, streaming, "{shapes:?}");
+    }
+}

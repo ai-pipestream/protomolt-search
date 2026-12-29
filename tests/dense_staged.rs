@@ -2,14 +2,15 @@
 //! large enough for its bit-plane cache advertises `staged_top_k` on a host
 //! whose kernels read bit planes, and BALANCED then selects by staged top-k
 //! without certifying coverage; a smaller image keeps the disclosed
-//! exhaustive fallback, and the streaming route refuses staged selection.
+//! exhaustive fallback, and a streaming coordinator runs staged selection
+//! over the unary route, the only one it has.
 
 mod common;
 
+use common::policy::staged_policy;
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::{dense_policy_drifts, CoordinatorServiceImpl};
-use pipestream_search::dense_policy::{DenseExecutionPolicy, LiveIdentity};
 use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{fake_ann, seeded_index};
 use pipestream_search::node::NodeConfig;
@@ -17,11 +18,10 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, search_shard_request, selection_query, AddDocumentsRequest, AddVectorsRequest,
-    CollapseSpec, DenseCoverage, DenseExecutionMode as Mode, DenseExecutionPolicyDocument,
-    DenseExecutionShape, DenseFilterStrategy, DensePolicyPoint,
-    DensePrecisionRequest as PrecisionRequest, DenseQuery, DenseScorePrecision, DenseTechnique,
-    DocLineage, QueryRequest, SearchQuery, SearchRequest, SearchShardRequest, SelectionQuery,
-    StartShardSearch,
+    CollapseSpec, DenseCoverage, DenseExecutionMode as Mode, DenseExecutionShape,
+    DenseFilterStrategy, DensePrecisionRequest as PrecisionRequest, DenseQuery,
+    DenseScorePrecision, DenseTechnique, DenseUnaryReason, DocLineage, QueryRequest, SearchQuery,
+    SearchRequest, SearchShardRequest, SelectionQuery, StartShardSearch,
 };
 use tonic::Request;
 
@@ -138,22 +138,44 @@ async fn three_bit_and_unsupported_geometry_never_advertise_or_report_staged_sel
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn small_images_and_streaming_coordinators_keep_the_disclosed_fallback() {
-    for (rows, stream) in [(2_048, false), (40_000, true)] {
-        let (coordinator, vector) = coordinator(rows, stream).await;
-        let outcome = coordinator
-            .query(Request::new(balanced(&vector, 10)))
-            .await
-            .unwrap()
-            .into_inner()
-            .dense_execution
-            .unwrap();
+async fn small_images_keep_the_disclosed_fallback() {
+    let (coordinator, vector) = coordinator(2_048, false).await;
+    let outcome = coordinator
+        .query(Request::new(balanced(&vector, 10)))
+        .await
+        .unwrap()
+        .into_inner()
+        .dense_execution
+        .unwrap();
+    assert_eq!(outcome.resolved_mode, Mode::Exhaustive as i32);
+    assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+    assert!(!outcome.fallback_reason.is_empty());
+}
+
+/// A streaming coordinator serves BALANCED by staged top-k exactly where a
+/// unary one does, over the unary route, and names why on the receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streaming_coordinator_selects_by_staged_top_k_over_the_unary_route() {
+    let (coordinator, vector) = coordinator(40_000, true).await;
+    let outcome = coordinator
+        .query(Request::new(balanced(&vector, 10)))
+        .await
+        .unwrap()
+        .into_inner()
+        .dense_execution
+        .unwrap();
+    if host_reads_4bit_planes() {
+        assert_eq!(outcome.resolved_mode, Mode::Balanced as i32);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Unary);
+        assert_eq!(outcome.unary_reason(), DenseUnaryReason::StagedSelection);
         assert_eq!(
-            outcome.resolved_mode,
-            Mode::Exhaustive as i32,
-            "rows={rows} stream={stream}"
+            outcome.techniques[0].technique,
+            DenseTechnique::BitplaneStaged as i32
         );
+    } else {
+        assert_eq!(outcome.resolved_mode, Mode::Exhaustive as i32);
         assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Streaming);
         assert!(!outcome.fallback_reason.is_empty());
     }
 }
@@ -176,59 +198,6 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
         }),
         ..Default::default()
     }
-}
-
-fn staged_policy(
-    live: &LiveIdentity,
-    k: u32,
-    q_depth: u32,
-    fp32_depth: u32,
-) -> DenseExecutionPolicy {
-    let point = |output: DenseScorePrecision, candidates: u32| DensePolicyPoint {
-        k,
-        filter_selectivity_ppm_min: 1_000_000,
-        filter_selectivity_ppm_max: 1_000_000,
-        candidates,
-        measured_recall_ppm: 995_000,
-        mode: Mode::Balanced as i32,
-        technique: DenseTechnique::BitplaneStaged as i32,
-        selection_precision: DenseScorePrecision::Quantized as i32,
-        output_precision: output as i32,
-        filter_strategy: DenseFilterStrategy::Default as i32,
-        shape: DenseExecutionShape::Unary as i32,
-        approximate_p50_us: 10,
-        approximate_p99_us: 20,
-        exhaustive_p50_us: 100,
-        exhaustive_p99_us: 200,
-        approximate_qps: 1000.0,
-        exhaustive_qps: 100.0,
-        ..Default::default()
-    };
-    let hosts = vec![pipestream_search::dense_policy::local_host_profile()];
-    DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
-        format_version: pipestream_search::dense_policy::FORMAT_VERSION,
-        policy_id: "staged-v2".into(),
-        embedding_model: TEST_MODEL.into(),
-        provider_backend: live.provider_backend.clone(),
-        scoring_fingerprint: live.scoring_fingerprint.clone(),
-        corpus_generation: live.corpus_generation,
-        corpus_rows: live.corpus_rows,
-        deleted_docs: live.deleted_docs,
-        corpus_fingerprint: live.corpus_fingerprint.clone(),
-        dimensions: live.dimensions,
-        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
-        target_recall_ppm: 950_000,
-        hardware_fingerprint: pipestream_search::dense_policy::fleet_fingerprint(&hosts),
-        node_count: 1,
-        hosts,
-        points: vec![
-            point(DenseScorePrecision::Quantized, q_depth),
-            point(DenseScorePrecision::Fp32, fp32_depth),
-        ],
-        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
-        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
-    })
-    .unwrap()
 }
 
 async fn ingest_vectors(addr: &str, corpus: &[f32]) {

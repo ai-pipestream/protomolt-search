@@ -1,5 +1,6 @@
 //! Gauges sampled at scrape time from live state.
 
+use crate::coordinator::ResultMemoryUse;
 use crate::node::WriteMemoryUse;
 use crate::vector::ScanMemoryUse;
 
@@ -102,6 +103,29 @@ pub(super) const WRITE_MEMORY: [ProcessSeries<WriteMemoryUse>; 5] = [
         "turbovec_write_memory_refused_total",
         "counter",
         "Writes refused because the limit was reached and no tail could be written out.",
+        |memory| memory.refused,
+    ),
+];
+
+/// The process's result memory in page order.
+pub(super) const RESULT_MEMORY: [ProcessSeries<ResultMemoryUse>; 3] = [
+    (
+        "turbovec_result_memory_limit_bytes",
+        "gauge",
+        "Limit on the memory of the identities and texts that streamed searches hold \
+         (--result-memory-mib).",
+        |memory| memory.limit_bytes,
+    ),
+    (
+        "turbovec_result_memory_used_bytes",
+        "gauge",
+        "Memory of those identities and texts, past the first MiB of each search.",
+        |memory| memory.used_bytes,
+    ),
+    (
+        "turbovec_result_memory_refused_total",
+        "counter",
+        "Searches refused because the limit had no room for their rows.",
         |memory| memory.refused,
     ),
 ];

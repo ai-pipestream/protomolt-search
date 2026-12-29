@@ -57,7 +57,8 @@ pub use self::raft::{
 };
 pub use self::shard_map::{load_placement_tree, load_shard_map, ShardMap, ShardMapShard};
 pub use self::types::{
-    ClusteredTurboVecConfig, CollectionConfig, DemoConfig, NodeMembershipConfig, ShardConfig,
+    ClusteredTransportConfig, ClusteredTurboVecConfig, CollectionConfig, DemoConfig,
+    NodeMembershipConfig, ShardConfig,
 };
 
 use std::net::SocketAddr;
@@ -173,8 +174,11 @@ pub struct Config {
     /// Coordinator: serve plain vector Search over the streaming
     /// protocol (shards emit above the relayed floor; the coordinator
     /// holds the only top-k). Identical results, different pruning
-    /// locus. Off by default.
+    /// locus. On by default.
     pub stream_search: bool,
+    /// Coordinator: under `stream_search`, stream searches that walk an HNSW
+    /// graph too, instead of asking each shard for one answer.
+    pub stream_hnsw: bool,
     /// Coordinator: serve as a RELAY: the
     /// node-facing surface over this coordinator's shard set, presented
     /// to a parent coordinator as one shard. StreamSearch, TermStats,
@@ -215,6 +219,10 @@ pub struct Config {
     /// Node: the memory of all the shards of this process for stream results
     /// that clients have not read (`--stream-backlog-mib`).
     pub stream_backlog: crate::node::StreamBacklog,
+    /// Coordinator: the memory of all the streamed searches of this process
+    /// for the document identities and texts they hold
+    /// (`--result-memory-mib`).
+    pub result_memory: crate::coordinator::ResultMemory,
     /// How the listeners notice that a client's machine is gone
     /// (`--http2-keepalive-ms`, `--http2-keepalive-timeout-ms`).
     pub keepalive: crate::http2::Keepalive,

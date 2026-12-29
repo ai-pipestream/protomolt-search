@@ -38,7 +38,7 @@ impl DecomposedRun<'_> {
     ) -> Result<(), Status> {
         let input = self.round.query().input();
         let ranges = coordinator
-            .product_label_ranges(crate::pb::QueryStage::Hybrid)
+            .product_label_ranges(self.mask.as_ref(), crate::pb::QueryStage::Hybrid)
             .await?;
         let mut stream = coordinator
             .open_clustered_stream(

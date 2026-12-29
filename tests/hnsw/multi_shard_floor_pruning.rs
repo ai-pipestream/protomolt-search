@@ -147,6 +147,7 @@ async fn a_live_floor_filters_a_cold_shard_and_an_underfilled_corpus_returns_eve
     let (addr_empty, h2) = serve_node(hnsw_shard(&[], 2_000, None)).await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr_hot, addr_cold, addr_empty])
         .with_stream_search(true)
+        .with_stream_hnsw(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
 
     a_live_floor_never_steers_the_cold_shard(&coordinator).await;
@@ -223,6 +224,7 @@ impl VectorProvider for DupStreamProvider {
             tail_enumerated_rows: 0,
             patience_stopped: 0,
             floor_pruned: 0,
+            rows_scanned: self.spam_copies,
             local_kth: None,
         })
     }
@@ -262,6 +264,7 @@ async fn duplicate_stream_emissions_cannot_crowd_out_another_shard() {
 
     let dedup_coord = CoordinatorServiceImpl::new(vec![dup_addr, real_addr])
         .with_stream_search(true)
+        .with_stream_hnsw(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let filters = pruning(4, 1_000_000, 1);
     let dedup_res = dedup_coord

@@ -2,21 +2,59 @@
 //! again, also those the shard is still bringing back.
 
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
-use pipestream_search::pb::{DenseExecutionMode, DensePrecisionRequest};
+use pipestream_search::pb::{BackendRows, DenseExecutionMode, DensePrecisionRequest};
 
 use super::*;
 
-/// A coordinator over `shards` whose backend holds the vector of the kept row
-/// too: the query vector's own, so it is among the best of every search.
+/// The vector of the row that the stop kept without one.
+fn last_vector(fleet: &Restarted) -> Vec<f32> {
+    fleet.qvec.iter().map(|value| -value).collect()
+}
+
+/// A coordinator over `shards` whose backend holds the vectors of both kept
+/// rows too. The first is the query vector's own, so it is among the best of
+/// every search. The backend's record has the rows the shards have sealed by
+/// now, so those two only once they are back and sealed.
 async fn clustered(fleet: &Restarted, shards: Vec<String>) -> CoordinatorServiceImpl {
     let mut corpus = fleet_corpus();
     corpus.extend_from_slice(&fleet.qvec);
+    corpus.extend(last_vector(fleet));
     let service = clustered_loss::clustered_service_of(&corpus).await;
+    let built_from = recorded(fleet).await;
     fleet.over(shards).with_clustered_turbovec(
         ClusteredTurboVecBackend::in_process(service),
         "vector",
         pipestream_search::harness::embedding(TEST_MODEL, DIM),
+        built_from,
     )
+}
+
+/// What the shards have sealed. A flush of the second one would bring its
+/// rows back.
+async fn recorded(fleet: &Restarted) -> BackendRows {
+    let mut shards = Vec::new();
+    for addr in &fleet.addrs {
+        let mut shard = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        let health = shard.health(HealthRequest {}).await.unwrap().into_inner();
+        shards.push(health.sealed_rows.unwrap());
+    }
+    BackendRows { shards }
+}
+
+/// Bring the late rows back, with the vector the last one lacks, and seal
+/// them, so that a backend can be built from them.
+async fn seal_the_late_rows(fleet: &Restarted) {
+    fleet.bring_back().await;
+    let mut shard = NodeServiceClient::connect(fleet.addrs[1].clone())
+        .await
+        .unwrap();
+    let last = AddVectorsRequest::vectors_only(
+        last_vector(fleet),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
+    shard.add_vectors(tokio_stream::iter([last])).await.unwrap();
+    shard.flush(FlushRequest {}).await.unwrap();
 }
 
 /// Whether the backend serves `route` of [`ask_all`], behind a relay or not. It
@@ -83,10 +121,10 @@ async fn ask_the_backend(
 async fn a_row_the_backend_knows_and_the_shard_does_not_yet_is_no_deleted_one() {
     let fleet = Restarted::start("coming_back_clustered").await;
     let (relay, _, _relay) = start_relay(vec![fleet.addrs[1].clone()]).await;
-    let near = clustered(&fleet, fleet.addrs.clone()).await;
-    let relayed = clustered(&fleet, vec![fleet.addrs[0].clone(), relay]).await;
-    let fleets = [(&near, false), (&relayed, true)];
-    for (coordinator, far) in fleets {
+    let far = vec![fleet.addrs[0].clone(), relay];
+    let fleets = [(fleet.addrs.clone(), false), (far, true)];
+    for (shards, far) in fleets.clone() {
+        let coordinator = &clustered(&fleet, shards).await;
         for (route, answer) in ask_the_backend(coordinator, &fleet.qvec, None, far).await {
             let said = answer.unwrap_or_else(|error| panic!("{route}: {error}"));
             let asked = said.issues.first().map_or("", |issue| &issue.target);
@@ -97,8 +135,9 @@ async fn a_row_the_backend_knows_and_the_shard_does_not_yet_is_no_deleted_one() 
             assert_refused(&route, &answer.expect_err(&route));
         }
     }
-    fleet.bring_back().await;
-    for (coordinator, far) in fleets {
+    seal_the_late_rows(&fleet).await;
+    for (shards, far) in fleets {
+        let coordinator = &clustered(&fleet, shards).await;
         for (route, answer) in ask_the_backend(coordinator, &fleet.qvec, Some(false), far).await {
             let said = answer.unwrap_or_else(|error| panic!("{route}: {error}"));
             assert_eq!(said.status, QueryStatus::Success as i32, "{route}");
@@ -118,27 +157,28 @@ async fn a_collapse_does_not_take_a_late_row_for_a_deleted_one() {
     let (relay, _, _relay) = start_relay(vec![direct.clone()]).await;
     let mut fleets = Vec::new();
     for shard in [direct, relay] {
-        let shards = vec![fleet.addrs[0].clone(), shard.clone()];
-        fleets.push((shard, clustered(&fleet, shards).await));
+        fleets.push((shard.clone(), vec![fleet.addrs[0].clone(), shard]));
     }
     let request = |partial| SearchRequest {
         field: "vector".into(),
         embedding_model: TEST_MODEL.into(),
         vector: fleet.qvec.clone(),
-        k: N_DOCS as u32 + 1,
+        k: N_DOCS as u32 + 2,
         collapse_parents: true,
         allow_partial_results: Some(partial),
         ..Default::default()
     };
     let mut asked = Vec::new();
-    for (shard, coordinator) in &fleets {
+    for (shard, shards) in &fleets {
+        let coordinator = clustered(&fleet, shards.clone()).await;
         let partial = coordinator.search(Request::new(request(true))).await;
         let strict = coordinator.search(Request::new(request(false))).await;
         asked.push((shard, partial, strict));
     }
-    fleet.bring_back().await;
+    seal_the_late_rows(&fleet).await;
     let mut whole = Vec::new();
-    for (_, coordinator) in &fleets {
+    for (_, shards) in &fleets {
+        let coordinator = clustered(&fleet, shards.clone()).await;
         let answer = coordinator.search(Request::new(request(false))).await;
         whole.push(Said::from(answer.unwrap().into_inner()));
     }
@@ -147,7 +187,7 @@ async fn a_collapse_does_not_take_a_late_row_for_a_deleted_one() {
         assert_eq!(whole.status, QueryStatus::Success as i32);
         assert!(whole.rows.contains(&late));
         let mut there = whole.rows;
-        there.retain(|row| *row != late);
+        there.retain(|row| *row < late);
         let partial = Said::from(partial.unwrap().into_inner());
         assert_says_so("Search", &partial, shard);
         assert_eq!(partial.rows, there);

@@ -305,6 +305,8 @@ impl CoordinatorServiceImpl {
     #[cfg(feature = "net")]
     async fn clustered_vector_health(&self) -> Option<ClusteredVectorHealth> {
         let backend = self.clustered_vectors.as_ref()?;
+        let recorded = self.clustered_built_from.shards.iter();
+        let recorded_rows = recorded.map(|shard| shard.rows).sum();
         Some(match backend.health().await {
             Ok(health) => {
                 // The score-space identity a quality profile binds to;
@@ -332,6 +334,7 @@ impl CoordinatorServiceImpl {
                     topology_generation: health.topology_generation,
                     scoring_fingerprint,
                     dimensions,
+                    recorded_rows,
                 }
             }
             Err(status) => ClusteredVectorHealth {
@@ -344,6 +347,7 @@ impl CoordinatorServiceImpl {
                 topology_generation: 0,
                 scoring_fingerprint: String::new(),
                 dimensions: 0,
+                recorded_rows,
             },
         })
     }

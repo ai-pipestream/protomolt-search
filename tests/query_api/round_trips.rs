@@ -103,7 +103,7 @@ async fn the_rows_are_named_while_the_versions_are_read_again() {
 
 /// Delete a row of shard 1 a moment from now, once what went out beside the
 /// call this holds up has been answered.
-fn delete_a_row(fleet: &FaultyFleet, row: u64) -> impl std::future::Future<Output = ()> {
+pub(super) fn delete_a_row(fleet: &FaultyFleet, row: u64) -> impl std::future::Future<Output = ()> {
     let mut node = fleet.steady_link();
     async move {
         tokio::time::sleep(Duration::from_millis(10)).await;

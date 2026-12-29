@@ -137,7 +137,7 @@ async fn a_change_on_a_node_still_asked_fails_the_partial_query() {
         let seen = fleet.faults[asked].calls("ResolveParents");
         fleet.faults[asked].hold("ResolveParents");
         let ask = collapse.clone();
-        fleet.faults[dead].go_down_at("SearchShard", Code::Unavailable);
+        fleet.faults[dead].go_down_at("StreamSearch", Code::Unavailable);
         let running = tokio::spawn(async move { query(&root, ask).await });
         fleet.faults[asked]
             .wait_for_calls("ResolveParents", seen + 1)

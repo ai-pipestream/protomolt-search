@@ -384,3 +384,25 @@ async fn a_scan_whose_client_reads_others_first_neither_waits_nor_is_let_go() {
         }
     }
 }
+
+/// Waiting for something to read takes nothing: every message is still there,
+/// however often it is asked, and so is the end.
+#[tokio::test(start_paused = true)]
+async fn waiting_until_something_can_be_read_takes_nothing() {
+    let (tx, mut rx) = backlog(&StreamBacklog::default());
+    let wait = tokio::time::timeout(STOPPED, rx.ready()).await;
+    wait.expect_err("nothing can be read yet");
+    fill(&tx, 2);
+    rx.ready().await;
+    rx.ready().await;
+    assert_eq!(rx.next().await.unwrap().unwrap(), batch(0));
+    rx.ready().await;
+    tx.finish(Ok(batch(2))).unwrap();
+    drop(tx);
+    let (rest, error) = drain(rx).await;
+    assert!(rest == 2 && error.is_none(), "{rest} {error:?}");
+    let (tx, mut rx) = backlog::<StreamSearchResponse>(&StreamBacklog::default());
+    drop(tx);
+    rx.ready().await;
+    assert!(rx.next().await.is_none());
+}

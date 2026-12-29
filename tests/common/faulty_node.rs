@@ -86,10 +86,10 @@ struct Plan {
     restarted: Option<NodeServiceServer<NodeServiceImpl>>,
 }
 
-/// Work to finish before the call that brings the calls of `rpc` to `calls`
-/// reaches the node.
+/// Work to finish before the call that brings the calls of `rpc`, or of any
+/// RPC when it names none, to `calls` reaches the node.
 struct Change {
-    rpc: &'static str,
+    rpc: Option<&'static str>,
     calls: usize,
     work: Pin<Box<dyn Future<Output = ()> + Send>>,
 }
@@ -200,8 +200,22 @@ impl Faults {
         let mut plan = self.plan();
         let seen = plan.calls.get(rpc).copied().unwrap_or(0);
         plan.change = Some(Change {
-            rpc,
+            rpc: Some(rpc),
             calls: seen + passed + 1,
+            work: Box::pin(change),
+        });
+    }
+
+    /// As [`Self::change_after`], counting the calls of every RPC together.
+    pub fn change_after_any(
+        &self,
+        passed: usize,
+        change: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let mut plan = self.plan();
+        plan.change = Some(Change {
+            rpc: None,
+            calls: plan.calls.values().sum::<usize>() + passed + 1,
             work: Box::pin(change),
         });
     }
@@ -222,8 +236,12 @@ impl Faults {
     fn due(&self, rpc: &str) -> Option<Change> {
         let mut plan = self.plan();
         let calls = plan.calls.get(rpc).copied().unwrap_or(0);
-        plan.change
-            .take_if(|change| change.rpc == rpc && change.calls == calls)
+        let all: usize = plan.calls.values().sum();
+        plan.change.take_if(|change| match change.rpc {
+            Some(named) => named == rpc && change.calls == calls,
+            // Another call may have been counted since this one arrived.
+            None => change.calls <= all,
+        })
     }
 
     /// Leave every call of the RPC named `rpc` unanswered until
@@ -434,6 +452,25 @@ impl<S: tonic::server::NamedService> tonic::server::NamedService for Faulty<S> {
     const NAME: &'static str = S::NAME;
 }
 
+impl<S> Faulty<S>
+where
+    S: Service<http::Request<Body>, Response = http::Response<Body>> + Send + 'static,
+    S::Future: Send + 'static,
+{
+    /// The node's answer to `request`: that of the node that came back in
+    /// its place, once one did.
+    async fn pass(mut self, request: http::Request<Body>) -> Result<S::Response, S::Error> {
+        let restarted = self.faults.plan().restarted.clone();
+        match restarted {
+            Some(mut restarted) => match restarted.call(request).await {
+                Ok(answer) => Ok(answer),
+                Err(never) => match never {},
+            },
+            None => self.node.call(request).await,
+        }
+    }
+}
+
 impl<S> Service<http::Request<Body>> for Faulty<S>
 where
     S: Service<http::Request<Body>, Response = http::Response<Body>> + Clone + Send + 'static,
@@ -474,7 +511,7 @@ where
             }
             Some(Fault::Hang) => Box::pin(std::future::pending()),
             Some(Fault::Hold) => {
-                let (faults, answer) = (self.faults.clone(), self.node.call(request));
+                let (faults, answer) = (self.faults.clone(), self.clone().pass(request));
                 Box::pin(async move {
                     faults.let_go(&rpc).await;
                     answer.await
@@ -483,47 +520,40 @@ where
             Some(Fault::Break) => Box::pin(async { Ok(broken_answer()) }),
             Some(Fault::FloorFirst(fault)) => Box::pin(async move { Ok(fault.answer().await) }),
             Some(Fault::FailAtEnd(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_at_end(answer.await?, code)) })
             }
             Some(Fault::StallAfterRows) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
             Some(Fault::RowsThenFail(cut, code)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move {
                     tokio::time::sleep(delay).await;
                     answer.await
                 })
             }
             Some(Fault::SlowAnswer(delay)) => {
-                let answer = self.node.call(request);
+                let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(slow_answer(answer.await?, delay)) })
             }
             None => {
-                let (faults, mut node) = (self.faults.clone(), self.node.clone());
-                let change = faults.due(&rpc);
+                let node = self.clone();
+                let change = node.faults.due(&rpc);
                 Box::pin(async move {
                     if let Some(change) = change {
                         change.work.await;
                     }
-                    let restarted = faults.plan().restarted.clone();
-                    match restarted {
-                        Some(mut restarted) => match restarted.call(request).await {
-                            Ok(answer) => Ok(answer),
-                            Err(never) => match never {},
-                        },
-                        None => node.call(request).await,
-                    }
+                    node.pass(request).await
                 })
             }
         }

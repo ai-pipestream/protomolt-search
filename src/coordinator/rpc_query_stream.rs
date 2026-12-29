@@ -143,6 +143,7 @@ impl QueryStreamTask {
         let runner = self
             .service
             .with_stream_search(true)
+            .with_stream_hnsw(true)
             .with_bm25_stream(true)
             .with_query_progress(progress_tx);
         // The query's own timeout, or the caller's shorter deadline, runs

@@ -39,7 +39,7 @@ mod validate;
 pub use hardware::{fleet_fingerprint, is_profiled_host, local_host_profile, normalize_host};
 pub use slot::PolicySlot;
 
-pub use qualify::{Qualification, Qualified, RequestKey};
+pub use qualify::{Measured, Qualification, Qualified, RequestKey};
 
 pub const FORMAT_VERSION: u32 = 3;
 

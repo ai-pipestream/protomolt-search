@@ -67,7 +67,7 @@ async fn a_relay_over_relays_answers_for_every_leaf_below_it() {
     let b = relay_over(&[&l[2], &child]).await;
     let over_b = relay_over(&[&b]).await;
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
-    let root = CoordinatorServiceImpl::new(vec![a, over_b.clone()]);
+    let root = CoordinatorServiceImpl::new(vec![a, over_b.clone()]).with_stream_search(false);
     let whole = search(&root, &query, true).await.unwrap();
     assert_eq!(whole.coverage, leaves_counted(4, 0));
 
@@ -216,7 +216,7 @@ async fn a_relay_counts_a_child_relay_it_loses_as_that_relays_leaves() {
         let b = tree.relay("b", tree.over(&[first, child]));
         let r = tree.over(&[leaf_1, &b]).with_limits(relay_limits());
         let r = tree.relay("r", r);
-        let root = tree.over(&[&a, &r]);
+        let root = tree.over(&[&a, &r]).with_stream_search(false);
         if warm {
             let whole = after(0, search(&root, &query, true)).await.unwrap();
             assert_eq!(whole.coverage, leaves_counted(4, 0));

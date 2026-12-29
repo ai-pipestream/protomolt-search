@@ -22,7 +22,7 @@ pub(crate) const OVERSIZED: &[(&str, usize)] = &[
     ("examples/v7_verify.rs", 723),
     ("tests/aggregate.rs", 1439),
     ("tests/authorization.rs", 938),
-    ("tests/bm25_search.rs", 835),
+    ("tests/bm25_search.rs", 834),
     ("tests/boolean_filter_domain.rs", 820),
     ("tests/boolean_pushdown.rs", 860),
     ("tests/candidate_fetch.rs", 621),

@@ -18,6 +18,7 @@ use pipestream_search::pb::{
     TermSuggestRequest,
 };
 use pipestream_search::phrases::PhraseIndex;
+use prost::Message;
 use tonic::{Code, Status};
 
 #[path = "rows_coming_back/clustered.rs"]
@@ -53,8 +54,11 @@ impl Restarted {
     /// The same, with `phrases` as the glossary of the second shard.
     async fn start_with(name: &str, phrases: Option<Arc<PhraseIndex>>) -> Self {
         let dir = dir::tempdir(name);
-        let spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+        let mut spec = fleet_shard_spec(0, false, TURBO_ANALYSIS_BACKEND);
+        spec.config.index_path = Some(dir.join("whole.tv"));
         let (addr_0, shard_0) = start_shard(spec).await;
+        let mut whole = NodeServiceClient::connect(addr_0.clone()).await.unwrap();
+        whole.flush(FlushRequest {}).await.unwrap();
         let mut spec = fleet_shard_spec(1, false, TURBO_ANALYSIS_BACKEND);
         spec.config.index_path = Some(dir.join("shard.tv"));
         spec.config.wal = true;

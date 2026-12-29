@@ -53,12 +53,13 @@ carries_outcome!(
 
 /// Whether a call broke on its way to or from the shard. tonic builds such
 /// a status on this side and keeps the transport error as its source: a
-/// reset stream, a connection that closed, a timer of the channel. A status
-/// the shard sent has no source.
+/// reset stream, a connection that closed, a timer of the channel, or a peer
+/// that hung up for its load, under RESOURCE_EXHAUSTED. A status the shard
+/// sent has no source.
 pub fn broke_in_transit(status: &Status) -> bool {
     matches!(
         status.code(),
-        Code::Unknown | Code::Internal | Code::Cancelled
+        Code::Unknown | Code::Internal | Code::Cancelled | Code::ResourceExhausted
     ) && std::error::Error::source(status).is_some()
 }
 
@@ -89,6 +90,9 @@ pub fn passed_on(status: Status) -> Status {
 
 /// The reason a failed shard call is reported under.
 pub fn shard_reason(status: &Status) -> QueryIssueReason {
+    if crate::backend_rows::is_out_of_date(status) {
+        return QueryIssueReason::BackendOutOfDate;
+    }
     match shard_code(status) {
         Code::Unavailable => QueryIssueReason::ShardUnavailable,
         Code::DeadlineExceeded => QueryIssueReason::ShardTimeout,
@@ -159,6 +163,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::ResourceExhausted
             | QueryIssueReason::PrunedByDroppedRows
             | QueryIssueReason::RowsComingBack
+            | QueryIssueReason::BackendOutOfDate
     )
 }
 

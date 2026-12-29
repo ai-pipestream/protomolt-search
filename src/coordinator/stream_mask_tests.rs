@@ -207,7 +207,7 @@ async fn a_streamed_search_keeps_the_skip_set_it_read() {
                 ..Default::default()
             };
             let (response, exec) = coordinator
-                .search_with_evidence(request, false)
+                .search_with_evidence(request, false, None)
                 .await
                 .unwrap_or_else(|e| panic!("{id}: {e}"));
             assert_eq!(opened(&id), case.kept(), "{id}: opened");
@@ -275,7 +275,7 @@ async fn a_streamed_search_refuses_a_mask_over_other_shards_before_reading_it() 
             k: K,
             initial_floor: None,
             filters: &filters,
-            collapse: false,
+            collect: super::stream_run::Collect::Rows,
         })
         .await
         .err()

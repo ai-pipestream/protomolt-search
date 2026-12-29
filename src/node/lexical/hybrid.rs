@@ -60,6 +60,8 @@ pub(in crate::node) struct LegResults {
     pub(in crate::node) filter_columns_known: Vec<bool>,
     pub(in crate::node) read_receipt: Option<crate::pb::VectorReadReceipt>,
     pub(in crate::node) rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload>,
+    /// The guard's `ShardState::data_version`.
+    pub(in crate::node) data_version: Vec<u8>,
 }
 
 impl NodeServiceImpl {
@@ -121,6 +123,7 @@ impl NodeServiceImpl {
             filter_columns_known,
             read_receipt,
             rerank_candidates,
+            data_version: guard.data_version()?,
         })
     }
 

@@ -97,9 +97,42 @@ mod imp {
         requests: watch::Sender<CollectionCandidateRequest>,
         last_floor: f32,
         terminal: bool,
+        recorded: Option<RecordedIds>,
+        /// How many rows the record did not cover so far.
+        left_out: u64,
+    }
+
+    /// The id ranges the backend's record covers, by first id.
+    struct RecordedIds(Vec<std::ops::Range<u64>>);
+
+    impl RecordedIds {
+        fn of(record: &crate::pb::BackendRows) -> Self {
+            let mut ranges: Vec<_> = record
+                .shards
+                .iter()
+                .map(|shard| shard.first_id..shard.first_id.saturating_add(shard.rows))
+                .collect();
+            ranges.sort_unstable_by_key(|range| range.start);
+            Self(ranges)
+        }
+
+        /// Whether some shard is recorded with the row `label`.
+        fn cover(&self, label: u64) -> bool {
+            let after = self.0.partition_point(|range| range.start <= label);
+            after > 0 && self.0[after - 1].contains(&label)
+        }
     }
 
     impl ClusteredCandidateStream {
+        /// Leave out every row that `record` does not cover: the backend was
+        /// given it after the record was made, and nothing tells whether its
+        /// id still names the same row. The collection sends all rows at the
+        /// floor, which only the caller raises, so no other row is missing.
+        pub(crate) fn recorded_in(mut self, record: &crate::pb::BackendRows) -> Self {
+            self.recorded = Some(RecordedIds::of(record));
+            self
+        }
+
         pub fn raise_floor(&mut self, floor: f32) -> Result<(), Status> {
             if floor.is_nan() {
                 return Err(Status::invalid_argument("candidate floor must not be NaN"));
@@ -126,7 +159,38 @@ mod imp {
             }
         }
 
+        /// The rows of one batch as the collection `sent` them, without those
+        /// outside the record.
+        fn recorded_rows(&mut self, sent: &[u8]) -> Vec<ClusteredCandidate> {
+            let mut rows: Vec<_> = sent
+                .as_chunks::<12>()
+                .0
+                .iter()
+                .map(|record| ClusteredCandidate {
+                    label: u64::from_le_bytes(record[..8].try_into().expect("8-byte label")),
+                    score: f32::from_le_bytes(record[8..12].try_into().expect("4-byte score")),
+                })
+                .collect();
+            if let Some(recorded) = &self.recorded {
+                let sent = rows.len();
+                rows.retain(|row| recorded.cover(row.label));
+                self.left_out += (sent - rows.len()) as u64;
+            }
+            rows
+        }
+
+        /// The next batch, which is never empty, or the completion, which
+        /// counts the rows of the batches.
         pub async fn next_event(&mut self) -> Result<ClusteredCandidateEvent, Status> {
+            loop {
+                match self.next_sent().await? {
+                    ClusteredCandidateEvent::Batch(rows) if rows.is_empty() => {}
+                    event => return Ok(event),
+                }
+            }
+        }
+
+        async fn next_sent(&mut self) -> Result<ClusteredCandidateEvent, Status> {
             if self.terminal {
                 return Err(Status::failed_precondition(
                     "candidate stream was read after its terminal completion",
@@ -143,23 +207,10 @@ mod imp {
                             batch.candidates.len()
                         )));
                     }
-                    let candidates = batch
-                        .candidates
-                        .as_chunks::<12>()
-                        .0
-                        .iter()
-                        .map(|record| ClusteredCandidate {
-                            label: u64::from_le_bytes(
-                                record[..8].try_into().expect("8-byte label"),
-                            ),
-                            score: f32::from_le_bytes(
-                                record[8..12].try_into().expect("4-byte score"),
-                            ),
-                        })
-                        .collect();
+                    let candidates = self.recorded_rows(&batch.candidates);
                     Ok(ClusteredCandidateEvent::Batch(candidates))
                 }
-                Some(collection_candidate_response::Payload::Completion(completion)) => {
+                Some(collection_candidate_response::Payload::Completion(mut completion)) => {
                     self.terminal = true;
                     if !completion.completed {
                         return Err(Status::aborted(format!(
@@ -186,6 +237,10 @@ mod imp {
                             completion.quality_contract
                         )));
                     }
+                    let emitted = completion.emitted.checked_sub(self.left_out);
+                    completion.emitted = emitted.ok_or_else(|| {
+                        Status::internal("clustered TurboVec counted fewer rows than it sent")
+                    })?;
                     Ok(ClusteredCandidateEvent::Completion(completion))
                 }
                 None => Err(Status::internal(
@@ -312,6 +367,8 @@ mod imp {
                 requests,
                 last_floor: initial_floor.unwrap_or(f32::NEG_INFINITY),
                 terminal: false,
+                recorded: None,
+                left_out: 0,
             })
         }
 

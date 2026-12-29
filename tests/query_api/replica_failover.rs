@@ -169,7 +169,7 @@ async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_
         if shard == unavailable {
             fleet.faults.take_down(tonic::Code::Unavailable);
         } else {
-            fleet.faults.hang("SearchShard");
+            fleet.faults.hang("StreamSearch");
         }
         let partial = after(wait, ask()).await.unwrap();
         assert_eq!(partial.status, QueryStatus::Warn as i32, "{shard:?}");
@@ -224,12 +224,13 @@ async fn a_cursor_neither_starts_from_nor_continues_onto_a_page_served_under_a_w
 /// What an answer says of itself: its status, rows, coverage and issues.
 type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
 
-/// The two ways a replica comes to answer, each with the call its primary
+/// The ways a replica comes to answer, each with the call its primary
 /// has to fail and the stage the failover is reported under. A plain
-/// search fails over in its shard call. A `Query` pins each shard to the
+/// search fails over in its shard call, or in its shard's stream. A `Query` pins each shard to the
 /// copy that answers its version read, and asks no other copy after that.
-const ROUTES: [(&str, &str, QueryStage); 2] = [
+const ROUTES: [(&str, &str, QueryStage); 3] = [
     ("search", "SearchShard", QueryStage::Dense),
+    ("streamed search", "StreamSearch", QueryStage::Dense),
     ("query", "TermStats", QueryStage::Admission),
 ];
 
@@ -258,7 +259,10 @@ async fn ask_of(
         shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
+    let streamed = route == "streamed search";
     let answer = coordinator
+        .clone()
+        .with_stream_search(streamed)
         .search(Request::new(request))
         .await?
         .into_inner();
@@ -365,6 +369,7 @@ async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
     // a partial answer, and a bad copy is not a shard that is slow.
     let calls = [
         ("search", "SearchShard"),
+        ("streamed search", "StreamSearch"),
         ("query", "TermStats"),
         ("search", "GetVectorBackend"),
     ];
@@ -393,10 +398,14 @@ async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
         hedge_delay: Some(std::time::Duration::from_millis(20)),
         ..Default::default()
     });
-    // The two hedged calls: the replica is asked beside a primary that is
+    // The hedged calls: the replica is asked beside a primary that is
     // slow, reports a bad copy, and the primary then says nothing at all.
     let mut replaced = Vec::new();
-    for (route, rpc) in [("search", "SearchShard"), ("query", "TermStats")] {
+    for (route, rpc) in [
+        ("search", "SearchShard"),
+        ("streamed search", "StreamSearch"),
+        ("query", "TermStats"),
+    ] {
         let asked = fleet.steady_calls.calls(rpc);
         fleet.faults.hang(rpc);
         fleet.steady_calls.refuse(rpc, Code::DataLoss);

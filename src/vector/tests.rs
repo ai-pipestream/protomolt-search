@@ -81,6 +81,7 @@ impl VectorProvider for FakeProvider {
             query_count: 1,
             emitted: 0,
             units_scanned: 0,
+            rows_scanned: 0,
             completed: true,
             end_reason: VectorStreamEndReason::Exhausted,
             parts: PartCounts::default(),

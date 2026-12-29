@@ -40,8 +40,9 @@ impl CoordinatorServiceImpl {
             request_scope: None,
             outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
-            stream_search: false,
-            bm25_stream: false,
+            stream_search: STREAM_SEARCH_BY_DEFAULT,
+            stream_hnsw: STREAM_HNSW_BY_DEFAULT,
+            bm25_stream: BM25_STREAM_BY_DEFAULT,
             knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
                 "coordinator",
                 crate::diagnostics::CoordinatorKnobValues {
@@ -53,6 +54,7 @@ impl CoordinatorServiceImpl {
                 Vec::new(),
             )),
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
+            result_memory: Default::default(),
             links: Arc::new(Mutex::new(HashMap::new())),
             allow_network: true,
             floor_socket: Arc::new(std::sync::OnceLock::new()),
@@ -68,6 +70,8 @@ impl CoordinatorServiceImpl {
             #[cfg(feature = "net")]
             clustered_vectors: None,
             clustered_vector_field: String::new(),
+            #[cfg(feature = "net")]
+            clustered_built_from: Default::default(),
             clustered_embedding: None,
             dense_quality_profile: None,
             synonyms: None,
@@ -121,12 +125,24 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Serve plain vector `Search` over the streaming protocol: shards
-    /// emit above the relayed floor and this coordinator holds the only
-    /// top-k. Results are identical to the default fan-out; the modes
-    /// differ in where pruning happens, not in what they return.
+    /// Serve single dense leaves over the streaming protocol: shards emit
+    /// above the relayed floor and this coordinator holds the only top-k.
+    /// Results are identical to the unary fan-out; the modes differ in where
+    /// pruning happens, not in what they return. A plan that needs a
+    /// unary-only technique still runs unary and says why
+    /// (`DenseExecutionOutcome.unary_reason`). On unless turned off here, as in
+    /// the serving binary (`--stream-search`).
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
+        self
+    }
+
+    /// Whether `with_stream_search` covers searches that walk an HNSW graph.
+    /// Off, they get one answer per shard and say why
+    /// (`DENSE_UNARY_REASON_HNSW_WALK`). The builder, the serving binary and
+    /// the embedded engine all start from [`STREAM_HNSW_BY_DEFAULT`].
+    pub fn with_stream_hnsw(mut self, on: bool) -> Self {
+        self.stream_hnsw = on;
         self
     }
 
@@ -188,6 +204,14 @@ impl CoordinatorServiceImpl {
 
     pub fn with_max_rerank_bytes(mut self, bytes: u64) -> Self {
         self.max_rerank_bytes = bytes;
+        self
+    }
+
+    /// Draw on `memory` for the document identities and texts that streamed
+    /// searches hold. The coordinators of one process share one.
+    pub fn with_result_memory(mut self, memory: ResultMemory) -> Self {
+        self.result_memory = memory;
+        self.refresh_fixed_knobs();
         self
     }
 
@@ -261,13 +285,19 @@ impl CoordinatorServiceImpl {
     /// shard of this coordinator sees a clustered read, so the coordinator
     /// itself refuses a read whose `embedding_model` is missing or differs,
     /// as a node does for its own vectors.
+    ///
+    /// `built_from` is what the collection was built from. A shard it does
+    /// not name, or that holds other rows by now, is left out of every read
+    /// of the collection.
     pub fn with_clustered_turbovec(
         mut self,
         backend: ClusteredTurboVecBackend,
         vector_field: &str,
         embedding: crate::pb::VectorEmbedding,
+        built_from: crate::pb::BackendRows,
     ) -> Self {
         self.clustered_vectors = Some(backend);
+        self.clustered_built_from = Arc::new(built_from);
         self.clustered_vector_field = vector_field.to_string();
         self.clustered_embedding = Some(embedding);
         self
