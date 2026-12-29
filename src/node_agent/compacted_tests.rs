@@ -133,6 +133,8 @@ async fn a_copy_from_an_image_is_not_compacted_on_its_node() {
     add(&scene.a_addr, LATER).await;
     scene.a.report_all().await.unwrap();
     scene.b.run_once().await.unwrap();
+    // a reports again: b may have read a marker that a wrote after its report.
+    scene.a.report_all().await.unwrap();
     scene.b.report_all().await.unwrap();
     let plan = scene.plan().await;
     let log_of = |node_id: &str| {
@@ -145,5 +147,51 @@ async fn a_copy_from_an_image_is_not_compacted_on_its_node() {
     let mut texts = [FIRST, LATER].concat();
     texts.sort();
     scene.b_has_taken_over(&texts).await;
+    scene.end();
+}
+
+/// The copy of `b` came from the shard while it was empty, so its own log has
+/// every row and its node compacts it, twice. Its report stays where it has read
+/// the log of `a`, and it takes over with all the rows.
+#[tokio::test]
+async fn a_copy_of_an_empty_shard_compacted_on_its_node_still_takes_over() {
+    let scene = Scene::set_up("empty-copy-compacted", nothing, false).await;
+    scene.is_copied().await;
+    let addr = scene.b.served("s0").unwrap().addr;
+    let mut written = Vec::new();
+    for texts in [FIRST, LATER] {
+        add(&scene.a_addr, texts).await;
+        written.extend(texts.map(String::from));
+        scene.a.report_all().await.unwrap();
+        scene.b.run_once().await.unwrap();
+        let mut copy = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        copy.compact_shard(CompactShardRequest::default())
+            .await
+            .unwrap();
+        scene.a.report_all().await.unwrap();
+        scene.b.report_all().await.unwrap();
+        let plan = scene.plan().await;
+        let log_of = |node_id: &str| {
+            let copy = plan.replicas.iter().find(|it| it.node_id == node_id);
+            copy.unwrap().log_position.clone().unwrap()
+        };
+        assert_eq!(log_of("b"), log_of("a"));
+    }
+    scene.b_can_take_over().await;
+    scene.lose_a().await;
+    let copy = scene.copy().unwrap();
+    assert_eq!(copy.fence_of_clients(), None);
+    let mut texts: Vec<String> = documents_of(&copy)
+        .await
+        .into_iter()
+        .map(|it| it.text)
+        .collect();
+    texts.sort();
+    written.sort();
+    assert_eq!(texts, written);
+    scene.b.report_all().await.unwrap();
+    let plan = scene.plan().await;
+    let b = plan.replicas.iter().find(|it| it.node_id == "b").unwrap();
+    assert!(b.ready && b.role() == ShardReplicaRole::Primary, "{plan:?}");
     scene.end();
 }

@@ -275,3 +275,37 @@ fn the_copy_with_more_rows_takes_over_whichever_log_it_is_in() {
     let chosen = last_reported.map(|primary| successor(primary, before(15), d()));
     assert_eq!(chosen, ["d", "d", "d"]);
 }
+
+/// A copy with fewer rows than its primary does not take over at the same clock
+/// of the same log, compacted or not.
+#[test]
+fn a_copy_with_fewer_rows_in_the_compacted_log_does_not_take_over() {
+    for made_from in [None, Some(ORIGIN())] {
+        let plane = DurableControlPlane::in_memory(ControlPolicy {
+            lease_ms: 10_000,
+            replication_factor: 2,
+            ..Default::default()
+        });
+        for (node, rows, role) in [
+            ("a", 15, ShardReplicaRole::Primary),
+            ("c", 14, ShardReplicaRole::Replica),
+        ] {
+            let lease = register(&plane, node, &format!("http://{node}"), node, 100);
+            let held = ShardReplicaState {
+                log_position: Some(after(12, made_from.clone())),
+                ..replica_state("s0", role, rows, 1, 0..=u64::MAX)
+            };
+            report_replica(&plane, &lease, held, 100);
+            if node == "c" {
+                renew(&plane, &lease, 5_000);
+            }
+        }
+        let (plan, _) = plane.reconcile(false, 10_101).unwrap();
+        let refused = plan.refused_actions.first().map(|it| it.reason.clone());
+        let refused = refused.unwrap_or_else(|| panic!("promoted, made from {made_from:?}"));
+        assert!(
+            refused.contains("holds 14 rows, fewer than the primary's 15"),
+            "{refused}"
+        );
+    }
+}

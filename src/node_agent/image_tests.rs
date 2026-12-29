@@ -97,9 +97,26 @@ impl Scene {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        Self::set_up(tag, between, true).await
+    }
+
+    /// There is no copy yet, and with `fill` false the shard has no rows.
+    async fn set_up<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+        fill: bool,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let dir = directory(tag);
-        let (node, a_addr, server) = filled(dir.join("a")).await;
-        add(&a_addr, FIRST).await;
+        let (node, a_addr, server) = match fill {
+            true => filled(dir.join("a")).await,
+            false => empty(dir.join("a")).await,
+        };
+        if fill {
+            add(&a_addr, FIRST).await;
+        }
         let shard = ServedShard::configured("s0", node, a_addr.clone(), Some((0, u64::MAX)));
         let plane = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: 2,

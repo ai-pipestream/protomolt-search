@@ -127,14 +127,16 @@ impl Cluster {
         }
         let shard_id = open.remove(dice.below(open.len())).shard_id.clone();
         self.named += 1;
-        // A compaction of the primary starts another log. A replica's node
-        // reports its cursor in the primary's log (`log_position_of` in the node
-        // agent), and a copy made from an image does not compact at all: its log
-        // lacks the rows of the image, so the compaction preflight turns it down.
+        // A compaction starts another log on the node, so a copy made from this
+        // one cannot go on from the log before. Only a primary reports the new
+        // log: a replica's node reports its cursor in the primary's log
+        // (`log_position_of` in the node agent), which a compaction there leaves
+        // alone. In the node a replica compacts only when its image had no rows
+        // (a copy of an empty shard); the preflight turns down one whose log
+        // lacks the rows of its image. A copy made from a replica that could not
+        // compact then takes a whole image here, with the same rows.
         let leads = is_primary(&plan, &node.lease.node_id, &shard_id);
-        if leads {
-            node.writes.entry(shard_id.clone()).or_default().log = self.named;
-        }
+        node.writes.entry(shard_id.clone()).or_default().log = self.named;
         let held = node.disk.get_mut(&shard_id).unwrap();
         if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
             // One that has taken nothing since the last one keeps where that is

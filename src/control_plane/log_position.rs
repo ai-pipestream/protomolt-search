@@ -43,9 +43,11 @@ impl StoredLogPosition {
     }
 
     /// Whether fewer rows here can hold as much as more of them at `other`: a
-    /// compaction drops the rows deleted before it.
+    /// compaction drops the rows deleted before it. In one log the two have the
+    /// same rows up to the lower clock, however that log was made.
     pub(super) fn can_have_fewer_rows(&self, other: &Self) -> bool {
-        self.compaction_of(other).is_some() || self.made_from_as_much_as(other)
+        !self.same_log(other)
+            && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
     }
 
     /// Whether a copy here has every record that one at `other` has. Two logs
