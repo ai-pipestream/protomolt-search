@@ -10,9 +10,10 @@ use tokio::net::TcpStream;
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    search_query, selection_query, AddVectorsRequest, Bm25SearchRequest, BooleanQuery,
-    DenseExecutionMode, FusionMode, HybridLegOptions, HybridSearchRequest, LexicalQuery, QueryHit,
-    QueryIssue, QueryIssueReason, QueryRequest, SearchQuery, SearchRequest, SelectionQuery,
+    search_query, selection_query, AddVectorsRequest, AggregateOp, AggregateRequest, Aggregation,
+    Bm25SearchRequest, BooleanQuery, DenseExecutionMode, FusionMode, HybridLegOptions,
+    HybridSearchRequest, LexicalQuery, QueryHit, QueryIssue, QueryIssueReason, QueryRequest,
+    SearchQuery, SearchRequest, SelectionQuery,
 };
 
 /// Rows that the primary has taken since the replica's last pass.
@@ -182,6 +183,18 @@ async fn answers(coordinator: CoordinatorServiceImpl) -> Vec<(&'static str, usiz
         let answer = answer.unwrap().into_inner();
         all.push((name, answer.hits.len(), reasons(&answer.issues)));
     }
+    let rows = AggregateRequest {
+        aggregations: vec![Aggregation {
+            name: "rows".into(),
+            expression: "1".into(),
+            op: AggregateOp::Count as i32,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let count = coordinator.aggregate(tonic::Request::new(rows)).await;
+    let count = count.unwrap().into_inner();
+    all.push(("count", count.matched as usize, reasons(&count.issues)));
     all
 }
 

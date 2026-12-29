@@ -37,6 +37,15 @@ impl RequestScope {
         self.tell_once(shard, stage, (answered, detail), is_by_replica);
     }
 
+    /// Forget the replicas that answered these stages before their primaries: the
+    /// stages run again, and the answer has nothing of what those gave.
+    pub(crate) fn replicas_dropped(&self, stages: &[QueryStage]) {
+        let is_dropped = |issue: &QueryIssue| {
+            issue.reason() == QueryIssueReason::ReplicaAnswered && stages.contains(&issue.stage())
+        };
+        self.state().issues.retain(|issue| !is_dropped(issue));
+    }
+
     /// Record an issue of `shard`, unless one of its issues `tells` it already.
     fn tell_once(
         &self,

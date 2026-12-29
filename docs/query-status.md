@@ -8,7 +8,8 @@ from the end of a stream.
 `QueryResponse` carry the same four fields, defined in
 `proto/ai/protomolt/search/v1/query_status.proto`. `QueryStreamCompletion`
 carries `status` and `issues` itself, and the `QueryResponse` nested in it
-carries all four:
+carries all four. `AggregateResponse` carries `status` and `issues`: it counts
+every shard, or the call fails:
 
 | Field | Meaning |
 | --- | --- |
@@ -244,7 +245,8 @@ which a replica gave a part is WARN and names the shard: with
 was only slower. That one comes once for each shard, at the first
 stage that the replica answered, and not beside a `REPLICA_FAILOVER` of the same shard. An
 answer that the primaries gave alone has neither, whether the replicas were asked
-or not.
+or not. That includes a seeded vector search that left out the seed of a replica and ran
+again on the primary.
 
 Neither is a missing shard: `coverage` counts the shard as complete, and a request
 that refuses a partial answer gets the rows, too. A `Query` whose only issues are
@@ -543,8 +545,8 @@ without the message lacks none.
   included, fails with `UNAVAILABLE` and the same words.
 - So does a route that needs every shard ([next section](#routes-that-need-every-shard)),
   whatever the request accepts.
-- `Aggregate`, `Suggest` and `TermSuggest` run outside a request and carry no
-  status, so they fail with `UNAVAILABLE` too.
+- `Aggregate` needs every shard too. `Suggest` and `TermSuggest` run outside a
+  request and carry no status, so they fail with `UNAVAILABLE` as well.
 
 A shard the filter rules out says it as well, when a version read or a
 statistics round asks it. The query then reports it, as it does a shard that
@@ -570,7 +572,8 @@ percentiles, suggest, rescore, candidate fetch for reranking, membership
 reads, the quality-profile preflight of a dense query, and each arm of a
 `VariantSearch`. An arm is held to every shard whatever it asks: the
 comparison carries no status, and a ranking over part of the fleet would
-read as a difference between arms.
+read as a difference between arms. A replica that answers for a shard of an
+`Aggregate` is named in its `issues`, with WARN.
 
 A browse is no such route: it lists rows, and the rows of the shards that
 answered stand in their order without the rest. It goes on without a shard
@@ -703,9 +706,8 @@ What a mark does not say:
   changes nothing (see the rows kept from a shard that timed out) and
   leaves no mark.
 
-The suggest routes and the `Aggregate` RPC run outside a request: they
-report no status and leave no mark. They fail while a shard is bringing back
-rows.
+The suggest routes run outside a request: they report no status and leave no
+mark. They fail while a shard is bringing back rows.
 
 ## Relays
 

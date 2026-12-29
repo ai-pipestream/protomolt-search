@@ -7,8 +7,8 @@ use super::*;
 use common::in_process_node::after;
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::{
-    BooleanQuery, HealthStatus, QueryIssue, QueryIssueReason, QueryRequest, QueryStage,
-    QueryStatus, SelectionQuery,
+    AggregateResponse, BooleanQuery, HealthStatus, QueryIssue, QueryIssueReason, QueryRequest,
+    QueryStage, QueryStatus, SelectionQuery,
 };
 use std::time::Duration;
 
@@ -100,4 +100,60 @@ async fn a_query_names_the_replica_once_and_can_be_continued() {
         assert_eq!(rows(&second), rows(&continued), "{kind}");
         assert_eq!(continued.issues, [], "{kind}");
     }
+}
+
+async fn count(coordinator: &CoordinatorServiceImpl) -> Result<AggregateResponse, tonic::Status> {
+    let request = AggregateRequest {
+        aggregations: vec![Aggregation {
+            name: "years".into(),
+            expression: "year".into(),
+            op: AggregateOp::Sum as i32,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let answer = coordinator.aggregate(Request::new(request)).await?;
+    Ok(answer.into_inner())
+}
+
+/// A count and a sum read each shard from the copy that answered its version read. They
+/// go on without a primary that is gone, and fail when no copy of a shard is left.
+#[tokio::test(start_paused = true)]
+async fn an_aggregate_names_the_replica_that_counted_for_a_shard() {
+    let fleet = FaultyFleet::start().await;
+    let coordinator = hedged(&fleet);
+    let well = after(0, count(&coordinator)).await.unwrap();
+    assert_eq!(well.status(), QueryStatus::Success);
+    assert_eq!((well.matched, well.issues.len()), (N_DOCS as u64, 0));
+    let same = |answer: &AggregateResponse| {
+        assert_eq!(answer.matched, well.matched);
+        assert_eq!(answer.results, well.results);
+        assert_eq!(answer.status(), QueryStatus::Warn);
+    };
+
+    let late = Duration::from_millis(60);
+    fleet.faults.slow_start("TermStats", late);
+    let hurried = after(HEDGE_MS, count(&coordinator)).await.unwrap();
+    same(&hurried);
+    by_the_replica(&hurried.issues, &fleet, QueryStage::Admission, "slow");
+    // Without the hedge the primary counts, however late. Its version is read before
+    // the count and after it.
+    let patient = after(2 * 60, count(&fleet.replicated())).await.unwrap();
+    assert_eq!(patient, well);
+    fleet.faults.heal();
+
+    fleet.faults.take_down(tonic::Code::Unavailable);
+    let gone = count(&fleet.replicated()).await.unwrap();
+    same(&gone);
+    let [issue] = gone.issues.as_slice() else {
+        panic!("{:?}", gone.issues);
+    };
+    let told = (issue.reason(), issue.shard, &issue.target);
+    let failover = QueryIssueReason::ReplicaFailover;
+    assert_eq!(told, (failover, Some(1), &fleet.primary));
+
+    // The fleet accepts partial answers, and a count is still none.
+    fleet.steady_calls.take_down(tonic::Code::Unavailable);
+    let error = count(&fleet.replicated()).await.unwrap_err();
+    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
 }

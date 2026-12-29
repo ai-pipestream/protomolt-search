@@ -20,7 +20,7 @@ use tonic::Code;
 /// opposite orders.
 pub(super) struct TwoCopies {
     pub(super) first: String,
-    primary: String,
+    pub(super) primary: String,
     pub(super) replica: String,
     /// What shard 1's primary does with its calls, and what its replica does.
     pub(super) primary_faults: Faults,

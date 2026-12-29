@@ -460,6 +460,14 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Report that nothing of a seed pass and of the vector pass under its cap
+    /// is in the answer.
+    pub(in crate::coordinator) fn seeded_passes_dropped(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.replicas_dropped(&[QueryStage::DenseSeed, QueryStage::Dense]);
+        }
+    }
+
     /// Take over what a shard said about its own answer: a node says it is
     /// complete, a relay may say which of its children it went on without.
     /// Outside a request nothing but a complete answer is accepted.
