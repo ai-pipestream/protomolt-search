@@ -784,8 +784,7 @@ fn aggregate_spec() -> AggregateRequest {
 async fn the_root_aggregate_folds_on_the_shards() {
     let fleet = fleet("fold").await;
     let c = &fleet.coordinator;
-    // A filter-only root against the Aggregate route under the same
-    // predicate: results, groups, histogram, and percentiles agree.
+    // A filter-only root agrees in all with `Aggregate` under the same predicate.
     let r = query(
         c,
         request(
@@ -810,7 +809,8 @@ async fn the_root_aggregate_folds_on_the_shards() {
     .await
     .unwrap()
     .into_inner();
-    let got = r.aggregate.expect("root aggregate");
+    let mut got = r.aggregate.expect("root aggregate");
+    got.status = r.status; // The query states it for its aggregate.
     assert_eq!(got, want);
     assert!(got.matched > 0);
     assert_eq!(got.percentiles[0].values.len(), 2);
