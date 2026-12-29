@@ -19,6 +19,8 @@
 #![cfg(all(feature = "raft", feature = "tls"))]
 #![allow(dead_code)]
 
+mod elections;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -770,43 +772,6 @@ impl Voters {
     /// the same directory the member served from.
     pub fn member_dir(&self, node: u64) -> PathBuf {
         self.dirs[&node].path().to_path_buf()
-    }
-
-    /// Poll until some host leads; bounded and loud.
-    pub async fn leader(&self) -> u64 {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            for host in self.hosts.values() {
-                if host.metrics().borrow().state == openraft::ServerState::Leader {
-                    return host.node_id();
-                }
-            }
-            assert!(Instant::now() < deadline, "no leader within 10 s");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    }
-
-    /// Wait until some running host other than `not` believes in a leader
-    /// that is not `not`; returns that leader.
-    pub async fn leader_other_than(&self, not: u64) -> u64 {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            for (id, host) in &self.hosts {
-                if *id == not {
-                    continue;
-                }
-                if let Some(leader) = host.believed_leader() {
-                    if leader != not
-                        && self.hosts[&leader].metrics().borrow().state
-                            == openraft::ServerState::Leader
-                    {
-                        return leader;
-                    }
-                }
-            }
-            assert!(Instant::now() < deadline, "no other leader within 10 s");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
     }
 
     /// Propose `action` on `leader`, asserting the commit, and advance the

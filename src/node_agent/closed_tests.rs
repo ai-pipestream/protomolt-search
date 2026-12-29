@@ -123,6 +123,10 @@ async fn a_shard_whose_port_is_taken_is_named_and_opens_once_it_is_free() {
     first.open_placed().await.unwrap();
     first.register().await.unwrap();
     assert_eq!(first.report_all().await, Ok(3));
+    let mut control = ClusterControlClient::new(channel.clone());
+    for shard in SHARDS {
+        super::moves_tests::on_record_as_primary(&mut control, shard, "a").await;
+    }
     let all = SHARDS.map(String::from).to_vec();
     assert_eq!(seen_by_the_plane(&channel).await, (all.clone(), vec![]));
     first.stop();

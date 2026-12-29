@@ -13,7 +13,7 @@ use crate::pb::{ApplyWalBindingRequest, ApplyWalBindingResponse};
 pub(super) async fn apply_logged_binding(
     client: &mut NodeServiceClient<Channel>,
     binding: &LoggedBinding,
-    receiver: &str,
+    (receiver, turn): (&str, Option<u64>),
 ) -> Result<(), String> {
     let request = ApplyWalBindingRequest {
         collection: String::new(),
@@ -26,7 +26,7 @@ pub(super) async fn apply_logged_binding(
         index_contract: binding.index_contract.clone(),
     };
     let response = client
-        .apply_wal_binding(super::to_replica(request))
+        .apply_wal_binding(super::to_replica(request, turn))
         .await
         .map_err(|error| format!("apply mapped binding to the {receiver}: {error}"))?
         .into_inner();

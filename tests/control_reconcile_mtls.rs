@@ -17,7 +17,7 @@ use pipestream_search::pb::cluster_control_client::ClusterControlClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
     ClusterHealthRequest, ClusterHealthResponse, ClusterNodeState, ClusterPlan,
-    GetClusterPlanRequest, NodeCapacity, ReconcileClusterRequest, RegisterNodeRequest,
+    GetClusterPlanRequest, LogPosition, NodeCapacity, ReconcileClusterRequest, RegisterNodeRequest,
     ReportShardRequest, ShardReplicaRole, ShardReplicaState,
 };
 use pipestream_search::security::ClientTls;
@@ -207,6 +207,7 @@ async fn join(
         .report_shard(ReportShardRequest {
             node_id: node_id.into(),
             lease_token: lease.lease_token,
+            number: 1,
             replica: Some(ShardReplicaState {
                 shard_id: "s0".into(),
                 generation: 7,
@@ -217,6 +218,14 @@ async fn join(
                 scoring_fingerprint: "score-v1".into(),
                 analysis_fingerprint: "analysis-v1".into(),
                 immutable_segments: 1,
+                // Both copies at the same log position: the replica holds
+                // every write the primary acknowledged, so it may be promoted.
+                log_position: Some(LogPosition {
+                    wal_generation: 1,
+                    clock: 10,
+                    log_id: "silent-log".into(),
+                    ..Default::default()
+                }),
                 ..Default::default()
             }),
             ..Default::default()

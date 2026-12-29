@@ -79,6 +79,7 @@ impl DurableControlPlane {
                 lease_token: token,
                 expires_unix_ms: expires,
                 capacity: request.capacity.unwrap_or_default().into(),
+                heard: 0,
             },
         );
         let copies = state.replicas.values_mut();
@@ -164,10 +165,9 @@ impl DurableControlPlane {
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
         let before = state.clone();
-        let node_addr =
-            Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?
-                .addr
-                .clone();
+        let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        Self::check_is_next(node, request.number)?;
+        let node_addr = node.addr.clone();
         if !replica.node_id.is_empty() && replica.node_id != request.node_id {
             return Err(Status::invalid_argument(
                 "shard report node_id differs from the lease owner",
@@ -175,15 +175,18 @@ impl DurableControlPlane {
         }
         Self::check_not_replaced(&state, &replica)?;
         Self::check_range_is_free(&state, &replica)?;
-        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr)?;
+        let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr.clone())?;
         let key = replica_key(&replica.shard_id, &request.node_id);
         if !replica.closed.is_empty() {
             Self::check_is_expected(&state, &key, &replica.shard_id, &request.node_id)?;
         }
         // The plane gives the roles. A node reads its own from a plan, and
         // another copy can have become the primary since.
-        let recorded = state.replicas.get(&key).map(|held| held.role);
-        let role = recorded.unwrap_or(role);
+        let role = Self::recorded_role(&state, &key, role);
+        let closed_for = Self::closed_for(&mut state, &replica, &request.node_id)?;
+        Self::has_heard(&mut state, &request.node_id, request.number);
+        let held = state.replicas.get(&key);
+        let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -203,8 +206,15 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                log_position: replica.log_position.map(Into::into),
                 confirmed: true,
                 closed: replica.closed,
+                closed_for,
+                asks_to_close_for: replica.asks_to_close_for,
+                removed: replica.removed,
+                given_up: replica.removed && replica.given_up,
+                configured: replica.configured,
+                is_of_an_earlier_primary,
             },
         );
         state.revision = revision;
@@ -213,6 +223,31 @@ impl DurableControlPlane {
             return Err(Status::internal(error));
         }
         Ok(())
+    }
+
+    /// Refuse what a node said before something that the plane has taken. It can
+    /// say that a shard is closed which takes writes again, or that a copy is
+    /// there which the node has removed.
+    pub(super) fn check_is_next(node: &StoredNode, number: u64) -> Result<(), Status> {
+        if number == 0 {
+            return Err(Status::invalid_argument(
+                "a shard report or completed action needs a number",
+            ));
+        }
+        if number <= node.heard {
+            return Err(Status::aborted(format!(
+                "node {:?} has said more since: this is its message {number}, and message {} is \
+                 taken already",
+                node.node_id, node.heard
+            )));
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_heard(state: &mut StoredState, node_id: &str, number: u64) {
+        if let Some(node) = state.nodes.get_mut(node_id) {
+            node.heard = number;
+        }
     }
 
     /// Refuse the report of a closed copy that the plane neither has nor is about
@@ -240,7 +275,8 @@ impl DurableControlPlane {
 
     /// The role a report states, after the checks that need no plane state: a
     /// known role, an ordered hash range, tombstones within the rows, a slot
-    /// range that holds the rows, and no copy that is both ready and closed.
+    /// range that holds the rows, no copy that is both ready and closed, and a
+    /// log position that names its log.
     fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
         let role = match ShardReplicaRole::try_from(replica.role) {
             Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
@@ -256,9 +292,15 @@ impl DurableControlPlane {
                 "shard report hash range is inverted",
             ));
         }
-        if replica.ready && !replica.closed.is_empty() {
+        if (replica.log_position.as_ref()).is_some_and(|position| position.log_id.is_empty()) {
             return Err(Status::invalid_argument(
-                "shard report has a copy that is ready and closed",
+                "shard log position needs the log_id of the log it is in",
+            ));
+        }
+        let states = [replica.ready, !replica.closed.is_empty(), replica.removed];
+        if states.into_iter().filter(|is_so| *is_so).count() > 1 {
+            return Err(Status::invalid_argument(
+                "shard report has a copy that is more than one of ready, closed and removed",
             ));
         }
         if replica.tombstones > replica.rows {
@@ -274,6 +316,26 @@ impl DurableControlPlane {
         )
         .map_err(Status::invalid_argument)?;
         Ok(role)
+    }
+
+    /// The role to record for a report. The plane owns roles once it holds
+    /// a record: a node reporting from a plan older than a promotion keeps
+    /// the recorded role, and the rest of its report (rows, readiness,
+    /// position) is taken. Turning the report down would leave a node that
+    /// never learns the plan unable to report anything, a draining node
+    /// among them.
+    fn recorded_role(state: &StoredState, key: &str, role: StoredRole) -> StoredRole {
+        match state.replicas.get(key) {
+            Some(held) if held.role != role => {
+                eprintln!(
+                    "warning: control plane: shard {:?} on node {:?} reported as {:?}, \
+                     but the plane's record holds {:?}; the record stands",
+                    held.shard_id, held.node_id, role, held.role
+                );
+                held.role
+            }
+            _ => role,
+        }
     }
 
     /// Fail a report whose range overlaps another shard's recorded range
