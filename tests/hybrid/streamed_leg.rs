@@ -12,7 +12,7 @@ const VECTORS: usize = 25;
 
 /// Three shards of 120 rows with 25 vectors between them, so every leg has
 /// ties inside a shard and across shards, and every third row in one of the
-/// two lexical tie groups.
+/// two lexical tie groups. Their coordinator asks for both legs in one call.
 async fn start_tied_shards(
     analysis: &str,
     distinct: &[f32],
@@ -46,7 +46,7 @@ async fn start_tied_shards(
     }
     let coordinator =
         CoordinatorServiceImpl::new(addrs).with_bm25(Some(analysis.into()), Default::default());
-    (coordinator, tasks)
+    (coordinator.with_stream_search(false), tasks)
 }
 
 fn all_modes() -> [HybridLegs; 5] {
@@ -152,7 +152,9 @@ async fn a_streamed_leg_agrees_past_the_bit_plane_threshold() {
         addrs.push(addr);
         tasks.push(task);
     }
-    let unary = CoordinatorServiceImpl::new(addrs).with_bm25(Some(analysis), Default::default());
+    let unary = CoordinatorServiceImpl::new(addrs)
+        .with_bm25(Some(analysis), Default::default())
+        .with_stream_search(false);
     let streamed = unary.clone().with_stream_search(true);
     let query = &unit_vectors(1, DIM, 0x5100_0004);
     for base in [
