@@ -25,7 +25,7 @@ fn member(dir: &Path, id: &str, port: u16, control: u16, range: (u64, u64, u64))
         format!("--shard-id={id}0"),
         format!("--hash-lo={hash_lo}"),
         format!("--hash-hi={hash_hi}"),
-        "--slot-limit=1048576".to_string(),
+        format!("--slot-limit={}", slot_offset + (1 << 20)),
         "--analysis-addr=native".to_string(),
         format!("--node-id={id}"),
         format!("--control-addr=http://127.0.0.1:{control}"),
@@ -110,7 +110,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
         2 * QUARTER
     );
     std::fs::write(&shard_map, map).unwrap();
-    let plane = Proc::spawn(&[
+    let plane = Proc::spawn_reporting(&[
         "--role=coordinator".into(),
         format!("--coord-listen=127.0.0.1:{control}"),
         format!("--shard-map={}", shard_map.display()),
@@ -124,7 +124,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
         hash_lo: 2 * QUARTER + 1,
         hash_hi: u64::MAX,
         slot_offset: 1 << 40,
-        slot_limit: Some(1 << 20),
+        slot_limit: Some((1 << 40) + (1 << 20)),
         port: placed_port,
         ready: true,
         leads: true,
@@ -133,9 +133,15 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
     let place = dir.join("a-data/unnamed/shards/s0");
     std::fs::create_dir_all(&place).unwrap();
     placed.write(&place).unwrap();
-    let a = Proc::spawn(&member(&dir, "a", a_port, control, (0, QUARTER, 0)));
+    let a = Proc::spawn_reporting(
+        &member(dir, "a", a_port, control, (0, QUARTER, 0)),
+        std::process::Stdio::inherit(),
+    );
     let range = (QUARTER + 1, 2 * QUARTER, 1 << 30);
-    let b = Proc::spawn(&member(&dir, "b", b_port, control, range));
+    let b = Proc::spawn_reporting(
+        &member(dir, "b", b_port, control, range),
+        std::process::Stdio::inherit(),
+    );
     [plane, a, b]
 }
 

@@ -23,7 +23,8 @@ async fn an_open_row(name: &str) -> (Shard, Shard, LiveReshardState) {
     let mut source = Shard::start(&format!("{name}-source")).await;
     let child = Shard::start(&format!("{name}-child")).await;
     add_row(&mut source, 0).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let state = catch_up_children_once(&state).await.unwrap();
     source.add_document(1, "text of row 1".to_string()).await;
     (source, child, state)
@@ -67,7 +68,8 @@ async fn a_cutover_of_documents_alone_asks_to_stop_the_writer() {
     let mut source = Shard::without_vectors("plain-cutover-source").await;
     let child = Shard::without_vectors("plain-cutover-child").await;
     source.add_document(0, "text of row 0".to_string()).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let state = catch_up_children_once(&state).await.unwrap();
     source.add_document(1, "text of row 1".to_string()).await;
     let refusal = require_every_row(&state).await.unwrap_err();

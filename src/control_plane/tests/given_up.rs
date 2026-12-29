@@ -1,0 +1,131 @@
+//! A primary an operator gave up (`give-up-copy`): the furthest ready replica in
+//! its log takes over, recorded as a forced promotion with what it gave up.
+
+use crate::control_plane::state::StoredAction;
+use crate::pb::ClusterPlan;
+
+use super::*;
+
+fn plane() -> DurableControlPlane {
+    DurableControlPlane::in_memory(ControlPolicy {
+        replication_factor: 3,
+        ..Default::default()
+    })
+}
+
+/// s0 over the whole hash space, as `role`, at clock `clock` of WAL generation
+/// 1 of `log`, with as many rows.
+fn copy(role: ShardReplicaRole, clock: u64, log: &str) -> ShardReplicaState {
+    ShardReplicaState {
+        slot_limit: Some(1 << 20),
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock,
+            log_id: log.into(),
+        }),
+        ..replica_state("s0", role, clock, 1, 0..=u64::MAX)
+    }
+}
+
+/// What node `a`'s agent reports once `give-up-copy` has recorded the removal.
+fn gone(clock: u64) -> ShardReplicaState {
+    ShardReplicaState {
+        ready: false,
+        removed: true,
+        role: ShardReplicaRole::Replica as i32,
+        ..copy(ShardReplicaRole::Primary, clock, "log-a")
+    }
+}
+
+/// a holds the primary at clock 100, b and c ready replicas at the clocks and in
+/// the logs given, reported in that order.
+fn three(b: (u64, &str), c: (u64, &str)) -> (DurableControlPlane, NodeLease) {
+    let plane = plane();
+    let [a, nb, nc] =
+        ["a", "b", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 100, "log-a"), 0);
+    report_replica(&plane, &nb, copy(ShardReplicaRole::Replica, b.0, b.1), 0);
+    report_replica(&plane, &nc, copy(ShardReplicaRole::Replica, c.0, c.1), 0);
+    plane.reconcile(false, 0).unwrap();
+    (plane, a)
+}
+
+fn primary_of(plan: &ClusterPlan) -> Option<(String, u64)> {
+    let mut copies = plan.replicas.iter();
+    let primary = copies.find(|copy| copy.role() == ShardReplicaRole::Primary)?;
+    Some((primary.node_id.clone(), primary.rows))
+}
+
+fn promotion_refusals(plan: &ClusterPlan) -> Vec<String> {
+    let refusals = plan.refused_actions.iter();
+    let promotions = refusals.filter(|it| it.kind() == PlacementActionKind::PromoteReplica);
+    promotions.map(|it| it.reason.clone()).collect()
+}
+
+/// b reported first, c is further along: c takes over, and the plan says that 5
+/// records were given up.
+#[test]
+fn the_furthest_replica_takes_over_from_a_given_up_primary() {
+    let (plane, a) = three((90, "log-a"), (95, "log-a"));
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("c".into(), 95)));
+    let [forced] = &plan.forced_promotions[..] else {
+        panic!("{:?}", plan.forced_promotions);
+    };
+    assert_eq!((&*forced.node_id, &*forced.replaced_node_id), ("c", "a"));
+    assert_eq!(forced.records_given_up, Some(5));
+    assert_eq!(promotion_refusals(&plan), Vec::<String>::new());
+}
+
+/// The plane lists a removal of a's copy, so the removal is its own, not an
+/// operator's: nothing is given up, and a replica that is behind stays one.
+#[test]
+fn a_removal_the_plane_listed_gives_nothing_up() {
+    let (plane, a) = three((90, "log-a"), (95, "log-a"));
+    plane.lock_state().unwrap().actions.push(StoredAction {
+        action_id: 77,
+        kind: PlacementActionKind::DropReplica as i32,
+        shard_id: "s0".into(),
+        peer_shard_id: String::new(),
+        peer_source_generation: 0,
+        source_node_id: "a".into(),
+        target_node_id: "a".into(),
+        source_generation: 7,
+        target_generation: 7,
+        hash_lo: 0,
+        hash_hi: u64::MAX,
+        reason: "test".into(),
+        child_slot_ranges: Vec::new(),
+    });
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("a".into(), 100)));
+    assert_eq!(plan.forced_promotions, []);
+    let refusals = promotion_refusals(&plan);
+    assert!(
+        refusals
+            .iter()
+            .any(|reason| reason.contains("has no primary: the primary on node \"a\"")),
+        "{refusals:?}"
+    );
+}
+
+/// Neither replica follows a's log: the shard stays without a primary, and the
+/// refusal names it and the log.
+#[test]
+fn a_given_up_primary_with_no_replica_in_its_log_is_not_replaced() {
+    let (plane, a) = three((100, "log-b"), (100, "log-c"));
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("a".into(), 100)));
+    assert_eq!(plan.forced_promotions, []);
+    assert_eq!(
+        promotion_refusals(&plan),
+        [
+            "shard \"s0\": its primary on node \"a\" was given up, and no ready replica follows \
+          its log \"log-a\" generation 1 (ready replicas on: b, c); force one with \
+          ForcePromoteReplica"
+        ]
+    );
+}

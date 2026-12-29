@@ -1,5 +1,6 @@
 //! Reconciliation: derive the desired routes and queue the actions toward them.
 
+mod given_up;
 mod placement;
 mod rebalance;
 mod refusals;
@@ -38,7 +39,7 @@ impl DurableControlPlane {
             .map(|replica| replica.shard_id.clone())
             .collect();
         for shard_id in shard_ids {
-            self.reconcile_shard(state, &shard_id)?;
+            self.reconcile_shard(state, &shard_id, now)?;
         }
         self.queue_merges(state)?;
         Self::queue_rebalance(state)?;
