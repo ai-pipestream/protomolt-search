@@ -18,7 +18,7 @@
 //!   every lock acquisition takes the read side, so an open does not overlap
 //!   a fork.
 //! - The child closes its inherited regular-file descriptors before it
-//!   execs (`close_regular_files_after_fork`). `Command::spawn` returning
+//!   execs (`close_files_and_ports_after_fork`). `Command::spawn` returning
 //!   does not mean the child has finished its close-on-exec sweep: with
 //!   the `clone(CLONE_VFORK)` spawn glibc uses, the kernel resumes the
 //!   parent when the child gives up the shared address space, which is
@@ -32,9 +32,13 @@
 //!   reports over a pipe the hook leaves open. The same probe with the
 //!   hook: 0 in 160,000.
 //!
-//! Regular files only: locks live on regular files, and the pipes std and
-//! tokio hold must survive (std reports an exec failure over one). The
-//! hook runs in the child of a multithreaded process, so it makes raw
+//! A UDP port is like such a lock: it is taken until the last copy of its
+//! socket is closed. So the hook closes the sockets that have a port, too, and
+//! a bind of a port that this process had before waits for the guard first.
+//! (A TCP listener is ended by name, see `crate::listener`.)
+//!
+//! Nothing else is closed: the pipes std and tokio hold must survive (std
+//! reports an exec failure over one). The hook runs in the child of a multithreaded process, so it makes raw
 //! system calls and makes no allocation.
 //!
 //! The lib test binary gets both layers under `cfg(test)`. An integration
@@ -81,7 +85,7 @@ fn spawn_guarded(command: &mut Command) -> std::io::Result<Child> {
         // only, which is what a child of a multithreaded process may do
         // between fork and exec.
         unsafe {
-            command.pre_exec(close_regular_files_after_fork);
+            command.pre_exec(close_files_and_ports_after_fork);
         }
     }
     // The guard covers all of `spawn`: the child's inherited
@@ -155,11 +159,30 @@ pub(crate) fn reexecution(mut runner: Command, marker: &str, test: &str) -> Comm
 /// files. Whatever the process closes, these keep open until they drop.
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) fn share_open_files(path: &std::path::Path) -> Vec<std::os::fd::OwnedFd> {
-    let path = path.canonicalize().unwrap();
+    share(&path.canonicalize().unwrap())
+}
+
+/// Second owners of the socket that listens on this loopback port.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn share_listener(port: u16) -> Vec<std::os::fd::OwnedFd> {
+    let addr = format!("0100007F:{port:04X}");
+    let sockets = std::fs::read_to_string("/proc/self/net/tcp").unwrap();
+    let listening = |line: &&str| {
+        let mut columns = line.split_whitespace().skip(1);
+        columns.next() == Some(&addr) && columns.nth(1) == Some("0A")
+    };
+    let line = sockets.lines().find(listening).expect("a listener");
+    let inode = line.split_whitespace().nth(9).unwrap();
+    share(std::path::Path::new(&format!("socket:[{inode}]")))
+}
+
+/// Second owners of what `/proc/self/fd` names `target`.
+#[cfg(all(test, target_os = "linux"))]
+fn share(target: &std::path::Path) -> Vec<std::os::fd::OwnedFd> {
     let shared: Vec<_> = std::fs::read_dir("/proc/self/fd")
         .unwrap()
         .flatten()
-        .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|target| target == path))
+        .filter(|entry| std::fs::read_link(entry.path()).is_ok_and(|it| it == target))
         .map(|entry| {
             let number = entry.file_name().to_str().unwrap().parse().unwrap();
             // SAFETY: the caller has the file open through this call, so the
@@ -169,7 +192,7 @@ pub(crate) fn share_open_files(path: &std::path::Path) -> Vec<std::os::fd::Owned
                 .unwrap()
         })
         .collect();
-    assert!(!shared.is_empty(), "{} is not open", path.display());
+    assert!(!shared.is_empty(), "{} is not open", target.display());
     shared
 }
 
@@ -190,13 +213,14 @@ pub fn without_core_files(program: impl AsRef<std::ffi::OsStr>) -> Command {
 #[cfg(target_os = "linux")]
 const MAX_CHILD_DESCRIPTORS: usize = 4096;
 
-/// Close every inherited descriptor from 3 up that is a regular file.
+/// Close every inherited descriptor from 3 up that is a regular file or a
+/// socket that can have a port.
 /// Runs in the child between fork and exec: `/proc/self/fd` is read with
 /// `getdents64` into a fixed buffer, the names are decimal descriptor
-/// numbers parsed by hand, and each regular file is closed. Errors are
+/// numbers parsed by hand, and each of these is closed. Errors are
 /// raw `errno` values, since building an error message would allocate.
 #[cfg(target_os = "linux")]
-fn close_regular_files_after_fork() -> std::io::Result<()> {
+fn close_files_and_ports_after_fork() -> std::io::Result<()> {
     use std::io::Error;
     // SAFETY: raw system calls on descriptors this process owns; the
     // buffer is read only within the byte count `getdents64` returned and
@@ -261,14 +285,39 @@ fn close_regular_files_after_fork() -> std::io::Result<()> {
         libc::close(dir);
         for &descriptor in &descriptors[..count] {
             let mut stat: libc::stat = std::mem::zeroed();
-            if libc::fstat(descriptor, &mut stat) == 0
-                && (stat.st_mode & libc::S_IFMT) == libc::S_IFREG
-            {
+            if libc::fstat(descriptor, &mut stat) != 0 {
+                continue;
+            }
+            let is_held = match stat.st_mode & libc::S_IFMT {
+                libc::S_IFREG => true,
+                libc::S_IFSOCK => can_have_a_port(descriptor),
+                _ => false,
+            };
+            if is_held {
                 libc::close(descriptor);
             }
         }
     }
     Ok(())
+}
+
+/// Whether this socket is of the internet families. Makes one system call.
+#[cfg(target_os = "linux")]
+fn can_have_a_port(descriptor: i32) -> bool {
+    let mut family: libc::c_int = 0;
+    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the kernel writes at most `length` bytes, the size of `family`.
+    let asked = unsafe {
+        let family = std::ptr::from_mut(&mut family).cast();
+        libc::getsockopt(
+            descriptor,
+            libc::SOL_SOCKET,
+            libc::SO_DOMAIN,
+            family,
+            &mut length,
+        )
+    };
+    asked == 0 && matches!(family, libc::AF_INET | libc::AF_INET6)
 }
 
 #[cfg(test)]
@@ -314,6 +363,35 @@ mod tests {
         drop(kept);
         again.try_lock().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A child has none of the sockets with a port, though these here are not
+    /// closed on exec, and keeps the others.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_spawned_child_has_no_inherited_port() {
+        use std::net::{TcpListener, UdpSocket};
+        use std::os::fd::{AsRawFd, OwnedFd};
+        use std::os::unix::net::UnixStream;
+        let (unix, _other) = UnixStream::pair().unwrap();
+        let sockets: [OwnedFd; 3] = [
+            TcpListener::bind("127.0.0.1:0").unwrap().into(),
+            UdpSocket::bind("127.0.0.1:0").unwrap().into(),
+            unix.into(),
+        ];
+        let names = sockets.each_ref().map(|socket| {
+            // SAFETY: the number names a descriptor that this test owns.
+            let cleared = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_SETFD, 0) };
+            assert_eq!(cleared, 0);
+            std::fs::read_link(format!("/proc/self/fd/{}", socket.as_raw_fd())).unwrap()
+        });
+        let output = Command::new("/bin/sh")
+            .args(["-c", "readlink /proc/$$/fd/*; exit 0"])
+            .output_guarded()
+            .unwrap();
+        let listed = String::from_utf8(output.stdout).unwrap();
+        let is_there = names.map(|name| listed.contains(name.to_str().unwrap()));
+        assert_eq!(is_there, [false, false, true], "{listed}");
     }
 
     /// Hold the lock, drop it and take it again through a fresh open, again

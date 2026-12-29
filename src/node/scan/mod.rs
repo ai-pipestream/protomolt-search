@@ -287,6 +287,9 @@ impl NodeServiceImpl {
             return None;
         }
         Some(tokio::spawn(async move {
+            // The socket of a lane that ended before can still be with a child.
+            #[cfg(any(test, feature = "fork-guard"))]
+            drop(crate::test_support::lock_handoff());
             let socket = match tokio::net::UdpSocket::bind(addr).await {
                 Ok(socket) => socket,
                 Err(e) => {

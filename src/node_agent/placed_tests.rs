@@ -13,10 +13,15 @@ pub(super) fn free_port_run() -> u16 {
 }
 
 pub(super) fn tcp_free(port: u16) -> bool {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    listener.is_ok_and(|it| {
+        crate::listener::end_listening(&it);
+        true
+    })
 }
 
 fn udp_free(port: u16) -> bool {
+    drop(crate::test_support::lock_handoff());
     UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
