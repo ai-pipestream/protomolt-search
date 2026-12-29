@@ -3,7 +3,7 @@
 
 use super::closed_tests::over;
 use super::lifecycle_tests::channel_to;
-use super::moves_tests::{lose, Move, Writes};
+use super::moves_tests::{lose, on_record_as_primary, Move, Writes};
 use super::split::retry_tests::{add_rows, agent_with, directory, filled, ROWS};
 use super::{NodeAgent, PlacedShard, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
@@ -98,8 +98,9 @@ async fn a_node_that_had_the_shard_once_takes_no_rows_for_its_new_copy() {
 }
 
 /// `a` was lost for a while, `c` took over and got a row, and then `c` was lost and
-/// `a` was the primary again. So `c` has a row of its own, also when both count as
-/// many, and the log of `a` alone does not make its copy whole.
+/// an operator made `a` the primary again, giving up that row: the plane does not
+/// promote a copy that lacks a write. So `c` has a row of its own, also when both
+/// count as many, and the log of `a` alone does not make its copy whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
     for rows_since in [1, 0] {
@@ -111,6 +112,7 @@ async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
         it.a.register().await.unwrap();
         it.a.report_all().await.unwrap();
         it.lose(&it.c).await;
+        on_record_as_primary(&mut ClusterControlClient::new(it.plane.clone()), "s0", "a").await;
         assert_eq!(it.primary().await, "a");
         it.taken.lock().unwrap().clear();
         for _ in 0..rows_since {
