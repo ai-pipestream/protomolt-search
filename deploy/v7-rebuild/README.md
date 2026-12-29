@@ -239,6 +239,9 @@ corpus embeddings), `EMBED_SIMILARITY` (`dot_product`, `max_inner_product`
 or `cosine`) and `EMBED_NORMALIZE` (`true` or `false`); the dimension is
 `DIM`. A node stage stops at once when one is unset. A dense quality
 profile or execution policy then has to name the same `EMBED_MODEL`.
+The `calibrate` and `ingest` stages pass `EMBED_MODEL` to `court_ingest`
+only when `$EMB` has no `$EMB.model` record beside it, and then require
+it; with a record, `court_ingest` takes the model from the record.
 
 The vector backend has no default either. Set `VECTOR_BACKEND` to `hnsw` or
 `turbovec`, and with `hnsw` also `HNSW_M` and `HNSW_EF_CONSTRUCTION`. The

@@ -383,7 +383,7 @@ async fn shards_that_do_not_open_are_not_gone() {
 /// to it until it says so, and to the other copy from then on.
 #[tokio::test]
 async fn the_plane_routes_to_the_other_copy_once_it_hears_that_one_is_gone() {
-    let plane = DurableControlPlane::in_memory(ControlPolicy::default());
+    let plane = DurableControlPlane::in_memory(ControlPolicy::default()).with_a_still_clock();
     let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
     let channel = channel_to(service);
     let agent = agent_over(channel.clone(), "routes");

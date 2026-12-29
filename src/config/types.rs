@@ -87,9 +87,17 @@ pub struct NodeMembershipConfig {
     pub lag_bound: u64,
 }
 
+/// One distributed TurboVec collection behind the coordinator.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusteredTurboVecConfig {
+    pub transport: ClusteredTransportConfig,
+    /// The sealed rows of every product shard its vectors were read from.
+    pub built_from: crate::pb::BackendRows,
+}
+
 /// Product-level transport to one distributed TurboVec collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ClusteredTurboVecConfig {
+pub enum ClusteredTransportConfig {
     /// The global heap and topology owner execute in this process; only shard
     /// node calls cross the network.
     InProcess {

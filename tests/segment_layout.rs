@@ -8,6 +8,7 @@ mod common;
 #[path = "segment_layout/union_fixture.rs"]
 mod union_fixture;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::start_empty_node;
@@ -29,6 +30,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "segment_layout/in_memory_shards_stay_in_heap_whatever_the_layout_says.rs"]
+mod in_memory_shards_stay_in_heap_whatever_the_layout_says;
 #[path = "common/ingest.rs"]
 mod ingest;
 use ingest::ingest;
@@ -432,18 +435,6 @@ fn the_union_index_equals_one_image_over_the_same_rows() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn in_memory_shards_stay_in_heap_whatever_the_layout_says() {
-    // A shard without an index path has no catalog to seal into: it
-    // stays the heap store it always was.
-    let (addr, handle) = start_empty_node(config(None)).await;
-    assert_eq!(ingest_courts(&addr, BATCHES[0]).await, 3);
-    assert!(!flush(&addr).await, "nothing persists without a path");
-    let c = coordinator(&addr);
-    assert_eq!(bm25(&c, probes()[0].clone()).await.hits.len(), 3);
-    handle.abort();
-}
-
 /// A sealed segment's vector image serves mapped (the default) with the
 /// hits and scores of the same shard served from memory, bit for bit,
 /// through Search (docs/mmap-vectors.md).
@@ -476,6 +467,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus.clone(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -495,7 +487,7 @@ async fn sealed_segments_serve_mapped_and_equal_the_heap_load_bit_for_bit() {
     for q in 0..docs.len() {
         let request = SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             k: 5,
             vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
             ..Default::default()

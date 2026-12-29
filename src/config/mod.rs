@@ -57,7 +57,8 @@ pub use self::raft::{
 };
 pub use self::shard_map::{load_placement_tree, load_shard_map, ShardMap, ShardMapShard};
 pub use self::types::{
-    ClusteredTurboVecConfig, CollectionConfig, DemoConfig, NodeMembershipConfig, ShardConfig,
+    ClusteredTransportConfig, ClusteredTurboVecConfig, CollectionConfig, DemoConfig,
+    NodeMembershipConfig, ShardConfig,
 };
 
 use std::net::SocketAddr;

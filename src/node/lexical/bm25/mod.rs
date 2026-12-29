@@ -25,6 +25,7 @@ pub(in crate::node) fn bm25_scoring_fingerprint(start: &Bm25Start) -> String {
     canonical.min_score = 0.0;
     canonical.expected_stats_epoch = 0;
     canonical.expected_stats_incarnation.clear();
+    canonical.as_of = None;
     canonical.facet_fields.clear();
     canonical.map_facet_fields.clear();
     canonical.range_facet_fields.clear();

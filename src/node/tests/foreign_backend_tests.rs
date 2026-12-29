@@ -45,8 +45,11 @@ fn graph_shard(path: &Path, rows: usize) {
     for row in 0..rows {
         let mut vector = vec![0.0; DIM];
         vector[row % DIM] = 1.0;
-        node.apply_batch(AddVectorsRequest::vectors_only(vector, DIM as u32), None)
-            .unwrap();
+        node.apply_batch(
+            AddVectorsRequest::vectors_only(vector, DIM as u32, crate::harness::TEST_MODEL),
+            None,
+        )
+        .unwrap();
     }
     node.flush_index().unwrap();
 }

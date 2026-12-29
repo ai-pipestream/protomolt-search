@@ -45,10 +45,13 @@ pub(super) fn read_backend_and_next_claim(
     Ok((backend, next_claim))
 }
 
+/// Serve `prepared`. `retired` names the rows that went when every other
+/// row stays live and under its id; `None` says rows may be numbered anew.
 pub(super) fn install_prepared_serving_state(
     guard: &mut ShardState,
     prepared: PreparedServingState,
     stats_epoch: u64,
+    retired: Option<Vec<u64>>,
 ) {
     guard.index = prepared.index;
     guard.exact_vectors = prepared.exact;
@@ -59,8 +62,36 @@ pub(super) fn install_prepared_serving_state(
     guard.parents = None;
     guard.unsealed = Default::default();
     guard.stats_epoch = stats_epoch;
-    guard.advance_rows_revision();
+    match retired {
+        // An append: the rows' version stays, as for any other.
+        Some(ids) if ids.is_empty() => {}
+        Some(ids) => guard.advance_rows_revision_retiring(&ids),
+        None => guard.advance_rows_revision(),
+    }
     guard.files_current = false;
+}
+
+/// The ids of the rows `retirements` names, resolved against `set`, without
+/// those that `before` has as deleted already and so do not go now. A row
+/// update puts new segments after the rows of `set`, so all others keep theirs.
+fn retired_ids(
+    set: &OpenedSegmentSet,
+    retirements: &[SegmentRowRetirement],
+    slot_offset: u64,
+    before: &ShardState,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for i in 0..set.len() {
+        let segment = set.metadata(i);
+        for retirement in retirements {
+            if retirement.segment_id == segment.segment_id {
+                let rows = retirement.rows.iter().map(|row| segment.base_label + row);
+                let still_there = rows.filter(|row| !before.live_docs.is_deleted(*row as usize));
+                ids.extend(still_there.map(|row| slot_offset + row));
+            }
+        }
+    }
+    ids
 }
 
 impl NodeServiceImpl {
@@ -260,7 +291,8 @@ impl NodeServiceImpl {
             }
             Status::failed_precondition(error)
         })?;
-        install_prepared_serving_state(&mut guard, prepared, next_claim.epoch);
+        let retired = retired_ids(&old_set, retirements, self.config.slot_offset, &guard);
+        install_prepared_serving_state(&mut guard, prepared, next_claim.epoch, Some(retired));
         if let Some(source) = projection {
             self.verify_projection_decision(source, &catalog, intent.as_ref())?;
         }

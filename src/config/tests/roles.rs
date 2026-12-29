@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
-use super::{args, with};
-use crate::config::{parse, ClusteredTurboVecConfig, Role};
+use super::{args, config_flag, temp_file, with};
+use crate::config::{parse, ClusteredTransportConfig, ClusteredTurboVecConfig, Role};
+use crate::pb::{BackendRows, SealedRows};
 use crate::MAX_MESSAGE_BYTES;
 
 const COORDINATOR: [&str; 2] = ["--role=coordinator", "--nodes=127.0.0.1:50051"];
@@ -65,41 +66,51 @@ fn each_role_needs_something_to_serve() {
 
 #[test]
 fn clustered_turbovec_transports_are_explicit_and_exclusive() {
-    let external = parse(&with(
-        &COORDINATOR,
-        &["--turbovec-coordinator=127.0.0.1:51050"],
-    ))
-    .unwrap();
+    let digest = "0a".repeat(32);
+    let rows = format!("--turbovec-cluster-built-from=0 25 {digest},100 7 {digest}");
+    let built_from = BackendRows {
+        shards: [(0, 25), (100, 7)]
+            .map(|(first_id, rows)| SealedRows {
+                first_id,
+                rows,
+                sha256: digest.clone(),
+            })
+            .to_vec(),
+    };
+    let external = "--turbovec-coordinator=127.0.0.1:51050";
+    let configured = |flags: &[&str]| parse(&with(&COORDINATOR, flags)).unwrap();
     assert_eq!(
-        external.clustered_turbovec,
-        Some(ClusteredTurboVecConfig::External {
-            endpoint: "http://127.0.0.1:51050".to_string(),
+        configured(&[external, &rows]).clustered_turbovec,
+        Some(ClusteredTurboVecConfig {
+            transport: ClusteredTransportConfig::External {
+                endpoint: "http://127.0.0.1:51050".to_string(),
+            },
+            built_from: built_from.clone(),
         })
     );
     let nodes = "--turbovec-cluster-nodes=127.0.0.1:52051 shard-a 7";
-    let error = parse(&with(&COORDINATOR, &[nodes])).unwrap_err();
-    assert!(error.contains("requires turbovec_cluster_state"), "{error}");
-    let embedded = parse(&with(
-        &COORDINATOR,
-        &[nodes, "--allow-ephemeral-turbovec-cluster"],
-    ))
-    .unwrap();
+    let ephemeral = "--allow-ephemeral-turbovec-cluster";
     assert_eq!(
-        embedded.clustered_turbovec,
-        Some(ClusteredTurboVecConfig::InProcess {
-            nodes: vec!["127.0.0.1:52051 shard-a 7".to_string()],
-            state: None,
-            allow_ephemeral: true,
+        configured(&[nodes, ephemeral, &rows]).clustered_turbovec,
+        Some(ClusteredTurboVecConfig {
+            transport: ClusteredTransportConfig::InProcess {
+                nodes: vec!["127.0.0.1:52051 shard-a 7".to_string()],
+                state: None,
+                allow_ephemeral: true,
+            },
+            built_from,
         })
     );
-    let both = parse(&with(
-        &COORDINATOR,
-        &[
-            "--turbovec-coordinator=127.0.0.1:51050",
-            "--turbovec-cluster-nodes=127.0.0.1:52051",
-        ],
-    ));
-    assert!(both.unwrap_err().contains("not both"));
+    for (flags, refusal) in [
+        (&[nodes, &rows][..], "requires turbovec_cluster_state"),
+        (&[external, nodes, &rows], "not both"),
+        (&[external], "requires built_from"),
+        (&[nodes, ephemeral], "requires built_from"),
+        (&[rows.as_str()], "without a clustered TurboVec backend"),
+    ] {
+        let error = parse(&with(&COORDINATOR, flags)).unwrap_err();
+        assert!(error.contains(refusal), "{error}");
+    }
 }
 
 #[test]
@@ -362,4 +373,21 @@ fn demo_vectors_are_the_width_of_the_declared_embedding() {
             && error.contains("is 128 (--vector-embedding-dims)"),
         "{error}"
     );
+}
+
+/// A node that is named twice is refused at the start, not in each search.
+#[test]
+fn a_node_that_is_named_twice_fails() {
+    for nodes in ["--nodes=a:1,b:1,a:1", "--nodes=a:1,b:1,http://a:1"] {
+        let error = parse(&args(&["--role=coordinator", nodes])).unwrap_err();
+        let both = "shards 0 and 2 are both at http://a:1";
+        assert!(error.contains(both), "{error}");
+    }
+    let path = temp_file(
+        "pipestream_search_node_twice",
+        "role = \"coordinator\"\nnodes = [\"a:1\", \"a:1\"]\n",
+    );
+    let error = parse(&args(&[&config_flag(&path)])).unwrap_err();
+    let _ = std::fs::remove_file(&path);
+    assert!(error.contains("shards 0 and 1 are both at"), "{error}");
 }

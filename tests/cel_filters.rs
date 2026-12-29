@@ -868,10 +868,8 @@ fn cel_filtered_pruned_matches_exhaustive_bitwise() {
     let cols = ReaderCols(&reader);
     let pred = build_cel_pruned_predicate(&reader, n);
     let doc_filter = DocFilter {
-        deleted: None,
-        geo: Default::default(),
         pred: Some(pred.clone()),
-        phrase: Vec::new(),
+        ..Default::default()
     };
     let filter_ctx: bm25::FilterCtx = Some((&doc_filter, &cols as &dyn NumericRead));
     let terms: Vec<String> = ["a", "b", "c"].iter().map(|s| s.to_string()).collect();

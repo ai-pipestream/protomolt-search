@@ -1,6 +1,7 @@
 //! Shared shard seeding, concurrent mutation writer, and compaction RPC helpers.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// Rows ingested before the first compaction.
 pub(crate) const N: usize = 1_200;
@@ -148,6 +149,7 @@ pub(crate) async fn add_vector(
     let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
         row.vector.clone(),
         DIM as u32,
+        TEST_MODEL,
     )]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,

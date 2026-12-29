@@ -70,6 +70,8 @@ impl CoordinatorServiceImpl {
             #[cfg(feature = "net")]
             clustered_vectors: None,
             clustered_vector_field: String::new(),
+            #[cfg(feature = "net")]
+            clustered_built_from: Default::default(),
             clustered_embedding: None,
             dense_quality_profile: None,
             synonyms: None,
@@ -282,13 +284,19 @@ impl CoordinatorServiceImpl {
     /// shard of this coordinator sees a clustered read, so the coordinator
     /// itself refuses a read whose `embedding_model` is missing or differs,
     /// as a node does for its own vectors.
+    ///
+    /// `built_from` is what the collection was built from. A shard it does
+    /// not name, or that holds other rows by now, is left out of every read
+    /// of the collection.
     pub fn with_clustered_turbovec(
         mut self,
         backend: ClusteredTurboVecBackend,
         vector_field: &str,
         embedding: crate::pb::VectorEmbedding,
+        built_from: crate::pb::BackendRows,
     ) -> Self {
         self.clustered_vectors = Some(backend);
+        self.clustered_built_from = Arc::new(built_from);
         self.clustered_vector_field = vector_field.to_string();
         self.clustered_embedding = Some(embedding);
         self

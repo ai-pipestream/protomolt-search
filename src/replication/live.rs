@@ -10,7 +10,7 @@ use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBin
 use crate::pb::{ReadWalRequest, ReadWalResponse};
 
 use super::child_tail::ChildTail;
-use super::{client, health_of, vector_row, LiveChild, LiveReshardState};
+use super::{client, from_source_model, health_of, vector_row, LiveChild, LiveReshardState};
 
 #[cfg(test)]
 #[path = "live_tests.rs"]
@@ -87,6 +87,8 @@ struct LivePrefix {
 /// the last point of the log where no row lacked a part it still gets.
 struct LiveTail {
     updated: LiveReshardState,
+    /// The embedding the source declares, named on each vector batch.
+    source: Option<crate::pb::VectorEmbedding>,
     children: Vec<ChildTail>,
 }
 
@@ -112,7 +114,7 @@ pub async fn catch_up_children_once(state: &LiveReshardState) -> Result<LiveResh
                 .to_string(),
         );
     }
-    let mut tail = LiveTail::open(state).await?;
+    let mut tail = LiveTail::open(state, source_health.vector_embedding.clone()).await?;
     let stream = client(&state.source)?
         .read_wal(ReadWalRequest {
             generation: state.source_wal_generation,
@@ -148,13 +150,17 @@ async fn verify_documents(state: &LiveReshardState, documents: u64) -> Result<()
 }
 
 impl LiveTail {
-    async fn open(state: &LiveReshardState) -> Result<Self, String> {
+    async fn open(
+        state: &LiveReshardState,
+        source: Option<crate::pb::VectorEmbedding>,
+    ) -> Result<Self, String> {
         let mut children = Vec::with_capacity(state.children.len());
         for child in &state.children {
             children.push(ChildTail::open(child).await?);
         }
         Ok(Self {
             updated: state.clone(),
+            source,
             children,
         })
     }
@@ -254,7 +260,7 @@ impl LiveTail {
             .enumerate()
         {
             let child = &mut self.children[self.updated.route(key)?];
-            let row = vector_row(&batch, offset, vector);
+            let row = from_source_model(vector_row(&batch, offset, vector), self.source.as_ref())?;
             child
                 .take_vector(add.first_id + offset as u64, row, key)
                 .await?;

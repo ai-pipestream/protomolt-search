@@ -62,7 +62,7 @@ async fn add_documents(
 
 async fn add_vectors(client: &mut NodeServiceClient<Channel>, rows: usize) -> Result<u64, Status> {
     let vectors = harness::unit_vectors(rows, DIM, 0xADD);
-    let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+    let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, harness::TEST_MODEL);
     let response = client.add_vectors(tokio_stream::iter([batch])).await?;
     Ok(response.into_inner().added)
 }

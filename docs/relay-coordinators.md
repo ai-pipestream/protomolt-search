@@ -226,6 +226,12 @@ diagnostics are unserved named in `layout`, which starts with `relay
 over N children`. Knobs, metrics, and the recent-request ring are the
 relay process's own.
 
+The check of a clustered vector backend's record (`CheckBackendRows`). The
+whole record goes to every child, each finds its own shard in it, and the
+answer has the children's interval, with their deleted rows summed. One
+child whose rows the record no longer has refuses the call for the relay's
+whole interval ([why](clustered-turbovec.md#a-backend-that-is-out-of-date)).
+
 The fetches by id (`GetDocuments`, `ResolveParents`, `FetchValues`). Each
 id goes to the child whose slot range holds it (the ranges come from the
 children's health reports, as the rescore routes read them), and the

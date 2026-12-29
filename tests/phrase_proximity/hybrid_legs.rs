@@ -67,7 +67,9 @@ pub(super) async fn vector_node(
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vectors, DIM as u32,
+            vectors,
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
         )]))
         .await
         .unwrap();

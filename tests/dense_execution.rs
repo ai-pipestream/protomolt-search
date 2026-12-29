@@ -8,6 +8,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_node, unit_vectors};
@@ -81,10 +82,7 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
                 slot_offset: (shard * per_shard) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 facet_fields: vec!["court".to_string()],
-                ..pipestream_search::harness::stated_embedding(
-                    pipestream_search::harness::TEST_MODEL,
-                    DIM,
-                )
+                ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
             },
         )
         .await;
@@ -111,6 +109,7 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
         vtx.send(AddVectorsRequest::vectors_only(
             corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -154,7 +153,7 @@ fn fake_policy(fingerprint: &str, corpus_fp: &str, generation: u64) -> Vec<u8> {
     DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "court-ann-v2".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         provider_backend: fake_ann::BACKEND_KIND.into(),
         scoring_fingerprint: fingerprint.into(),
         corpus_generation: generation,

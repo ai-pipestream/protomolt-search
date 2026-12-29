@@ -1,5 +1,6 @@
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
@@ -133,6 +134,7 @@ fn coordinator(address: String) -> CoordinatorServiceImpl {
 #[tokio::test]
 async fn exact_map_filters_and_values_distinguish_adjacent_large_integers() {
     let (address, server) = common::start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         facet_fields: vec!["row".into()],
         map_integer_fields: vec!["signed".into()],
@@ -360,6 +362,7 @@ async fn exact_map_queries_survive_sealing_reopen_and_nested_relays() {
     let vectors = common::unit_vectors(SIGNED.len(), 8, 23411);
     let (shift, scale) = common::fit_calibration(8, 4, &common::unit_vectors(64, 8, 23412));
     let config = NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(8),
         index_path: Some(root.join("segments.tv")),
         wal: true,
         wal_buckets: 2,
@@ -389,6 +392,7 @@ async fn exact_map_queries_survive_sealing_reopen_and_nested_relays() {
             .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
                 vectors[range.start * 8..range.end * 8].to_vec(),
                 8,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -427,6 +431,7 @@ async fn empty_map_columns_retain_types_across_relay_projection_checks() {
     let mut servers = Vec::new();
     for signed in [false, true] {
         let (address, server) = common::start_empty_node(NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             map_integer_fields: if signed { vec!["value".into()] } else { vec![] },
             map_unsigned_integer_fields: if signed { vec![] } else { vec!["value".into()] },
@@ -482,6 +487,7 @@ async fn integer_map_queries_compose_across_children_with_missing_columns() {
     let mut servers = Vec::new();
     for child in 0..3 {
         let mut config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["row".into()],
             ..Default::default()

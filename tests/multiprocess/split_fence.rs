@@ -67,7 +67,11 @@ fn membership_args(dir: &Path) -> [String; 3] {
 
 async fn write_a_row(addr: &str) -> Result<(), tonic::Status> {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
-    let row = AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 0x5EED), 0);
+    let row = AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, 0x5EED),
+        0,
+        "multiprocess-unit-vectors",
+    );
     let added = client.add_vectors(tokio_stream::iter([row])).await;
     added.map(|_| ())
 }

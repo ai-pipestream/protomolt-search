@@ -63,6 +63,7 @@ async fn the_remote_path_sets_up_the_named_graph() {
         .collect();
     let mut args = vec![
         format!("--nodes={}", list.join(",")),
+        format!("--embedding-model={}", super::MODEL),
         format!("--analysis-addr={analysis}"),
     ];
     args.extend(hnsw_args());
@@ -147,6 +148,7 @@ async fn a_resumed_shard_of_another_setup_stops_the_run() {
     resume::left_behind(&addr, &rows, &rows[..90], 61).await;
     let mut args = vec![
         format!("--nodes={}", addr.trim_start_matches("http://")),
+        format!("--embedding-model={}", super::MODEL),
         format!("--analysis-addr={analysis}"),
         "--resume".into(),
     ];
