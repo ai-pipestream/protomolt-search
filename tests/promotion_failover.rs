@@ -515,3 +515,52 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
     assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
     assert_eq!(counts(&copy).await.1, docs as u64);
 }
+
+/// a compacts the shard, whose log is numbered anew then. b gets the new image
+/// and reads five more rows that a acknowledges; c, which has all from before,
+/// still waits for its image. a is lost before it reports those rows. Both
+/// copies have all that a reported last, and only b has the five rows: it has
+/// to take over, although c stands at a higher clock of the log before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_copy_with_the_rows_since_a_compaction_takes_over() {
+    let c = cluster("since-compaction", 1, 3, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
+    let b = c.placed_agent("b", 60_000).await;
+    c.copies(&b, 1).await;
+    let cc = c.placed_agent("c", 60_000).await;
+    c.copies(&cc, 1).await;
+    let addr = &c.addrs_a[0];
+    delete(addr, 0..10).await;
+    flush(addr).await;
+    c.a.report_all().await.unwrap();
+    for n in [&b, &cc] {
+        n.run_once().await.unwrap();
+        n.report_all().await.unwrap();
+    }
+    let compact = CompactShardRequest::default();
+    client(addr).await.compact_shard(compact).await.unwrap();
+    c.a.report_all().await.unwrap();
+    c.copies(&b, 2).await;
+    ingest_documents(addr, DOCS..DOCS + 5).await;
+    flush(addr).await;
+    let _ = b.run_once().await;
+    b.report_all().await.unwrap();
+    cc.report_all().await.unwrap();
+    let live = (DOCS - 10 + 5) as u64;
+    assert_eq!(counts(&b.shard_addr("s0").unwrap()).await.2, live);
+
+    beat.stop().await;
+    c.kill_a();
+    tokio::time::sleep(LEASE_ENDS).await;
+    let plan = reconcile(&c.control).await;
+    let positions: Vec<_> = (plan.replicas.iter())
+        .map(|it| (&it.node_id, it.rows, it.log_position.as_ref().map(|at| at.clock)))
+        .collect();
+    let route = c.route(0);
+    assert_eq!(
+        (role(&plan, "s0", "b"), counts(&route).await.2),
+        ("primary", live),
+        "{positions:?} {}",
+        refusals(&plan)
+    );
+}
