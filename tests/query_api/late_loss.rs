@@ -229,12 +229,13 @@ async fn a_shard_that_fails_a_boost_signal_of_a_query_fails_the_query() {
 async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
-    let search = |request: SearchRequest| async {
+    let ask = async |coordinator: &CoordinatorServiceImpl, request: SearchRequest| {
         coordinator
             .search(Request::new(request))
             .await
             .map(|response| response.into_inner())
     };
+    let search = |request: SearchRequest| ask(&coordinator, request);
     let plain = SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -284,14 +285,15 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
     assert_eq!(error.code(), down, "{error}");
     assert!(error.message().contains(nobody), "{error}");
 
-    // The same in one pass with a floor out: shard 0 fails at once and
-    // shard 1 once it has raised the floor.
+    // The same with one answer per shard, in one pass with a floor out:
+    // shard 0 fails at once and shard 1 once it has raised the floor.
+    let one_answer = coordinator.clone().with_stream_search(false);
     let before = fleet.shard_0_calls.calls("SearchShard");
     fleet.shard_0_calls.refuse("SearchShard", down);
     fleet
         .faults
         .floor_then_refuse(f32::MAX, down, &fleet.shard_0_calls, before + 1);
-    let error = search(plain).await.expect_err("no shard answers");
+    let error = ask(&one_answer, plain).await.expect_err("no shard answers");
     fleet.shard_0_calls.heal();
     fleet.faults.heal();
     assert_eq!(error.code(), down, "{error}");
