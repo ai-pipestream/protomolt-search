@@ -4,6 +4,7 @@ mod analysis;
 mod balance;
 mod closed;
 mod compacted;
+mod former_primaries;
 mod given_up;
 mod late_reports;
 mod leftover_copies;

@@ -93,6 +93,7 @@ impl DurableControlPlane {
             removed: false,
             given_up: false,
             configured: false,
+            is_of_an_earlier_primary: false,
         })
     }
 

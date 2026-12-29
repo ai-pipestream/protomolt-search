@@ -1,0 +1,278 @@
+//! A node that had the primary copy is back with the rows that it had, and another one
+//! has taken more since. The old copy doesn't answer for the new one, and doesn't lead
+//! again in its place.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use super::*;
+use crate::control_plane::state::{replica_key, ActionSpec};
+use crate::pb::{ClusterPlan, LogPosition, PlacementAction};
+use PlacementActionKind::{CopyReplica, DropReplica, PromoteReplica};
+use ShardReplicaRole::{Primary, Replica};
+
+/// The first lease of the first node has ended.
+const BACK: u64 = 10_500;
+/// The leases of `BACK` have ended, too.
+const LATER: u64 = 21_000;
+
+/// `b` has 150 rows of `s0`. The node named by `first` had its primary copy once, and
+/// has 100 of them. `c` is free.
+struct Cluster {
+    dir: std::path::PathBuf,
+    plane: DurableControlPlane,
+    first: NodeLease,
+    b: NodeLease,
+    c: NodeLease,
+    /// The log that `b` writes.
+    log: Option<&'static str>,
+}
+
+fn policy() -> ControlPolicy {
+    ControlPolicy {
+        replication_factor: 2,
+        ..Default::default()
+    }
+}
+
+fn join(plane: &DurableControlPlane, id: &str, now: u64) -> NodeLease {
+    register(plane, id, &format!("http://{id}"), id, now)
+}
+
+/// A copy at the end of `log`, or one that does not say where it stands.
+fn copy_of(role: ShardReplicaRole, rows: u64, log: Option<&str>) -> ShardReplicaState {
+    let mut copy = replica_state("s0", role, rows, 1, 0..=u64::MAX);
+    let position = copy.log_position.take().unwrap();
+    copy.log_position = log.map(|log| LogPosition {
+        log_id: log.into(),
+        ..position
+    });
+    copy.slot_limit = Some(1 << 20);
+    copy
+}
+
+fn drain(plane: &DurableControlPlane, node: &NodeLease) {
+    let request = DrainNodeRequest {
+        collection: String::new(),
+        node_id: node.node_id.clone(),
+        lease_token: node.lease_token,
+    };
+    plane.drain(request, BACK).unwrap();
+}
+
+/// Where searches go: to the primary, or to the replica when that is slow or gone.
+fn route(plan: &ClusterPlan) -> (&str, &str) {
+    let [route] = &plan.topology[..] else {
+        panic!("{:?}", plan.topology);
+    };
+    (node_at(&route.addr), node_at(&route.replica))
+}
+
+fn node_at(addr: &str) -> &str {
+    addr.strip_prefix("http://").unwrap_or(addr)
+}
+
+fn primary(plan: &ClusterPlan) -> (&str, u64) {
+    let mut copies = plan.replicas.iter();
+    let primary = copies.find(|copy| copy.role() == Primary).unwrap();
+    (&primary.node_id, primary.rows)
+}
+
+fn action(plan: &ClusterPlan, kind: PlacementActionKind) -> PlacementAction {
+    let mut actions = plan.actions.iter();
+    let action = actions.find(|action| action.kind() == kind);
+    action.unwrap_or_else(|| panic!("{plan:?}")).clone()
+}
+
+impl Cluster {
+    /// The first node says that its copy stands in the log `old`, if that is one.
+    fn new(first: &str, log: Option<&'static str>, old: Option<&str>) -> Self {
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("control-former-{}-{count}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let plane = DurableControlPlane::open(dir.join("control.json"), policy()).unwrap();
+        let [a, b] = [first, "b"].map(|id| join(&plane, id, 0));
+        report_replica(&plane, &a, copy_of(Primary, 100, Some("log-a")), 1);
+        report_replica(&plane, &b, copy_of(Replica, 100, Some("log-a")), 1);
+        assert_eq!(route(&plane.reconcile(false, 2).unwrap().0), (first, "b"));
+        renew(&plane, &b, 9_000);
+        let taken_over = plane.reconcile(false, BACK).unwrap().0;
+        assert_eq!(primary(&taken_over), ("b", 100));
+        report_replica(&plane, &b, copy_of(Primary, 150, log), BACK);
+        let first = join(&plane, first, BACK);
+        report_replica(&plane, &first, copy_of(Replica, 100, old), BACK);
+        let c = join(&plane, "c", BACK);
+        Self {
+            dir,
+            plane,
+            first,
+            b,
+            c,
+            log,
+        }
+    }
+
+    fn plan(&self, now: u64) -> ClusterPlan {
+        self.plane.reconcile(false, now).unwrap().0
+    }
+
+    /// The target of `copy` has made it, with all 150 rows.
+    fn copied(&self, copy: &PlacementAction, now: u64) {
+        let nodes = [&self.first, &self.b, &self.c];
+        let target = nodes.into_iter();
+        let mut target = target.filter(|node| node.node_id == copy.target_node_id);
+        let made = vec![copy_of(Replica, 150, self.log)];
+        let target = target.next().unwrap();
+        complete(&self.plane, target, copy.action_id, made, now).unwrap();
+    }
+
+    /// `kind` is ordered for the primary's copy, as an older plan can have done.
+    fn ordered(
+        &self,
+        kind: PlacementActionKind,
+        target: &str,
+        why: &'static str,
+    ) -> PlacementAction {
+        let mut state = self.plane.lock_state().unwrap();
+        let held = state.replicas[&replica_key("s0", "b")].clone();
+        let spec = ActionSpec {
+            kind,
+            peer_shard_id: String::new(),
+            peer_source_generation: 0,
+            target_node_id: target.into(),
+            target_generation: held.generation,
+            reason: why,
+            child_slot_ranges: Vec::new(),
+        };
+        DurableControlPlane::push_action(&mut state, &held, spec).unwrap();
+        drop(state);
+        action(&self.plan(BACK), kind)
+    }
+
+    /// `b` is lost. The leases of the others go on.
+    fn lose_b(&self) -> ClusterPlan {
+        for node in [&self.first, &self.c] {
+            renew(&self.plane, node, 20_000);
+        }
+        self.plan(LATER)
+    }
+}
+
+impl Drop for Cluster {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn renew(plane: &DurableControlPlane, node: &NodeLease, now: u64) {
+    let request = RenewNodeLeaseRequest {
+        node_id: node.node_id.clone(),
+        lease_token: node.lease_token,
+        lease_ms: 10_000,
+        ..Default::default()
+    };
+    plane.renew(request, now).unwrap();
+}
+
+/// Why a copy is made when there are too few.
+const MISSING: &str = "replication deficit";
+/// Why one is made when the shard moves.
+const MOVES: &str = "capacity rebalance";
+
+/// The first node names no place in a log, as it does since it led, or that of its own
+/// log. Its name comes before or after those of the others.
+const CASES: [(&str, Option<&str>); 4] = [
+    ("a", None),
+    ("z", None),
+    ("a", Some("log-a")),
+    ("z", Some("log-a")),
+];
+
+/// `c` has a copy of `b`, so it has every row.
+#[test]
+fn the_copy_that_has_every_row_takes_over() {
+    for (first, old) in CASES {
+        let it = Cluster::new(first, Some("log-b"), old);
+        it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+        assert_eq!(route(&it.plan(BACK)), ("b", "c"), "{first}, {old:?}");
+        let plan = it.lose_b();
+        assert_eq!(primary(&plan), ("c", 150), "{first}, {old:?}");
+        assert_eq!(route(&plan), ("c", ""), "{first}, {old:?}");
+    }
+}
+
+/// Only the old copy is left, or nobody says how far the copies are. The plane chooses
+/// none, and says so.
+#[test]
+fn the_old_copy_does_not_lead_again_by_itself() {
+    let logs = CASES.map(|(first, old)| (first, old, Some("log-b"), false));
+    let unknown = [("a", None, None, true), ("z", None, None, true)];
+    for (first, old, log, has_c) in logs.into_iter().chain(unknown) {
+        let it = Cluster::new(first, log, old);
+        if has_c {
+            it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+        }
+        let plan = it.lose_b();
+        assert_eq!(primary(&plan), ("b", 150), "{first}, {old:?}, {log:?}");
+        let mut refused = plan.refused_actions.iter();
+        let is_told = refused.any(|it| it.shard_id == "s0" && it.kind() == PromoteReplica);
+        assert!(is_told, "{first}, {old:?}: {:?}", plan.refused_actions);
+    }
+}
+
+/// `b` is to be emptied. It leads until another node has a new copy of it, whichever
+/// node that is, and then that one leads with every row.
+#[test]
+fn a_node_that_is_emptied_hands_every_row_over() {
+    for (first, old) in CASES {
+        let it = Cluster::new(first, Some("log-b"), old);
+        drain(&it.plane, &it.b);
+        let plan = it.plan(BACK);
+        assert_eq!(primary(&plan), ("b", 150), "{first}, {old:?}");
+        assert_eq!(route(&plan), ("b", ""), "{first}, {old:?}");
+        let copy = action(&plan, CopyReplica);
+        assert_eq!(copy.source_node_id, "b", "{first}, {old:?}");
+        assert!(copy.hands_over, "{first}, {old:?}");
+        stops_writes(&it.plane, "b", copy.action_id);
+        it.copied(&copy, BACK);
+        let plan = it.plan(BACK);
+        assert_eq!(primary(&plan), (&*copy.target_node_id, 150), "{first}");
+        assert_eq!(route(&plan), (&*copy.target_node_id, ""), "{first}");
+        assert_eq!(action(&plan, DropReplica).target_node_id, "b", "{first}");
+    }
+}
+
+/// The plane starts again from its file.
+#[test]
+fn the_plane_knows_the_old_copy_after_a_restart() {
+    let mut it = Cluster::new("a", Some("log-b"), None);
+    assert_eq!(route(&it.plan(BACK)), ("b", ""));
+    it.plane = DurableControlPlane::in_memory(policy());
+    it.plane = DurableControlPlane::open(it.dir.join("control.json"), policy()).unwrap();
+    assert_eq!(route(&it.plan(BACK)), ("b", ""));
+    let old = copy_of(Replica, 100, None);
+    report_replica(&it.plane, &it.first, old, BACK);
+    assert_eq!(route(&it.plan(BACK)), ("b", ""));
+}
+
+/// `b` leads with a whole copy on `c`, and another node becomes the primary because the
+/// shard moves there, or because a node was told to take over. `c` does not follow that
+/// one, so it answers no search in its place.
+#[test]
+fn every_way_to_a_new_primary_leaves_old_copies_behind() {
+    let it = Cluster::new("a", Some("log-b"), None);
+    it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+    assert_eq!(route(&it.plan(BACK)), ("b", "c"));
+    let promotion = it.ordered(PromoteReplica, "a", "by hand");
+    complete(&it.plane, &it.first, promotion.action_id, vec![], BACK).unwrap();
+    assert_eq!(route(&it.plan(BACK)), ("a", ""));
+
+    let it = Cluster::new("a", Some("log-b"), None);
+    it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+    assert_eq!(route(&it.plan(BACK)), ("b", "c"));
+    let copy = it.ordered(CopyReplica, "a", MOVES);
+    stops_writes(&it.plane, "b", copy.action_id);
+    it.copied(&copy, BACK);
+    assert_eq!(route(&it.plan(BACK)), ("a", ""));
+}
