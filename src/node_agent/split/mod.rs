@@ -42,7 +42,6 @@ pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fe
 struct SplitSource {
     node: NodeServiceImpl,
     addr: String,
-    index: PathBuf,
 }
 
 /// A split in progress: the action, its plan, and its durable state.
@@ -142,16 +141,13 @@ impl NodeAgent {
         let shard = self
             .served(&action.shard_id)
             .ok_or_else(|| format!("shard {:?} is not served on this node", action.shard_id))?;
-        let index = shard
-            .node
-            .config()
-            .index_path
-            .clone()
-            .ok_or_else(|| format!("shard {:?} has no index path", action.shard_id))?;
+        // The split reads the log beside the index, through the settle step.
+        if shard.node.config().index_path.is_none() {
+            return Err(format!("shard {:?} has no index path", action.shard_id));
+        }
         Ok(SplitSource {
             node: shard.node,
             addr: shard.addr,
-            index,
         })
     }
 
