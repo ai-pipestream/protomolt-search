@@ -110,6 +110,8 @@ async fn cluster_with_a_former_primary(dir: &std::path::Path) -> Cluster {
     };
     let limit = Duration::from_secs(30);
     tokio::time::timeout(limit, taken_over).await.unwrap();
+    // `b` reads in the plan that it leads now, and takes rows.
+    b.run_once().await.unwrap();
     whole_rows(&addr_b, DOCS, DOCS + MORE).await;
     b.report_all().await.unwrap();
     a.register().await.unwrap();
