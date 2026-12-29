@@ -346,7 +346,10 @@ async fn a_removal_that_the_plane_knows_of_is_forgotten() {
         shard_id: "s0".into(),
         ..Default::default()
     };
-    let plan = ClusterPlan::default();
+    let plan = ClusterPlan {
+        control_history: crate::node_agent::TEST_STATE.into(),
+        ..Default::default()
+    };
     agent.execute_drop(&removal, &plan).await.unwrap();
     assert_eq!(*plane.completed.lock().unwrap(), [7]);
     assert!(!is_recorded("s0"));

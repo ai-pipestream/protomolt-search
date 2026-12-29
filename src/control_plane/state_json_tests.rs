@@ -424,3 +424,22 @@ fn a_state_file_without_an_id_is_refused_by_name() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// An empty `state_id` names no control state either: every plan of it would
+/// look like the plans of any other such file.
+#[test]
+fn a_state_file_with_an_empty_id_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("control-state-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.json");
+    drop(DurableControlPlane::open(&path, ControlPolicy::default()).unwrap());
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["state_id"] = serde_json::Value::String(String::new());
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let error = DurableControlPlane::open(&path, ControlPolicy::default())
+        .err()
+        .unwrap();
+    assert!(error.contains("names no state_id"), "{error}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -54,6 +54,12 @@ pub struct PlacedShard {
     /// followed the node of its image: see `OpenedWith`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_with: Option<OpenedWith>,
+    /// The move action the copy was closed for, and 0 since it was let take
+    /// rows again. Beside the record of the move, which a restore or a lost file
+    /// can take away: a copy open for clients that neither names may not be
+    /// removed (`NodeAgent::may_go`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub closed_for_move: u64,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
@@ -465,4 +471,8 @@ pub(super) fn check_path_component(what: &str, value: &str) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
