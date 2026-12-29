@@ -102,7 +102,7 @@ impl Fleet {
         let calibration = fit_calibration(DIM, 4, &vectors);
         let faults: [Faults; SHARDS] = Default::default();
         let (mut addrs, mut servers) = (Vec::new(), Vec::new());
-        for shard in 0..SHARDS {
+        for (shard, faults) in faults.iter().enumerate() {
             let index_path: PathBuf = dir.join(format!("shard-{shard}.tv"));
             let config = NodeConfig {
                 vector_embedding: harness::test_embedding(DIM),
@@ -115,7 +115,7 @@ impl Fleet {
                 ..Default::default()
             };
             let node = NodeServiceImpl::new(None, config);
-            let (addr, server) = serve_faulty(node, faults[shard].clone()).await;
+            let (addr, server) = serve_faulty(node, faults.clone()).await;
             load(&addr, shard, &vectors, &calibration).await;
             addrs.push(addr);
             servers.push(server);
