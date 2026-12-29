@@ -265,6 +265,8 @@ impl RaftHost {
             #[cfg(feature = "tls")]
             forwarder: None,
             #[cfg(any(test, feature = "fault-injection"))]
+            barrier_gate: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "fault-injection"))]
             grant_gate: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]
             lease_clock: std::sync::Mutex::new(None),

@@ -454,6 +454,12 @@ loop can do the same for mapped replicas; run one of the two for a
 given pair — a replica's single-writer ingest gate makes a race between
 them a loud refusal, not a corruption).
 
+Searches go to a replica when the primary does not answer, or answers late. Once
+another copy has become the primary, the ones made before that lack each row that it
+takes, the former primary's among them. The published routes name none of these
+until a completed `COPY_REPLICA` has made it again
+(`is_of_an_earlier_primary` in the control state).
+
 `DROP_REPLICA` closes the copy's listener, removes its directory, and
 completes with no output; the plane lists drops for retired copies after
 a promotion, and for the copies that other nodes hold of a shard that a

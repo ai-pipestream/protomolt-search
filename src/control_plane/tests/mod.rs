@@ -5,6 +5,7 @@ mod balance;
 mod closed;
 mod compacted;
 mod first_ids;
+mod former_primaries;
 mod given_up;
 mod late_reports;
 mod leftover_copies;

@@ -185,6 +185,8 @@ impl DurableControlPlane {
         let role = Self::recorded_role(&state, &key, role);
         let closed_for = Self::closed_for(&mut state, &replica, &request.node_id)?;
         Self::has_heard(&mut state, &request.node_id, request.number);
+        let held = state.replicas.get(&key);
+        let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -212,6 +214,7 @@ impl DurableControlPlane {
                 removed: replica.removed,
                 given_up: replica.removed && replica.given_up,
                 configured: replica.configured,
+                is_of_an_earlier_primary,
             },
         );
         state.revision = revision;

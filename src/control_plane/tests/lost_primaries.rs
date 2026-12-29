@@ -141,6 +141,41 @@ fn a_copy_of_a_lost_primary_does_not_take_over() {
     assert_eq!(cluster.primary(EXPIRED), ("b".into(), 150));
 }
 
+/// `a` is back with the rows that it had. It does not get what `b` takes, so a search
+/// that `b` does not answer must not go there and miss them. A copy of `b` is asked.
+#[test]
+fn a_former_primary_does_not_answer_for_the_new_one() {
+    let cluster = Cluster::new(ControlPolicy {
+        replication_factor: 3,
+        ..Default::default()
+    });
+    let route = || {
+        let routes = cluster.plan(EXPIRED).topology.into_iter();
+        let routes: Vec<_> = routes.map(|it| (it.addr, it.replica)).collect();
+        routes
+    };
+    let to = |primary: &str, replica: &str| vec![(primary.to_string(), replica.to_string())];
+    let first = cluster.plan(200).topology;
+    assert_eq!(
+        (&*first[0].addr, &*first[0].replica),
+        ("http://a", "http://b")
+    );
+    cluster.b_takes_over();
+    assert_eq!(route(), to("http://b", ""));
+    let a = register(&cluster.plane, "a", "http://a", "a", EXPIRED);
+    for _ in 0..2 {
+        let old = copy_of("s0", ShardReplicaRole::Replica, 100);
+        report_replica(&cluster.plane, &a, old, EXPIRED);
+        assert_eq!(route(), to("http://b", ""));
+    }
+
+    let copy = cluster.planned(EXPIRED);
+    assert_eq!((&*copy.source_node_id, &*copy.target_node_id), ("b", "c"));
+    let copied = vec![copy_of("s0", ShardReplicaRole::Replica, 150)];
+    complete(&cluster.plane, &cluster.c, copy.action_id, copied, EXPIRED).unwrap();
+    assert_eq!(route(), to("http://b", "http://c"));
+}
+
 /// Two nodes were to have a copy of `a`, which is being emptied. The first one
 /// that completes it takes over at once, before the plane plans again.
 #[test]

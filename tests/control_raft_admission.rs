@@ -321,10 +321,11 @@ async fn paused_grant_after_barrier_survives_no_revocation_race() {
 
 /// Isolate the leader, which `host` is, from both peers, both directions.
 fn cut_off(cluster: &Voters, host: &RaftHost) {
-    let others = cluster.nodes();
-    host.isolate(others.iter().copied());
-    for other in others {
-        cluster.host(other).isolate([host.node_id()]);
+    let leader = host.node_id();
+    let others = || cluster.nodes().into_iter().filter(|node| *node != leader);
+    host.isolate(others());
+    for other in others() {
+        cluster.host(other).isolate([leader]);
     }
 }
 
@@ -526,15 +527,7 @@ async fn isolated_leader_barrier_fails_within_election_max() {
     let cluster = raft_kit::three_voters("admission-barrier", &hosted_policy()).await;
     let leader = cluster.leader().await;
 
-    let others: Vec<u64> = cluster
-        .nodes()
-        .into_iter()
-        .filter(|n| *n != leader)
-        .collect();
-    cluster.host(leader).isolate(others.iter().copied());
-    for other in &others {
-        cluster.host(*other).isolate([leader]);
-    }
+    cut_off(&cluster, cluster.host(leader));
 
     let started = Instant::now();
     let error = cluster
@@ -559,10 +552,6 @@ async fn isolated_leader_barrier_fails_within_election_max() {
         "the barrier must fail within the read bound ({bound:?}), not after: {elapsed:?}"
     );
 
-    for other in &others {
-        cluster.host(*other).heal();
-    }
-    cluster.host(leader).heal();
     cluster.shutdown().await;
 }
 
