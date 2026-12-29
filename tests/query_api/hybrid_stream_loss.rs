@@ -191,3 +191,32 @@ async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
         }
     }
 }
+
+/// A row added between a shard's two calls is in both legs or in neither.
+#[tokio::test(start_paused = true)]
+async fn a_row_added_between_the_two_calls_is_in_both_legs() {
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        for held_up in ["StreamSearch", "ShardLegs"] {
+            let fleet = FaultyFleet::start().await;
+            let request = request(&fleet, mode, 8);
+            let coordinator = fleet.coordinator().with_stream_search(true);
+            ask(&coordinator, &request).await.unwrap();
+            let (mut node, vector) = (fleet.steady_link(), fleet.qvec.clone());
+            fleet.faults.change_after(held_up, 0, async move {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                let row = tokio_stream::iter([fleet_document(100_000, false)]);
+                node.add_documents(row).await.unwrap();
+                let model = pipestream_search::harness::TEST_MODEL;
+                let vector = AddVectorsRequest::vectors_only(vector, DIM as u32, model);
+                node.add_vectors(tokio_stream::iter([vector]))
+                    .await
+                    .unwrap();
+            });
+            let got = ask(&coordinator, &request).await.unwrap();
+            assert!(fleet.faults.changed(), "{held_up}");
+            let unary = fleet.coordinator().with_stream_search(false);
+            let want = ask(&unary, &request).await.unwrap();
+            assert_eq!(told(&got.hits), told(&want.hits), "{mode:?} {held_up}");
+        }
+    }
+}
