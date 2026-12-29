@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use std::sync::RwLockWriteGuard;
 
+use tonic::Code;
+
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 
@@ -70,6 +72,120 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
     install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
     node.fence_clients(REASON.to_string());
     assert_eq!(node.ingest_fence().as_deref(), Some(REASON));
+}
+
+/// It takes what its primary has, and may write its own rows anew. Nothing else
+/// comes in before it is the primary itself.
+#[test]
+fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
+    let (node, path) = node("follows");
+    node.follow_a_primary();
+    let turn = node.follow_turn();
+    let let_in = [
+        ("a replay", Brings::Replay(turn)),
+        ("an image", Brings::Image(turn)),
+        ("a compaction", Brings::Rewrite),
+    ];
+    let kept_out = [
+        ("a document", Brings::Part(RowPart::Document)),
+        ("a vector", Brings::Part(RowPart::Vector)),
+        ("another write", Brings::Other),
+    ];
+    for (sent, brings) in let_in {
+        node.check_fence_for(brings).expect(sent);
+    }
+    for (sent, brings) in kept_out {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{sent}");
+        assert!(refused.message().contains("another node has the primary"));
+    }
+    let calibration = crate::harness::embedded_backend_request(8, 4, &[0.0; 8], &[1.0; 8]);
+    let refused = node.apply_backend_config(calibration).unwrap_err();
+    assert!(refused.message().contains("another node has the primary"));
+    // The searches that come later would wait each time that the agent asks.
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    node.follow_a_primary();
+}
+
+/// A copy that is the primary takes rows from clients, and nothing from the log
+/// of another: no catch-up that began before it led, and no image.
+#[test]
+fn a_copy_that_leads_takes_rows_from_clients_and_none_from_another_log() {
+    let (node, path) = node("leads");
+    node.follow_a_primary();
+    let turn = node.follow_turn();
+    assert!(node.lead());
+    let let_in = [
+        ("a compaction", Brings::Rewrite),
+        ("a document", Brings::Part(RowPart::Document)),
+        ("a vector", Brings::Part(RowPart::Vector)),
+        ("another write", Brings::Other),
+        ("its own log", Brings::OwnLog),
+    ];
+    for (sent, brings) in let_in {
+        node.check_fence_for(brings).expect(sent);
+    }
+    let kept_out = [
+        ("a replay of its turn as a copy", Brings::Replay(turn)),
+        ("a replay of no turn", Brings::Replay(None)),
+        ("an image of its turn as a copy", Brings::Image(turn)),
+        ("an operator's image", Brings::Image(None)),
+    ];
+    for (sent, brings) in kept_out {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert!(
+            refused.message().contains("this copy is the primary"),
+            "{sent}: {refused}"
+        );
+    }
+    let calibration = crate::harness::embedded_backend_request(8, 4, &[0.0; 8], &[1.0; 8]);
+    assert!(!node.apply_backend_config(calibration).unwrap());
+    install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
+    assert!(!node.lead());
+}
+
+/// A copy that follows again takes only what the catch-up of its new turn sends.
+/// One that began before is refused, and so is one that names no turn.
+#[test]
+fn a_copy_takes_only_the_replays_of_its_present_turn() {
+    let (node, _) = node("turns");
+    node.follow_a_primary();
+    let first = node.follow_turn();
+    node.lead();
+    node.follow_a_primary();
+    let now = node.follow_turn();
+    assert_ne!(first, now);
+    node.check_fence_for(Brings::Replay(now)).unwrap();
+    node.check_fence_for(Brings::Image(now)).unwrap();
+    for (sent, brings) in [
+        ("a replay of before", Brings::Replay(first)),
+        ("a replay of no turn", Brings::Replay(None)),
+        ("an image of before", Brings::Image(first)),
+    ] {
+        let refused = node.check_fence_for(brings).expect_err(sent);
+        assert!(refused.message().contains("turn"), "{sent}: {refused}");
+    }
+}
+
+/// A shard that no control plane placed takes what it did before roles were
+/// kept: replays and images that name no turn, an operator's restore among them.
+#[test]
+fn an_unplaced_shard_takes_replays_and_images_of_no_turn() {
+    let (node, _) = node("unplaced");
+    node.check_fence_for(Brings::Replay(None)).unwrap();
+    node.check_fence_for(Brings::Image(None)).unwrap();
+    node.check_fence_for(Brings::OwnLog).unwrap();
+}
+
+/// A compaction starts the log anew, and what catches up with that begins anew.
+#[test]
+fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
+    let (node, _) = node("closed-as-a-copy");
+    node.follow_a_primary();
+    node.check_ingest_fence().unwrap();
+    node.fence_clients(REASON.to_string());
+    let refused = node.check_ingest_fence().unwrap_err();
+    assert!(refused.message().contains(REASON), "{refused}");
 }
 
 /// Who takes the write lock of a shard without asking for the fence on the
@@ -147,9 +263,47 @@ fn a_shard_that_is_the_primary_again_is_no_copy() {
     let (node, _) = node("primary-again");
     node.fence_clients(REASON.to_string());
     node.fence_new_rows(REASON.to_string());
-    for (sent, brings) in [("a write", Brings::Other), ("a replay", Brings::Replay)] {
+    for (sent, brings) in [
+        ("a write", Brings::Other),
+        ("a replay", Brings::Replay(None)),
+    ] {
         let refused = node.check_fence_for(brings).expect_err(sent);
         assert!(refused.message().ends_with(REASON), "{sent}: {refused}");
+    }
+}
+
+/// Its client hears what the shard has, also when the shard closes as the call comes to
+/// its end. A call that goes on for longer is cut off, because the shard would never
+/// move, and a new one can be sent again.
+#[tokio::test]
+async fn a_call_has_a_round_to_end_before_its_shard_closes() {
+    let (node, _) = node("last-call");
+    let close = || node.close_after_open_rows(REASON);
+    let begin = || node.for_stream(Brings::Part(RowPart::Document));
+    for (closes, ends) in [(false, true), (true, true), (true, false)] {
+        let served = async {
+            let _call = node.claim_ingest().unwrap();
+            assert_eq!(close(), crate::node::Closing::WaitsForClients);
+            let too_late = begin().unless_fenced(async { Ok(()) }).await;
+            assert_eq!(too_late.unwrap_err().code(), Code::Unavailable);
+            if closes {
+                assert_eq!(close(), crate::node::Closing::Closed);
+            }
+            if !ends {
+                std::future::pending::<()>().await;
+            }
+            Ok(())
+        };
+        match begin().unless_fenced(served).await {
+            Ok(()) => assert!(ends),
+            Err(cut_off) => {
+                assert!(!ends, "{cut_off}");
+                assert_eq!(cut_off.code(), Code::FailedPrecondition);
+                assert!(cut_off.message().contains("so far is in the shard"));
+            }
+        }
+        assert_eq!(close(), crate::node::Closing::Closed);
+        node.lift_ingest_fence(REASON);
     }
 }
 
@@ -160,7 +314,7 @@ async fn a_stream_that_ends_as_its_shard_is_closed_for_clients_gets_no_yes() {
     let (node, _) = node("last-moment");
     for (brings, goes_on) in [
         (Brings::Part(RowPart::Document), false),
-        (Brings::Replay, true),
+        (Brings::Replay(None), true),
     ] {
         let served = async {
             node.fence_clients(REASON.to_string());

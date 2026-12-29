@@ -233,7 +233,11 @@ impl OpenStream {
             let added = client.add_documents(request).await;
             added.map(|_| ()).map_err(|status| status.to_string())
         });
-        while !node_health(&split.source.addr).await.unwrap().ingest_active {
+        while !node_health(&split.source.addr, Default::default())
+            .await
+            .unwrap()
+            .ingest_active
+        {
             tokio::task::yield_now().await;
         }
         Self {
@@ -296,7 +300,9 @@ async fn a_fenced_source_takes_no_delete() {
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
         assert!(refused.message().contains("is splitting into"), "{refused}");
     }
-    let health = node_health(&split.source.addr).await.unwrap();
+    let health = node_health(&split.source.addr, Default::default())
+        .await
+        .unwrap();
     assert_eq!(health.deleted_docs, 0);
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();

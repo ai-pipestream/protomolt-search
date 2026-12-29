@@ -81,7 +81,7 @@ pub async fn atomic_live_cutover(
 /// children would not have it, and nothing would send it later. A round
 /// takes a row that was added, and refuses a source that deleted one.
 pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), String> {
-    let source = health_of(&state.source, "source").await?;
+    let source = health_of(&state.source, "source", Default::default()).await?;
     if state.covers(&source) {
         return Ok(());
     }

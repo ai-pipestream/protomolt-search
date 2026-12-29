@@ -121,6 +121,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
+        number: next_number(),
         action_id: action.action_id,
         outputs: vec![
             action_output("left", 8, 0, midpoint, 50, 0),
@@ -140,6 +141,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
+        number: next_number(),
         action_id: action.action_id,
         outputs: vec![
             action_output("left", 8, 0, midpoint, 50, 0),
@@ -193,6 +195,7 @@ fn merge_completion_replaces_both_adjacent_inputs() {
                 collection: String::new(),
                 node_id: node.node_id.clone(),
                 lease_token: node.lease_token,
+                number: next_number(),
                 action_id: action.action_id,
                 outputs: vec![action_output("merged", 8, 0, u64::MAX, 30)],
             },

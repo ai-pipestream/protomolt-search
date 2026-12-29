@@ -11,11 +11,14 @@ use pipestream_search::document_catalog::WriteGate;
 use pipestream_search::source_authority::LeaseClock;
 use tokio::task::JoinHandle;
 
-/// Wait until `call` is at the gate that `reached` belongs to.
+/// Wait until `call` is at the gate that `reached` belongs to. One that never gets there
+/// fails the test after half a minute.
 pub async fn until_gate<T: Debug>(call: &mut JoinHandle<T>, reached: impl Future<Output = ()>) {
     tokio::select! {
         ended = call => panic!("the call ended before the gate: {ended:?}"),
-        () = reached => {}
+        reached = tokio::time::timeout(Duration::from_secs(30), reached) => {
+            reached.expect("the call was not at the gate within 30 s");
+        }
     }
 }
 
