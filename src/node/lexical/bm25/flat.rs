@@ -12,12 +12,14 @@ impl FlatRun<'_> {
         candidate: Option<bm25::CandidateHook>,
     ) -> Result<Bm25QueryResponse, Status> {
         let guard = read_shard(&self.node.state);
-        guard.check_stats_epoch(
+        let rows = guard.rows_for(
+            self.req.as_of.as_ref(),
             self.req.expected_stats_epoch,
             &self.req.expected_stats_incarnation,
+            self.node.config.slot_offset,
         )?;
         guard.check_query_analysis("body", self.req.analysis_fingerprint)?;
-        let filter = self.filter(&guard)?;
+        let filter = self.filter(&guard, rows)?;
         let store = guard.bm25.as_ref();
         let prune = store.map_or_else(SegmentPrune::default, |store| {
             prune_segments(
@@ -66,19 +68,21 @@ impl FlatRun<'_> {
     fn filter<'b>(
         &'b self,
         guard: &'b ShardState,
+        rows: RowsRead,
     ) -> Result<Option<crate::filter::DocFilter<'b>>, Status> {
         let req = self.req;
         let Some(store) = guard.bm25.as_ref().filter(|_| {
             !req.geo_filters.is_empty()
                 || req.filter.is_some()
                 || req.phrase.is_some()
-                || guard.live_docs.has_deletes()
+                || !rows.all()
         }) else {
             return Ok(None);
         };
         let phrase = self.phrases(store)?;
         Ok(Some(crate::filter::DocFilter {
-            deleted: guard.live_docs.words(),
+            deleted: rows.deleted,
+            end: rows.end,
             geo: store.resolve_geo_filters(&req.geo_filters, &self.regions),
             pred: req
                 .filter

@@ -1,6 +1,7 @@
 //! Shared multi-shard HNSW and facet-filtered HNSW cluster fixtures.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 pub(crate) const DIM: usize = 32;
 pub(crate) const N_DOCS: usize = 2200;
@@ -63,12 +64,14 @@ pub(crate) async fn start_fixture() -> Fixture {
         vtx.send(AddVectorsRequest::vectors_only(
             corpus[start * DIM..split * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
         vtx.send(AddVectorsRequest::vectors_only(
             corpus[split * DIM..(start + per_shard) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -94,7 +97,7 @@ pub(crate) async fn start_fixture() -> Fixture {
             Default::default(),
         )
         .with_topology_generation(GENERATION)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
     Fixture {
         coordinator,
         addrs,
@@ -112,7 +115,7 @@ pub(crate) fn dense_request(vector: &[f32], k: u32, mode: DenseExecutionMode) ->
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: mode as i32,
                     filter_strategy: if mode == DenseExecutionMode::Balanced {
@@ -213,6 +216,7 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         vtx.send(AddVectorsRequest::vectors_only(
             corpus[start * DIM..(start + FILTERED_SHARD_DOCS) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -224,7 +228,7 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
     }
     let fixture = Fixture {
         coordinator: CoordinatorServiceImpl::new(addrs.clone())
-            .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
+            .with_vector_field("vector", TEST_MODEL),
         addrs: addrs.clone(),
         corpus,
         query_vector: Vec::new(),

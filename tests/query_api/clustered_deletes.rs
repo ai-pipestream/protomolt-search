@@ -18,11 +18,11 @@ const MODES: [FusionMode; 5] = [
 ];
 
 async fn clustered(fleet: &FaultyFleet) -> CoordinatorServiceImpl {
-    fleet.coordinator().with_clustered_turbovec(
-        ClusteredTurboVecBackend::in_process(clustered_service().await),
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    )
+    fleet
+        .over(ClusteredTurboVecBackend::in_process(
+            clustered_service().await,
+        ))
+        .await
 }
 
 async fn delete(mut node: NodeLink, doc_ids: Vec<u64>) {
@@ -246,7 +246,11 @@ async fn a_shard_of_vectors_alone_lists_its_live_rows() {
     ))
     .await
     .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(fleet_corpus(), DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(
+        fleet_corpus(),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     node.add_vectors(tokio_stream::iter([vectors]))
         .await
         .unwrap();

@@ -137,6 +137,7 @@ async fn staged_coordinators() -> (CoordinatorServiceImpl, CoordinatorServiceImp
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             corpus,
             STAGED_DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();

@@ -25,10 +25,36 @@ escape on retry. A valid identity paired with epoch zero also refuses.
 
 The cache requires complete versions even for empty shares. Its per-node entries
 retain both fields, and a version change evicts every document visibility scope.
+
+## The rows the statistics counted
+
+A claim refuses once anything is written, so a shard under steady writes would
+refuse searches that did nothing wrong. A node's `TermStatsResponse` therefore
+also names the rows it counted (`rows`: the lifetime, the count of changes that
+removed rows, and the number of document rows). The coordinator sends them back
+as `Bm25QueryRequest.as_of` when it has just read the statistics. The shard then
+scores exactly those rows: rows added since stay out, and rows deleted or
+replaced since stay in. The scores are the ones it would have given before the
+writes.
+
+- Nothing is held for a search. The shard remembers which rows were retired by
+  which change, in at most 4 MiB: about 260,000 single deletes, or one bulk
+  delete over 25 million rows.
+- The version ends when rows are numbered anew (a compaction, a load, a snapshot
+  install, a restart) or when more rows were deleted since than the shard
+  remembers. The call is then refused as a stale claim is, and retried once.
+- Cached statistics never carry it, since their rows may be long out of date.
+  They still go out under the claim alone, and a refusal reads them again.
+- `Bm25Query`, its streaming form and the phrase route read `as_of`.
+  `Bm25Rescore`, `ShardLegs`, `HybridShard` and every read after selection still
+  enforce the claim, so `Query` and the hybrid modes refuse as before.
+- A relay sends no `rows`, because each child holds a version of its own, and
+  refuses a request that names one. Searches through it use the claim.
+
 Lexical membership planning carries the same pair into candidate rescoring.
 A stale response triggers one fresh fetch and a retry with the newly fetched
-version. Another change refuses; continuous writes cannot cause the coordinator
-to turn off fencing. Missing identities from older statistics servers refuse
+version. Another change to those rows' version refuses; continuous
+writes cannot cause the coordinator to turn off fencing. Missing identities from older statistics servers refuse
 before use or caching. Upgrade a coordinator and all its nodes and relays as
 one protocol cohort. No index, WAL, or protobuf source format changes are needed.
 
@@ -46,7 +72,9 @@ write contract are separate unfinished parts of the foundations work.
 
 Evidence is in `tests/stats_incarnation.rs`, `tests/stats_cache.rs`, the relay
 and visibility integration tests, and unit tests in `stats_identity`,
-`stats_cache`, `node` and `relay`. The same-address replacement fixture retains
+`stats_cache`, `node` and `relay`. `tests/bm25_as_of.rs` compares a shard's
+answers before and after adds, deletes, a replacement and a flush, and writes to
+a shard before every scoring call of a coordinator. The same-address replacement fixture retains
 one TCP listener and pooled connection while replacing the complete node
 handler. It compares a warm coordinator with a fresh one directly and through
 one and two relay levels, and injects replacements at both scoring attempts to

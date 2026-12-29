@@ -288,6 +288,7 @@ fn only_true_survives_the_document_gate() {
     // Only True passes the gate.
     let gate = |pred: ResolvedFilter, doc: u32| {
         DocFilter {
+            end: None,
             deleted: None,
             geo: crate::geo::GeoFilters::default(),
             pred: Some(pred),

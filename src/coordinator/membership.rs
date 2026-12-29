@@ -93,6 +93,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 geo_filters: filters.geo.clone(),
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
+                built_from: None,
             };
             let client = self.node_client(node);
             let asked = self.shard_call(shard, self.fanout_deadline());

@@ -120,7 +120,7 @@ async fn a_vector_comes_too_late_for_rows_that_a_flush_took() {
             let (config, node) = documents_alone("late-vector-flush", calibrated);
             let assert_refuses_vectors = |when: &str| {
                 let vector = unit_vectors(1, DIM, 3);
-                let alone = AddVectorsRequest::vectors_only(vector.clone(), DIM as u32);
+                let alone = AddVectorsRequest::vectors_only(vector.clone(), DIM as u32, "");
                 let alone = node.apply_batch(alone, None).map(|_| ());
                 let mapped = append_row(&node, "a mapped row".to_string(), Some(vector));
                 for (path, answer) in [("AddVectors", alone), ("IngestMapped", mapped)] {

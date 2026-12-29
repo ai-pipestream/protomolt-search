@@ -1,8 +1,10 @@
 //! The reads a clustered search makes of the shards besides their live rows
 //! (parents, FP32 rows, the embedding), with a shard that fails them.
 
+use super::clustered_generation::{clustered, compact, delete, stored_fleet};
 use super::clustered_loss::clustered_backend;
 use super::*;
+use pipestream_search::harness::sealed_backend_rows_at;
 use pipestream_search::pb::QueryStatus;
 
 /// Shard 1 fails the read of its rows' parents, after the provider answered
@@ -12,11 +14,7 @@ use pipestream_search::pb::QueryStatus;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_collapse_goes_on_without_a_shard_that_fails_its_lineage_read() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     // The query vector is a shard 1 document's own: its parent leads.
     let corpus = fleet_corpus();
     let vector = corpus[SHARD_DOCS * DIM..(SHARD_DOCS + 1) * DIM].to_vec();
@@ -60,11 +58,7 @@ async fn a_clustered_collapse_goes_on_without_a_shard_that_fails_its_lineage_rea
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_clustered_fp32_query_goes_on_without_a_lost_shard() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let coordinator = fleet.over(clustered_backend().await).await;
     let request = |partial| QueryRequest {
         k: 3,
         selection: Some(fp32_dense_leaf("vec", &fleet.qvec)),
@@ -78,7 +72,7 @@ async fn a_clustered_fp32_query_goes_on_without_a_lost_shard() {
     for only_health in [false, true] {
         match only_health {
             false => fleet.faults.take_down(down),
-            true => fleet.faults.refuse("Health", down),
+            true => fleet.faults.refuse("CheckBackendRows", down),
         }
         let partial = query(&coordinator, request(true)).await;
         let strict = query(&coordinator, request(false)).await;
@@ -151,11 +145,7 @@ fn policy(
 async fn a_clustered_query_under_a_policy_goes_on_without_a_lost_shard() {
     let fleet = FaultyFleet::start().await;
     let live = fleet.coordinator().live_dense_identity().await.unwrap();
-    let clustered = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let clustered = fleet.over(clustered_backend().await).await;
     let balanced = DenseExecutionMode::Balanced as i32;
     let request = QueryRequest {
         k: 8,
@@ -188,11 +178,7 @@ async fn a_clustered_query_under_a_policy_goes_on_without_a_lost_shard() {
 async fn an_exhaustive_clustered_fp32_query_goes_on_without_a_lost_shard() {
     use pipestream_search::pb::{DenseExecutionMode, DensePrecisionRequest};
     let fleet = FaultyFleet::start().await;
-    let clustered = fleet.coordinator().with_clustered_turbovec(
-        clustered_backend().await,
-        "vector",
-        pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-    );
+    let clustered = fleet.over(clustered_backend().await).await;
     let request = |partial| QueryRequest {
         k: N_DOCS as u32,
         selection: Some(common::dense_selection(
@@ -227,4 +213,75 @@ async fn an_exhaustive_clustered_fp32_query_goes_on_without_a_lost_shard() {
         };
         assert_eq!(claimed(&partial), claimed(&embedded));
     }
+}
+
+/// The backend scores the rows that a search by words found under the ids
+/// their shards name. A renumbered shard fails such a search when it gave a
+/// row, and changes nothing when it gave none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_boost_scores_no_row_of_a_compacted_shard() {
+    let fleet = stored_fleet("compacted-boost").await;
+    let addrs = &fleet.addrs;
+    let coordinator = clustered(addrs, &sealed_backend_rows_at(addrs).await).await;
+    let boosted = |words: &str| QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(lexical_leaf("words", words)),
+        boosts: vec![common::dense_boost(
+            "boost",
+            "vector",
+            fleet_corpus()[..DIM].to_vec(),
+            0,
+        )],
+        ..Default::default()
+    };
+    let whole = query(&coordinator, boosted("6")).await.unwrap();
+    assert_eq!(whole.hits.len(), 1);
+    delete(&addrs[0], 0).await;
+    compact(&addrs[0]).await;
+    let refused = query(&coordinator, boosted("zebra")).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("out of date"), "{refused}");
+    let of_shard_1 = query(&coordinator, boosted("6")).await.unwrap();
+    let boosts = |answer: &QueryResponse| -> Vec<_> {
+        let hits = answer.hits.iter();
+        hits.map(|hit| (hit.doc_id, hit.signals[1].clone()))
+            .collect()
+    };
+    assert_eq!(boosts(&of_shard_1), boosts(&whole));
+    assert_eq!(of_shard_1.status, QueryStatus::Success as i32);
+}
+
+/// The scan of an exhaustive FP32 query runs on the shards, and keeps the
+/// rows a shard sent before it was lost. Nobody can say any more whether the
+/// backend knows those rows, so a vector boost for them is refused, as it is
+/// over the shards' own vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_boost_is_refused_for_rows_kept_from_a_lost_shard() {
+    let fleet = FaultyFleet::start_with_identities(true).await;
+    let clustered = fleet.over(clustered_backend().await).await;
+    let request = |boosts| QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(common::dense_selection(
+            "vec",
+            fleet.qvec.clone(),
+            DenseExecutionMode::Exhaustive as i32,
+            DensePrecisionRequest::Fp32 as i32,
+        )),
+        boosts,
+        ..Default::default()
+    };
+    let boost = common::dense_boost("boost", "vector", fleet.qvec.clone(), 0);
+    fleet.faults.rows_then_fail(tonic::Code::Unavailable);
+    for coordinator in [fleet.coordinator(), clustered] {
+        let coordinator = coordinator.with_stream_search(true);
+        let kept = query(&coordinator, request(Vec::new())).await.unwrap();
+        assert_eq!(kept.status, QueryStatus::Warn as i32);
+        assert_eq!(kept.issues[0].rows_retained, SHARD_DOCS as u64);
+        let boosted = query(&coordinator, request(vec![boost.clone()])).await;
+        let refused = boosted.unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
+        let named = "dense boost needs row ";
+        assert!(refused.message().starts_with(named), "{refused}");
+    }
+    fleet.faults.heal();
 }

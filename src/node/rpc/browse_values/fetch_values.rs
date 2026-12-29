@@ -135,6 +135,7 @@ impl FetchScope<'_> {
     ) -> Result<(), Status> {
         let (offset, visibility) = (self.offset, self.visibility);
         let doc_filter = crate::filter::DocFilter {
+            end: None,
             deleted: None,
             geo: Default::default(),
             pred: visibility

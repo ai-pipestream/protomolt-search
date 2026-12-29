@@ -382,6 +382,7 @@ async fn remote_run(name: &str, ids: [std::ops::Range<u64>; 2], extra: &[String]
         .collect();
     let mut args = vec![
         format!("--nodes={}", list.join(",")),
+        format!("--embedding-model={MODEL}"),
         format!("--analysis-addr={analysis}"),
     ];
     args.extend_from_slice(extra);
@@ -439,6 +440,7 @@ async fn the_remote_path_fails_when_the_chunk_and_embedding_files_disagree() {
         &dir,
         &[
             format!("--nodes={}", list.join(",")),
+            format!("--embedding-model={MODEL}"),
             format!("--analysis-addr={analysis}"),
         ],
     );

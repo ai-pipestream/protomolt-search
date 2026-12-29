@@ -161,7 +161,7 @@ impl CoordinatorServiceImpl {
         #[cfg(feature = "net")]
         {
             let ranges = self
-                .product_label_ranges(crate::pb::QueryStage::Hybrid)
+                .product_label_ranges(mask, crate::pb::QueryStage::Hybrid)
                 .await?;
             let query = round.query();
             if !two_level && query.legs().vector_weight == 0.0 {
