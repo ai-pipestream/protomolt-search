@@ -37,12 +37,20 @@ pub fn assert_auto_follows(
 }
 
 /// The measured document with every point's latencies replaced by a fixed
-/// pair in which only the staged technique beats the exhaustive scan. Which
-/// of two scans a host times as quicker is not something a test may rest on.
-pub fn with_staged_faster(mut doc: DenseExecutionPolicyDocument) -> DenseExecutionPolicy {
+/// pair in which only the staged technique beats the exhaustive scan, or with
+/// `staged_wins` false nothing does. Which of two scans a host times as
+/// quicker is not something a test may rest on.
+pub fn with_latencies(
+    mut doc: DenseExecutionPolicyDocument,
+    staged_wins: bool,
+) -> DenseExecutionPolicy {
     for point in &mut doc.points {
         let staged = point.technique == DenseTechnique::BitplaneStaged as i32;
-        let (approximate, exhaustive) = if staged { (1, 2) } else { (2, 1) };
+        let (approximate, exhaustive) = if staged && staged_wins {
+            (1, 2)
+        } else {
+            (2, 1)
+        };
         point.approximate_p50_us = approximate;
         point.approximate_p99_us = approximate;
         point.exhaustive_p50_us = exhaustive;

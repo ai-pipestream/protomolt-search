@@ -6,7 +6,7 @@ use super::*;
 use crate::dense_execution::{
     DenseRequest, ProviderCaps, RawDenseControls, ResolvedDensePlan, Route,
 };
-use crate::dense_policy::{DenseExecutionPolicy, Qualification, Qualified};
+use crate::dense_policy::{DenseExecutionPolicy, Measured, Qualification, Qualified};
 use crate::pb::QueryStage;
 
 impl DenseProviderFacts {
@@ -100,6 +100,8 @@ pub(super) struct PolicyDecision {
     /// Whether the policy's evidence no longer held and the plan fell back
     /// to the exhaustive technique (the drift is counted once, here).
     pub(super) drifted: bool,
+    /// How near the points of the policy asked come to the request.
+    pub(super) measured: Measured,
 }
 
 /// What `OptimizeDensePolicy` binds its evidence to.
@@ -315,6 +317,7 @@ impl CoordinatorServiceImpl {
                 qualified: None,
                 selectivity_ppm: 0,
                 drifted: false,
+                measured: Measured::Nothing,
             }),
         }
     }
@@ -352,14 +355,14 @@ impl CoordinatorServiceImpl {
         };
         let output_precision =
             crate::dense_execution::output_precision(&request, caps).map_err(dense_status)?;
-        let qualification = policy.qualify(crate::dense_policy::RequestKey {
+        let key = crate::dense_policy::RequestKey {
             k: key.k,
             candidate_depth: key.candidate_depth,
             filter_selectivity_ppm: selectivity_ppm,
             output_precision,
             shape,
-        });
-        match qualification {
+        };
+        match policy.qualify(key) {
             Qualification::Qualified(hit) => {
                 match crate::dense_execution::qualified(request, caps, &hit.point) {
                     Ok(plan) => Ok(PolicyDecision {
@@ -367,6 +370,7 @@ impl CoordinatorServiceImpl {
                         qualified: Some(hit),
                         selectivity_ppm,
                         drifted: false,
+                        measured: Measured::Request,
                     }),
                     Err(crate::dense_execution::DenseExecutionError::FailedPrecondition(drift)) => {
                         auto_drift_fallback(slot, request, caps, drift, selectivity_ppm)
@@ -374,9 +378,10 @@ impl CoordinatorServiceImpl {
                     Err(err) => Err(dense_status(err)),
                 }
             }
-            Qualification::Unqualified(reason) => {
-                unqualified(request, caps, reason, selectivity_ppm)
-            }
+            Qualification::Unqualified(reason) => Ok(PolicyDecision {
+                measured: policy.measured(&key),
+                ..unqualified(request, caps, reason, selectivity_ppm)?
+            }),
         }
     }
 }
@@ -406,6 +411,7 @@ fn unqualified(
         qualified: None,
         selectivity_ppm,
         drifted: false,
+        measured: Measured::Nothing,
     })
 }
 
@@ -435,6 +441,7 @@ fn auto_drift_fallback(
         qualified: None,
         selectivity_ppm,
         drifted: true,
+        measured: Measured::Nothing,
     })
 }
 
