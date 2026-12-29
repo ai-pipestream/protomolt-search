@@ -57,10 +57,11 @@ impl Counted<'_> {
                 .total_doc_length()
                 .saturating_sub(self.left_out().map(length).sum()),
         };
-        let whole = self.visibility.is_none() && self.read.all();
+        let undeleted = self.visibility.is_none() && self.read.deleted.is_none();
         let df = |term: &String| {
-            if whole {
-                return index.df(term);
+            if undeleted {
+                let past = self.read.end.map_or(0, |end| index.df_from(term, end));
+                return index.df(term) - past;
             }
             let mut df = 0;
             index.for_each_doc_tf(term, &mut |doc, _| df += u32::from(self.has(doc)));

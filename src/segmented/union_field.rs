@@ -120,6 +120,15 @@ impl Bm25Index for UnionField<'_> {
             view.for_each_doc_tf(term, &mut |doc, tf| f(base + doc, tf));
         }
     }
+    fn df_from(&self, term: &str, first: u32) -> u32 {
+        let sealed = self
+            .parts()
+            .map(|(base, _, view)| view.df_from(term, first.saturating_sub(base)));
+        let heaps = self
+            .heaps()
+            .map(|(base, view)| view.df_from(term, first.saturating_sub(base)));
+        sealed.sum::<u32>() + heaps.sum::<u32>()
+    }
     fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
         let placement = self.shard.place(doc_id);
         match self.heap_of(placement) {
