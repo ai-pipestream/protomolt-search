@@ -14,17 +14,18 @@ use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlP
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::{DrainNodeRequest, ShardReplicaRole};
 
-/// The plane with three nodes registered, and shard s0 on `b` the way the plane
-/// has it after a copy: `b`'s file describes a finished copy that leads, and the
-/// plane's record names `b` the primary. No placement action made this copy, so
-/// the record is set with ForcePromoteReplica; there is no other copy to lose
-/// records to.
+/// The plane client, its clock and the agents of `a`, `b` and `c`.
 type Three = (
     ClusterControlClient<Channel>,
     DurableControlPlane,
     [NodeAgent; 3],
 );
 
+/// The plane with three nodes registered, and shard s0 on `b` the way the plane
+/// has it after a copy: `b`'s file describes a finished copy that leads, and the
+/// plane's record names `b` the primary. No placement action made this copy, so
+/// the record is set with ForcePromoteReplica; there is no other copy to lose
+/// records to.
 async fn three_with_s0_on_b(dir: &Path) -> Three {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 3,

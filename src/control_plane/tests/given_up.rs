@@ -158,6 +158,27 @@ fn a_given_up_primary_waits_for_a_copy_that_has_all_it_had() {
     assert_eq!(plan.forced_promotions, []);
 }
 
+/// c has all that a reported, but its node has removed it: that copy cannot
+/// come back, so b takes over from the given-up primary.
+#[test]
+fn a_complete_copy_that_is_removed_is_not_waited_for() {
+    let (plane, a) = three((90, "log-a"), (100, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 1);
+    let removed = ShardReplicaState {
+        ready: false,
+        removed: true,
+        ..copy(ShardReplicaRole::Replica, 100, "log-a")
+    };
+    report_replica(&plane, &c, removed, 1);
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("b".into(), 90)));
+    let [forced] = &plan.forced_promotions[..] else {
+        panic!("{:?}", plan.forced_promotions);
+    };
+    assert_eq!(forced.records_given_up, Some(10));
+}
+
 /// Neither replica follows a's log: the shard stays without a primary, and the
 /// refusal names it and the log.
 #[test]

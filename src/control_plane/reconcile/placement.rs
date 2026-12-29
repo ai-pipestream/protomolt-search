@@ -194,7 +194,7 @@ impl DurableControlPlane {
                 // No copy has every write; an operator can have given the
                 // primary up.
                 if let Some(given_up) = primary.filter(|primary| Self::given_up(primary)) {
-                    Self::take_over_from_given_up(state, given_up, &candidates, now);
+                    Self::take_over_from_given_up(state, given_up, &candidates, now, reason);
                     return;
                 }
                 state.refused.push(StoredRefusal {
@@ -519,17 +519,28 @@ fn caught_up_replica<'a>(
         .iter()
         .map(|replica| describe_lag(replica, target, primary.rows))
         .collect();
+    // A copy the plan made primary while its removal was queued may be gone.
+    let way_out = match primary.removed {
+        true => format!(
+            "node {:?} has removed that copy, so only ForcePromoteReplica, which gives up the \
+             records the replica lacks, can choose one",
+            primary.node_id
+        ),
+        false => format!(
+            "bring node {:?} back, or force a replica with ForcePromoteReplica, which gives up \
+             the records it lacks",
+            primary.node_id
+        ),
+    };
     Err(format!(
         "shard {shard:?} has no primary: the primary on node {:?} last reported log generation \
          {} clock {} with {} rows, and no ready replica on an active node has applied through \
-         it ({}); bring node {:?} back, or force a replica with ForcePromoteReplica, which gives \
-         up the records it lacks",
+         it ({}); {way_out}",
         primary.node_id,
         target.wal_generation,
         target.clock,
         primary.rows,
         positions.join("; "),
-        primary.node_id
     ))
 }
 

@@ -21,24 +21,33 @@ impl DurableControlPlane {
 
     /// Make the furthest of `candidates` in the log `given_up` last reported
     /// the primary, and record what that gave up. With none in that log, the
-    /// shard stays without a primary and the refusal names it.
+    /// shard stays without a primary and the refusal names it. `why_not` is why
+    /// no candidate was shown to hold every write; it is the refusal when a
+    /// ready candidate has all that `given_up` reported (copies in logs that do
+    /// not compare), as it names each of them.
     pub(super) fn take_over_from_given_up(
         state: &mut StoredState,
         given_up: &StoredReplica,
         candidates: &[&StoredReplica],
         now: u64,
+        why_not: String,
     ) {
         let shard_id = given_up.shard_id.clone();
         if let Some(complete) = complete_copy(state, given_up) {
-            state.refused.push(StoredRefusal {
-                shard_id: shard_id.clone(),
-                kind: PlacementActionKind::PromoteReplica as i32,
-                reason: format!(
+            let is_ready = candidates.iter().any(|it| it.node_id == complete);
+            let reason = match is_ready {
+                true => why_not,
+                false => format!(
                     "shard {shard_id:?}: its primary on node {:?} was given up, and the copy on \
                      node {complete:?} has all that it last reported; the plane waits for that \
                      copy, or force one with ForcePromoteReplica",
                     given_up.node_id
                 ),
+            };
+            state.refused.push(StoredRefusal {
+                shard_id: shard_id.clone(),
+                kind: PlacementActionKind::PromoteReplica as i32,
+                reason,
             });
             return;
         }
