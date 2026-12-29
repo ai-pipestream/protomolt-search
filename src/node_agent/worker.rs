@@ -39,6 +39,7 @@ impl NodeAgent {
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
         let settled = [
+            self.keep_out_replaced(&plan).await,
             self.settle_splits(&plan).await,
             self.settle_moves(&plan).await,
         ];

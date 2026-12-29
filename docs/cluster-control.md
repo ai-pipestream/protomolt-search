@@ -549,9 +549,17 @@ last one that decided the role of the shard. The revisions are kept in memory. S
   both answer make each agent follow the first it hears, and leave the other for
   good.
 - A state restored from a backup has the identity of the old one, and a lower
-  revision than the agents have seen. They take none of its plans until they
-  start again, and the health of each shard says why (`plan_refused`). Start every
-  node agent again after a restore (issue #355 tracks doing without that).
+  revision than the agents have seen. They take none of its plans while that
+  holds, and the health of each shard says why (`plan_refused`). Every report
+  and lease renewal raises the restored revision, so the refusal ends by
+  itself about as many plans later as the backup is old, and a start of the
+  agent ends it at once, since the revisions are in memory. From then on the
+  restored plans decide the roles. A backup from before a takeover so gives
+  up the rows that the new primary took since: the restored plan names the
+  old primary again. To keep them, force the copy that took them to be the
+  primary (`ForcePromoteReplica`) before the agents take the restored plans.
+  Issue #355 tracks keeping the revisions across starts, so that a restore
+  cannot do that.
 
 ## Moving a shard
 
@@ -730,7 +738,17 @@ the same split:
    output has its name. A shard that was lost and is built again is not
    one of them; one that was split and is then built again from its source
    needs another name or other ids. A control plane from before this
-   record cannot read a state file that has one. A coordinator refuses a
+   record cannot read a state file that has one. Every plan lists them
+   (`replaced_shards`). A node whose placed copy matches one by name, hash
+   range and first id, at that generation or below, under a plan that may
+   decide the copy's role, takes no more rows from clients into it, since
+   no search reads them, and notes so in its `placed.toml` (`replaced`), so
+   that a start does not open it again. It removes the copy only when the
+   plan lists that removal. Such a copy is one that was away while its
+   shard was split, after it had taken over as the primary. A plan that has
+   no record of a shard is no such proof, and changes nothing: a plane
+   started over empty, or restored from a backup older than the shard,
+   has none either, and the copy goes on taking rows. A coordinator refuses a
    shard map whose entries' stated ranges (`slot_offset` up to
    `slot_limit`) overlap. A snapshot install fails, and the old image
    keeps serving, when the image holds ids past the target's limit.

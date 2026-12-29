@@ -358,10 +358,11 @@ impl NodeAgent {
     /// write to it. A copy that a move or a takeover replaces is closed, or
     /// follows, before the plane asks for its removal. One that does neither has
     /// its removal from a plan that does not know of its rows, such as one of a
-    /// control plane restored from an older backup.
+    /// control plane restored from an older backup. One that a plan named as
+    /// replaced takes no rows from clients ([`super::replaced`]).
     pub(super) fn may_go(&self, shard: &ServedShard) -> Result<(), String> {
         let placed = self.placed(&shard.shard_id);
-        let open = placed.is_some_and(|it| it.open && it.closed_for_move == 0);
+        let open = placed.is_some_and(|it| it.open && it.closed_for_move == 0 && !it.replaced);
         match open && self.closed_for(shard) == 0 {
             true => Err(format!(
                 "the copy of shard {:?} here takes rows from clients, and no move has closed \
