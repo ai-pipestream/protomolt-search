@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::lead_tests::{refusal, two_copies};
+use super::lead_tests::two_copies;
 use super::moves_tests::{on_record_as_primary, Move, Writes};
 use super::split::retry_tests::{add_rows, ROWS};
 use super::NodeAgent;
@@ -13,6 +13,18 @@ use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::DeleteDocumentsRequest;
 
 const FOLLOWS: &str = "another node has the primary copy of the shard";
+
+/// Whether a client with an old route can write a row to the shard at `agent`.
+async fn takes_a_row(agent: &NodeAgent) -> bool {
+    let addr = agent.shard_addr("s0").unwrap();
+    match add_rows(&addr, &["by an old route".into()]).await {
+        Ok(()) => true,
+        Err(status) => {
+            assert!(status.message().contains(FOLLOWS), "{status}");
+            false
+        }
+    }
+}
 
 /// The plane loses `from` and has `to` as the primary of `s0`.
 async fn move_primary(it: &Move, from: &NodeAgent, to: &str) {
@@ -39,12 +51,9 @@ async fn a_plan_older_than_an_unchanged_role_does_not_open_a_copy() {
     let now = it.plan().await;
     assert!(between.control_revision < now.control_revision);
     it.c.settle_moves(&now).await.unwrap();
-    assert!(refusal(&it.c).await.contains(FOLLOWS));
+    assert!(!takes_a_row(&it.c).await, "c follows by the newest plan");
     it.c.lead_by(&between).await.unwrap();
-    assert!(
-        refusal(&it.c).await.contains(FOLLOWS),
-        "both nodes take writes"
-    );
+    assert!(!takes_a_row(&it.c).await, "both nodes take writes");
     it.a.stop();
     it.ended();
 }
