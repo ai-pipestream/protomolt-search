@@ -177,7 +177,7 @@ pub struct ReshardOutput {
 pub struct WalCutoff {
     pub generation: u64,
     pub high_watermark: u64,
-    /// The identity of the source log ([`wal::WalManifest::log_id`]).
+    /// The identity of the source log ([`crate::wal::WalManifest::log_id`]).
     pub log_id: String,
 }
 

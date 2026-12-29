@@ -104,13 +104,16 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
     let shard_map = dir.join("shards.toml");
     let map = format!(
         "generation = 1\n[[shards]]\naddr = \"127.0.0.1:{a_port}\"\nhash_lo = 0\nhash_hi = {}\n\
-         [[shards]]\naddr = \"127.0.0.1:{b_port}\"\nhash_lo = {}\nhash_hi = {}\n",
+         [[shards]]\naddr = \"127.0.0.1:{b_port}\"\nhash_lo = {}\nhash_hi = {}\n\
+         [[shards]]\naddr = \"127.0.0.1:{placed_port}\"\nhash_lo = {}\nhash_hi = {}\n",
         QUARTER,
         QUARTER + 1,
-        2 * QUARTER
+        2 * QUARTER,
+        2 * QUARTER + 1,
+        u64::MAX
     );
     std::fs::write(&shard_map, map).unwrap();
-    let plane = Proc::spawn_reporting(&[
+    let plane = Proc::spawn(&[
         "--role=coordinator".into(),
         format!("--coord-listen=127.0.0.1:{control}"),
         format!("--shard-map={}", shard_map.display()),
@@ -133,15 +136,9 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4]) -> [Proc; 3] {
     let place = dir.join("a-data/unnamed/shards/s0");
     std::fs::create_dir_all(&place).unwrap();
     placed.write(&place).unwrap();
-    let a = Proc::spawn_reporting(
-        &member(dir, "a", a_port, control, (0, QUARTER, 0)),
-        std::process::Stdio::inherit(),
-    );
+    let a = Proc::spawn(&member(dir, "a", a_port, control, (0, QUARTER, 0)));
     let range = (QUARTER + 1, 2 * QUARTER, 1 << 30);
-    let b = Proc::spawn_reporting(
-        &member(dir, "b", b_port, control, range),
-        std::process::Stdio::inherit(),
-    );
+    let b = Proc::spawn(&member(dir, "b", b_port, control, range));
     [plane, a, b]
 }
 
