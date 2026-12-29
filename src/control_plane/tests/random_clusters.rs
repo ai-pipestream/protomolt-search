@@ -105,6 +105,9 @@ struct Cluster {
     nodes: Vec<Node>,
     now: u64,
     named: usize,
+    /// The writes each node had of each shard when it was lost or came back
+    /// with another disk: what went with it.
+    had: BTreeMap<(String, String), BTreeSet<usize>>,
     split_sources: BTreeSet<String>,
     /// How often each node copied each shard since they were left in peace.
     copied: BTreeMap<(String, String), usize>,
@@ -134,6 +137,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         nodes: Vec::new(),
         now: 1_000,
         named: 0,
+        had: BTreeMap::new(),
         split_sources: BTreeSet::new(),
         copied: BTreeMap::new(),
         led_to: BTreeSet::new(),
@@ -339,11 +343,14 @@ impl Cluster {
             if primary.role() != ShardReplicaRole::Primary || !primary.ready {
                 continue;
             }
+            let acknowledged = self.acknowledged(&primary.node_id, &primary.shard_id);
             let has_it = |node: &&ClusterNode| {
                 let mut nodes = self.nodes.iter();
                 let it = nodes.find(|one| one.lease.node_id == node.node_id);
                 let held = it.and_then(|it| it.disk.get(&primary.shard_id));
-                let has_rows = |held: &ShardReplicaState| held.ready && held.rows >= primary.rows;
+                let writes = self.writes_on(&node.node_id, &primary.shard_id);
+                let has_rows =
+                    |held: &ShardReplicaState| held.ready && writes.is_superset(&acknowledged);
                 node.state() == ClusterNodeState::Active && held.is_some_and(has_rows)
             };
             let holding = plan.nodes.iter().filter(has_it).map(|node| &node.node_id);
@@ -392,6 +399,7 @@ impl Cluster {
             // Its lease can have ended, and it does not renew it at once.
             80..=85 => self.reach(at, Reach::Everyone),
             86..=87 if self.nodes.len() > 1 => {
+                self.keep_what_it_had(at);
                 let lost = self.nodes.remove(at);
                 self.tell(format!("{} IS LOST,", lost.lease.node_id));
                 self.pass(LONG);

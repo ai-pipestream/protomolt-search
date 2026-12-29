@@ -7,6 +7,7 @@ use super::*;
 impl Cluster {
     /// The node is back with an empty disk, and has reported nothing yet.
     pub(super) fn come_back_with_another_disk(&mut self, at: usize) {
+        self.keep_what_it_had(at);
         let node = &mut self.nodes[at];
         (node.disk, node.removed) = Default::default();
         node.writes.clear();

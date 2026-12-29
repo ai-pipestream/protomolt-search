@@ -268,8 +268,7 @@ fn the_old_primary_does_not_take_back_over_after_a_promotion() {
 /// promoted.
 #[test]
 fn a_position_in_another_log_is_not_comparable() {
-    // d is one record short when a is lost, so c is the one caught up.
-    let (plane, plan) = primary_lost(&[("c", 15, (1, 15)), ("d", 15, (1, 14))]);
+    let (plane, plan) = primary_lost(&[("c", 15, (1, 15)), ("d", 15, (1, 15))]);
     assert_eq!(role_of(&plan, "c"), ShardReplicaRole::Primary as i32);
     let c = register(&plane, "c", "http://c", "az-b", 11_000);
     report_in_log_of(

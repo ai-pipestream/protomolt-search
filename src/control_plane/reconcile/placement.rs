@@ -445,7 +445,7 @@ fn reserve_split_ranges(
 /// log position is in the log and the generation the primary last reported
 /// and at least as far, with as many rows, one that `stays` (no removal of
 /// it is queued) before one that is to go, then the furthest along, then the
-/// higher generation and node id, as before log positions. A
+/// higher generation, then the lower node id. A
 /// shard whose primary record is gone, or stated no position, has no
 /// replica the plane can show holds its acknowledged writes.
 fn caught_up_replica<'a>(
@@ -480,7 +480,7 @@ fn caught_up_replica<'a>(
             stays(replica),
             replica.log_position.as_ref().map(|position| position.clock),
             replica.generation,
-            replica.node_id.clone(),
+            std::cmp::Reverse(replica.node_id.clone()),
         )
     }) {
         return Ok(best);

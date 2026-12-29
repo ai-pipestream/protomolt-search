@@ -80,8 +80,8 @@ async fn a_refused_shard_does_not_hold_back_another_promotion() {
 }
 
 /// Three copies of a compacted shard: a, b and c, all caught up. a's lease
-/// ends and b takes over (its node id is "d", so that it wins the tie with
-/// c, which goes to the higher id), then takes ten deletes in its own log. c never
+/// ends and b takes over (it wins the tie with c, which goes to the lower
+/// node id), then takes ten deletes in its own log. c never
 /// followed b: its position stands in a's log at a higher clock of the
 /// same generation number. When b is lost too, c is refused by name, and
 /// the deletes do not come back.
@@ -99,7 +99,7 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     let beat = Heartbeat::start(&c.a);
-    let b = c.placed_agent("d", 60_000).await;
+    let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
     let cc = c.placed_agent("c", 60_000).await;
     c.copies(&cc, 1).await;
@@ -114,15 +114,15 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     c.kill_a();
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
-    assert_eq!(role(&plan, "s0", "d"), "primary");
+    assert_eq!(role(&plan, "s0", "b"), "primary");
     b.report_all().await.unwrap();
-    // c's copy came from a, so c does not follow d's log: it needs an image.
+    // c's copy came from a, so c does not follow b's log: it needs an image.
     let follow = cc.run_once().await;
     assert!(
         format!("{follow:?}").contains("needs its image"),
         "{follow:?}"
     );
-    // d's agent takes the lead before its copy takes the deletes.
+    // b's agent takes the lead before its copy takes the deletes.
     let _ = b.run_once().await;
     let addr_b = b.shard_addr("s0").unwrap();
     delete(&addr_b, 0..10).await;
@@ -130,9 +130,9 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     b.report_all().await.unwrap();
     let _ = cc.run_once().await;
     cc.report_all().await.unwrap();
-    // d is lost: its last renewal asks for the shortest lease, and it ends.
+    // b is lost: its last renewal asks for the shortest lease, and it ends.
     let last = RenewNodeLeaseRequest {
-        node_id: "d".into(),
+        node_id: "b".into(),
         lease_token: b.lease().unwrap().lease_token,
         lease_ms: 1_000,
         ..Default::default()
@@ -141,8 +141,8 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     control.renew_node_lease(last).await.unwrap();
     let plan = loop {
         let plan = reconcile(&c.control).await;
-        let d = plan.nodes.iter().find(|node| node.node_id == "d").unwrap();
-        if d.state() == ClusterNodeState::Expired {
+        let lost = plan.nodes.iter().find(|node| node.node_id == "b").unwrap();
+        if lost.state() == ClusterNodeState::Expired {
             break plan;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

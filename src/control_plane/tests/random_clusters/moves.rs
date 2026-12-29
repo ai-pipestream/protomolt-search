@@ -365,13 +365,7 @@ impl Cluster {
         let Some(to) = self.moved.get(&(shard_id.to_string(), from.to_string())) else {
             return;
         };
-        let writes_on = |node_id: &str| {
-            let mut nodes = self.nodes.iter();
-            let node = nodes.find(|one| one.lease.node_id == node_id);
-            let writes = node.and_then(|one| one.writes.get(shard_id));
-            let all = writes.map(|writes| writes.all.iter().copied());
-            all.into_iter().flatten().collect::<BTreeSet<_>>()
-        };
+        let writes_on = |node_id: &str| self.writes_on(node_id, shard_id);
         let is_open = |one: &&Node| one.lease.node_id == *to && one.disk.contains_key(shard_id);
         if !is_primary(&self.plan(), to, shard_id) || !self.nodes.iter().any(|it| is_open(&it)) {
             return;
@@ -411,6 +405,36 @@ impl Cluster {
         }
     }
 
+    /// The writes of `shard_id` on the node now.
+    pub(super) fn writes_on(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
+        let mut nodes = self.nodes.iter();
+        let node = nodes.find(|one| one.lease.node_id == node_id);
+        let writes = node.and_then(|one| one.writes.get(shard_id));
+        let all = writes.map(|writes| writes.all.iter().copied());
+        all.into_iter().flatten().collect()
+    }
+
+    /// The writes of `shard_id` that the node took: those on it now, and those
+    /// that went when it was lost or came back with another disk.
+    pub(super) fn acknowledged(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
+        let mut writes = self.writes_on(node_id, shard_id);
+        let key = (node_id.to_string(), shard_id.to_string());
+        writes.extend(self.had.get(&key).into_iter().flatten().copied());
+        writes
+    }
+
+    /// Note the writes of the node at `at`, which is lost or loses its disk.
+    pub(super) fn keep_what_it_had(&mut self, at: usize) {
+        let node = &self.nodes[at];
+        for (shard_id, writes) in &node.writes {
+            let key = (node.lease.node_id.clone(), shard_id.clone());
+            self.had
+                .entry(key)
+                .or_default()
+                .extend(writes.all.iter().copied());
+        }
+    }
+
     /// Every shard that a node there can serve takes writes.
     pub(super) fn assert_writes_go_on(&self) {
         let plan = self.plan();
@@ -423,12 +447,29 @@ impl Cluster {
             let mut copies = plan.replicas.iter();
             let primary = copies
                 .find(|it| it.shard_id == copy.shard_id && it.role() == ShardReplicaRole::Primary);
+            if primary.is_some_and(|it| !it.closed.is_empty() || it.ready && it.closed_for == 0) {
+                continue;
+            }
+            // Nobody writes to the shard: that is right only when the copy
+            // lacks a write its primary took, and the plan says so.
+            let lacks = primary.is_some_and(|primary| {
+                let acknowledged = self.acknowledged(&primary.node_id, &copy.shard_id);
+                !self
+                    .writes_on(&copy.node_id, &copy.shard_id)
+                    .is_superset(&acknowledged)
+            });
+            let named = plan.refused_actions.iter().any(|refused| {
+                refused.shard_id == copy.shard_id
+                    && refused.kind() == PlacementActionKind::PromoteReplica
+            });
             assert!(
-                primary.is_some_and(|it| !it.closed.is_empty() || it.ready && it.closed_for == 0),
-                "nobody can write to {}, although {} has it: {primary:?}\n{}",
+                lacks && named,
+                "nobody can write to {}, although {} has it (lacks a write: {lacks}, \
+                 refusal named: {named}): {primary:?}\n{}\n{:?}",
                 copy.shard_id,
                 copy.node_id,
-                self.told
+                self.told,
+                plan.refused_actions
             );
         }
     }
