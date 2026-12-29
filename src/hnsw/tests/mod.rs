@@ -2,6 +2,7 @@
 
 mod bulk_walk;
 mod config_build;
+mod contenders;
 mod filter_aware;
 mod first_part;
 mod floor_prune;
