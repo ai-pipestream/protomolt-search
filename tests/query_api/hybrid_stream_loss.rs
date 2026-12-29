@@ -157,3 +157,37 @@ async fn a_row_deleted_between_the_two_calls_is_in_neither_leg() {
         }
     }
 }
+
+/// A search fetches stale statistics again once. One whose vector leg
+/// streams and that a write spoils after that asks for both legs in one
+/// call, and has to fetch them again for it: the statistics it holds are
+/// older than the write.
+#[tokio::test(start_paused = true)]
+async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
+    for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
+        for held_up in ["StreamSearch", "ShardLegs"] {
+            let fleet = FaultyFleet::start().await;
+            let request = request(&fleet, mode, 8);
+            let coordinator = fleet.coordinator().with_stream_search(true);
+            ask(&coordinator, &request).await.unwrap();
+            // The statistics the coordinator holds are stale from here on.
+            let row = SHARD_DOCS as u64;
+            super::round_trips::delete_a_row(&fleet, row).await;
+            // Once it asks for new ones, the next round is held up.
+            let faults = fleet.faults.clone();
+            let next = super::round_trips::delete_a_row(&fleet, row + 1);
+            fleet.faults.change_after("TermStats", 0, async move {
+                faults.change_after(held_up, 0, next);
+            });
+            let got = ask(&coordinator, &request).await.unwrap();
+            assert!(fleet.faults.changed(), "{held_up}");
+            let unary = fleet.coordinator().with_stream_search(false);
+            let want = ask(&unary, &request).await.unwrap();
+            assert!(want
+                .hits
+                .iter()
+                .all(|hit| hit.doc_id > row + 1 || hit.doc_id < row));
+            assert_eq!(told(&got.hits), told(&want.hits), "{mode:?} {held_up}");
+        }
+    }
+}

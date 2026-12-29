@@ -11,13 +11,16 @@ use pipestream_search::harness::{
 use pipestream_search::hnsw::HnswConfig;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
-use pipestream_search::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest};
+use pipestream_search::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest, IntegerValue};
 use pipestream_search::vector::VectorIndex;
 
 use super::{number, value};
 
 /// The first argument of a shard's process.
 pub const ROLE: &str = "shard";
+
+/// The column that holds the number of a row's shard.
+pub const SHARD_COLUMN: &str = "shard";
 
 const BITS: usize = 4;
 const WORDS: u64 = 20_000;
@@ -75,6 +78,7 @@ impl ShardProcess {
                     .arg(ROLE)
                     .args(files.iter().map(|dir| format!("--files={}", dir.display())))
                     .arg(format!("--backend={}", backend.name()))
+                    .arg(format!("--shard={shard}"))
                     .arg(format!("--first={}", shard * rows))
                     .arg(format!("--rows={rows}"))
                     .arg(format!("--dim={dim}"))
@@ -167,7 +171,11 @@ pub async fn serve(args: &[String]) -> Result<(), String> {
         .parse()
         .map_err(|e| format!("--first: {e}"))?;
     let vectors = unit_vectors(rows, dim, 0x57B3_0001 + first as u64);
+    let shard: i64 = value(args, "shard")?
+        .parse()
+        .map_err(|e| format!("--shard: {e}"))?;
     let config = NodeConfig {
+        integer_fields: vec![SHARD_COLUMN.into()],
         slot_offset: first as u64,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         index_path: value(args, "files")
@@ -191,7 +199,7 @@ pub async fn serve(args: &[String]) -> Result<(), String> {
             let sample = unit_vectors(4_096, dim, 0x57B3_0003);
             let (shift, scale) = fit_calibration(dim, BITS, &sample);
             let started = start_node(seeded_index(dim, BITS, &shift, &scale), config).await;
-            load(&started.0, vectors, first as u64, dim).await?;
+            load(&started.0, vectors, (shard, first as u64), dim).await?;
             started
         }
     };
@@ -204,7 +212,12 @@ pub async fn serve(args: &[String]) -> Result<(), String> {
 
 /// Send the shard its rows, each made or copied only as it is sent: shards
 /// of a million rows side by side fill a small host as it is.
-async fn load(addr: &str, vectors: Vec<f32>, first: u64, dim: usize) -> Result<(), String> {
+async fn load(
+    addr: &str,
+    vectors: Vec<f32>,
+    (shard, first): (i64, u64),
+    dim: usize,
+) -> Result<(), String> {
     let mut client = NodeServiceClient::connect(addr.to_string())
         .await
         .map_err(|e| e.to_string())?;
@@ -212,6 +225,10 @@ async fn load(addr: &str, vectors: Vec<f32>, first: u64, dim: usize) -> Result<(
     let documents = (0..vectors.len() / dim).map(move |_| AddDocumentsRequest {
         text: text(&mut dice),
         analysis: Some(body_spec()),
+        integers: vec![IntegerValue {
+            field: SHARD_COLUMN.into(),
+            value: shard,
+        }],
         ..Default::default()
     });
     let added = client.add_documents(tokio_stream::iter(documents)).await;

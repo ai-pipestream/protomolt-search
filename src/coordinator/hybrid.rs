@@ -77,6 +77,11 @@ impl CoordinatorServiceImpl {
         })
     }
 
+    /// Run rounds until one is answered under statistics no shard has moved
+    /// past. Statistics that turn out stale are fetched again once. A round
+    /// whose vector leg streams asks a shard twice, so writes have twice the
+    /// chance to spoil it: when they do, both legs come in one call instead,
+    /// which then has the same two tries as if it had been asked first.
     async fn hybrid_stats_rounds(
         &self,
         query: HybridQuery<'_>,
@@ -86,23 +91,33 @@ impl CoordinatorServiceImpl {
         if query.legs().fusion_mode == FusionMode::Decomposed {
             self.require_every_shard("decomposed hybrid")?;
         }
+        let mut vector_leg = self.raw_vector_leg(query);
         let mut fresh = false;
         loop {
             let (lexical, claims) = text.resolve(self, fresh).await?;
             let stats_ms = started.elapsed().as_secs_f32() * 1e3;
             let round = HybridRound::new(query, &lexical, &claims, self.node_addrs.len())?;
             let result = match query.legs().fusion_mode {
-                FusionMode::TwoLevel => self.fanout_hybrid_two_level(round).await,
-                FusionMode::Decomposed => self.fanout_hybrid_decomposed(round).await,
-                _ => self.fanout_hybrid_global_rank(round).await,
+                FusionMode::TwoLevel => self.fanout_hybrid_two_level(round).await.map(Some),
+                FusionMode::Decomposed => self.fanout_hybrid_decomposed(round).await.map(Some),
+                _ => self.fanout_hybrid_global_rank(round, vector_leg).await,
             };
+            let streamed = vector_leg == VectorLeg::Streamed;
             match result {
+                Ok(None) => {
+                    self.stats_cache.invalidate_all();
+                    (vector_leg, fresh) = (VectorLeg::WithLexical, false);
+                }
+                Err(error) if fresh && streamed && is_stale_stats(&error) => {
+                    self.stats_cache.invalidate_all();
+                    (vector_leg, fresh) = (VectorLeg::WithLexical, false);
+                }
                 Err(error) if !fresh && is_stale_stats(&error) => {
                     self.stats_cache.invalidate_all();
                     fresh = true;
                 }
                 Err(error) => return Err(error),
-                Ok((hits, mut debug, exec)) => {
+                Ok(Some((hits, mut debug, exec))) => {
                     if let Some(debug) = debug.as_mut() {
                         debug.terms = lexical.terms.clone();
                     }
@@ -250,29 +265,34 @@ impl CoordinatorServiceImpl {
         })
     }
 
-    /// `GLOBAL_RANK` and `SCORE_BLEND`: both legs of every shard, merged by
-    /// raw score and fused once. A round whose vector leg streamed and that
-    /// lost a shard runs again over the shards that are left: the others
-    /// pruned that leg under a floor the lost shard's rows had a part in. One
-    /// that read a shard before and after a write runs again with both legs
-    /// in one call, which reads them under one lock.
-    pub(super) async fn fanout_hybrid_global_rank(
-        &self,
-        round: HybridRound<'_>,
-    ) -> Result<FusedRound, Status> {
-        let query = round.query();
-        let mut vector_leg = if self.hybrid_is_clustered() {
+    /// Where the vector leg of a `GLOBAL_RANK` or `SCORE_BLEND` round comes
+    /// from.
+    fn raw_vector_leg(&self, query: HybridQuery<'_>) -> VectorLeg {
+        if self.hybrid_is_clustered() {
             VectorLeg::Clustered
         } else if self.hybrid_vector_leg_streams(query.legs(), query.input().filters()) {
             VectorLeg::Streamed
         } else {
             VectorLeg::WithLexical
-        };
+        }
+    }
+
+    /// `GLOBAL_RANK` and `SCORE_BLEND`: both legs of every shard, merged by
+    /// raw score and fused once. A round whose vector leg streamed and that
+    /// lost a shard runs again over the shards that are left: the others
+    /// pruned that leg under a floor the lost shard's rows had a part in.
+    /// `None` when a shard was written to between its two calls: one call
+    /// for both legs reads them under one lock.
+    async fn fanout_hybrid_global_rank(
+        &self,
+        round: HybridRound<'_>,
+        vector_leg: VectorLeg,
+    ) -> Result<Option<FusedRound>, Status> {
         loop {
             match self.raw_legs_round(round, vector_leg).await? {
-                RawRound::Fused(answer) => return Ok(*answer),
+                RawRound::Fused(answer) => return Ok(Some(*answer)),
                 RawRound::LostShard => {}
-                RawRound::Written => vector_leg = VectorLeg::WithLexical,
+                RawRound::Written => return Ok(None),
             }
         }
     }
