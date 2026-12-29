@@ -45,6 +45,13 @@ fn parent_bytes(rows: &[(u64, f32, u64)]) -> Vec<u8> {
         .collect()
 }
 
+fn parent_batch(rows: &[(u64, f32, u64)]) -> StreamSearchBatch {
+    StreamSearchBatch {
+        hits: parent_bytes(rows),
+        identities: Vec::new(),
+    }
+}
+
 #[test]
 fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
     let mut rows = RowCollector::new(2, false);
@@ -179,28 +186,30 @@ fn a_shard_the_fanout_went_on_without_is_summarized_by_the_rows_kept_from_it() {
 
 #[test]
 fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
-    let mut parents = ParentCollector::new(2);
+    let mut parents = ParentCollector::new(2, false);
     let first = parents
         .batch(
             0,
-            &parent_bytes(&[(5, -2.0, 100), (9, -5.0, 100), (6, -3.0, 200)]),
+            parent_batch(&[(5, -2.0, 100), (9, -5.0, 100), (6, -3.0, 200)]),
             2,
         )
         .unwrap();
     assert_eq!(first.kth, Some(-3.0));
     let second = parents
-        .batch(1, &parent_bytes(&[(2, -2.0, 100), (3, -1.0, 300)]), 2)
+        .batch(1, parent_batch(&[(2, -2.0, 100), (3, -1.0, 300)]), 2)
         .unwrap();
     assert_eq!(second.kth, Some(-2.0));
     // A duplicate chunk cannot rewrite its parent's best score or the floor.
     let duplicate = parents
-        .batch(1, &parent_bytes(&[(3, 99.0, 300)]), 2)
+        .batch(1, parent_batch(&[(3, 99.0, 300)]), 2)
         .unwrap();
     assert_eq!(duplicate.kth, None);
-    let (hits, groups, floor, seen) = parents.finish(2);
-    let mut seen: Vec<(u32, u64)> = seen.into_iter().collect();
-    seen.sort_unstable();
-    assert_eq!(seen, vec![(0, 5), (0, 6), (0, 9), (1, 2), (1, 3)]);
+    let collected = parents.finish(2);
+    let floor = collected.chunk_floor;
+    let (rows, hits) = collected.hits();
+    let rows: Vec<_> = rows.iter().map(|row| (row.shard, row.vector_id)).collect();
+    assert_eq!(rows, vec![(1, 3), (1, 2)]);
+    let groups = collected.into_groups();
     assert_eq!(floor.to_bits(), (-2.0_f32).next_down().to_bits());
     assert_eq!(
         hits.iter()
@@ -309,10 +318,12 @@ fn collectors_reject_the_other_wire_record_width() {
         hits: parent_bytes(&[(1, 2.0, 3)]),
         identities: Vec::new(),
     };
+    let narrow = StreamSearchBatch {
+        hits: row_bytes(&[(1, 2.0)]),
+        identities: Vec::new(),
+    };
     assert!(RowCollector::new(1, false).batch(0, wide).is_err());
-    assert!(ParentCollector::new(1)
-        .batch(0, &row_bytes(&[(1, 2.0)]), 1)
-        .is_err());
+    assert!(ParentCollector::new(1, false).batch(0, narrow, 1).is_err());
 }
 
 fn valid_identity_limits() -> crate::pb::StreamIdentityLimits {
@@ -384,7 +395,7 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
             ..valid
         },
         crate::pb::StreamIdentityLimits {
-            max_response_bytes: 64 * 1024 * 1024 + 1,
+            max_response_bytes: crate::query_identity::MAX_RESPONSE_BYTES + 1,
             ..valid
         },
         crate::pb::StreamIdentityLimits {
@@ -414,28 +425,61 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
     assert!(coordinator.links.lock().unwrap().is_empty());
 }
 
+fn named(key: &str) -> crate::pb::DocumentIdentity {
+    crate::pb::DocumentIdentity {
+        document_key: key.into(),
+        version: 1,
+        chunk_ordinal: None,
+    }
+}
+
+/// Every chunk keeps the identity it arrived with, whichever becomes its
+/// parent's best, also when the best one's shard is taken out and put back.
 #[test]
-fn stream_open_refuses_identity_exchange_on_collapsed_streams() {
-    let coordinator = CoordinatorServiceImpl::new(vec!["not a valid node URI".into()]);
-    let filters = RequestFilters::default();
-    let error = StreamOpen::new(
-        "invalid",
-        &[1.0],
-        None,
-        Some(1),
-        true,
-        &filters,
-        Some(valid_identity_limits()),
-    )
-    .and_then(|open| coordinator.open_stream_context(open, None))
-    .err()
-    .expect("collapse cannot opt into the row identity protocol");
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(
-        error.message(),
-        "collapse streams do not support identity limits"
-    );
-    assert!(coordinator.links.lock().unwrap().is_empty());
+fn a_parent_collector_keeps_each_chunks_identity() {
+    let batch = |rows: &[(u64, f32, u64)], names: &[&str]| StreamSearchBatch {
+        identities: names.iter().map(|name| named(name)).collect(),
+        ..parent_batch(rows)
+    };
+    let mut parents = ParentCollector::new(1, true);
+    let unnamed = parents.batch(0, parent_batch(&[(1, 0.5, 100)]), 1);
+    assert_eq!(unnamed.err().unwrap().code(), tonic::Code::Internal);
+    parents
+        .batch(0, batch(&[(1, 0.5, 100), (2, 0.7, 100)], &["one", ""]), 1)
+        .unwrap();
+    parents
+        .batch(1, batch(&[(9, 0.9, 100)], &["nine"]), 1)
+        .unwrap();
+    let taken = parents.take_shard(1);
+    assert_eq!(taken[0].identity.as_deref(), Some(&named("nine")));
+    parents.restore(taken).unwrap();
+    let collected = parents.finish(1);
+    let (rows, hits) = collected.hits();
+    assert_eq!((rows[0].shard, rows[0].vector_id), (1, 9));
+    assert_eq!(hits[0].identity, Some(named("nine")));
+    let groups = collected.into_groups();
+    let named_as = groups[0].chunks.iter().map(|chunk| chunk.identity.clone());
+    assert_eq!(named_as.collect::<Vec<_>>(), vec![Some(named("nine"))]);
+}
+
+#[test]
+fn a_parent_collector_without_a_shard_ranks_by_the_chunks_left() {
+    let mut parents = ParentCollector::new(4, false);
+    parents
+        .batch(0, parent_batch(&[(1, 0.5, 100), (2, 0.7, 100)]), 4)
+        .unwrap();
+    parents
+        .batch(1, parent_batch(&[(9, 0.9, 100), (8, 0.8, 200)]), 4)
+        .unwrap();
+    assert_eq!(parents.take_shard(1).len(), 2);
+    let groups = parents.finish(4).into_groups();
+    assert_eq!(groups.len(), 1);
+    let ids: Vec<u64> = groups[0]
+        .chunks
+        .iter()
+        .map(|chunk| chunk.vector_id)
+        .collect();
+    assert_eq!(ids, vec![2, 1]);
 }
 
 /// Whatever order rows arrive in, and with one shard's rows taken out and

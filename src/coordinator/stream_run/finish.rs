@@ -5,7 +5,7 @@ use super::*;
 use crate::coordinator::request_entry::{KeptRows, ShardReport};
 use crate::coordinator::request_scope::KeptRow;
 use crate::coordinator::stream_search::HeldRow;
-use crate::pb::QueryStage;
+use crate::pb::{DocumentIdentity, QueryStage};
 
 /// The rows of a finished answer that the request was not told of yet.
 pub(super) struct Resolved {
@@ -40,7 +40,11 @@ impl StreamRun<'_> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<Resolved, Status> {
-        self.known.refuse_unknown(self.query.filters)?;
+        // With every shard lost no column is known, and none is misspelled.
+        coordinator.require_an_answer()?;
+        if self.completion.any_scanned() {
+            self.known.refuse_unknown(self.query.filters)?;
+        }
         self.refuse_short(coordinator)?;
         self.collector.publish(
             coordinator,
@@ -51,48 +55,46 @@ impl StreamRun<'_> {
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
         let empty = StreamCollector::new(self.query.k, self.query.collect);
-        match std::mem::replace(&mut self.collector, empty) {
+        let mut keep = |shard: u32, id: u64, identity: Option<&DocumentIdentity>| {
+            if lost[shard as usize].is_some() {
+                kept[shard as usize].push(KeptRow {
+                    id,
+                    identity: Some(identity.cloned()),
+                });
+            }
+        };
+        let rows = match std::mem::replace(&mut self.collector, empty) {
             StreamCollector::Rows(rows) => {
                 let all = rows.finish()?;
-                for row in all
-                    .iter()
-                    .filter(|row| lost[row.hit.shard as usize].is_some())
-                {
-                    kept[row.hit.shard as usize].push(KeptRow {
-                        id: row.hit.vector_id,
-                        identity: Some(row.identity.as_deref().cloned()),
-                    });
+                for HeldRow { hit, identity } in &all {
+                    keep(hit.shard, hit.vector_id, identity.as_deref());
                 }
-                let limits = self.identity_limits.as_ref();
-                let limits = limits.map(|opened| coordinator.exchange_limits(opened));
-                let exchange = RowExchange {
-                    fanout: &mut self.fanout,
-                    scans: &self.completion.summaries,
-                    terminal: &mut self.completion.terminal,
-                    limits: limits.as_ref(),
-                };
                 result.shards = all.iter().map(|row| row.hit.shard).collect();
-                result.hits = exchange.hits(all).await?;
+                let rows = all.iter().map(|row| row.hit).collect();
+                result.hits = all.into_iter().map(streamed_hit).collect();
+                rows
             }
             StreamCollector::Parents(parents) => {
-                let seen;
-                (result.hits, result.groups, result.chunk_floor, seen) =
-                    parents.finish(self.query.k);
-                let chunks = result.groups.iter().flat_map(|group| &group.chunks);
-                for hit in result.hits.iter().chain(chunks) {
-                    for (shard, kept) in kept.iter_mut().enumerate() {
-                        let held = seen.contains(&(shard as u32, hit.vector_id));
-                        let listed = kept.iter().any(|row| row.id == hit.vector_id);
-                        if lost[shard].is_some() && held && !listed {
-                            // A collapse stream carries no identities.
-                            kept.push(KeptRow {
-                                id: hit.vector_id,
-                                identity: None,
-                            });
-                        }
-                    }
+                let parents = parents.finish(self.query.k);
+                for chunk in parents.groups.iter().flatten() {
+                    keep(chunk.shard, chunk.id, chunk.identity.as_deref());
                 }
+                let (rows, hits) = parents.hits();
+                result.hits = hits;
+                result.chunk_floor = parents.chunk_floor;
+                result.groups = parents.into_groups();
+                rows
             }
+        };
+        if let Some(opened) = &self.identity_limits {
+            let limits = coordinator.exchange_limits(opened);
+            let exchange = HitExchange {
+                fanout: &mut self.fanout,
+                scans: &self.completion.summaries,
+                terminal: &mut self.completion.terminal,
+                limits: &limits,
+            };
+            exchange.fill(&rows, &mut result.hits).await?;
         }
         Ok(Resolved { result, kept })
     }
@@ -113,41 +115,34 @@ impl StreamRun<'_> {
     }
 }
 
-/// The post-scan exchange of a row stream.
-struct RowExchange<'a> {
+fn streamed_hit(HeldRow { hit, identity }: HeldRow) -> ScoredHit {
+    ScoredHit {
+        vector_id: hit.vector_id,
+        score: hit.score,
+        parent_id: 0,
+        identity: identity.map(|identity| *identity),
+        rerank_candidate: None,
+    }
+}
+
+/// The post-scan exchange for the hits of the answer.
+struct HitExchange<'a> {
     fanout: &'a mut StreamFanout,
     scans: &'a [Option<StreamSearchSummary>],
     terminal: &'a mut [Option<StreamSearchSummary>],
-    limits: Option<&'a crate::pb::StreamIdentityLimits>,
+    limits: &'a crate::pb::StreamIdentityLimits,
 }
 
-impl RowExchange<'_> {
-    /// The kept rows with the identity each arrived with. When the stream
-    /// resolves rerank candidates, the shards still answering are asked for
-    /// them, and the identity they resolve must be the one they streamed.
-    async fn hits(self, all: Vec<HeldRow>) -> Result<Vec<ScoredHit>, Status> {
-        let mut hits: Vec<ScoredHit> = Vec::with_capacity(all.len());
-        let mut rows: Vec<MergedHit> = Vec::new();
-        for HeldRow { hit, identity } in all {
-            if self.limits.is_some() {
-                rows.push(hit);
-            }
-            hits.push(ScoredHit {
-                vector_id: hit.vector_id,
-                score: hit.score,
-                parent_id: 0,
-                identity: identity.map(|identity| *identity),
-                rerank_candidate: None,
-            });
-        }
-        let Some(limits) = self.limits else {
-            return Ok(hits);
-        };
+impl HitExchange<'_> {
+    /// Give each hit its rerank candidate. The shards still answering are
+    /// asked for the `rows` the hits are, and the identity they resolve must
+    /// be the one they streamed.
+    async fn fill(self, rows: &[MergedHit], hits: &mut [ScoredHit]) -> Result<(), Status> {
         let (resolved, mut candidates) = self
             .fanout
-            .resolve_identities_and_candidates(&rows, self.scans, self.terminal, limits)
+            .resolve_identities_and_candidates(rows, self.scans, self.terminal, self.limits)
             .await?;
-        for (row, hit) in rows.iter().zip(&mut hits) {
+        for (row, hit) in rows.iter().zip(hits) {
             let key = (row.shard, row.vector_id);
             if resolved
                 .get(&key)
@@ -160,11 +155,17 @@ impl RowExchange<'_> {
             }
             hit.rerank_candidate = candidates.remove(&key).flatten();
         }
-        Ok(hits)
+        Ok(())
     }
 }
 
 impl StreamCompletion {
+    /// Whether a shard scanned to the end, or none was lost.
+    fn any_scanned(&self) -> bool {
+        let scanned = |scan: &StreamSearchSummary| !scan.no_scan_finished();
+        self.summaries.iter().flatten().any(scanned) || self.lost.iter().all(Option::is_none)
+    }
+
     /// Tell the request what each asked shard did: answered its scan in
     /// full, or was left out with `kept` of its rows still in the answer.
     /// A shared floor or a seeded cap proves that k rows score above it, so

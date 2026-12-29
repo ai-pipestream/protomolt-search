@@ -10,9 +10,17 @@ use super::*;
 use crate::dense_execution::{ResolvedDensePlan, Route};
 use crate::pb::{DenseExecutionShape, DenseTechnique, DenseUnaryReason};
 
+/// Whether vector searches stream (`--stream-search`). The library builder,
+/// the server and the embedded engine all start from it.
+pub const STREAM_SEARCH_BY_DEFAULT: bool = true;
+
+/// Whether lexical searches stream (`--bm25-stream`), for the same three.
+pub const BM25_STREAM_BY_DEFAULT: bool = true;
+
 /// Whether a streaming coordinator streams HNSW walks too (`--stream-hnsw`).
 /// Off: on the same rows a streamed walk took 1.7 to 3.2 times as long as one
-/// answer per shard. The server and the embedded engine both start from it.
+/// answer per shard. The builder, the server and the embedded engine start
+/// from it.
 pub const STREAM_HNSW_BY_DEFAULT: bool = false;
 
 /// The transport a dense selection runs over.
@@ -113,7 +121,15 @@ impl CoordinatorServiceImpl {
         let mut selectivity = None;
         let streamed = self
             .decide(request, facts, key, true, &mut selectivity)
-            .await?;
+            .await;
+        let streamed = match streamed {
+            Ok(streamed) => streamed,
+            Err(refused) => {
+                return self
+                    .unary_point_after_refusal(refused, request, facts, key, &mut selectivity)
+                    .await;
+            }
+        };
         let unary_walk = plan_walks(&streamed.plan) && !self.stream_hnsw;
         if streamed.drifted || (streamed.qualified.is_some() && !unary_walk) {
             // A drifted policy qualifies nothing on either route; asking
@@ -145,6 +161,38 @@ impl CoordinatorServiceImpl {
         };
         Ok((unary, transport))
     }
+
+    /// What serves a leaf the streaming route has no plan for, as when the
+    /// provider can only approximate and no `STREAMING` point qualifies: the
+    /// point measured for one answer per shard, or else the streaming route's
+    /// refusal.
+    async fn unary_point_after_refusal(
+        &self,
+        refused: Status,
+        request: crate::dense_execution::DenseRequest,
+        facts: &DenseProviderFacts,
+        key: DenseRequestKey<'_>,
+        selectivity: &mut Option<u32>,
+    ) -> Result<(PolicyDecision, DenseTransport), Status> {
+        // A drifted policy qualifies nothing on either route and has been
+        // counted; asking again would count it twice.
+        let measured = refused.code() == tonic::Code::FailedPrecondition
+            && request.mode == crate::pb::DenseExecutionMode::Auto
+            && self
+                .dense_execution_policy
+                .current()
+                .is_some_and(|policy| super::resolve::check_policy_drift(&policy, facts).is_ok());
+        if !measured {
+            return Err(refused);
+        }
+        match self.decide(request, facts, key, false, selectivity).await {
+            Ok(unary) if unary.qualified.is_some() => Ok((
+                unary,
+                DenseTransport::Unary(DenseUnaryReason::UnaryPolicyPoint),
+            )),
+            _ => Err(refused),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -153,8 +201,8 @@ mod tests {
 
     #[test]
     fn a_single_leaf_waits_for_its_plan_only_on_a_streaming_coordinator() {
-        let unary = CoordinatorServiceImpl::new(Vec::new());
-        let streaming = unary.clone().with_stream_search(true);
+        let streaming = CoordinatorServiceImpl::new(Vec::new());
+        let unary = streaming.clone().with_stream_search(false);
         let disabled = Some(DenseTransport::Unary(DenseUnaryReason::StreamingDisabled));
         let leg = Some(DenseTransport::Unary(DenseUnaryReason::CompositeLeg));
         assert_eq!(unary.fixed_transport(DenseRouteMode::SingleLeaf), disabled);
@@ -173,8 +221,8 @@ mod tests {
 
     #[test]
     fn a_raw_search_streams_unless_it_asks_for_staged_selection_or_streaming_is_off() {
-        let unary = CoordinatorServiceImpl::new(Vec::new());
-        let streaming = unary.clone().with_stream_search(true);
+        let streaming = CoordinatorServiceImpl::new(Vec::new()).with_stream_hnsw(true);
+        let unary = streaming.clone().with_stream_search(false);
         assert_eq!(
             streaming.raw_search_transport(false, false),
             DenseTransport::Streaming

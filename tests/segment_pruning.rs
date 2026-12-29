@@ -607,3 +607,18 @@ async fn facets_aggregation_browse_and_the_stream_report_the_counts() {
     handle.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A search counts the segments of its shards, whichever way they answer it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_streamed_search_counts_the_segments_too() {
+    let dir = tempdir("streamed-counts");
+    let shard = start(&dir, true).await;
+    load_shard(&shard.0).await;
+    let filtered = || and(vec![cel("f", "year >= 2002"), dense("v")]);
+    let one_answer = query(&coordinator(&shard.0), filtered()).await;
+    let streaming = coordinator(&shard.0).with_stream_search(true);
+    let streamed = query(&streaming, filtered()).await;
+    assert_eq!(ids(&one_answer.hits), ids(&streamed.hits));
+    assert!(counts(&one_answer).0 > 0);
+    assert_eq!(counts(&one_answer), counts(&streamed));
+}

@@ -6,8 +6,8 @@ use crate::coordinator::stream_transport::{
 };
 
 impl StreamRun<'_> {
-    /// A stream ends at its summary unless a row stream resolves rerank
-    /// candidates afterwards.
+    /// A stream ends at its summary unless the rerank candidates of the
+    /// answer's hits are resolved afterwards.
     fn ends_at_summary(&self) -> bool {
         self.identity_limits.is_none()
     }

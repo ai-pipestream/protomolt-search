@@ -148,8 +148,9 @@ async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under
     let whole = query(&coordinator, request(None)).await.unwrap();
     assert_eq!(whole.hits.len(), N_DOCS);
 
+    let one_answer = coordinator.clone().with_stream_search(false);
     fleet.faults.hang("SearchShard");
-    let partial = after(SHARD_TIMEOUT_MS, query(&coordinator, request(None))).await;
+    let partial = after(SHARD_TIMEOUT_MS, query(&one_answer, request(None))).await;
     let partial = partial.unwrap();
     assert_eq!(partial.status, QueryStatus::Warn as i32);
     assert_eq!(rows(&partial), of_shard_0(rows(&whole)));
@@ -165,7 +166,7 @@ async fn a_shard_that_does_not_answer_within_the_shard_timeout_is_left_out_under
             "shard 1 exceeded the shard timeout"
         )]
     );
-    let error = after(SHARD_TIMEOUT_MS, query(&coordinator, request(Some(false))))
+    let error = after(SHARD_TIMEOUT_MS, query(&one_answer, request(Some(false))))
         .await
         .expect_err("no partial answer was accepted");
     assert_eq!(error.code(), tonic::Code::DeadlineExceeded, "{error}");
@@ -260,7 +261,7 @@ async fn an_error_that_is_not_about_availability_fails_a_request_that_accepts_a_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_after_its_floor_pruned_the_others_has_them_asked_again() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator();
+    let coordinator = fleet.coordinator().with_stream_search(false);
     let request = |allow_partial_results| QueryRequest {
         k: 8,
         selection: Some(dense_leaf("vec", &fleet.qvec)),
@@ -371,33 +372,36 @@ async fn a_route_that_needs_every_shard_fails_at_the_call_its_shard_fails() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_search_that_breaks_in_transit_is_a_shard_that_is_away() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator();
     let request = |allow_partial_results| QueryRequest {
         k: 8,
         selection: Some(dense_leaf("vec", &fleet.qvec)),
         allow_partial_results,
         ..Default::default()
     };
-    let whole = query(&coordinator, request(None)).await.unwrap();
-    assert_eq!(whole.status, QueryStatus::Success as i32);
+    for (streamed, scan) in [(false, "SearchShard"), (true, "StreamSearch")] {
+        let coordinator = fleet.coordinator().with_stream_search(streamed);
+        let whole = query(&coordinator, request(None)).await.unwrap();
+        assert_eq!(whole.status, QueryStatus::Success as i32);
 
-    // The node sends no status: the coordinator makes one of the reset. A
-    // `Query` is pinned to the copy its version read found, so no replica
-    // would be asked either.
-    fleet.faults.break_in_transit("SearchShard");
-    let partial = query(&coordinator, request(None)).await.unwrap();
-    assert_eq!(partial.status, QueryStatus::Warn as i32);
-    assert_eq!(partial.coverage, coverage(2, 1, 1));
-    let [issue] = partial.issues.as_slice() else {
-        panic!("{:?}", partial.issues);
-    };
-    let told = (issue.reason, issue.stage, issue.shard);
-    let away = QueryIssueReason::ShardUnavailable as i32;
-    assert_eq!(told, (away, QueryStage::Dense as i32, Some(1)));
-    let error = query(&coordinator, request(Some(false)))
-        .await
-        .expect_err("no partial answer was accepted");
-    assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+        // The node sends no status: the coordinator makes one of the reset. A
+        // `Query` is pinned to the copy its version read found, so no replica
+        // would be asked either.
+        fleet.faults.break_in_transit(scan);
+        let partial = query(&coordinator, request(None)).await.unwrap();
+        assert_eq!(partial.status, QueryStatus::Warn as i32);
+        assert_eq!(partial.coverage, coverage(2, 1, 1));
+        let [issue] = partial.issues.as_slice() else {
+            panic!("{:?}", partial.issues);
+        };
+        let told = (issue.reason, issue.stage, issue.shard);
+        let away = QueryIssueReason::ShardUnavailable as i32;
+        assert_eq!(told, (away, QueryStage::Dense as i32, Some(1)));
+        let error = query(&coordinator, request(Some(false)))
+            .await
+            .expect_err("no partial answer was accepted");
+        assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+        fleet.faults.heal();
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

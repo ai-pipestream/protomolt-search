@@ -164,7 +164,8 @@ async fn resident_shards_repeat_the_heap_runs(
     heap_runs: &[Vec<Bm25Hit>],
 ) {
     let resident = CoordinatorServiceImpl::new(r_addrs.to_vec())
-        .with_bm25(Some(analysis.to_string()), Default::default());
+        .with_bm25(Some(analysis.to_string()), Default::default())
+        .with_bm25_stream(false);
     let resident_streamed = CoordinatorServiceImpl::new(r_addrs.to_vec())
         .with_bm25(Some(analysis.to_string()), Default::default())
         .with_bm25_stream(true);

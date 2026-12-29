@@ -286,6 +286,7 @@ async fn composite_and_hybrid_routes_classify_decomposed_streaming_and_unary_leg
             .coordinator
             .clone()
             .with_stream_search(stream)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         assert_decomposed_avoids_staged(&coordinator, &qvec).await;
         for strategy in [
@@ -332,6 +333,7 @@ async fn a_streaming_point_qualifies_single_leaf_streams_only() {
             .coordinator
             .clone()
             .with_stream_search(stream)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         // A decomposed composite streams its dense leg whatever the
         // coordinator's own transport is, under a floor the lexical leg

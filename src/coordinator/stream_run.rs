@@ -106,7 +106,7 @@ impl StreamCollector {
         match collect {
             Collect::Rows => Self::Rows(RowCollector::new(k, true)),
             Collect::Leg { tie_complete } => Self::Rows(RowCollector::leg(k, tie_complete)),
-            Collect::Parents => Self::Parents(ParentCollector::new(k)),
+            Collect::Parents => Self::Parents(ParentCollector::new(k, true)),
         }
     }
 
@@ -118,10 +118,7 @@ impl StreamCollector {
     ) -> Result<BatchUpdate, Status> {
         match self {
             Self::Rows(rows) => rows.batch(shard, batch),
-            Self::Parents(_) if !batch.identities.is_empty() => Err(Status::internal(format!(
-                "shard {shard} sent identities on a collapse stream"
-            ))),
-            Self::Parents(parents) => parents.batch(shard, &batch.hits, k),
+            Self::Parents(parents) => parents.batch(shard, batch, k),
         }
     }
 
@@ -145,10 +142,7 @@ impl StreamCollector {
     fn restore(&mut self, stash: Stash) -> Result<(), Status> {
         match (self, stash) {
             (Self::Rows(rows), Stash::Rows(held)) => rows.restore(held),
-            (Self::Parents(parents), Stash::Parents(held)) => {
-                parents.restore(held);
-                Ok(())
-            }
+            (Self::Parents(parents), Stash::Parents(held)) => parents.restore(held),
             _ => Err(Status::internal(
                 "a stash restored into another kind of collector",
             )),
@@ -373,16 +367,17 @@ struct StreamRun<'a> {
 }
 
 impl StreamQuery<'_> {
-    /// A row stream resolves its rows' rerank candidates after the scan,
-    /// in an exchange of its own. Identities travel with the rows.
+    /// The rerank candidates of the answer's hits are resolved after the
+    /// scan, in an exchange of its own. Identities travel with the rows. The
+    /// exchange may be as large as the message the answer goes out in, so no
+    /// answer that fits one is refused here.
     fn identity_limits(&self, timeout_ms: u32) -> Option<crate::pb::StreamIdentityLimits> {
-        (!self.collect.parents() && self.filters.include_rerank_candidate).then_some(
-            crate::pb::StreamIdentityLimits {
-                max_rows: self.k,
-                max_response_bytes: 32 * 1024 * 1024,
-                timeout_ms,
-            },
-        )
+        let limits = || crate::pb::StreamIdentityLimits {
+            max_rows: self.k.min(crate::query_identity::MAX_SELECTED_ROWS),
+            max_response_bytes: crate::query_identity::MAX_RESPONSE_BYTES,
+            timeout_ms,
+        };
+        self.filters.include_rerank_candidate.then(limits)
     }
 
     fn open_context(&self, timeout_ms: u32) -> Result<StreamOpen<'_>, Status> {
@@ -396,11 +391,12 @@ impl StreamQuery<'_> {
             self.identity_limits(timeout_ms),
         )?
         .with_replica_failover();
-        match self.collect {
-            Collect::Rows => open.keeping(Some(self.k), None).with_inline_identities(),
-            Collect::Leg { .. } => Ok(open.keeping(Some(self.k), None)),
-            Collect::Parents => Ok(open.keeping(None, Some(self.k))),
-        }
+        let keep = Some(self.k);
+        Ok(match self.collect {
+            Collect::Rows => open.with_inline_identities().keeping(keep, None),
+            Collect::Leg { .. } => open.keeping(keep, None),
+            Collect::Parents => open.with_inline_identities().keeping(None, keep),
+        })
     }
 }
 
@@ -429,12 +425,8 @@ impl CoordinatorServiceImpl {
             ..Default::default()
         };
         let mask = self.stream_mask(query);
-        let run = self.start_stream_run(
-            seeded.query(query),
-            mask.as_ref(),
-            Some(&seeded),
-            &known,
-        )?;
+        let run =
+            self.start_stream_run(seeded.query(query), mask.as_ref(), Some(&seeded), &known)?;
         let known = match self.pass(run, |run| run.stood_by(&seeded)).await? {
             Pass::Answered(mut result) => {
                 seeded.complete(&mut result);

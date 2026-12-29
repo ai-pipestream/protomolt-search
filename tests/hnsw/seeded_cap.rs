@@ -163,8 +163,10 @@ fn floor_pruned_walks(result: &FanoutResult) -> u32 {
 async fn a_seeded_cap_answer_holds_its_seed_rows_and_does_not_depend_on_timing() {
     let faults = Faults::default();
     let (addrs, _handles) = fleet(&faults).await;
-    let unary = coordinator(&addrs);
-    let streamed = coordinator(&addrs).with_stream_search(true);
+    let unary = coordinator(&addrs).with_stream_search(false);
+    let streamed = coordinator(&addrs)
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let mut pruned = 0;
     for q in 0..4 {
         let query = query_vector(q);
@@ -400,8 +402,11 @@ fn identities(hits: &[ScoredHit]) -> std::collections::BTreeMap<u64, Vec<u8>> {
 /// so it must arrive with the identity the stream would have given it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn seeded_rows_keep_the_identities_a_local_only_answer_carries() {
-    let unary = identity_fleet().await;
-    let streamed = unary.clone().with_stream_search(true);
+    let unary = identity_fleet().await.with_stream_search(false);
+    let streamed = unary
+        .clone()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let query = query_vector(21);
     let local = RequestFilters {
         floor_prune: Some(true),
@@ -489,8 +494,10 @@ async fn the_seed_cap_does_not_depend_on_shard_timing() {
     let query = query_vector(7);
     let faults = Faults::default();
     let (addrs, _handles) = skewed_fleet(&faults, &query).await;
-    let unary = coordinator(&addrs);
-    let streamed = coordinator(&addrs).with_stream_search(true);
+    let unary = coordinator(&addrs).with_stream_search(false);
+    let streamed = coordinator(&addrs)
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let cap = independent_cap(&addrs, &query).await;
     // A race the cap must not depend on is lost only now and then: run
     // every timing more than once.
@@ -523,8 +530,10 @@ async fn the_seed_cap_does_not_depend_on_shard_timing() {
 async fn streamed_shards_prune_under_the_seed_cap() {
     let faults = Faults::default();
     let (addrs, _handles) = fleet(&faults).await;
-    let unary = coordinator(&addrs);
-    let streamed = coordinator(&addrs).with_stream_search(true);
+    let unary = coordinator(&addrs).with_stream_search(false);
+    let streamed = coordinator(&addrs)
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let local_only = RequestFilters {
         floor_prune: Some(true),
         floor_k: Some(K),
