@@ -59,7 +59,7 @@ pub(super) fn install_prepared_serving_state(
     guard.mapped_binding = prepared.bm25.binding().cloned();
     guard.bm25 = Some(prepared.bm25);
     guard.live_docs = prepared.live;
-    guard.parents = None;
+    guard.parents = Default::default();
     guard.unsealed = Default::default();
     guard.stats_epoch = stats_epoch;
     match retired {

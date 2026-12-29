@@ -301,6 +301,18 @@ pub(crate) fn lexical_leaf(id: &str, text: &str) -> SelectionQuery {
     }
 }
 
+/// `request` with a column of every row: it reads more than one vector scan,
+/// so its versions are read again before it is answered.
+pub(crate) fn with_a_column(request: QueryRequest) -> QueryRequest {
+    QueryRequest {
+        projections: vec![pipestream_search::pb::NamedProjection {
+            name: "year".into(),
+            expression: "year".into(),
+        }],
+        ..request
+    }
+}
+
 pub(crate) fn dense_leaf(id: &str, vector: &[f32]) -> SelectionQuery {
     common::dense_selection(
         id,

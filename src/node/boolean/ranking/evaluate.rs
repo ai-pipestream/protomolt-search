@@ -388,7 +388,7 @@ impl NodeServiceImpl {
         let depth = req.depth as usize;
         let guard = read_shard(&self.state);
         guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
-        let receipt = guard.vector_read_receipt(VectorRead {
+        let (_, receipt) = guard.vector_read_receipt(VectorRead {
             field: None,
             model: "",
             context: Some(&crate::pb::VectorReadContext {
@@ -396,6 +396,7 @@ impl NodeServiceImpl {
                 expected_stats_epoch: req.expected_stats_epoch,
                 expected_stats_incarnation: req.expected_stats_incarnation.clone(),
             }),
+            as_of: None,
         })?;
         let evaluated: EvaluatedBoolean =
             evaluate_boolean_membership(&guard, &req, self.knobs.segment_pruning())?;

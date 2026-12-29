@@ -261,7 +261,7 @@ impl NodeServiceImpl {
                 bm25: Some(bm25),
                 live_docs: LiveDocs::default(),
                 wal: Some(new_wal),
-                parents: None,
+                parents: Default::default(),
                 mapped_binding,
                 vector_field: self.config.vector_field.clone(),
                 vector_embedding: self.config.vector_embedding.clone(),

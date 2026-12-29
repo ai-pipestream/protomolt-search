@@ -198,6 +198,16 @@ fn add_field_share(
     Ok(())
 }
 
+/// A version of the rows is one child's: this level names none.
+pub(super) fn refuse_as_of(route: &str, as_of: Option<&crate::pb::RowsAsOf>) -> Result<(), Status> {
+    as_of.map_or(Ok(()), |_| {
+        Err(Status::unimplemented(format!(
+            "relay: {route} with as_of is not served through a relay; each child holds a \
+             version of its own rows, and this level names none"
+        )))
+    })
+}
+
 /// The request shapes this level does not merge: column statistics fold
 /// floating-point partials in an order the root pins, an exact cardinality
 /// is a union of values, not a sum, and a version of the rows is one
@@ -205,12 +215,7 @@ fn add_field_share(
 /// reduction.
 pub(super) fn refuse_unmerged_bm25(route: &str, req: &Bm25QueryRequest) -> Result<(), Status> {
     let (stats_fields, cardinality_fields) = (&req.stats_fields, &req.cardinality_fields);
-    if req.as_of.is_some() {
-        return Err(Status::unimplemented(format!(
-            "relay: {route} with as_of is not served through a relay; each child holds a \
-             version of its own rows, and this level names none"
-        )));
-    }
+    refuse_as_of(route, req.as_of.as_ref())?;
     if !stats_fields.is_empty() {
         return Err(Status::unimplemented(format!(
             "relay: {route} with stats_fields {stats_fields:?} is not served through a relay; \

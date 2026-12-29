@@ -3,42 +3,44 @@
 
 use super::quorum::revoke_alice;
 use super::*;
+use std::pin::{pin, Pin};
 
+/// An admission that pauses after its barrier and resumes within the
+/// interval is granted, on an interval that began before the pause. The
+/// lease ages only as the test moves its clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_grant_paused_after_the_barrier_is_given_within_its_interval() {
+    let cluster = three_voters("paused-grant-in-time").await;
+    let host = cluster.host(cluster.leader().await);
+    let clock = host.arm_lease_clock();
+    let ttl = Duration::from_millis(config().admission_lease_ms);
+    let gate = host.arm_grant_gate();
+    let granted = {
+        let mut grant = pin!(host.with_admission("alice", |admission| {
+            let lease = admission.lease().unwrap().clone();
+            admission
+                .authorize("books", AccessAction::Ingest)
+                .map(|_| lease)
+        }));
+        until_gate(grant.as_mut(), gate.reached(), "grant").await;
+        clock.advance(ttl / 5);
+        gate.release();
+        grant.await.unwrap()
+    };
+    assert_eq!(granted.remaining(), ttl - ttl / 5);
+    cluster.shutdown().await;
+}
+
+/// The same pause, held while the survivors elect a successor and commit a
+/// revocation: resuming grants nothing, because the interval that began
+/// before the barrier has elapsed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_grant_paused_after_the_barrier_is_refused_once_its_interval_elapsed() {
     let mut cluster = three_voters("paused-grant").await;
     let leader = cluster.leader().await;
-    // An admission that pauses after its barrier and resumes within the
-    // interval is granted, anchored at or before the barrier.
-    let gate = cluster.host(leader).arm_grant_gate();
-    let before = Instant::now();
-    let host = cluster.hosts.remove(&leader).unwrap();
-    let host = Arc::new(host);
-    let task = {
-        let host = Arc::clone(&host);
-        tokio::spawn(async move {
-            host.with_admission("alice", |admission| {
-                let lease = admission.lease().unwrap().clone();
-                admission
-                    .authorize("books", AccessAction::Ingest)
-                    .map(|_| lease)
-            })
-            .await
-        })
-    };
-    gate.reached().await;
-    let paused_at = Instant::now();
-    tokio::time::sleep(Duration::from_millis(20)).await;
-    gate.release();
-    let lease = task.await.unwrap().unwrap();
-    assert!(lease.anchor() >= before && lease.anchor() <= paused_at);
-    assert!(lease.deadline() <= paused_at + Duration::from_millis(config().admission_lease_ms));
-
-    // The same pause, held while the survivors elect a successor and
-    // commit a revocation: resuming grants nothing, because the interval
-    // anchored before the barrier has elapsed.
+    let host = Arc::new(cluster.hosts.remove(&leader).unwrap());
     let gate = host.arm_grant_gate();
-    let task = {
+    let mut task = {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
@@ -47,7 +49,7 @@ async fn a_grant_paused_after_the_barrier_is_refused_once_its_interval_elapsed()
             .await
         })
     };
-    gate.reached().await;
+    until_gate(Pin::new(&mut task), gate.reached(), "grant").await;
     let others: Vec<NodeId> = [1, 2, 3].into_iter().filter(|n| *n != leader).collect();
     host.isolate(others.iter().copied());
     for other in &others {

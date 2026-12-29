@@ -143,13 +143,13 @@ async fn a_row_deleted_while_the_answer_is_certified_refuses_it() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
     // The validation is the second read of the versions; the identities are
-    // the only read of values.
+    // read with the first values.
     for (row, (rpc, passed)) in [(VERSIONS, 1), (IDENTITIES, 0)].into_iter().enumerate() {
         let row = (SHARD_DOCS + row) as u64;
         fleet
             .faults
             .change_after(rpc, passed, delete_a_row(&fleet, row));
-        let request = asking(dense_leaf("vec", &fleet.qvec));
+        let request = with_a_column(asking(dense_leaf("vec", &fleet.qvec)));
         let refused = query(&coordinator, request.clone()).await.unwrap_err();
         assert!(fleet.faults.changed(), "{rpc}");
         assert_eq!(

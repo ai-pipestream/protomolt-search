@@ -6,6 +6,7 @@ use pipestream_search::pb::{
     filter_query, CompositeSearchStrategy, FacetValue, FilterQuery, IntegerValue, NumericValue,
     SelectionOperator,
 };
+use pipestream_search::stats_identity::is_stale_stats_epoch;
 use std::sync::atomic::{AtomicBool, Ordering as Atomic};
 use std::sync::Arc;
 
@@ -205,14 +206,9 @@ fn spawn_reader(
                 .await;
             match q_res {
                 Ok(resp) => assert_eq!(resp.into_inner().hits.len(), K),
-                // Two-phase Query rightly rejects cross-cutover slot reuse when
-                // `stats_epoch` advances between scan and document fetch.
-                Err(st)
-                    if st.code() == Code::FailedPrecondition
-                        && st.message().contains("query data changed during execution") =>
-                {
-                    continue;
-                }
+                // The cutover numbers the rows anew, so the version the query
+                // named is gone.
+                Err(st) if is_stale_stats_epoch(&st) => continue,
                 Err(st) => panic!("unexpected concurrent Query error during compaction: {st:?}"),
             }
             let s_hits = streamed(&coord, "concurrent-compact", &probe, K).await;

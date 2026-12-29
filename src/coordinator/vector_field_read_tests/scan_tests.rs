@@ -94,6 +94,11 @@ async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
         .unwrap();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(observed.borrow().is_none());
+}
+
+#[tokio::test]
+async fn a_scan_pinned_before_a_delete_still_reads_its_row() {
+    let filters = RequestFilters::compile(&[], "").unwrap();
     let nodes = vec![node(0, false), node(100, false)];
     let reader = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
         .for_access(Some(&access("semantic", FieldAction::Use)), "bm25_search")
@@ -101,21 +106,26 @@ async fn incompatible_scan_receipts_refuse_before_provisional_disclosure() {
         .for_vector_field("semantic", crate::harness::TEST_MODEL)
         .unwrap();
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    };
     nodes[0]
-        .delete_documents(Request::new(DeleteDocumentsRequest {
-            doc_ids: vec![0],
-            ..Default::default()
-        }))
+        .delete_documents(Request::new(delete))
         .await
         .unwrap();
-    assert_eq!(
-        pinned
-            .fanout_search("stale-read", &[0.25; 16], 4, false, &filters)
+    for (reader, rows) in [(&pinned, vec![0, 100]), (&reader, vec![100])] {
+        let scan = reader.fanout_search("as-of-read", &[0.25; 16], 4, false, &filters);
+        let mut ids: Vec<u64> = scan
             .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+            .unwrap()
+            .hits
+            .iter()
+            .map(|h| h.vector_id)
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, rows);
+    }
 }
 
 #[tokio::test]

@@ -103,7 +103,7 @@ impl NodeServiceImpl {
         let deleted = retired.len() as u64;
         if deleted > 0 {
             guard.advance_stats_epoch_retiring(&retired);
-            guard.parents = None;
+            guard.parents = Default::default();
         }
         Ok(DeleteDocumentsResponse {
             deleted,
@@ -183,7 +183,7 @@ impl NodeServiceImpl {
         let committed = retired.len() as u64;
         if committed > 0 {
             guard.advance_stats_epoch_retiring(&retired);
-            guard.parents = None;
+            guard.parents = Default::default();
         }
         Ok(CommitReplacementsResponse {
             committed,
