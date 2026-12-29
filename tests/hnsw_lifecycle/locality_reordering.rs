@@ -3,6 +3,7 @@
 
 use super::locality_support::{eval_locality_queries, PreCompactSnapshot, RichRow};
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::hnsw::{BuildMode, HnswIndex, LocalityOrder};
 use pipestream_search::pb::{DocLineage, FacetValue, IntegerValue, NumericValue};
 
@@ -73,7 +74,7 @@ async fn seed_locality_segments(addr: &str) -> BTreeMap<u64, RichRow> {
             .into_inner();
         let v_res = cli
             .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-                vecs, DIM as u32,
+                vecs, DIM as u32, TEST_MODEL,
             )]))
             .await
             .unwrap()
@@ -122,6 +123,7 @@ async fn mutate_locality_rows(addr: &str, live: &mut BTreeMap<u64, RichRow>) {
             .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 replacement.vector.clone(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap()

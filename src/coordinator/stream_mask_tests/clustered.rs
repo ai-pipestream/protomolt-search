@@ -73,7 +73,11 @@ async fn kept_shard(dir: &Path, first: u64, years: [i64; 2], columns: &[&str]) -
     link.add_documents(tokio_stream::iter(documents))
         .await
         .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(vec![0.25; years.len() * DIM], DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(
+        vec![0.25; years.len() * DIM],
+        DIM as u32,
+        crate::harness::TEST_MODEL,
+    );
     link.add_vectors(tokio_stream::iter([vectors]))
         .await
         .unwrap();

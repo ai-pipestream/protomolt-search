@@ -33,7 +33,7 @@ document, the (field, term) pairs it contains with their inputs
 
 ```
 lexical leaf "lex": BM25 relevance, served as f32 of the arithmetic below
-└─ score stage 0 on column year: input 3 gives contribution 0.375 ...   (flat route only)
+└─ score stage 0 on column year: input 3 gives contribution 0.375 ...
    └─ BM25 sum over 2 (field, term) contributions
       ├─ term "zebra" in field body: weight * idf * tf_norm
       │  ├─ tf_norm = tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl)) with tf=2, dl=4, ...

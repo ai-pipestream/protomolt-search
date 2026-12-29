@@ -148,6 +148,7 @@ services:
       COORD: http://coordinator:50050
       ANALYSIS: http://analysis:50051
       CONCURRENCY: ${CONCURRENCY:-16}
+      EMBED_MODEL: ${MODEL_NAME:-potion-retrieval-32M}
     volumes:
       - corpus-data:/corpus
     depends_on:

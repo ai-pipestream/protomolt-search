@@ -20,7 +20,11 @@ impl Fixture {
 
     /// The second one.
     fn vector(&self) -> Result<(), Status> {
-        let vector = AddVectorsRequest::vectors_only(self.vector.clone(), DIM as u32);
+        let vector = AddVectorsRequest::vectors_only(
+            self.vector.clone(),
+            DIM as u32,
+            crate::harness::TEST_MODEL,
+        );
         self.node.apply_batch(vector, None).map(|_| ())
     }
 

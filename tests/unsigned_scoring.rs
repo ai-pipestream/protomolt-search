@@ -1,4 +1,5 @@
 mod common;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     bm25::{self, Bm25Params, CorpusStats},
@@ -364,6 +365,7 @@ async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, ro
         .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 412 + row as u64),
             8,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -380,6 +382,7 @@ async fn unsigned_scores_explanations_and_signals_survive_relays_and_compaction(
     let mut handles = vec![];
     for shard in 0..5 {
         let config = NodeConfig {
+            vector_embedding: pipestream_search::harness::test_embedding(8),
             index_path: Some(dir.join(format!("{shard}.tv"))),
             wal: true,
             wal_buckets: 2,

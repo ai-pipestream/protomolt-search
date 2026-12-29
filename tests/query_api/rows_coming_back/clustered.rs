@@ -48,7 +48,11 @@ async fn seal_the_late_rows(fleet: &Restarted) {
     let mut shard = NodeServiceClient::connect(fleet.addrs[1].clone())
         .await
         .unwrap();
-    let last = AddVectorsRequest::vectors_only(last_vector(fleet), DIM as u32);
+    let last = AddVectorsRequest::vectors_only(
+        last_vector(fleet),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     shard.add_vectors(tokio_stream::iter([last])).await.unwrap();
     shard.flush(FlushRequest {}).await.unwrap();
 }

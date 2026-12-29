@@ -11,6 +11,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_empty_node, unit_vectors};
@@ -96,6 +97,7 @@ async fn load_shard(addr: &str) {
         tx.send(AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -134,7 +136,7 @@ fn dense(id: &str, q: usize) -> SelectionQuery {
             query: Some(pipestream_search::pb::search_query::Query::Dense(
                 DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: corpus()[q * DIM..(q + 1) * DIM].to_vec(),
                     execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                     ..Default::default()

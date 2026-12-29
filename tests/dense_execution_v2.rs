@@ -4,6 +4,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_node, unit_vectors};
@@ -91,7 +92,7 @@ pub(crate) async fn append_rows(addr: &str, vectors: &[f32], start_id: usize, co
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
+    let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32, TEST_MODEL);
     client
         .add_vectors(tokio_stream::iter(vec![batch]))
         .await

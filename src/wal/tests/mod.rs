@@ -5,6 +5,7 @@ use super::recover::*;
 use super::tail::*;
 use super::writer::*;
 use super::*;
+use crate::harness::TEST_MODEL;
 use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::wal::{FlushMarker, LoggedAddDocuments, LoggedAddVectors, SnapshotMarker};
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
@@ -69,7 +70,7 @@ fn a_manifest_without_provider_state_has_no_backend_config() {
 fn add_op(id: u64) -> wal_record::Op {
     wal_record::Op::AddVectors(LoggedAddVectors {
         first_id: id,
-        batch: Some(AddVectorsRequest::vectors_only(vec![1.0; 8], 8)),
+        batch: Some(AddVectorsRequest::vectors_only(vec![1.0; 8], 8, TEST_MODEL)),
         stable_routing_keys: Vec::new(),
     })
 }

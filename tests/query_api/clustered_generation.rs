@@ -96,7 +96,11 @@ pub(super) async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors
     let mut client = node(addr).await;
     let documents = tokio_stream::iter(documents);
     client.add_documents(documents).await.unwrap();
-    let vectors = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(
+        vectors.to_vec(),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let vectors = tokio_stream::iter([vectors]);
     client.add_vectors(vectors).await.unwrap();
 }

@@ -16,6 +16,7 @@ mod common;
 use common::{fit_calibration, mock::start_mock_analysis, start_empty_node, unit_vectors};
 use pipestream_search::coordinator::{CoordinatorServiceImpl, HybridLegs};
 use pipestream_search::fusion::{Combination, Normalization};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService as _;
@@ -132,6 +133,7 @@ async fn start_fixture() -> Fixture {
         tx.send(AddVectorsRequest::vectors_only(
             corpus[start * DIM..(start + SHARD_DOCS) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -142,7 +144,7 @@ async fn start_fixture() -> Fixture {
     }
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis), Default::default())
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
     Fixture {
         coordinator,
         addrs,
@@ -397,7 +399,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         let hits = client
             .vector_rescore(VectorRescoreRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: query.clone(),
                 candidate_ids: candidates,
                 ..Default::default()
@@ -423,7 +425,7 @@ async fn vector_rescore_matches_full_search_bitwise() {
         let empty = client
             .vector_rescore(VectorRescoreRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 vector: query.clone(),
                 candidate_ids: vec![],
                 ..Default::default()
@@ -446,7 +448,7 @@ async fn decomposed_rejects_disabled_or_negative_legs() {
             .coordinator
             .hybrid_search(tonic::Request::new(HybridSearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 request_id: String::new(),
                 text: "zebra".to_string(),
                 vector: query.clone(),
@@ -484,7 +486,7 @@ async fn decomposed_serves_through_hybrid_search_with_debug() {
         .coordinator
         .hybrid_search(tonic::Request::new(HybridSearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             request_id: String::new(),
             text: "zebra crossing".to_string(),
             vector: query.clone(),

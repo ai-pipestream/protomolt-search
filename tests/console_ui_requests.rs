@@ -44,7 +44,7 @@ async fn cluster() -> (CoordinatorServiceImpl, Node) {
     )
     .await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
-    let batch = AddVectorsRequest::vectors_only(corpus, DIM as u32);
+    let batch = AddVectorsRequest::vectors_only(corpus, DIM as u32, MODEL);
     client
         .add_vectors(tokio_stream::iter([batch]))
         .await

@@ -2,6 +2,7 @@
 //! segment-sourced compaction when segments contain leading, middle, or
 //! trailing empty or all-filtered rows.
 
+use pipestream_search::harness::TEST_MODEL;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -188,6 +189,7 @@ fn fixture_doc(row: usize, placement_code: Option<i64>) -> AddDocumentsRequest {
 
 fn shard_node_config(index_path: PathBuf, wal: bool) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL_ROWS as u32,
@@ -215,7 +217,7 @@ async fn seed_segmented_node(addr: &str, placement_code: Option<i64>) {
             .collect();
         client.add_documents(stream_iter(docs)).await.unwrap();
         let vectors = vectors[start * DIM..end * DIM].to_vec();
-        let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+        let vreq = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
         client.add_vectors(stream_iter([vreq])).await.unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
