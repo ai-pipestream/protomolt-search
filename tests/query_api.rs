@@ -50,6 +50,8 @@ mod clustered_generation;
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_routes.rs"]
+mod clustered_routes;
 #[path = "query_api/clustered_second_run.rs"]
 mod clustered_second_run;
 #[path = "query_api/clustered_shard_reads.rs"]
