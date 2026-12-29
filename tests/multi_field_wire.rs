@@ -643,24 +643,9 @@ async fn a_column_queried_under_the_wrong_analyzer_is_refused() {
     assert_eq!(added.added, 3);
 
     let leg = |fingerprint: u64| Bm25QueryRequest {
-        analysis_fingerprint: 0,
-        explain: false,
-        highlight: None,
-        projections: Vec::new(),
-        filter: None,
-        map_facet_fields: Vec::new(),
-        score_stages: Vec::new(),
-        facet_fields: Vec::new(),
-        expected_stats_epoch: 0,
-        expected_stats_incarnation: Vec::new(),
-        terms: Vec::new(),
         k: 5,
         global_doc_count: 3,
         global_total_doc_length: 12,
-        global_doc_frequencies: Vec::new(),
-        k1: 0.0,
-        b: 0.0,
-        min_score: 0.0,
         fields: vec![Bm25FieldLeg {
             field: "body".to_string(),
             terms: vec!["rust".to_string()],
@@ -672,11 +657,7 @@ async fn a_column_queried_under_the_wrong_analyzer_is_refused() {
             analysis_fingerprint: fingerprint,
             phrase: None,
         }],
-        range_facet_fields: Vec::new(),
-        geo_filters: Vec::new(),
-        stats_fields: Vec::new(),
-        cardinality_fields: Vec::new(),
-        phrase: None,
+        ..Default::default()
     };
 
     // The analyzer it was built with: answered.

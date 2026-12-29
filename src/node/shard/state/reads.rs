@@ -305,6 +305,7 @@ impl ShardState {
         let store = self.bm25.as_ref();
         let predicate = visibility.and_then(|view| view.filter.as_ref());
         let filter = crate::filter::DocFilter {
+            end: None,
             pred: match (predicate, store) {
                 (Some(predicate), Some(store)) => Some(store.resolve_filter(predicate)?),
                 _ => None,
