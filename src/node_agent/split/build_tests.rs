@@ -289,7 +289,6 @@ async fn a_restart_mid_split_keeps_the_reserved_ranges() {
     let source = super::SplitSource {
         node: served.node.clone(),
         addr: served.addr.clone(),
-        index: dir.join("unused.tv"),
     };
     let action = |ranges: &[(u64, u64)]| PlacementAction {
         action_id: 7,
