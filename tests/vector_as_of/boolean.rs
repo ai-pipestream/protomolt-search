@@ -267,11 +267,11 @@ async fn a_shard_answers_a_boolean_tree_and_a_beginning_as_of_a_version() {
     vector(&node).await;
     vector(&node).await;
     assert_eq!(reads(&node, &first).await.unwrap(), before, "added");
-    delete(&node, vec![5, 70, ROWS as u64]).await;
+    delete(&node, vec![5, 70, 72, ROWS as u64]).await;
     assert_eq!(reads(&node, &first).await.unwrap(), before, "gone");
     let second = version(&node).await;
     let now = reads(&node, &second).await.unwrap();
-    assert_eq!(now[0].0 .1, ROWS as u64 - 3);
+    assert_eq!(now[0].0 .1, ROWS as u64 - 4);
     let added = |words: &[String]| ["7late", "7later"].map(|word| words.contains(&word.into()));
     // Only the restricted view leaves out the words of deleted rows.
     assert_eq!(added(&now[0].1 .0), [true, true]);
