@@ -247,7 +247,6 @@ pub struct AgentStats {
     pub unhandled_actions: AtomicU64,
 }
 
-/// A hook a test installs to interleave work with the worker.
 /// A point of a step where a test can wait or act, once.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -258,6 +257,7 @@ pub(super) enum TestPoint {
     BeforeTheQuestion,
 }
 
+/// A hook a test installs to interleave work with the worker.
 pub type Hook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
 struct Inner {
