@@ -2,12 +2,14 @@
 //! again, and only then.
 
 use super::super::unfinished_tests::Plane;
+use super::fence::assert_fenced;
 use super::open_row::{
     add_document, add_vector, assert_drains, delete_both_ways, tailed, Client, OpenStream,
 };
 use super::restart::{before_the_split, stored_source, until_the_completion, Home, Running};
 use super::*;
-use crate::pb::{CompactShardRequest, DrainNodeRequest, ReportShardRequest};
+use crate::node_agent::moves_tests::lose;
+use crate::pb::{CompactShardRequest, ReportShardRequest};
 use crate::replication::ReplicaCursor;
 
 /// No control plane answers there.
@@ -98,6 +100,86 @@ async fn a_split_gets_every_row_that_came_between_two_fences() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The document got in before the fence, and an orderly stop kept it in the
+/// log. The split and the vector both wait until it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_source_takes_the_vector_of_a_row_that_a_stop_kept() {
+    let dir = directory("kept-open-row");
+    stored_source(&dir, Home::Configuration).await;
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&running.agent, &planned).await;
+    split.state.fenced = true;
+    split.save().unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    let last = split.source.node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (1, Ok(())));
+    drop(split);
+    running.stop().await;
+
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let agent = &running.agent;
+    let (action, plan) = &planned;
+    let stopped = agent.execute_split(action, plan).await.unwrap_err();
+    assert!(stopped.contains("on their way back"), "{stopped}");
+    assert!(fence_on_record(agent));
+    let mut client = running.client().await;
+    let next = add_document(&mut client, ROWS + 1).await;
+    assert_fenced(next, "the next row");
+    add_vector(&mut client, ROWS).await.unwrap();
+    let mut split = opened(agent, &planned).await.unwrap();
+    agent.refresh_addresses(&mut split);
+    assert_drains(agent, &mut split, ROWS + 1).await;
+    drop(split);
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The document got in before the fence, a stop kept it, and another node is
+/// the primary since. Its vector comes from there, and not from the client.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_gets_the_vector_of_a_row_that_a_stop_kept_from_its_primary() {
+    let dir = directory("kept-open-copy");
+    stored_source(&dir, Home::Configuration).await;
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let planned = planned("a", 1);
+    let (mut split, mut client) = tailed(&running.agent, &planned).await;
+    split.state.fenced = true;
+    split.save().unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    let last = split.source.node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (1, Ok(())));
+    drop(split);
+    running.stop().await;
+
+    let running = Running::start(&dir, Home::Configuration, NOWHERE).await;
+    let (_, mut plan) = planned.clone();
+    plan.replicas[0].role = ShardReplicaRole::Replica as i32;
+    running.agent.settle_splits(&plan).await.unwrap();
+    let mut client = running.client().await;
+    assert_fenced(add_vector(&mut client, ROWS).await, "the client's vector");
+    let primary = source(&dir.join("b")).await;
+    let mut there = NodeServiceClient::connect(primary.addr.clone())
+        .await
+        .unwrap();
+    add_document(&mut there, ROWS).await.unwrap();
+    add_vector(&mut there, ROWS).await.unwrap();
+    let cursor = ReplicaCursor {
+        primary: primary.addr.clone(),
+        replica: running.agent.shard_addr("s0").unwrap(),
+        ..Default::default()
+    };
+    crate::replication::sync_once(&cursor).await.unwrap();
+    let copy = node_health(&cursor.replica).await.unwrap();
+    assert_eq!(
+        (copy.num_vectors, copy.document_slots),
+        (ROWS + 1, ROWS + 1)
+    );
+    running.assert_source_is_closed("as a copy").await;
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Neither got past a fence, and a node that stopped between the fence's
 /// record and the check behind it does not know. No child can follow them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -166,7 +248,8 @@ async fn a_source_opens_again_under_a_plane_that_does_not_know_its_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Node b has every row of the source, and the plane makes it the primary.
+/// Node b has every row of the source, and becomes the primary while the plane
+/// has lost node a.
 async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAgent, Client) {
     let held = source(&dir.join("b")).await;
     let mut client = NodeServiceClient::connect(held.addr.clone()).await.unwrap();
@@ -179,6 +262,7 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: other.turn().await.next_number(),
         replica: Some(ShardReplicaState {
             role: ShardReplicaRole::Replica as i32,
             ..copy.unwrap().unwrap()
@@ -186,12 +270,8 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
         ..Default::default()
     };
     plane.client.report_shard(report).await.unwrap();
-    let leaving = DrainNodeRequest {
-        node_id: "a".to_string(),
-        lease_token: running.agent.lease().unwrap().lease_token,
-        ..Default::default()
-    };
-    plane.client.drain_node(leaving).await.unwrap();
+    lose(&mut plane.client, &running.agent).await;
+    running.agent.register().await.unwrap();
     plane.reconcile().await;
     (other, client)
 }
@@ -206,8 +286,16 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         let running = before_the_split(&dir, home, &mut plane).await;
         until_the_completion(&running).await;
         let (other, mut primary) = hand_over(&running, &mut plane, &dir).await;
-        let stopped = running.agent.run_once().await.unwrap_err();
-        assert!(stopped.contains("no primary record"), "{stopped}");
+        // The plane has taken the split back. The agent would follow the new primary
+        // with a placed shard, but this one has been the primary.
+        let ran = running.agent.run_once().await;
+        match home {
+            Home::Configuration => ran.unwrap(),
+            Home::Placed => {
+                let failed = ran.unwrap_err();
+                assert!(failed.contains("needs its image"), "{failed}");
+            }
+        }
         running.assert_source_is_closed("after the tick").await;
 
         add_document(&mut primary, ROWS + 1).await.unwrap();
@@ -216,18 +304,13 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
         assert!(answers.iter().all(Result::is_ok), "{answers:?}");
         let (from, to) = (other.shard_addr("s0"), running.agent.shard_addr("s0"));
         let (from, to) = (from.unwrap(), to.unwrap());
-        match home {
-            // The agent follows with what a plan has placed.
-            Home::Placed => drop(running.agent.run_once().await),
-            Home::Configuration => {
-                let cursor = ReplicaCursor {
-                    primary: from.clone(),
-                    replica: to.clone(),
-                    ..Default::default()
-                };
-                crate::replication::sync_once(&cursor).await.unwrap();
-            }
-        }
+        // Here the log of the new one goes back to the first row.
+        let cursor = ReplicaCursor {
+            primary: from.clone(),
+            replica: to.clone(),
+            ..Default::default()
+        };
+        crate::replication::sync_once(&cursor).await.unwrap();
         let [from, to] = [node_health(&from).await, node_health(&to).await].map(Result::unwrap);
         assert_eq!((from.num_vectors, from.deleted_docs), (ROWS + 2, 2));
         assert_eq!((to.num_vectors, to.deleted_docs), (ROWS + 2, 2), "{home:?}");

@@ -44,6 +44,9 @@
 #                  ready to scan (--scan-memory-bytes). A node's own default
 #                  is half of the machine; default here: that half shared
 #                  by the LOCAL_SHARDS nodes
+#   WRITE_MEMORY_BYTES  what each local node may hold of rows in no segment
+#                  yet (--write-memory-bytes); default here: a quarter of
+#                  the machine, shared the same way
 #   LISTEN_HOST    the address the local nodes bind (default 127.0.0.1);
 #                  off-loopback listeners get --allow-plaintext unless
 #                  TLS_ARGS carries the certificate flags
@@ -90,6 +93,14 @@
 #                  --nodes=$NODE_LIST
 #   CALIBRATION    an existing calibration.json the calibrate stage copies
 #                  into $OUT instead of fitting a new one
+#
+# The vector backend every shard is set up with before its first vector,
+# for the calibrate and ingest stages. No default: the settings are part of
+# the index and cannot change once a shard holds a vector.
+#
+#   VECTOR_BACKEND hnsw or turbovec
+#   HNSW_M, HNSW_EF_CONSTRUCTION  the graph's neighbors per node and build
+#                  beam, required with VECTOR_BACKEND=hnsw
 #
 set -euo pipefail
 
@@ -181,6 +192,21 @@ CLIENT_ARG_LIST=("${TLS_ARG_LIST[@]}")
 
 die() { echo "rebuild: $*" >&2; exit 1; }
 say() { echo "== $*"; }
+
+# The court_ingest flags for the vector backend VECTOR_BACKEND names.
+backend_args() {
+  : "${VECTOR_BACKEND:?set VECTOR_BACKEND (hnsw or turbovec)}"
+  case $VECTOR_BACKEND in
+    turbovec) BACKEND_ARGS=(--vector-backend=turbovec) ;;
+    hnsw)
+      : "${HNSW_M:?set HNSW_M with VECTOR_BACKEND=hnsw}"
+      : "${HNSW_EF_CONSTRUCTION:?set HNSW_EF_CONSTRUCTION with VECTOR_BACKEND=hnsw}"
+      BACKEND_ARGS=(--vector-backend=hnsw --hnsw-m="$HNSW_M"
+        --hnsw-ef-construction="$HNSW_EF_CONSTRUCTION")
+      ;;
+    *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;;
+  esac
+}
 
 # --- corpus math ------------------------------------------------------
 #
@@ -399,6 +425,18 @@ start_node() {
   : "${EMBED_MODEL:?set EMBED_MODEL to the model that produced the corpus embeddings}"
   : "${EMBED_SIMILARITY:?set EMBED_SIMILARITY (dot_product, max_inner_product or cosine)}"
   : "${EMBED_NORMALIZE:?set EMBED_NORMALIZE (true or false)}"
+  # A node reopens a shard with the backend its settings name, so every
+  # start (ingest, up, serve, restarts) names the one the shards were set
+  # up with.
+  : "${VECTOR_BACKEND:?set VECTOR_BACKEND (hnsw or turbovec) to the backend the shards were set up with}"
+  # court_ingest says turbovec; the node knows that backend as
+  # embedded-turbovec.
+  local node_backend
+  case $VECTOR_BACKEND in
+    hnsw) node_backend=hnsw ;;
+    turbovec) node_backend=embedded-turbovec ;;
+    *) die "VECTOR_BACKEND=$VECTOR_BACKEND: name hnsw or turbovec" ;;
+  esac
   # glibc arenas: a node's ingest allocates a tail from whichever thread
   # serves the stream and frees it at the seal; with one arena per
   # thread the freed memory is not reused across threads and the
@@ -411,6 +449,7 @@ start_node() {
     "${NICE_PREFIX[@]}" "$BIN" --role=node \
       --node-listen="$LISTEN_HOST:$port" \
       --index="$OUT/shard-$i.tv" \
+      --vector-backend="$node_backend" \
       --vector-field=vector \
       --vector-embedding-model="$EMBED_MODEL" \
       --vector-embedding-dims="$DIM" \
@@ -419,6 +458,7 @@ start_node() {
       --slot-offset="${OFFSETS[i]}" \
       --chunk-blocks="$CHUNK_BLOCKS" \
       --scan-memory-bytes="${SCAN_MEMORY_BYTES:-$((machine / 2 / ${#LOCAL[@]}))}" \
+      --write-memory-bytes="${WRITE_MEMORY_BYTES:-$((machine / 4 / ${#LOCAL[@]}))}" \
       --dim="$DIM" --bit-width=4 \
       --bm25-fields="$FIELDS" \
       --stream-search \
@@ -453,6 +493,11 @@ stage_sidecar() { sidecar_up; }
 
 stage_calibrate() {
   mkdir -p "$OUT" "$LOGS"
+  backend_args
+  if [[ $VECTOR_BACKEND == hnsw ]]; then
+    say "the hnsw backend has no calibration; nothing to fit"
+    return
+  fi
   if [[ -f $OUT/calibration.json ]]; then
     say "calibration already at $OUT/calibration.json"
     return
@@ -466,13 +511,18 @@ stage_calibrate() {
   say "fitting the seed calibration (streams $EMB once)"
   "$INGEST" --nodes="$NODE_LIST" --embeddings="$EMB" --chunks="$CHUNKS" \
     --chunk-count="$M" --calibration="$OUT/calibration.json" --fit-only \
-    "${CLIENT_ARG_LIST[@]}" 2>&1 |
+    "${BACKEND_ARGS[@]}" "${CLIENT_ARG_LIST[@]}" 2>&1 |
     tee -a "$LOGS/calibrate.log"
 }
 
 stage_ingest() {
   mkdir -p "$LOGS" "$RUN"
-  [[ -f $OUT/calibration.json ]] || die "run the calibrate stage first"
+  backend_args
+  local calibration_args=()
+  if [[ $VECTOR_BACKEND == turbovec ]]; then
+    [[ -f $OUT/calibration.json ]] || die "run the calibrate stage first"
+    calibration_args=(--calibration="$OUT/calibration.json")
+  fi
   [[ -f $CASE_NAMES ]] || die "no case-name table at $CASE_NAMES"
   say "projected peak $(peak_gb) GB with WAVE=$WAVE, $(free_gb) GB free"
   local first n=${#INGEST_LIST[@]}
@@ -503,7 +553,7 @@ stage_ingest() {
         ${BODY_COLUMNS:+--body-columns="$BODY_COLUMNS"} \
         --chunk-count="$M" \
         --split-points="$SPLITS" \
-        --calibration="$OUT/calibration.json" \
+        "${calibration_args[@]}" "${BACKEND_ARGS[@]}" \
         --first-shard="$i" --end-shard="$((i + 1))" \
         --analysis-addr="$SIDECAR_ADDR" \
         ${INGEST_BLOCK:+--ingest-block="$INGEST_BLOCK"} \
@@ -521,6 +571,7 @@ stage_ingest() {
   done
   say "all drivers finished"
   grep -h 'chunks ingested' "$LOGS"/ingest-*.log || true
+  grep -h 'remote ingest complete' "$LOGS"/ingest-*.log | sort -u || true
 }
 
 stage_down() {

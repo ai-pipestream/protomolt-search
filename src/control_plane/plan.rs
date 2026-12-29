@@ -122,6 +122,11 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint.clone(),
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                closed: replica.closed.clone(),
+                closed_for: replica.closed_for,
+                asks_to_close_for: replica.asks_to_close_for,
+                removed: replica.removed,
+                configured: replica.configured,
             })
             .collect()
     }
@@ -130,7 +135,9 @@ impl DurableControlPlane {
         state
             .actions
             .iter()
+            .filter(|action| !Self::drops_the_last_copy(state, action))
             .map(|action| PlacementAction {
+                hands_over: Self::hands_over(state, action),
                 collection: state.collection.clone(),
                 action_id: action.action_id,
                 kind: action.kind,

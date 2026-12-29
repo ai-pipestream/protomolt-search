@@ -2,14 +2,22 @@
 
 mod analysis;
 mod balance;
+mod closed;
+mod late_reports;
 mod leftover_copies;
+mod lost_primaries;
+mod lost_shards;
+mod moves;
 mod needed_copies;
+mod random_clusters;
 mod reconcile;
 mod replaced;
+mod retired_copies;
 mod slot_limits;
 mod topology;
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::AtomicU64;
 
 use crate::pb::{
     CompletePlacementActionRequest, DrainNodeRequest, NodeCapacity, NodeLease, NodeResidency,
@@ -18,6 +26,12 @@ use crate::pb::{
 };
 
 use super::*;
+
+/// Above every number that a test has used before.
+fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 fn register(
     plane: &DurableControlPlane,
@@ -81,6 +95,7 @@ fn report_replica(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(replica),
             },
             now,
@@ -151,6 +166,7 @@ fn primary_at(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(ShardReplicaState {
                     shard_id: shard.into(),
                     addr: addr.into(),
@@ -193,6 +209,15 @@ fn action_output(
     }
 }
 
+/// Node `node_id` has reported that its copies take no more writes, for `action`.
+fn stops_writes(plane: &DurableControlPlane, node_id: &str, action: u64) {
+    let mut state = plane.lock_state().unwrap();
+    let copies = state.replicas.values_mut();
+    for held in copies.filter(|held| held.node_id == node_id) {
+        held.closed_for = action;
+    }
+}
+
 /// Complete `action_id` as `lease`'s node with `outputs`.
 fn complete(
     plane: &DurableControlPlane,
@@ -206,6 +231,7 @@ fn complete(
             collection: String::new(),
             node_id: lease.node_id.clone(),
             lease_token: lease.lease_token,
+            number: next_number(),
             action_id,
             outputs,
         },

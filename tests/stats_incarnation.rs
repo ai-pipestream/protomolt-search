@@ -135,7 +135,7 @@ async fn node_values(texts: &[&str], varying: bool) -> NodeServer {
             ..Default::default()
         },
     ));
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .add_documents(tokio_stream::iter(
             texts
                 .iter()
@@ -528,9 +528,7 @@ async fn cursor_rejects_a_new_lifetime_even_when_ids_and_scores_are_unchanged() 
 async fn query_pins_a_reachable_replica_for_selection_and_values_under_a_failover_warning() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
     let (replica, _, handle) = start(node(&["rust", "rust"]).await).await;
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let unavailable = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let unavailable = "http://127.0.0.1:1".to_string();
     let coordinator = coordinator(unavailable.clone()).with_replicas(vec![Some(replica)]);
     let mut query = public_query();
     query.sort = vec![QuerySort {

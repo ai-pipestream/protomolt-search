@@ -202,6 +202,9 @@ impl SegmentCatalog {
     }
 
     pub fn append(&self, source: SegmentSource<'_>) -> Result<Arc<OpenedSegmentSet>, String> {
+        if self.is_shadow() {
+            return self.append_to_shadow(source);
+        }
         let _guard = self
             .update
             .lock()

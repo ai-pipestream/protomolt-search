@@ -2,24 +2,14 @@
 
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU16, Ordering};
 
 use crate::node::{NodeConfig, NodeServiceImpl};
 
 use super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard};
 
-/// A port below the ephemeral range that is free with the two above it,
-/// for TCP and for UDP. Every call searches a window of its own, so tests
-/// running side by side do not pick the same ports.
+/// The first of 15 ports that only the calling test has.
 pub(super) fn free_port_run() -> u16 {
-    static WINDOW: AtomicU16 = AtomicU16::new(0);
-    let window = WINDOW.fetch_add(1, Ordering::Relaxed);
-    let start = 20_000 + (std::process::id() % 8_000) as u16 + window * 64;
-    let free = |port: u16| tcp_free(port) && udp_free(port);
-    (start..start + 64)
-        .step_by(3)
-        .find(|base| (*base..*base + 3).all(free))
-        .expect("three free consecutive ports")
+    crate::harness::replica_listen().port()
 }
 
 pub(super) fn tcp_free(port: u16) -> bool {
@@ -31,7 +21,7 @@ fn udp_free(port: u16) -> bool {
 }
 
 /// Wait for something another task does, such as a spawned bind.
-async fn eventually(what: &str, done: impl Fn() -> bool) {
+pub(super) async fn eventually(what: &str, done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
@@ -52,7 +42,7 @@ pub(super) fn agent(data_dir: &Path, base: u16, configured: Vec<ServedShard>) ->
 }
 
 /// [`agent`], placing shards from `template`.
-fn agent_with(
+pub(super) fn agent_with(
     data_dir: &Path,
     base: u16,
     configured: Vec<ServedShard>,
@@ -76,18 +66,20 @@ fn agent_with(
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     };
     NodeAgent::new(config, configured)
 }
 
 /// Place a new shard and return the port its listener bound.
-async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
+pub(super) async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, String> {
     let placed = PlacedShard {
         shard_id: shard_id.to_string(),
+        leads: true,
         ..Default::default()
     };
     let addr = agent.serve_placed(placed).await?;
-    let port = super::placed::listener_port(&addr).expect("a placed address ends in its port");
+    let port = super::ports::listener_port(&addr).expect("a placed address ends in its port");
     assert_eq!(addr, format!("http://127.0.0.1:{port}"));
     assert_eq!(agent.placed(shard_id).map(|placed| placed.port), Some(port));
     Ok(port)
@@ -113,6 +105,18 @@ async fn a_dropped_shards_port_is_taken_by_the_next_placement() {
     );
     assert_eq!(place(&agent, "r4").await, Ok(base + 1));
     assert_eq!(agent.drop_placed("r1").await, Ok(None));
+    agent.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Without a fixed port the system chooses one, and the record keeps it.
+#[tokio::test]
+async fn a_port_that_the_system_chose_is_in_the_record() {
+    let dir = data_dir("any-port");
+    let agent = agent(&dir, 0, Vec::new());
+    let port = place(&agent, "r0").await.unwrap();
+    let record = PlacedShard::load(&agent.shard_dir("r0").unwrap());
+    assert_eq!(record.unwrap().map(|placed| placed.port), Some(port));
     agent.stop();
     let _ = std::fs::remove_dir_all(&dir);
 }

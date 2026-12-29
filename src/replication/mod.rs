@@ -25,6 +25,12 @@ mod half_row_tests;
 mod live;
 #[cfg(test)]
 mod live_fixture;
+#[cfg(test)]
+mod open_row_tests;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod restore_tests;
 mod sync;
 #[cfg(test)]
 mod tests;
@@ -39,7 +45,7 @@ use crate::pb::{HealthRequest, HealthResponse};
 
 pub use self::cutover::{atomic_live_cutover, source_range_in};
 pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
-pub use self::sync::sync_once;
+pub use self::sync::{is_behind, sync_once};
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
     plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,

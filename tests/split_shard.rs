@@ -31,6 +31,8 @@ use tonic::Request;
 mod dir;
 use dir::tempdir;
 
+#[path = "split_shard/closed_child.rs"]
+mod closed_child;
 #[path = "split_shard/left_copy.rs"]
 mod left_copy;
 #[path = "split_shard/partial_rows.rs"]
@@ -71,7 +73,7 @@ fn agent_config(dir: &std::path::Path, control_addr: &str, node_addr: &str) -> N
         data_dir: dir.join("a-data"),
         node_addr: node_addr.to_string(),
         advertise_host: "127.0.0.1".to_string(),
-        replica_listen: "127.0.0.1:0".parse().unwrap(),
+        replica_listen: pipestream_search::harness::replica_listen(),
         lease_ms: 60_000,
         report_ms: 10_000,
         reconcile_ms: 10_000,
@@ -81,6 +83,7 @@ fn agent_config(dir: &std::path::Path, control_addr: &str, node_addr: &str) -> N
         phrase_index: None,
         tls: None,
         max_message_bytes: pipestream_search::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     }
 }
 

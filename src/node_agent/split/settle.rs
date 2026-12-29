@@ -9,24 +9,21 @@ use crate::node::NodeServiceImpl;
 use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
 
 use super::super::files::remove_dir;
+use super::super::moves::restore_move_fence;
 use super::super::state::{
     last_split, retired_fence, retired_marker, split_dir, write_retired_marker,
 };
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitState};
 
 /// Raise the ingest fence of a configured shard that a split has replaced, or
-/// is about to, as the records under `data_dir` have it. Call it before the
-/// shard's listener accepts: a client that knows the old topology can be there
-/// first, and no child gets what it writes.
+/// is about to, or that another node takes over, as the records under `data_dir`
+/// have it. Call it before the shard's listener accepts: a client that knows the
+/// old topology can be there first, and nobody else gets what it writes.
 ///
 /// A record that cannot be read could be the one of a finished split, so it
 /// closes the shard too.
-pub fn restore_split_fence(
-    data_dir: &Path,
-    collection: &str,
-    shard_id: &str,
-    node: &NodeServiceImpl,
-) {
+pub fn restore_fences(data_dir: &Path, collection: &str, shard_id: &str, node: &NodeServiceImpl) {
+    restore_move_fence(data_dir, collection, shard_id, node);
     match retired_fence(data_dir, collection, shard_id) {
         Ok(Some(retired)) => node.fence_ingest(retired),
         Ok(None) => fence_open_split(data_dir, collection, shard_id, None, node),
@@ -34,13 +31,17 @@ pub fn restore_split_fence(
     }
 }
 
-/// [`restore_split_fence`] for a shard that a plan placed here.
-pub(in crate::node_agent) fn restore_placed_fence(
+/// [`restore_fences`] for a shard that a plan placed here.
+pub(in crate::node_agent) fn restore_placed_fences(
     data_dir: &Path,
     placed: &PlacedShard,
     node: &NodeServiceImpl,
 ) {
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
+    if !placed.leads {
+        node.follow_a_primary();
+    }
+    restore_move_fence(data_dir, collection, shard_id, node);
     fence_open_split(data_dir, collection, shard_id, Some(placed), node);
 }
 
@@ -179,7 +180,7 @@ impl NodeAgent {
         })
     }
 
-    fn record_here<'a>(
+    pub(in crate::node_agent) fn record_here<'a>(
         &self,
         shard_id: &str,
         plan: &'a ClusterPlan,

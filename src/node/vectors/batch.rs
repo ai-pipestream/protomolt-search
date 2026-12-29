@@ -303,10 +303,21 @@ impl NodeServiceImpl {
     pub(crate) fn apply_batch_locked(
         &self,
         guard: &mut ShardState,
+        batch: AddVectorsRequest,
+        stable_routing_key: Option<Vec<u8>>,
+    ) -> Result<(u64, u64), Status> {
+        let outcome = self.commit_batch(guard, batch, stable_routing_key);
+        guard.count_unsealed(&self.config.write_memory);
+        outcome
+    }
+
+    fn commit_batch(
+        &self,
+        guard: &mut ShardState,
         mut batch: AddVectorsRequest,
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let spans = std::mem::take(&mut batch.source_spans);
         let materialized =
             crate::multi_res_wal::decode_batch(&batch).map_err(Status::invalid_argument)?;

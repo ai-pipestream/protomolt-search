@@ -152,16 +152,16 @@ fn refuse_sealed_root(root: &Path, old: &Path) -> std::io::Result<()> {
     )))
 }
 
-/// Crash recovery for a segment-layout snapshot install: the swap renames the live catalog to
+/// Crash recovery for a catalog swap that no decided image stands behind: one
+/// of a build before those existed. The swap renames the live catalog to
 /// `.segments.snap-old` and the staged one into place. `snap-old`
 /// present with no live manifest and no sealed segment in the live root
 /// means the crash fell between the two renames: the previous catalog is
-/// whole, rename it back. A live
-/// manifest that reads means the new catalog is live — delete the old
-/// one. A live manifest that does not read decides neither: the backup
-/// may be the only catalog left, so the recovery refuses and removes
-/// nothing. Stray export staging directories are unreceived garbage and
-/// are removed.
+/// whole, rename it back. A live manifest that reads means the new catalog
+/// is live — delete the old one. A live manifest that does not read decides
+/// neither: the backup may be the only catalog left, so the recovery refuses
+/// and removes nothing. A staged image that nothing decided for and stray
+/// export staging directories are garbage and are removed.
 pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
     let root = segments_root(index_path);
     let old = segments_old_dir(index_path);
@@ -192,6 +192,8 @@ pub fn recover_segments_swap(index_path: &Path) -> std::io::Result<()> {
             })?;
         }
     }
+    let staged = generation_tmp_dir(index_path);
+    remove_dir_if_present(&staged, "remove an image that was not installed")?;
     if let (Some(parent), Some(name)) = (index_path.parent(), index_path.file_name()) {
         let prefix = format!("{}.snap-export-", name.to_string_lossy());
         match std::fs::read_dir(parent) {

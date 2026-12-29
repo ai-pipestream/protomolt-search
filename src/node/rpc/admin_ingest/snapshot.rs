@@ -2,6 +2,19 @@
 
 use crate::node::*;
 
+/// An image beside the shard that it is for, whole and checked.
+pub(crate) struct StagedImage {
+    directory: PathBuf,
+    pub(crate) manifest: RepositoryManifest,
+}
+
+impl StagedImage {
+    /// Remove it. The shard has what it had.
+    pub(crate) async fn discard(self) {
+        let _ = tokio::fs::remove_dir_all(&self.directory).await;
+    }
+}
+
 impl NodeServiceImpl {
     /// A streamed provider image has no segment catalog to install; a
     /// shard installs a repository through `InstallSnapshotFrom`.
@@ -86,63 +99,97 @@ impl NodeServiceImpl {
         request: Request<InstallSnapshotFromRequest>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
-            use crate::pb::install_snapshot_from_request::Source;
-            let path = self.config.index_path.clone().ok_or_else(|| {
-                Status::failed_precondition(
-                    "shard has no persistence path (index_path); a snapshot install IS persistence",
-                )
-            })?;
-            let req = request.into_inner();
-            let source = req.source.ok_or_else(|| {
-                Status::invalid_argument(
-                    "InstallSnapshotFrom needs a source: directory, url, or peer_addr",
-                )
-            })?;
-            let tmp_dir = generation_tmp_dir(&path);
-            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-            let staged = match source {
-            Source::Directory(directory) => {
-                let staging = tmp_dir.clone();
+            let image = self.stage_image(request.into_inner()).await?;
+            self.install_image(image).await.map(Response::new)
+        })
+        .await
+    }
+
+    /// Bring the image that `request` names beside the shard, and check all of
+    /// it. The shard goes on as it is meanwhile.
+    pub(crate) async fn stage_image(
+        &self,
+        request: InstallSnapshotFromRequest,
+    ) -> Result<StagedImage, Status> {
+        let path = self.config.index_path.as_ref().ok_or_else(|| {
+            Status::failed_precondition(
+                "shard has no persistence path (index_path); a snapshot install IS persistence",
+            )
+        })?;
+        let directory = generation_tmp_dir(path);
+        let _ = tokio::fs::remove_dir_all(&directory).await;
+        let staged = self.stage_into(&directory, request).await;
+        if staged.is_err() {
+            let _ = tokio::fs::remove_dir_all(&directory).await;
+        }
+        Ok(StagedImage {
+            manifest: staged?,
+            directory,
+        })
+    }
+
+    async fn stage_into(
+        &self,
+        directory: &Path,
+        request: InstallSnapshotFromRequest,
+    ) -> Result<RepositoryManifest, Status> {
+        use crate::pb::install_snapshot_from_request::Source;
+        let source = request.source.ok_or_else(|| {
+            Status::invalid_argument(
+                "InstallSnapshotFrom needs a source: directory, url, or peer_addr",
+            )
+        })?;
+        let (manifest, sha) = match source {
+            Source::Directory(source) => {
+                let staging = directory.to_path_buf();
                 tokio::task::spawn_blocking(move || {
-                    Self::stage_from_directory(Path::new(&directory), &staging)
+                    Self::stage_from_directory(Path::new(&source), &staging)
                 })
                 .await
-                .map_err(|e| Status::internal(format!("stage task failed: {e}")))?
+                .map_err(|e| Status::internal(format!("stage task failed: {e}")))??
             }
             #[cfg(feature = "net")]
             Source::Url(url) => {
-                crate::snapshot::stage_from_url(&url, &req.bearer_token, &tmp_dir).await
+                crate::snapshot::stage_from_url(&url, &request.bearer_token, directory).await?
             }
             #[cfg(feature = "net")]
-            Source::PeerAddr(peer) => crate::snapshot::stage_from_peer(&peer, &tmp_dir).await,
+            Source::PeerAddr(peer) => crate::snapshot::stage_from_peer(&peer, directory).await?,
             #[cfg(not(feature = "net"))]
-            Source::Url(_) | Source::PeerAddr(_) => Err(Status::failed_precondition(
-                "this build has no network stack (feature `net` is off); install from a directory",
-            )),
+            Source::Url(_) | Source::PeerAddr(_) => {
+                return Err(Status::failed_precondition(
+                    "this build has no network stack (feature `net` is off); install from a \
+                     directory",
+                ))
+            }
         };
-            let (manifest, sha) = match staged {
-                Ok(staged) => staged,
-                Err(e) => {
-                    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-                    return Err(e);
-                }
-            };
-            if let Err(e) = repo::check_expected_sha(&req.expected_manifest_sha256, &sha) {
-                let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
-                return Err(Status::invalid_argument(e));
-            }
-            let service = self.clone();
-            let cleanup = tmp_dir.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                service.install_staged_repository(&tmp_dir, &manifest)
-            })
-            .await
-            .map_err(|e| Status::internal(format!("install task failed: {e}")))?;
-            if result.is_err() {
-                let _ = tokio::fs::remove_dir_all(&cleanup).await;
-            }
-            result.map(Response::new)
+        repo::check_expected_sha(&request.expected_manifest_sha256, &sha)
+            .map_err(Status::invalid_argument)?;
+        let (service, staging) = (self.clone(), directory.to_path_buf());
+        tokio::task::spawn_blocking(move || {
+            service.check_staged_repository(&staging, &manifest)?;
+            Ok(manifest)
         })
         .await
+        .map_err(|e| Status::internal(format!("check task failed: {e}")))?
+    }
+
+    /// Put `image` in the place of what the shard holds, as a whole or not at
+    /// all. An error of the disk in between closes the shard for writes until
+    /// the node starts again.
+    pub(crate) async fn install_image(
+        &self,
+        image: StagedImage,
+    ) -> Result<InstallSnapshotResponse, Status> {
+        let service = self.clone();
+        let (image, installed) = tokio::task::spawn_blocking(move || {
+            let installed = service.apply_segment_snapshot(&image.directory, &image.manifest);
+            (image, installed)
+        })
+        .await
+        .map_err(|e| Status::internal(format!("install task failed: {e}")))?;
+        if installed.is_err() {
+            image.discard().await;
+        }
+        installed
     }
 }

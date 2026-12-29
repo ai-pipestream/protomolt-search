@@ -281,7 +281,11 @@ is a bidirectional candidate stream:
    every shard. `bm25::LiveFloorHook` adopts raises between block-bound tests.
    The scan never waits for a floor, and takes no lock unless one arrived. It
    offers its own k-th best when nothing else waits on the response leg, and
-   offers it again later when something did.
+   offers it again later when something did. Every one of these messages wakes
+   both processes in the middle of a scan, so none is sent that can raise
+   nothing: a shard keeps a k-th best at or under the shared floor to itself,
+   and the coordinator does not send a shard a floor that shard reported. A
+   relay passes one child's floor on to its other children itself.
 4. Each shard terminates with `status = QUERY_STATUS_SUCCESS`, a non-empty scoring
    fingerprint, the emitted-candidate count, and its ordinary local response.
    The coordinator rejects EOF, cancellation, an obsolete uncertified terminal
@@ -321,8 +325,9 @@ over gRPC that either answer carries a response only when complete.
 The candidate protocol is the default (`bm25_stream = true`). Operators can
 force the legacy unary route with `--bm25-stream=false` or
 `PIPESTREAM_SEARCH_BM25_STREAM=false` for an exact A/B comparison. Nodes always serve
-the stream RPC. Phrase-aware BM25 currently remains on its unary exact scorer;
-ordinary flat and fused multi-field BM25 use the candidate stream. The earlier
+the stream RPC. A `PhraseSearch` opens it with `phrase_start` in place of
+`start` (`docs/phrase-search.md`), so flat, fused multi-field and phrase BM25
+all use the candidate stream. The earlier
 floor-only relay measurement on the v9 court fleet remains useful historical
 evidence: at k=100, BM25 p90 fell from 262 to 231 ms and max from 360 to 298 ms
 on eight same-host shards. It is not a measurement of this newer

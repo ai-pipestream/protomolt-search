@@ -15,11 +15,11 @@ use super::*;
 /// itself, so it goes through the rename with it, every process on the
 /// machine sees it, and it ends with the process that took it.
 #[derive(Debug)]
-pub(super) struct StageClaim(File);
+pub(crate) struct StageClaim(File);
 
 impl StageClaim {
     /// Claim the directory at `path`. `None` while another write holds it.
-    pub(super) fn take(path: &Path) -> Result<Option<Self>, String> {
+    pub(crate) fn take(path: &Path) -> Result<Option<Self>, String> {
         let directory = File::open(path);
         Self::of(directory, path).map_err(|error| format!("claim {}: {error}", path.display()))
     }
@@ -63,7 +63,8 @@ impl Drop for StageClaim {
 
 /// How the name of a compaction's output starts, and no other segment's. A
 /// compaction holds no claim on its outputs while it catches up with the
-/// shard, so a write under such a name would clear them as leftovers.
+/// shard, so a write under such a name would clear them as leftovers. Only
+/// the shard's next compaction does ([`clear_compaction_leftovers`]).
 pub(crate) const COMPACTED: &str = "cmp-";
 
 /// The private directory a write of segment `id` stages it in.
@@ -106,6 +107,43 @@ pub(super) fn clear_leftovers(root: &Path, id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove what compactions that ended early left in the catalog at `root`:
+/// outputs that no manifest names, and the private directories of outputs
+/// they were still writing. The caller is the shard's one running compaction
+/// and has staged nothing yet, so every such directory is a leftover.
+pub(crate) fn clear_compaction_leftovers(root: &Path) -> Result<(), String> {
+    let segments = root.join("segments");
+    if !segments.exists() {
+        return Ok(());
+    }
+    SegmentCatalog::with_generation_lock(root, || {
+        let failed = |error| format!("list {}: {error}", segments.display());
+        let mut left = Vec::new();
+        for entry in std::fs::read_dir(&segments).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            if let Some(name) = entry.file_name().to_str() {
+                let id = name.strip_prefix(".tmp-").unwrap_or(name);
+                if id.starts_with(COMPACTED) {
+                    let directory = entry.file_type().map_err(failed)?.is_dir();
+                    left.push((name.to_string(), entry.path(), directory));
+                }
+            }
+        }
+        if left.is_empty() {
+            return Ok(());
+        }
+        let mut named = std::collections::BTreeSet::new();
+        for (_, manifest) in manifests(root)? {
+            named.extend(manifest.segments.into_iter().map(|s| s.segment_id));
+        }
+        left.retain(|(name, ..)| !named.contains(name));
+        for (name, path, directory) in left {
+            clear(root, &name, &path, directory)?;
+        }
+        Ok(())
+    })?
+}
+
 fn clear(root: &Path, id: &str, directory: &Path, is_directory: bool) -> Result<(), String> {
     let kept =
         |reason: String| format!("{} is in the way and stays: {reason}", directory.display());
@@ -129,21 +167,32 @@ fn clear(root: &Path, id: &str, directory: &Path, is_directory: bool) -> Result<
     Ok(())
 }
 
-/// The manifest that names segment `id`: the catalog's own, or the copy a
-/// compaction cutover keeps beside it for a rollback.
+/// The manifest that names segment `id`.
 fn manifest_naming(root: &Path, id: &str) -> Result<Option<PathBuf>, String> {
-    let names =
-        |manifest: &SegmentSetManifest| manifest.segments.iter().any(|s| s.segment_id == id);
-    if SegmentCatalog::read_manifest(root)?.is_some_and(|manifest| names(&manifest)) {
-        return Ok(Some(SegmentCatalog::manifest_path(root)));
+    let names = |(path, manifest): (PathBuf, SegmentSetManifest)| {
+        let named = manifest.segments.iter().any(|s| s.segment_id == id);
+        named.then_some(path)
+    };
+    Ok(manifests(root)?.into_iter().find_map(names))
+}
+
+/// The manifests on disk: the catalog's own, and the copy a compaction
+/// cutover keeps beside it for a rollback.
+fn manifests(root: &Path) -> Result<Vec<(PathBuf, SegmentSetManifest)>, String> {
+    let mut found = Vec::new();
+    if let Some(manifest) = SegmentCatalog::read_manifest(root)? {
+        found.push((SegmentCatalog::manifest_path(root), manifest));
     }
     let copy = crate::compaction::manifest_backup_path(root);
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", copy.display());
-    let bytes = match std::fs::read(&copy) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+    match std::fs::read(&copy) {
+        Ok(bytes) => {
+            let manifest =
+                SegmentCatalog::parse_manifest(&bytes).map_err(|error| failed(&error))?;
+            found.push((copy, manifest));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(failed(&error)),
-    };
-    let manifest = SegmentCatalog::parse_manifest(&bytes).map_err(|error| failed(&error))?;
-    Ok(names(&manifest).then_some(copy))
+    }
+    Ok(found)
 }

@@ -77,6 +77,8 @@ fn install_fenced(
             marker,
             settlement: Default::default(),
         }),
+        half_installed: None,
+        unsealed: Default::default(),
     };
     state.advance_stats_epoch();
     Ok(std::mem::replace(guard, state))

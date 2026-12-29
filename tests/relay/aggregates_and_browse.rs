@@ -70,6 +70,7 @@ async fn a_boolean_aggregate_through_relays_equals_the_direct_root() {
                 should: Vec::new(),
                 must_not: Vec::new(),
                 minimum_should_match: 0,
+                maximum_should_match: 0,
                 aggregate: Some(exact_aggregate("")),
             },
         )),

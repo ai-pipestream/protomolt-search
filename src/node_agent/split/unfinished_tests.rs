@@ -163,6 +163,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: b.turn().await.next_number(),
         replica: Some(primary.clone()),
         ..Default::default()
     };

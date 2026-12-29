@@ -2,6 +2,7 @@
 
 mod placement;
 mod rebalance;
+mod refusals;
 mod routes;
 
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ impl DurableControlPlane {
             .revision
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
-        state.refused.clear();
+        let told = std::mem::take(&mut state.refused);
         for node in state.nodes.values_mut() {
             if node.expires_unix_ms <= now && node.state != StoredNodeState::Expired {
                 node.state = StoredNodeState::Expired;
@@ -39,6 +40,10 @@ impl DurableControlPlane {
 
         let topology_changed = self.publish_routes(state)?;
         self.settle_leftovers(state)?;
+        Self::explain_waiting_removals(state);
+        for refusal in state.refused.iter().filter(|one| !told.contains(one)) {
+            eprintln!("warning: control plane: {}", refusal.reason);
+        }
         state.revision = revision;
         Ok(topology_changed)
     }

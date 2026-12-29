@@ -93,7 +93,7 @@ A selection tree contains four node kinds:
 - `CompositeSearchStrategy`: `AND` or `OR` over child selection nodes plus an
   explicit strategy for the scoring leaves.
 - `BooleanQuery`: recursive `must`, `should`, and `must_not` clause lists plus
-  `minimum_should_match`.
+  `minimum_should_match` and `maximum_should_match`.
 
 `AND` and `OR` apply to membership:
 
@@ -130,8 +130,10 @@ truncated blend, or return a partial shard set.
 `BooleanQuery` is the exact recursive form. Every node in `must` must match,
 no node in `must_not` may match, and at least `minimum_should_match` nodes in
 `should` must match. A zero minimum resolves to one when there are only SHOULD
-clauses and to zero when a MUST clause already establishes membership. A value
-larger than the SHOULD list is invalid.
+clauses and to zero when a MUST clause already establishes membership. At most
+`maximum_should_match` of them may match, zero being no limit, so 1 and 1 over
+two clauses is XOR. Either value above the size of the SHOULD list, or a maximum
+below the resolved minimum, is invalid.
 
 The coordinator compiles the tree once and the shards evaluate it. Each
 lexical clause is analyzed once and its global statistics are read from the
@@ -384,13 +386,17 @@ the selected profile and depth. The profile describes an all-live
 generation: any tombstone refuses the measured policy until compaction
 produces a new generation and that generation is remeasured.
 
-Exact rows are scheduled by 4 KiB page and scored through a bounded worker
-pool shared across concurrent requests (`--rerank-parallel`, automatic and
-capped at four by default; explicit values stop at 64), then restored to
-request order. Each dot product retains scalar accumulation order, so parallel
-and serial score bits match. `--max-rerank-mib` (256 MiB by default) bounds
-logical FP32 row bytes before fan-out; the shard timeout applies to every
-rescore RPC. Query profiles report rows, logical bytes, mmap pages, and tasks.
+Exact rows are scheduled by 4 KiB page and scored on the processor lanes of
+`--rerank-parallel`: half the processors by default, at most 64 when set, and
+one pool for all the shards of a process. A request keeps one lane until its
+shard has its result and takes the lanes that are free for each piece of rows it
+scores, so a lone exact scan runs on all of them and several run side by side.
+How fast the caller reads does not matter: a scan never waits for it. The rows
+are then restored to request order. Each dot product retains scalar
+accumulation order, so parallel and serial score bits match. `--max-rerank-mib`
+(256 MiB by default) bounds logical FP32 row bytes before fan-out; the shard
+timeout applies to every rescore RPC. Query profiles report rows, logical
+bytes, mmap pages, and tasks.
 
 The configured file uses this strict shape (unknown keys are refused;
 `format_version = 1` files with points only still load):
@@ -709,6 +715,85 @@ required: missing type metadata refuses instead of implying a compatible type.
 Sorted lexical selections also fetch requested projections after selecting the
 page, exactly like filter-only browse.
 
+A browse that loses a shard follows the request's lost-shard policy
+(`allow_partial_results`), sorted or not. A partial answer lists the rows of the
+other shards in the same order, names the shard under `QUERY_STAGE_BROWSE` and
+mints no cursor. A sort column that only the lost shard declares refuses by name.
+
+## Filters read from the query text
+
+With `--turbo-one-pass-query` the coordinator reads filters in the text of a
+lexical leaf, and in `DenseQuery.query_text`: a date ("in 2024", "before
+March 1, 2024"), a place, an entity, an amount of money or a quantity, each
+where `--turbo-nlp-columns-json` names a column for it. The words a filter stands
+for leave the searched text, and every other word stays in it. A phrase that
+names no value to filter by stays too: "for 3 days" is no interval, and a time
+of day without a day ("3pm") no instant.
+
+A phrase that the words beside it turn into something else stays as well, since
+the filter would leave out what was asked for:
+
+- one that is excluded: "not in Berlin", "except in 2024", "no hotels from
+  Berlin", "avoid Berlin", "far from Berlin". A comma, or the end of a sentence,
+  ends the reach of the "not"; a colon does not ("exclude the following:
+  Berlin"), and neither does a comma right behind it ("except, of course,
+  Berlin");
+- one of several: "in Berlin or Paris", "before 2024 or after 2025";
+- an end of a range that the analyzer read as one value: "between $5000 and
+  $7000", "10-25 kg", "from $5000", "$5000 or less", "starting in 2024". A range
+  it does read, such as "between 2023 and 2024", "over $5000", "from 2024" or
+  "not before March 2024", filters;
+- a time with its zone behind it ("3pm EST", "15:00 +02:00"). One written
+  together with its offset, "2024-03-01T15:00:00+02:00", filters by the moment it
+  names;
+- filters that no document can pass together: "2023, 2025".
+
+Relative dates ("today", "last week", "2 hours ago") count from the moment the
+coordinator gets the query, on its own clock and in UTC. It reads the clock once
+per query. Relays and shards get the finished filter and read no clock, and the
+page token carries the moment, so a page fetched after midnight has the dates of
+the first page. With the query at 10:30 on Wednesday, January 15, 2025:
+
+| Phrase | From | Up to, not including |
+|---|---|---|
+| "today" | January 15 | January 16 |
+| "last week", from Monday to Sunday | January 6 | January 13 |
+| "last Monday", the one in last week | January 6 | January 7 |
+| "last month" | December 1 | January 1 |
+| "last 7 days", without today | January 8 | January 15 |
+| "past 3 months", without today | October 15 | January 15 |
+| "since yesterday" | January 14 | no end |
+| "last 24 hours" | January 14, 10:30 | January 15, 10:30 |
+| "2 hours ago", an hour long | January 15, 8:30 | January 15, 9:30 |
+
+These are the readings of the query analyzer; that "last 7 days" leaves out
+today is [turboembed #4972](https://github.com/ai-pipestream/turboembed/issues/4972).
+The dates in the index are instants, so in another time zone "today" starts and
+ends at UTC midnight; a zone per request is
+[#552](https://github.com/ai-pipestream/protomolt-search/issues/552).
+
+A phrase that does not say when stays in the text: "in March", "on Monday",
+"on January 1", "Christmas", "Q3" and "the 90s" can mean the last one or the
+next, and "now" is one second. "Last March", "next Monday" and "March 2024" say
+when, and filter.
+
+Where the filters stand for the whole text, stop words aside ("in 2024",
+"from Berlin"), no word is left that a document has to contain, and every
+document the filters keep is an answer:
+
+- A lexical leaf in relevance order ranks the documents that contain words of
+  the text first, by BM25 over the whole text. The others follow by id with
+  `score = 0`, no signal and no leaf id in `matched`, and `executed` is
+  `bm25_search+browse`. Pages cross from the one to the other in that order. A
+  shard lost while the others are listed takes its scored documents along: the
+  query runs again without it.
+- A sorted lexical leaf is the browse of its filters, `executed = browse`.
+- A composite takes every document that has a vector from its dense leaf; its
+  lexical leaf searches the whole text.
+
+A leaf with a phrase or prefixes asks for more than its text, and a document
+still has to meet that.
+
 ## Collapse
 
 `QueryRequest.collapse` returns one representative per key value: `k`
@@ -874,6 +959,13 @@ versions. Request/authority/topology checks still run before shard access;
 data-version validation follows the admission probes. Only the digests enter
 the public token, not the shard incarnations or private policy details.
 
+Format 3 adds the moment the first page's query ran, which relative dates in the
+query's text count from ([filters read from the query
+text](#filters-read-from-the-query-text)). A coordinator that reads no filters
+from the text leaves it out, so there the same query over the same data has the
+same cursor whenever it runs. A page is refused with FAILED_PRECONDITION when
+only one of it and the first has its text read.
+
 Repeat the query, page size, candidate depth, filters, projections, boosts,
 sorting, collapse and aggregation on each page. Only the cursor itself, trace
 `request_id`, observational `profile`, an equivalent collection default, and an
@@ -884,8 +976,8 @@ restarting at the first page. Unary and streaming pages share the same context.
 
 The cursor retains no historical index image. Any change in its bound physical
 versions, including compaction or node replacement with identical IDs and
-scores, requires a fresh first page. Old format-1 envelopes also require fresh
-pagination. The existing score/id boundary check remains an additional refusal.
+scores, requires a fresh first page. Envelopes of an older format also require
+fresh pagination. The existing score/id boundary check remains an additional refusal.
 This prevents row reuse from being accepted as an old boundary; it does not
 turn a row locator into stable document identity or supply MVCC. See
 [query read versions](query-read-versions.md) for execution, replica and provider

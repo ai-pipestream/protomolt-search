@@ -3,17 +3,17 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use tonic::{Code, Request};
 
-use crate::node::NodeServiceImpl;
+use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
-use crate::pb::{
-    ClusterPlan, HealthRequest, InstallSnapshotFromRequest, PlacementAction, ShardReplicaRole,
-    ShardReplicaState,
-};
+use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
 use super::host::{node_health, rows_of};
+use super::last_rows::Asks;
+use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 
 /// What one completion attempt came to.
@@ -26,7 +26,11 @@ enum Completion {
 impl NodeAgent {
     /// `COPY_REPLICA`: place the shard, install the primary's image,
     /// catch up, report ready, and complete with counts that match the
-    /// source at the completion clock.
+    /// source at the completion clock. When the copy on the source is to go, this
+    /// one asks for the last rows ([`Self::why_it_does_not_ask`]) and waits until
+    /// the source takes no more writes. When it fails after that, the source takes
+    /// writes again for a while ([`Asks::failed`]). When this copy has become the
+    /// primary before, see [`Self::complete_as_primary`].
     pub async fn execute_copy(
         &self,
         action: &PlacementAction,
@@ -40,37 +44,95 @@ impl NodeAgent {
                 action.action_id, action.source_generation, source.generation
             ));
         }
+        if self.is_primary_of(&action.shard_id, plan) {
+            return self.complete_as_primary(action, source, plan).await;
+        }
+        let Err(why) = self.copy_from(action, source, plan).await else {
+            return Ok(());
+        };
+        self.asks_of(&action.shard_id, Asks::failed);
+        match self.asks_no_more(&action.shard_id, plan).await {
+            Ok(()) => Err(why),
+            Err(error) => Err(format!("{why}; {error}")),
+        }
+    }
+
+    async fn copy_from(
+        &self,
+        action: &PlacementAction,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         let node = self.install_copy(action, source, plan).await?;
-        let lag = self
-            .catch_up(&action.shard_id, &source.addr, CATCH_UP_ROUNDS)
+        let asks = action.hands_over && source.closed_for != action.action_id;
+        let soon = if asks { self.round() } else { Duration::ZERO };
+        let behind = self
+            .catch_up(&action.shard_id, &source.addr, CATCH_UP_ROUNDS, soon)
             .await?;
-        if lag > self.inner.config.lag_bound {
+        let is_level = behind.clocks <= self.inner.config.lag_bound;
+        if asks {
+            if let Some(why) = self.why_it_does_not_ask(action, source, &behind).await? {
+                self.asks_no_more(&action.shard_id, plan).await?;
+                return Err(format!("{why}; continuing next tick"));
+            }
+        } else if !is_level {
             return Err(format!(
-                "replica {:?} is still {lag} clocks behind {} after {CATCH_UP_ROUNDS} rounds; \
+                "replica {:?} is still {} clocks behind {} after {CATCH_UP_ROUNDS} rounds{}; \
                  continuing next tick",
-                action.shard_id, source.addr
+                action.shard_id,
+                behind.clocks,
+                source.addr,
+                waits_there(&action.shard_id, &source.addr).await?
             ));
         }
-        self.update_placed(&action.shard_id, |placed| placed.ready = true)?;
+        self.asks_of(&action.shard_id, Asks::begin);
+        self.update_placed(&action.shard_id, |placed| {
+            placed.asks_to_close_for = action.action_id;
+            if is_level {
+                placed.becomes_ready();
+            }
+        })?;
         self.report_shard_with(&action.shard_id, plan).await?;
+        // The report makes it the primary if the source's node is lost.
+        let plan = &self.plan().await?;
+        let mut listed = plan.actions.iter();
+        let Some(action) = listed.find(|it| it.action_id == action.action_id) else {
+            // It goes on under another number, or was called off.
+            return Ok(());
+        };
+        let source = copy_source(action, plan)?;
+        if self.is_primary_of(&action.shard_id, plan) {
+            return self.complete_as_primary(action, source, plan).await;
+        }
+        if !is_level || !self.has_the_last_rows(action, source) {
+            return Ok(());
+        }
+        self.complete_caught_up(action, plan, &node, &source.addr)
+            .await
+    }
+
+    /// Complete only with counts that match the source now: a source
+    /// that moved since the last catch-up is synced again first, and
+    /// a completion the plane refuses (its record of the source is
+    /// older or newer than the live source) is retried next tick.
+    async fn complete_caught_up(
+        &self,
+        action: &PlacementAction,
+        plan: &ClusterPlan,
+        node: &NodeServiceImpl,
+        source_addr: &str,
+    ) -> Result<(), String> {
         self.before_complete().await;
-        // Complete only with counts that match the source now: a source
-        // that moved since the last catch-up is synced again first, and
-        // a completion the plane refuses (its record of the source is
-        // older or newer than the live source) is retried next tick.
         for _ in 0..COMPLETION_ROUNDS {
-            match self
-                .complete_copy(action, plan, &node, &source.addr)
-                .await?
-            {
+            match self.complete_copy(action, plan, node, source_addr).await? {
                 Completion::Done => return Ok(()),
                 Completion::SourceMoved => continue,
             }
         }
         Err(format!(
-            "source {} kept moving through {COMPLETION_ROUNDS} completion rounds; continuing \
-             next tick",
-            source.addr
+            "source {source_addr} still has other rows than the copy after {COMPLETION_ROUNDS} \
+             completion rounds{}; continuing next tick",
+            waits_there(&action.shard_id, source_addr).await?
         ))
     }
 
@@ -95,7 +157,8 @@ impl NodeAgent {
     }
 
     /// Place the copy if it is new, and install the source's image when
-    /// it has none for the action's generation. Returns the copy's node.
+    /// it has none of that node for the action's generation, or one whose log
+    /// has ended. Returns the copy's node.
     ///
     /// A shard of that name can be here from a split that this node did not
     /// finish and another one did, at the same generation: its rows have
@@ -121,38 +184,35 @@ impl NodeAgent {
             .served(&action.shard_id)
             .map(|shard| shard.node)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
-        if placed.installed && placed.source_generation == action.target_generation {
-            return Ok(node);
+        let is_current = placed.installed
+            && placed.source_generation == action.target_generation
+            && placed.goes_on_from(&source.node_id)
+            && self.follows_the_log(&placed, source).await?;
+        let has_rows = placed.installed || placed.ready;
+        if !is_current && !(has_rows && self.is_primary_of(&action.shard_id, plan)) {
+            // The source does not stop its writes for as long as this takes.
+            self.asks_no_more(&action.shard_id, plan).await?;
+            self.take_image(action, source, plan, &node).await?;
         }
-        let request = InstallSnapshotFromRequest {
-            source: Some(crate::pb::install_snapshot_from_request::Source::PeerAddr(
-                source.addr.clone(),
-            )),
-            expected_manifest_sha256: String::new(),
-            bearer_token: String::new(),
-        };
-        let installed = NodeService::install_snapshot_from(&node, Request::new(request))
-            .await
-            .map_err(|e| format!("install from {}: {e}", source.addr))?
-            .into_inner();
-        let manifest = installed
-            .manifest
-            .ok_or_else(|| "install returned no manifest".to_string())?;
-        if !manifest.wal_clocked {
-            return Err(format!(
-                "source {} has no fully clocked WAL; a replica cannot catch up from it",
-                source.addr
-            ));
-        }
-        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
-        self.update_placed(&action.shard_id, |placed| {
-            placed.installed = true;
-            placed.source_generation = action.target_generation;
-            placed.cursor_generation = manifest.wal_generation;
-            placed.cursor_clock = manifest.wal_high_watermark;
-            placed.ready = false;
-        })?;
         Ok(node)
+    }
+
+    /// Whether the log of `source` goes on from where `placed` has read it. A
+    /// compaction starts another one, without what came before.
+    async fn follows_the_log(
+        &self,
+        placed: &PlacedShard,
+        source: &ShardReplicaState,
+    ) -> Result<bool, String> {
+        let live = node_health(&source.addr).await?;
+        Ok(placed.cursor_generation == live.wal_generation)
+    }
+
+    /// Whether the plan has the copy of `shard_id` here as the primary. It takes
+    /// writes then that no other copy has, so no image goes over it.
+    pub(super) fn is_primary_of(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
+        let record = self.record_here(shard_id, plan);
+        record.is_some_and(|record| record.role() == ShardReplicaRole::Primary)
     }
 
     /// One completion round: sync once more, and complete when the copy's
@@ -164,7 +224,8 @@ impl NodeAgent {
         node: &NodeServiceImpl,
         source_addr: &str,
     ) -> Result<Completion, String> {
-        self.catch_up(&action.shard_id, source_addr, 1).await?;
+        self.catch_up(&action.shard_id, source_addr, 1, Duration::ZERO)
+            .await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("local health: {e}"))?
@@ -177,6 +238,7 @@ impl NodeAgent {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Completion::SourceMoved);
         }
+        let mut turn = self.turn().await;
         let shard = self
             .served(&action.shard_id)
             .ok_or_else(|| format!("shard {:?} vanished", action.shard_id))?;
@@ -185,8 +247,24 @@ impl NodeAgent {
         };
         output.role = ShardReplicaRole::Replica as i32;
         output.ready = true;
-        match self.complete_action(action.action_id, vec![output]).await? {
-            Ok(()) => {}
+        self.finish_copy(&mut turn, action, output, source_addr)
+            .await?;
+        Ok(Completion::Done)
+    }
+
+    /// Tell the plane that `output` is the copy which `action` asks for, and
+    /// write that down.
+    pub(super) async fn finish_copy(
+        &self,
+        turn: &mut Turn<'_>,
+        action: &PlacementAction,
+        output: ShardReplicaState,
+        source_addr: &str,
+    ) -> Result<(), String> {
+        let outputs = vec![output];
+        let answer = self.complete_action(turn, action.action_id, outputs);
+        let plan = match answer.await? {
+            Ok(plan) => plan,
             Err(status)
                 if status.code() == Code::FailedPrecondition
                     && status.message().contains("differs from its source") =>
@@ -203,10 +281,11 @@ impl NodeAgent {
                 ));
             }
             Err(status) => return Err(format!("complete action {}: {status}", action.action_id)),
-        }
+        };
         self.update_placed(&action.shard_id, |placed| {
             placed.completed_action = action.action_id
         })?;
+        self.asks_of(&action.shard_id, |asks| *asks = Asks::default());
         self.inner
             .stats
             .copies_completed
@@ -215,7 +294,10 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {source_addr} (action {})",
             self.inner.config.node_id, action.shard_id, action.action_id
         );
-        Ok(Completion::Done)
+        // The writes of the shard wait for this.
+        let shard = self.served(&action.shard_id);
+        let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
+        shard.map_or(Ok(()), |shard| self.lead(&shard))
     }
 
     /// `DROP_REPLICA`: remove this node's retired copy. A copy the plane
@@ -247,9 +329,11 @@ impl NodeAgent {
                 dir.display()
             );
         }
-        self.complete_action(action.action_id, Vec::new())
+        let mut turn = self.turn().await;
+        self.complete_action(&mut turn, action.action_id, Vec::new())
             .await?
             .map_err(|e| format!("complete drop action {}: {e}", action.action_id))?;
+        self.forget_removal(&action.shard_id)?;
         self.inner
             .stats
             .drops_completed
@@ -258,8 +342,8 @@ impl NodeAgent {
     }
 
     /// Stop serving this node's placed copy of `shard_id` and remove its
-    /// files; `None` when no copy is served. A shard from the
-    /// configuration is refused.
+    /// files; `None` when there is no copy. A shard from the configuration
+    /// is refused, and so is a closed one.
     pub(super) async fn drop_placed(&self, shard_id: &str) -> Result<Option<PathBuf>, String> {
         let removed = {
             let mut shards = self.shards();
@@ -275,13 +359,21 @@ impl NodeAgent {
             }
         };
         match removed {
+            None => self.check_not_closed(shard_id).map(|()| None),
             Some(shard) => {
                 let dir = self.remove_placed(shard, shard_id).await?;
                 Ok(Some(dir))
             }
-            None => Ok(None),
         }
     }
+}
+
+/// Which rows of the primary at `addr` are not whole, for a message, or nothing.
+/// No copy gets the rows from there on before they are.
+async fn waits_there(shard_id: &str, addr: &str) -> Result<String, String> {
+    let open = node_health(addr).await?.open_rows;
+    let told = |open| open_rows_told(&open, &format!("shard {shard_id:?}"));
+    Ok(open.map_or_else(String::new, |open| format!(" ({})", told(open))))
 }
 
 /// The plan's record of the copy's source: the action's source node,
@@ -308,3 +400,7 @@ fn copy_source<'a>(
             )
         })
 }
+
+#[cfg(test)]
+#[path = "copy_tests.rs"]
+mod tests;

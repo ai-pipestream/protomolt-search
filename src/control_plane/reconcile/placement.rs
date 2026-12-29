@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 
 use tonic::Status;
 
+use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
-    ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica, StoredRole,
-    StoredState,
+    replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
+    StoredRole, StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -19,16 +20,22 @@ impl DurableControlPlane {
             .is_some_and(|node| node.state == StoredNodeState::Active)
     }
 
+    /// Whether the node is there, also when it is to be emptied.
+    pub(in crate::control_plane) fn holds_a_lease(state: &StoredState, node_id: &str) -> bool {
+        let node = state.nodes.get(node_id);
+        node.is_some_and(|node| node.state != StoredNodeState::Expired)
+    }
+
     fn choose_target(
         state: &StoredState,
-        excluded: &BTreeSet<String>,
+        can_be: impl Fn(&str) -> bool,
         source_domain: &str,
     ) -> Option<String> {
         state
             .nodes
             .values()
             .filter(|node| node.state == StoredNodeState::Active)
-            .filter(|node| !excluded.contains(&node.node_id))
+            .filter(|node| can_be(&node.node_id))
             .min_by(|left, right| {
                 let left_same = (!source_domain.is_empty()
                     && left.capacity.failure_domain == source_domain)
@@ -62,10 +69,7 @@ impl DurableControlPlane {
             return Ok(());
         }
         let action_id = state.next_action;
-        state.next_action = state
-            .next_action
-            .checked_add(1)
-            .ok_or_else(|| Status::resource_exhausted("placement action id space exhausted"))?;
+        state.next_action = Self::action_id_after(action_id)?;
         state.actions.push(StoredAction {
             action_id,
             kind: spec.kind as i32,
@@ -102,6 +106,7 @@ impl DurableControlPlane {
         let Some(primary) = primary else {
             return Ok(());
         };
+        Self::end_outdated(state, &primary);
         let primary_state = state
             .nodes
             .get(&primary.node_id)
@@ -111,10 +116,45 @@ impl DurableControlPlane {
         self.queue_rewrite(state, &primary, primary_state)
     }
 
-    /// When the shard's ready primary is missing or its node is not
-    /// active, the ready replica on an active node with the highest
-    /// generation becomes the primary and every other copy a replica.
+    /// Take back what was planned for an earlier primary of the shard, or for
+    /// an earlier generation. The result would be refused, and as long as it is
+    /// queued, nothing else is planned in its place. So it is with a copy of one
+    /// that is gone, and one to a node that is to be emptied by now.
+    fn end_outdated(state: &mut StoredState, primary: &StoredReplica) {
+        let (copies, nodes) = (&state.replicas, &state.nodes);
+        let is_in_vain = |action: &StoredAction| {
+            let source = copies.get(&replica_key(&action.shard_id, &action.source_node_id));
+            let target = nodes.get(&action.target_node_id);
+            let has_to_go = target.is_some_and(|it| it.state == StoredNodeState::Draining);
+            action.kind == PlacementActionKind::CopyReplica as i32
+                && (source.is_some_and(|source| source.removed)
+                    || has_to_go && action.target_node_id != primary.node_id)
+        };
+        state.actions.retain(|action| {
+            action.shard_id != primary.shard_id
+                || is_current(action, primary) && !is_in_vain(action)
+        });
+    }
+
+    /// Whether the node that is to do `action` is there. One that is lost can
+    /// be away for good, so what it has left to do holds nothing else off.
+    pub(super) fn is_under_way(state: &StoredState, action: &StoredAction) -> bool {
+        Self::holds_a_lease(state, &action.target_node_id)
+    }
+
+    /// When the shard's ready primary is missing or its node is lost, the
+    /// ready replica on an active node with the highest generation becomes the
+    /// primary and every other copy a replica. It has to be reported since its node
+    /// registered last, because that can have come back with another disk. That
+    /// takes one more report. A closed primary keeps its place
+    /// until its node's lease ends. One that is to go, because its node is to be
+    /// emptied or it moves, hands the shard over ([`super::super::moves`]): it can
+    /// have writes that no replica has, and take more.
     fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
+        if let Some(refusal) = Self::waits_for_its_primary(state, shard_id) {
+            state.refused.push(refusal);
+            return;
+        }
         let replicas: Vec<StoredReplica> = state
             .replicas
             .values()
@@ -124,14 +164,15 @@ impl DurableControlPlane {
         let primary_available = replicas
             .iter()
             .find(|replica| replica.role == StoredRole::Primary)
-            .is_some_and(|replica| Self::active_node(state, &replica.node_id));
+            .is_some_and(|replica| Self::holds_a_lease(state, &replica.node_id));
         if primary_available {
             return;
         }
         let Some(promote) = replicas
-            .iter()
-            .filter(|replica| replica.role == StoredRole::Replica)
+            .into_iter()
+            .filter(|replica| replica.role == StoredRole::Replica && replica.is_sure())
             .filter(|replica| Self::active_node(state, &replica.node_id))
+            .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
             .max_by_key(|replica| replica.generation)
         else {
             return;
@@ -147,6 +188,24 @@ impl DurableControlPlane {
                 StoredRole::Replica
             };
         }
+        Self::keep_as_primary(state, &promote);
+    }
+
+    /// The other nodes that take no copy of the shard, because theirs is closed or
+    /// in their configuration. One that is still to be made there is called off: the
+    /// node leaves what it has alone, and the shard is to have copies elsewhere.
+    fn takes_no_copy(state: &mut StoredState, primary: &StoredReplica) -> BTreeSet<String> {
+        let shard_id = &primary.shard_id;
+        let others = state.replicas.values();
+        let others = others.filter(|it| it.shard_id == *shard_id && it.node_id != primary.node_id);
+        let kept = others.filter(|it| it.stays_as_it_is());
+        let nodes: BTreeSet<String> = kept.map(|it| it.node_id.clone()).collect();
+        state.actions.retain(|action| {
+            action.kind != PlacementActionKind::CopyReplica as i32
+                || action.shard_id != *shard_id
+                || !nodes.contains(&action.target_node_id)
+        });
+        nodes
     }
 
     /// Queue a replica copy when the shard is under its replication
@@ -157,6 +216,7 @@ impl DurableControlPlane {
         primary: &StoredReplica,
         primary_state: StoredNodeState,
     ) -> Result<(), Status> {
+        let shard_id = &primary.shard_id;
         let copy_nodes: Vec<String> = state
             .replicas
             .values()
@@ -169,18 +229,32 @@ impl DurableControlPlane {
             })
             .map(|replica| replica.node_id.clone())
             .collect();
+        let kept = Self::takes_no_copy(state, primary);
         let need_copy = copy_nodes.len() < self.policy.replication_factor
             || primary_state != StoredNodeState::Active;
-        if !need_copy {
+        // One node is enough to take the shard over, and further copies come
+        // after that. One that is lost can be away for good.
+        let takes_over =
+            |id: &String| Self::holds_a_lease(state, id) && Self::moves_to(state, shard_id, id);
+        if !need_copy || copy_nodes.iter().any(takes_over) {
             return Ok(());
         }
-        let excluded: BTreeSet<String> = copy_nodes.into_iter().collect();
         let source_domain = state
             .nodes
             .get(&primary.node_id)
             .map(|node| node.capacity.failure_domain.as_str())
             .unwrap_or("");
-        let Some(target) = Self::choose_target(state, &excluded, source_domain) else {
+        let has_one = |id: &str| copy_nodes.iter().any(|it| it == id) && !kept.contains(id);
+        let mut target = None;
+        if primary_state == StoredNodeState::Draining {
+            // It only needs the last rows to take the shard over.
+            target = Self::choose_target(state, has_one, source_domain);
+        }
+        let is_free = |id: &str| !has_one(id) && !kept.contains(id);
+        let target = target.or_else(|| Self::choose_target(state, is_free, source_domain));
+        let Some(target) = target else {
+            let refusal = Self::no_target(state, primary, &kept);
+            state.refused.extend(refusal);
             return Ok(());
         };
         Self::push_action(
@@ -192,12 +266,10 @@ impl DurableControlPlane {
                 peer_source_generation: 0,
                 target_node_id: target,
                 target_generation: primary.generation,
-                reason: if primary_state == StoredNodeState::Draining {
-                    "graceful drain"
-                } else if primary_state == StoredNodeState::Expired {
-                    "replace expired primary"
-                } else {
-                    "replication deficit"
+                reason: match primary_state {
+                    StoredNodeState::Draining => "graceful drain",
+                    StoredNodeState::Expired => "replace expired primary",
+                    StoredNodeState::Active => "replication deficit",
                 },
                 child_slot_ranges: Vec::new(),
             },
@@ -205,7 +277,7 @@ impl DurableControlPlane {
     }
 
     /// Queue a split or a compaction for a shard whose primary is active
-    /// and has no copy pending: a rewrite never competes with a copy.
+    /// and has no copy under way: a rewrite never competes with a copy.
     fn queue_rewrite(
         &self,
         state: &mut StoredState,
@@ -215,6 +287,7 @@ impl DurableControlPlane {
         let copy_pending = state.actions.iter().any(|action| {
             action.shard_id == primary.shard_id
                 && action.kind == PlacementActionKind::CopyReplica as i32
+                && Self::is_under_way(state, action)
         });
         if primary_state != StoredNodeState::Active || copy_pending {
             return Ok(());
@@ -255,7 +328,6 @@ impl DurableControlPlane {
             match reserve_split_ranges(state, primary) {
                 Ok(ranges) => child_slot_ranges = ranges,
                 Err(reason) => {
-                    eprintln!("warning: control plane: {reason}");
                     state.refused.push(StoredRefusal {
                         shard_id: primary.shard_id.clone(),
                         kind: kind as i32,

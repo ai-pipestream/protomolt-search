@@ -668,8 +668,9 @@ phrase signal per document, so nested concepts do not stack. See
 configuration, scoring, mobile use, WAL durability, and the required reindex
 boundary.
 
-Phrase and proximity queries (`PhraseMatch` on `Bm25Search` and on the
-single lexical leaf of `Query`) are served by two opt-in per-field
+Phrase and proximity queries (`PhraseMatch` on `Bm25Search`, on
+`HybridSearch`, and on the lexical leaves of `Query`, alone, in a Boolean
+query or in a hybrid composite) are served by two opt-in per-field
 payloads: a derived bigram column (`--bigram-fields=body`) answers
 two-term exact phrases as one term, and token positions
 (`--position-fields=body`) answer longer phrases and slop exactly at the
@@ -710,7 +711,8 @@ gets to a named collection only through a configured default. See
 
 Segments are the layout of every persisted shard
 (`docs/immutable-segments.md`): the catalog under `<index>.segments/` plus
-a heap tail that each flush (or `--seal-tail-docs`) seals into a new
+a heap tail that each flush (or `--seal-tail-docs`, or
+`--write-memory-bytes`, one limit over all shards) seals into a new
 immutable segment; queries read every segment and the tail as one shard
 with global statistics, chained block-max cursors, and union
 dictionaries.
@@ -1155,7 +1157,9 @@ search**:
 `index` path, original FP32 rows to `<index>.exact`, and the live-row overlay
 to `<index>.live`, then reopens the exact sidecar through mmap.
 `save_on_shutdown = true` (the
-default) flushes on SIGINT/SIGTERM. A shard whose index path does not
+default) flushes on SIGINT/SIGTERM. A row whose vector has not come by then
+stays in the write log with the unsealed rows beside it, and the next start
+brings them back ([docs/mutations.md](docs/mutations.md)). A shard whose index path does not
 exist at startup starts empty; after ingest + flush (or graceful
 shutdown), a restart with the same config comes back with all vectors
 and the provider configuration. An empty but configured shard also persists
@@ -1202,6 +1206,7 @@ hash-bucketed files per generation:
                         bucket geometry, format version
     bucket-<NNN>.wal    records routed by fnv1a64(id) >> (64 - bucket_bits)
     markers.wal         FlushMarker / SnapshotMarker records
+    kept-rows.toml      after a stop with a row that waits for its vector
 ```
 
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
@@ -1209,7 +1214,8 @@ sequence per file and a generation-wide logical clock, written after the mutatio
 lock. Writes are buffered; a seal, a Flush and a generation rotation fsync, and
 the log is never on the search path. A restarted node keeps the log through its
 last `FlushMarker` for the rows the catalog seals and cuts every later record, by
-the logical clock, from every file alike; with no such marker the log is emptied
+the logical clock, from every file alike, but for the rows that an orderly
+stop kept; with no such marker the log is emptied
 if it started over those rows, else refused ([docs/resharding.md](docs/resharding.md)).
 Replay ignores a torn tail frame, which the restart removes. Provider state starts incomplete on a from-scratch
 shard and the small manifest is rewritten atomically when it locks. A snapshot

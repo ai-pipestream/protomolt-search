@@ -25,7 +25,7 @@ use tonic::{Code, Status};
 mod answers;
 use answers::{
     broken_answer, failed_after_rows, failed_at_end, failed_trailers, opened_window,
-    rows_then_failed, slow_answer, stalled_after_rows,
+    rows_then_failed, slow_answer, stalled_after_rows, Cut,
 };
 
 #[derive(Clone)]
@@ -47,8 +47,9 @@ enum Fault {
     StallAfterRows,
     /// Pass the node's answer up to its first row batch, then fail.
     FailAfterRows(Code),
-    /// Pass a `StreamSearch` call's rows on and fail it at its summary.
-    RowsThenFail(Code),
+    /// Pass a streamed call's rows on and fail it at the cut: at what certifies
+    /// them, or right after a scan says its candidates are ready.
+    RowsThenFail(Cut, Code),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -278,8 +279,21 @@ impl Faults {
     /// `code` in place of its first summary, until [`Faults::heal`]: a node
     /// that stops before it certifies the scan its rows came from.
     pub fn rows_then_fail(&self, code: Code) {
-        let fault = Fault::RowsThenFail(code);
+        let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
         self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
+    /// [`Faults::rows_then_fail`], but as soon as a scan that is to resolve
+    /// candidates is certified.
+    pub fn scan_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(Cut::AfterReady, code);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
+    /// [`Faults::rows_then_fail`] for every `Bm25QueryStream` call.
+    pub fn bm25_rows_then_fail(&self, code: Code) {
+        let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
+        self.plan().by_rpc.insert("Bm25QueryStream", fault);
     }
 
     /// Pass every call of the RPC named `rpc` to the node `delay` after it
@@ -468,9 +482,9 @@ where
                 let answer = self.node.call(request);
                 Box::pin(async move { Ok(failed_after_rows(answer.await?, code)) })
             }
-            Some(Fault::RowsThenFail(code)) => {
+            Some(Fault::RowsThenFail(cut, code)) => {
                 let answer = self.node.call(request);
-                Box::pin(async move { Ok(rows_then_failed(answer.await?, code)) })
+                Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.node.call(request);

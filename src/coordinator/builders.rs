@@ -1,6 +1,7 @@
 //! Coordinator construction and configuration methods.
 
 mod knobs;
+mod query_text;
 
 use super::*;
 
@@ -37,6 +38,7 @@ impl CoordinatorServiceImpl {
             limits: FanoutLimits::default(),
             allow_partial_results: false,
             request_scope: None,
+            outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
             stream_search: false,
             bm25_stream: false,
@@ -60,6 +62,7 @@ impl CoordinatorServiceImpl {
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,
+            backends_at_pin: None,
             vector_read_field: None,
             vector_read_model: None,
             #[cfg(feature = "net")]
@@ -87,12 +90,13 @@ impl CoordinatorServiceImpl {
             spellchecker: None,
             field_spellcheckers: None,
             one_pass_query: None,
+            query_clock: Arc::new(std::time::SystemTime::now),
             rerank_spec: None,
         }
     }
 
     /// A coordinator over nodes living in this process, reached through
-    /// [`crate::link::NodeLink::Local`]: no network fallback, no UDP lane.
+    /// [`crate::link::NodeWay::Local`]: no network fallback, no UDP lane.
     pub fn with_local_nodes(nodes: Vec<Arc<crate::node::NodeServiceImpl>>) -> Self {
         let node_addrs: Vec<String> = (0..nodes.len())
             .map(|shard| format!("in-process://shard-{shard}"))
@@ -201,6 +205,11 @@ impl CoordinatorServiceImpl {
         self.analysis_addr = analysis_addr;
         self.bm25_params = params;
         self
+    }
+
+    /// Whether this coordinator has a backend to analyze query text with.
+    pub(crate) fn has_analysis_backend(&self) -> bool {
+        self.analysis_addr.is_some()
     }
 
     /// Attach the same immutable phrase vocabulary used by every shard.
@@ -316,17 +325,6 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Install a one-pass `AnalyzeQuery` planner and target NLP column mapping
-    /// for structured filter binding and query synonyms.
-    pub fn with_one_pass_query(
-        mut self,
-        analyzer: turbo_client::OnePassQueryAnalyzer,
-        columns: crate::turbo_bridge::NlpColumnSpec,
-    ) -> Self {
-        self.one_pass_query = Some(Arc::new((analyzer, columns)));
-        self
-    }
-
     /// Install a Stage-2 calibrated `RerankAndHighlight` policy applied to dense
     /// and hybrid shortlists.
     pub fn with_rerank_spec(mut self, spec: crate::turbo_bridge::rerank::RerankSpec) -> Self {
@@ -336,15 +334,6 @@ impl CoordinatorServiceImpl {
 
     pub(crate) fn rerank_spec(&self) -> Option<&crate::turbo_bridge::rerank::RerankSpec> {
         self.rerank_spec.as_deref()
-    }
-
-    pub(crate) fn one_pass_query(
-        &self,
-    ) -> Option<&(
-        turbo_client::OnePassQueryAnalyzer,
-        crate::turbo_bridge::NlpColumnSpec,
-    )> {
-        self.one_pass_query.as_deref()
     }
 
     pub fn with_dense_quality_profile(

@@ -72,7 +72,8 @@ The shape is the live reshard's, in one process:
 2. **Build.** `reshard::compact_log` replays the generation through the
    cutoff with its deletes and replacements applied and writes the dense
    all-live image under the work directory (`<index>.compact/` by default;
-   `work_dir` overrides it; it must be empty and on the index's filesystem).
+   `work_dir` overrides it; it must be on the index's filesystem, and empty
+   unless an earlier compaction of this shard left it).
    The output is one sealed segment per non-empty WAL bucket, so the build
    holds one bucket's rows at a time. The replay also yields the old-to-new
    id map (`ChildImage::row_parent_ids`) and hands every live row to a sink
@@ -89,7 +90,11 @@ The shape is the live reshard's, in one process:
    `commit_replacements_locked`, `apply_binding_locked`. Appends get shadow
    ids and extend the id map; deletes and replacements map through it, and an
    id the map does not know is an error, never a skip; documents are analyzed
-   through the node's own analysis backend in one batch per pass. The loop
+   through the node's own analysis backend, a few megabytes of the log at a
+   time. Each time the shadow's tail takes its part of the write memory
+   limit (`docs/immutable-segments.md`), it is written out as another staged
+   output, so the tail stays bounded however many rows arrive during the
+   build. The loop
    repeats until a pass consumes fewer than `tail_bound` records (default 256). Eight consecutive passes that do not improve on
    the smallest pass refuse with "writes outpace compaction".
 5. **Cutover.** Reserve the commit gate, then wait for any seal in flight
@@ -156,12 +161,10 @@ does not qualify for the from-segments path (no sealed segments or no
 generation binding — `docs/replay-from-segments.md`
 has the path and its qualification); a generation that began with preexisting
 state its log does not hold (a snapshot install's; compaction would drop the
-image); a compaction already running on the shard; no analysis backend; a non-empty work directory or a leftover
-staged segment (a run without a WAL removes its own work directory and
-staged outputs when it stops before its commit marker is written, an install
-the cutover refuses included; a run with a WAL leaves the work directory after
-any failure past the preflight, and so does a run without one once its marker
-is written); a work directory on another filesystem; a compacted store
+image); a compaction already running on the shard; no analysis backend; a
+work directory that another compaction is using, or with something in it that
+no compaction of this shard left there ("What an ended run leaves" below); a
+work directory on another filesystem; a compacted store
 whose field table or analyzer fingerprints differ from the shard's; a
 snapshot installed during the run (the WAL rotates under the tail, and the
 compaction aborts with the live shard untouched); a pending cutover whose
@@ -207,8 +210,8 @@ for it. What it answers depends on where the run is:
   deletes logged after the first of them are in the rewritten log past its
   durable point: a crash reopens the shard without them, rows a flush
   before the cutover had acknowledged included. A delete or a replacement
-  that a flush acknowledged during the run (a `Flush`, or the flush
-  `ReadWal` and a snapshot export begin with) is not put at that risk:
+  that a flush acknowledged during the run (a `Flush`, or the flush a
+  snapshot export begins with) is not put at that risk:
   when one sits behind those rows, the closing flush answers
   `FAILED_PRECONDITION` and the cutover stays pending. The shard serves
   the compacted rows, and the next `Flush` that seals the tail completes
@@ -216,11 +219,10 @@ for it. What it answers depends on where the run is:
   any shard. A restart before then rolls back to the generation the run
   read, which holds that delete and the rows flushed with it. A pending
   cutover refuses `ReadWal`, a snapshot install and another compaction,
-  and the run's work directory stays to be removed by hand, as after any
-  failure of a run with a WAL. Beside a writer that splits rows over two
-  calls and deletes rows, with a replica polling `ReadWal` or a periodic
-  `Flush`, a run ends this way about as often as the cutover finds the
-  writer between its two calls.
+  and the run's work directory stays until the next compaction. Beside a
+  writer that splits rows over two calls and deletes rows, with a periodic
+  `Flush` or snapshot export, a run ends this way about as often as the
+  cutover finds the writer between its two calls.
 - **Past the cut, without a WAL** (the from-segments path): the tail is
   caught up by sealing it and a seal refuses a half-written row, so each
   catch-up seal and the cutover answer `FAILED_PRECONDITION` naming the
@@ -229,6 +231,90 @@ for it. What it answers depends on where the run is:
   same request runs once the vectors have landed. A writer that
   appends in two calls has to be at a row boundary whenever such a run
   seals; mapped ingest appends both legs under one lock and is never caught.
+
+Every other flush meets such a row too. A shard that sealed a document
+without its vector takes no vectors any more, so only a `Flush` call does
+that. Its caller says that the rows are as they are meant to be:
+
+| Flush | A document that still waits for its vector |
+| --- | --- |
+| `Flush` | sealed without a vector when no unsealed row has one, else refused naming the counts |
+| the seal of a full tail (`--seal-tail-docs`) | stays open; the tail seals after the call that completes the row |
+| `ReadWal`, so a round of a live reshard or of a replica | stays open; the log is handed out up to the last sealed row |
+| `ExportSnapshot`, and a copy of a shard to another node | stays open; the copy holds the sealed rows, and its manifest says how many it lacks (`unsealed_rows`) |
+| an orderly shutdown with `--save-on-shutdown` | stays open; the log keeps it, and the rows beside it, for the next start |
+
+A shard waits for vectors once it has a calibration or holds one. Documents
+on any other shard wait for nothing.
+
+Once a `Flush` call has sealed a document without its vector, the shard's
+later documents wait for none. A client that adds documents without vectors
+to a shard that can take some therefore calls `Flush` once, after the first
+of them. Until then no reshard, replica or snapshot gets them, and every
+start analyzes them again.
+
+Such rows do not end by themselves: nobody but the client knows whether their
+vectors are still to come. The shard names them in `HealthResponse.open_rows`,
+with the first id, their number and the part that is missing. A copy or a
+split that waits for them says at every try which rows those are, and goes on
+at the first try after the vectors have come or a `Flush` call has sealed the
+documents without them. Meanwhile the shard and its ready copies serve as
+before; the copies lack those rows.
+
+### Rows that wait over a stop
+
+An orderly stop flushes every shard for the last time, those included that
+the node agent placed. When rows stay open, the log keeps them with every
+other write behind the last seal, deletes included. A note beside the log
+(`kept-rows.toml`) names the last record, and the node says how many rows
+that are.
+
+The next start serves the sealed rows at once and counts the others: a
+`Health` reply has the shard's old `document_slots` from the first moment
+on. The node then adds the rows again in the background, in the order of the
+log and under their old ids. Their documents go through the analyzer again.
+Until all are back,
+
+- a search does not find those that are still missing, and says so: its answer
+  is partial and names the shard, or the search fails where a partial answer is
+  not allowed ([query status](query-status.md#rows-that-are-coming-back));
+- a write waits for them, so a vector sent at once still finds its document;
+- a compaction and a snapshot install wait too, and `ReadWal` and an export
+  hand out the sealed rows.
+
+When the rows cannot come back, for example because the analysis server does
+not answer, writes are refused as `UNAVAILABLE` with the reason, searches go
+on, and the node tries again by itself, once a minute at the most. To go on
+without the rows, remove the note while the node is stopped. The next start
+then cuts them from the log, as after a crash.
+
+After a crash there is no new note. The rows of the stop before it are still
+safe until a flush seals them. A shard without a log
+(`--wal=false`) cannot keep rows: the node says how many are lost. One that
+holds no vector at all saves its documents.
+
+### What an ended run leaves
+
+A run that stops before its commit marker is written, one that gives up on
+writes that outpace it included, removes its staged outputs and its work
+directory. Three ends leave something: a killed process leaves both, a failure
+past the marker leaves the work directory, and so does a closing flush that
+refuses. Nobody has to clean up after them. The next compaction of the shard
+does, once its checks have passed (no cutover pending, no commit marker on
+disk) and before it builds anything:
+
+- **The work directory** is cleared when it is this shard's: the default one
+  beside the index, or one whose file `compaction-of` names the index path. A
+  run writes that file when it starts. A run also holds a lock on its work
+  directory, which ends with its process, and a directory that is locked is
+  refused as in use. Anything else that is not empty is refused by name and
+  stays.
+- **The staged outputs** (`cmp-*` under the catalog, and the private
+  directories they are written in) are removed when neither the live manifest
+  nor the copy kept for a rollback names them. If one of the two cannot be
+  read, nothing is removed and the run is refused.
+
+A dry run removes nothing.
 
 ### Why the log is rewritten
 
@@ -285,7 +371,7 @@ and no Flush acks and no WAL read serves a record until the cutover
 commits, nor while a marker is on disk with no cutover pending. Rows
 ingested between the cutover and the commit are lost by a rollback exactly
 as un-flushed ingest always is. The work directory is left for inspection
-after a rollback and refused by name until removed.
+after a rollback, until the next compaction clears it.
 
 The cutover keeps the live-docs sidecar it found as
 `<index>.live.pre-compact`, a hard link taken under the shard's write lock:
@@ -302,8 +388,7 @@ publication is uncertain, the sidecar cannot be kept, the manifest cannot be
 read, or the manifest copy or the marker cannot be written) answers that
 refusal and removes its staged outputs and its work directory, so the same
 request runs once the cause is cleared; an uncertain publication is settled
-by reopening the shard. A run with a WAL refused there removes its staged
-outputs and, as after any of its failures, leaves the work directory. Only
+by reopening the shard. A run with a WAL refused there does the same. Only
 the kept sidecar and the manifest copy may stay (nothing reads them without
 a marker, the next open removes both, and the next cutover replaces each one
 it keeps; a cutover that finds no manifest keeps no copy, and its marker

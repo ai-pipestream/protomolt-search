@@ -1,0 +1,235 @@
+//! What a node does: report, copy, split and remove.
+
+use super::late::Said;
+use super::*;
+use crate::node_agent::gone::is_missed;
+
+/// Each copy has a listener of its own.
+pub(super) fn addr(node_id: &str, shard_id: &str) -> String {
+    format!("http://{node_id}-{shard_id}")
+}
+
+impl Cluster {
+    /// The node says what it holds, in the roles that the plane has given it,
+    /// and what it no longer has. A report can be refused: the lease has ended,
+    /// or the shard was replaced.
+    pub(super) fn report(&mut self, at: usize) {
+        let node = &self.nodes[at];
+        let Node { lease, disk, .. } = node;
+        let lease = lease.clone();
+        let plan = self.plan();
+        let mut replicas = node.closed(&plan);
+        for held in disk.values().filter(|held| held.closed.is_empty()) {
+            let is_it = |one: &&ShardReplicaState| {
+                one.shard_id == held.shard_id && one.node_id == lease.node_id
+            };
+            let role = plan.replicas.iter().find(is_it).map(|one| one.role);
+            replicas.push(ShardReplicaState {
+                role: role.unwrap_or(held.role),
+                ..held.clone()
+            });
+        }
+        for copy in &plan.replicas {
+            let is_removed = node.removed.contains(&copy.shard_id);
+            if is_removed && is_missed(&lease.node_id, copy, &plan) {
+                self.tally.missed += 1;
+                replicas.push(ShardReplicaState {
+                    ready: false,
+                    closed: String::new(),
+                    removed: true,
+                    role: ShardReplicaRole::Replica as i32,
+                    ..copy.clone()
+                });
+            }
+        }
+        for replica in replicas {
+            let request = ReportShardRequest {
+                collection: String::new(),
+                node_id: lease.node_id.clone(),
+                lease_token: lease.lease_token,
+                number: next_number(),
+                replica: Some(replica),
+            };
+            let _ = self.say(Said::Report(Box::new(request)));
+        }
+    }
+
+    /// The node does its next action, or asks for its next plan.
+    pub(super) fn work(&mut self, at: usize, dice: &mut Dice) {
+        if self.nodes[at].reach != Reach::Everyone {
+            return;
+        }
+        if let Some((action, outputs)) = self.nodes[at].done.take() {
+            return self.tell_the_plane(at, &action, outputs);
+        }
+        if let Some(plan) = self.nodes[at].seen.take() {
+            self.settle_moves(at, &plan);
+            let mut actions = plan.actions;
+            actions.retain(|one| one.target_node_id == self.nodes[at].lease.node_id);
+            self.nodes[at].round = actions;
+            return;
+        }
+        if self.nodes[at].round.is_empty() {
+            self.report(at);
+            self.nodes[at].seen = Some(self.plan());
+            return;
+        }
+        let known = self.nodes[at].round.remove(0);
+        let mut listed = self.plan().actions.into_iter();
+        let Some(action) = listed.find(|one| one.action_id == known.action_id) else {
+            let is_removal = known.kind() == PlacementActionKind::DropReplica;
+            self.tally.not_listed_any_more += u64::from(is_removal);
+            return;
+        };
+        let outputs = match PlacementActionKind::try_from(action.kind) {
+            Ok(PlacementActionKind::CopyReplica) => self.copy(at, &action),
+            Ok(PlacementActionKind::SplitShard) => return self.split(at, &action),
+            Ok(PlacementActionKind::DropReplica) => self.remove(at, &action),
+            _ => return,
+        };
+        let Some(outputs) = outputs else {
+            return;
+        };
+        // The node can stop before it has told the plane, which matters most
+        // after a removal.
+        let is_removal = action.kind() == PlacementActionKind::DropReplica;
+        if dice.one_in(if is_removal { 3 } else { 8 }) {
+            return self.reach(at, Reach::Nobody);
+        }
+        match dice.one_in(3) {
+            true => self.nodes[at].done = Some((action, outputs)),
+            false => self.tell_the_plane(at, &action, outputs),
+        }
+    }
+
+    fn tell_the_plane(
+        &mut self,
+        at: usize,
+        action: &PlacementAction,
+        outputs: Vec<ShardReplicaState>,
+    ) {
+        let lease = &self.nodes[at].lease;
+        let request = CompletePlacementActionRequest {
+            collection: String::new(),
+            node_id: lease.node_id.clone(),
+            lease_token: lease.lease_token,
+            number: next_number(),
+            action_id: action.action_id,
+            outputs,
+        };
+        match self.say(Said::Done(Box::new(action.clone()), request)) {
+            Ok(()) => {
+                let plan = self.plan();
+                let node = &mut self.nodes[at];
+                node.removed.remove(&action.shard_id);
+                if moves::is_primary(&plan, &node.lease.node_id, &action.shard_id) {
+                    node.writes
+                        .entry(action.shard_id.clone())
+                        .or_default()
+                        .lead();
+                }
+            }
+            Err(error) => self.tell(format!("[{}],", error.message())),
+        }
+    }
+
+    /// What the node completes `action` with, once it has the last rows.
+    fn copy(&mut self, at: usize, action: &PlacementAction) -> Option<Vec<ShardReplicaState>> {
+        let node_id = self.nodes[at].lease.node_id.clone();
+        let (from, shard_id) = (&action.source_node_id, &action.shard_id);
+        if moves::is_primary(&self.plan(), &node_id, shard_id) {
+            return self.complete_as_primary(at, action);
+        }
+        let is_its_own = self.nodes[at].is_configured(shard_id);
+        if *from == node_id || is_its_own || self.nodes[at].is_closed(shard_id) {
+            return None;
+        }
+        if self.begins_anew(at, action)? {
+            return None;
+        }
+        self.catch_up(at, action)?;
+        self.tell(format!("{node_id} copies {shard_id},"));
+        self.tally.copies += 1;
+        *self.copied.entry((node_id, shard_id.clone())).or_default() += 1;
+        self.report(at);
+        self.with_the_last_rows(at, action)
+    }
+
+    fn split(&mut self, at: usize, action: &PlacementAction) {
+        let disk = &self.nodes[at].disk;
+        let Some(held) = disk.get(&action.shard_id).filter(|one| one.ready).cloned() else {
+            return;
+        };
+        let middle = held.hash_lo + (held.hash_hi - held.hash_lo) / 2;
+        let halves = [(held.hash_lo, middle), (middle + 1, held.hash_hi)];
+        let ranges = halves.into_iter().zip(&action.child_slot_ranges);
+        let mut outputs = Vec::new();
+        for (rows, ((lo, hi), ids)) in [50, 51].into_iter().zip(ranges) {
+            let name = self.name("s");
+            outputs.push(ShardReplicaState {
+                addr: addr(&self.nodes[at].lease.node_id, &name),
+                slot_offset: ids.slot_offset,
+                slot_limit: Some(ids.slot_limit),
+                ..action_output(&name, action.target_generation, lo, hi, rows)
+            });
+        }
+        let lease = self.nodes[at].lease.clone();
+        let done = outputs.clone();
+        if complete(&self.plane, &lease, action.action_id, done, self.now).is_err() {
+            return;
+        }
+        self.plane.reconcile(false, self.now).unwrap();
+        let names = [&outputs[0].shard_id, &outputs[1].shard_id];
+        let told = format!("{} splits {} into {names:?},", lease.node_id, held.shard_id);
+        self.tell(told);
+        self.tally.splits += 1;
+        let disk = &mut self.nodes[at].disk;
+        disk.remove(&held.shard_id);
+        disk.extend(outputs.into_iter().map(|one| (one.shard_id.clone(), one)));
+        self.split_sources.insert(held.shard_id);
+    }
+
+    fn remove(&mut self, at: usize, action: &PlacementAction) -> Option<Vec<ShardReplicaState>> {
+        let plan = self.plan();
+        let node_id = self.nodes[at].lease.node_id.clone();
+        let is_ready = |shard_id: &String| {
+            let held = self.nodes[at].disk.get(shard_id);
+            held.is_some_and(|held| held.ready)
+        };
+        let is_counted_on = |one: &&ShardReplicaState| {
+            let has_its_rows = one.hash_lo <= action.hash_hi && action.hash_lo <= one.hash_hi;
+            one.node_id == node_id && one.ready && one.shard_id != action.shard_id && has_its_rows
+        };
+        let mut others = plan.replicas.iter().filter(is_counted_on);
+        if others.any(|one| !is_ready(&one.shard_id)) {
+            self.tally.not_ready_after_all += 1;
+            return None;
+        }
+        let is_primary = plan.replicas.iter().any(|one| {
+            let is_it = one.shard_id == action.shard_id && one.node_id == node_id;
+            is_it && one.role == ShardReplicaRole::Primary as i32
+        });
+        let node = &self.nodes[at];
+        if is_primary || node.is_closed(&action.shard_id) || node.is_configured(&action.shard_id) {
+            return None;
+        }
+        self.assert_moved_with_all(&node_id, &action.shard_id);
+        if let Some(removed) = self.nodes[at].disk.remove(&action.shard_id) {
+            self.nodes[at].removed.insert(action.shard_id.clone());
+            self.nodes[at].writes.remove(&action.shard_id);
+            self.tell(format!("{node_id} removes {},", action.shard_id));
+            assert!(
+                !removed.ready || self.is_on_disk(removed.hash_lo, removed.hash_hi),
+                "{node_id} has removed the last copy of {} ({})\n{}",
+                action.shard_id,
+                action.reason,
+                self.told
+            );
+            match self.split_sources.contains(&action.shard_id) {
+                true => self.tally.leftovers_removed += 1,
+                false => self.tally.replaced_removed += 1,
+            }
+        }
+        Some(Vec::new())
+    }
+}

@@ -130,7 +130,7 @@ fn score_fused(
         field: *field,
         weights,
     };
-    bm25::top_k_fused_exhaustive(queries, request, Some(phrase))
+    bm25::top_k_fused_phrase(queries, request, phrase)
 }
 
 fn validate_fused_request(req: &Bm25QueryRequest) -> Result<Vec<crate::geo::GeoRegion>, Status> {

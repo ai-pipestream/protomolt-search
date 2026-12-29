@@ -107,7 +107,7 @@ async fn read_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
-    crate::node::check_keep_rows(&start)?;
+    crate::node::check_kept(&start)?;
     crate::node::validate_geo_filters(&start.geo_filters)?;
     if let Some(f) = start.filter.as_ref() {
         crate::filter::validate_filter(f)?;
@@ -213,12 +213,16 @@ impl RelayService {
             let (pinned, frozen) = self.pin();
             // A child's part in the identity exchange cannot be left out:
             // the rows the parent selects are resolved by the child that
-            // sent them.
-            let partial = start.allow_partial_results && start.identity_limits.is_none();
+            // sent them. A child that lacks rows has its part in it for the
+            // others.
+            let coordinator = frozen
+                .relaying(start.allow_partial_results)
+                .for_vector_field(&start.vector_field, &start.embedding_model)?;
+            if start.identity_limits.is_some() {
+                coordinator.hold_shards();
+            }
             let args = StreamArgs {
-                coordinator: frozen
-                    .relaying(partial)
-                    .for_vector_field(&start.vector_field, &start.embedding_model)?,
+                coordinator,
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

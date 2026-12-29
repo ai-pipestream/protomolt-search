@@ -52,6 +52,7 @@ pub(super) fn decode_v6_column_set(
         vector_spans,
         binding: metas.binding,
         derived: metas.derived,
+        entry_bytes: 0,
     })
 }
 

@@ -14,7 +14,7 @@ mod build;
 mod build_tests;
 mod place;
 #[cfg(test)]
-mod retry_tests;
+pub(in crate::node_agent) mod retry_tests;
 mod settle;
 #[cfg(test)]
 mod unfinished_tests;
@@ -24,7 +24,7 @@ use std::sync::atomic::Ordering;
 
 use tonic::{Code, Request};
 
-use crate::node::{NodeServiceImpl, RowPart};
+use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, HealthRequest, HealthResponse, PlacementAction, ShardReplicaRole,
@@ -35,8 +35,8 @@ use crate::replication::{catch_up_children_once, LiveReshardState};
 use super::host::{node_health, rows_of};
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
 
-pub use self::settle::restore_split_fence;
-pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fence};
+pub use self::settle::restore_fences;
+pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fences};
 
 /// The source shard of a split, as served on this node.
 struct SplitSource {
@@ -258,11 +258,21 @@ impl NodeAgent {
                 return Ok(());
             }
         }
+        let waits = Self::open_row_of(split).map(|open| format!(" ({open})"));
         Err(format!(
             "split children of {:?} are still {lag} clocks behind after {CATCH_UP_ROUNDS} \
-             rounds; continuing next tick",
-            split.action.shard_id
+             rounds{}; continuing next tick",
+            split.action.shard_id,
+            waits.unwrap_or_default()
         ))
+    }
+
+    /// Which rows of the source are not whole, and what they wait for. No child
+    /// gets the rows from there on before it is.
+    fn open_row_of(split: &Split<'_>) -> Option<String> {
+        let open = split.source.node.open_rows()?;
+        let source = format!("the source {:?}", split.action.shard_id);
+        Some(open_rows_told(&open, &source))
     }
 
     /// Fence the source and drain the last records: with no append able
@@ -290,8 +300,8 @@ impl NodeAgent {
             split.state.fenced = true;
             split.save()?;
         }
-        // A flush refuses a tail that stops inside a row, and the tail refuses
-        // a delete, so that is not what the caller has to hear.
+        // The tail refuses a delete, but that is not what the caller has to
+        // hear.
         let live = self.tail_once(split).await;
         self.refuse_what_stays_behind(split).await?;
         let live = live?;
@@ -314,20 +324,20 @@ impl NodeAgent {
 
     /// Refuse a source whose last row is not whole, that has a deleted row, or
     /// whose log was rewritten, and take the fence off it, from this tick or
-    /// an earlier one.
+    /// an earlier one. Which of these it is, if any, shows only once the rows
+    /// that the last stop kept in the log are back.
     async fn refuse_what_stays_behind(&self, split: &mut Split<'_>) -> Result<(), String> {
         let shard = &split.action.shard_id;
+        if !split.source.node.has_its_rows() {
+            return Err(format!(
+                "rows of the source {shard:?} are on their way back from its log; continuing next \
+                 tick"
+            ));
+        }
         let source = node_health(&split.source.addr).await?;
         let live = split.state.live.as_ref();
-        let refusal = if let Some(awaited) = split.source.node.awaited_part() {
-            let (there, awaited) = match awaited {
-                RowPart::Vector => ("document", "vector"),
-                RowPart::Document => ("vector", "document"),
-            };
-            format!(
-                "a {there} of the source {shard:?} has no {awaited} yet, so its ingest stays \
-                 open; continuing next tick"
-            )
+        let refusal = if let Some(open) = Self::open_row_of(split) {
+            format!("{open}, so its ingest stays open; continuing next tick")
         } else if source.deleted_docs != 0 {
             format!(
                 "rows of the source {shard:?} were deleted since its split began, and the live \
@@ -425,8 +435,12 @@ impl NodeAgent {
     ) -> Result<(), String> {
         self.before_complete().await;
         let action = split.action;
-        match self.complete_action(action.action_id, outputs).await? {
-            Ok(()) => Ok(()),
+        let mut turn = self.turn().await;
+        let told = self.complete_action(&mut turn, action.action_id, outputs);
+        let answer = told.await;
+        drop(turn);
+        match answer? {
+            Ok(_) => Ok(()),
             Err(status) if status.code() == Code::FailedPrecondition => {
                 self.inner
                     .stats

@@ -1,5 +1,6 @@
 //! Leaf storage cursors and monotonic mapped-page accounting for FP32 scoring.
 
+use super::dot::dot_bytes;
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -28,33 +29,55 @@ impl<'a> RowSource<'a> {
         }
     }
 
-    pub(super) fn score(
+    /// The row where it lies, or `None` if it has to be read first.
+    #[inline]
+    pub(super) fn row(self, local_slot: usize, dim: usize) -> Option<&'a [f32]> {
+        match self {
+            Self::Building(values) => Some(&values[local_slot * dim..][..dim]),
+            Self::Spilled(_) => None,
+            Self::Mapped(map) => {
+                let row_bytes = dim * std::mem::size_of::<f32>();
+                mapped_row(&map[HEADER_BYTES + local_slot * row_bytes..][..row_bytes])
+            }
+        }
+    }
+
+    /// Read a row that [`Self::row`] does not have, and score it.
+    pub(super) fn read_and_score(
         self,
         local_slot: usize,
-        dim: usize,
-        row_bytes: usize,
         query: &[f32],
         scratch: &mut Vec<u8>,
     ) -> io::Result<f32> {
-        Ok(match self {
-            Self::Building(values) => {
-                let start = local_slot * dim;
-                dot(&values[start..start + dim], query)
-            }
+        let row_bytes = std::mem::size_of_val(query);
+        let start = HEADER_BYTES + local_slot * row_bytes;
+        match self {
+            Self::Building(values) => Ok(dot(
+                &values[local_slot * query.len()..][..query.len()],
+                query,
+            )),
+            Self::Mapped(map) => Ok(dot_bytes(&map[start..][..row_bytes], query)),
             Self::Spilled(file) => {
-                if scratch.len() != row_bytes {
-                    scratch.resize(row_bytes, 0);
-                }
-                let offset = HEADER_BYTES as u64 + (local_slot as u64) * (row_bytes as u64);
-                file.read_exact_at(scratch, offset)?;
-                dot_bytes(scratch, query)
+                scratch.resize(row_bytes, 0);
+                file.read_exact_at(scratch, start as u64)?;
+                Ok(dot_bytes(scratch, query))
             }
-            Self::Mapped(map) => {
-                let start = HEADER_BYTES + local_slot * row_bytes;
-                dot_mapped(&map[start..start + row_bytes], query)
-            }
-        })
+        }
     }
+}
+
+/// The values of a mapped row, on a machine that stores them as the file does.
+#[inline]
+fn mapped_row(row: &[u8]) -> Option<&[f32]> {
+    if cfg!(target_endian = "big") {
+        return None;
+    }
+    // SAFETY: every bit pattern is a valid f32. The mmap base is page-aligned,
+    // HEADER_BYTES is divisible by f32 alignment and every row begins at an
+    // f32 multiple, so no bytes are left over at either end.
+    let (prefix, values, suffix) = unsafe { row.align_to::<f32>() };
+    debug_assert!(prefix.is_empty() && suffix.is_empty());
+    Some(values)
 }
 
 /// Distinct `(map_ptr, page)` accumulator over a stream grouped by `map_ptr`

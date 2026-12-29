@@ -1,6 +1,8 @@
 //! Ordered document browsing across shards.
 
+use super::request_entry::ShardReport;
 use super::*;
+use crate::pb::QueryStage;
 
 use crate::sortkeys::{cmp_rows, Key, Value};
 
@@ -30,13 +32,17 @@ pub struct BrowseRows {
     pub values: Vec<Vec<crate::sortkeys::Value>>,
     /// Whether a column order was applied.
     pub sorted: bool,
+    /// Whether this browse went on without a shard that failed it.
+    pub lost_a_shard: bool,
 }
 
 impl CoordinatorServiceImpl {
     /// Filter-only browse fan-out: each shard's admitted ids above the
     /// boundary, merged and truncated to `k` — ascending by id unsorted, or
     /// by `(order-preserving key bits, id)` under `sort`. A column no shard
-    /// knows refuses by name, including sort columns.
+    /// knows refuses by name, including sort columns. A shard that fails is
+    /// left out when the request goes on without it, and fails the browse
+    /// otherwise.
     pub async fn fanout_browse(
         &self,
         k: u32,
@@ -53,7 +59,6 @@ impl CoordinatorServiceImpl {
         if let Some(fields) = &self.field_permissions {
             fields.browse(filters, sort, lexical_terms)?;
         }
-        self.require_every_shard("browse")?;
         if self.query_read_versions.is_none() {
             let (pinned, reads) = self.pin_read_versions().await?;
             let result = Box::pin(pinned.fanout_browse(
@@ -86,13 +91,28 @@ impl CoordinatorServiceImpl {
         let tasks = self.spawn_browse_shards(&query, mask.as_ref());
         let mut fold = BrowseFold::new(sort, Self::filter_known(filters, mask.as_ref()));
         for (shard, task) in tasks {
-            let response = task
+            let (elapsed, answer) = task
                 .await
-                .map_err(|e| Status::internal(format!("browse task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("browse task failed: {e}")))?;
+            let response = match answer {
+                Ok(response) => response,
+                Err(error) if self.lose_shard(shard, QueryStage::Browse, &error, elapsed) => {
+                    fold.lost_a_shard = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
+            self.shard_answered(ShardReport {
+                shard,
+                stage: QueryStage::Browse,
+                by_replica: false,
+                rows: response.doc_ids.len() as u64,
+                elapsed,
+            });
             fold.fold_shard(shard, &response)?;
         }
-        self.every_shard_answered(mask.as_ref());
+        self.require_an_answer()?;
         self.check_visibility_columns(&visibility_known)?;
         fold.refuse_unknown(filters)?;
         Ok(fold.finish(k, mask.map_or(0, |mask| mask.skipped_count())))
@@ -105,7 +125,7 @@ impl CoordinatorServiceImpl {
     ) -> Vec<(usize, BrowseTask)> {
         let mut tasks = Vec::with_capacity(self.node_addrs.len());
         for (shard, node) in self.node_addrs.iter().enumerate() {
-            if mask.is_some_and(|m| m.skipped[shard]) {
+            if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
             let request = self.browse_shard_request(shard, query, mask);
@@ -114,8 +134,14 @@ impl CoordinatorServiceImpl {
             tasks.push((
                 shard,
                 tokio::spawn(async move {
-                    let mut client = client?;
-                    asked.answer("browse", client.browse_shard(request)).await
+                    let started = std::time::Instant::now();
+                    let answer = match client {
+                        Ok(mut client) => {
+                            asked.answer("browse", client.browse_shard(request)).await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    (started.elapsed(), answer)
                 }),
             ));
         }
@@ -157,7 +183,9 @@ impl CoordinatorServiceImpl {
     }
 }
 
-type BrowseTask = tokio::task::JoinHandle<Result<crate::pb::BrowseShardResponse, Status>>;
+/// One shard's browse call: how long it took and what it answered.
+type BrowseTask =
+    tokio::task::JoinHandle<(Duration, Result<crate::pb::BrowseShardResponse, Status>)>;
 
 /// One browse request as every shard receives it.
 #[derive(Clone, Copy)]
@@ -184,6 +212,7 @@ struct BrowseFold<'a> {
     sort_types: Vec<crate::pb::ScalarValueType>,
     rows: Vec<Row>,
     prune: crate::segment_prune::PruneStats,
+    lost_a_shard: bool,
 }
 
 impl<'a> BrowseFold<'a> {
@@ -195,6 +224,7 @@ impl<'a> BrowseFold<'a> {
             sort_types: vec![crate::pb::ScalarValueType::Unspecified; sort.len()],
             rows: Vec::new(),
             prune: crate::segment_prune::PruneStats::default(),
+            lost_a_shard: false,
         }
     }
 
@@ -315,6 +345,7 @@ impl<'a> BrowseFold<'a> {
             keys: self.rows.iter().map(|r| r.keys.clone()).collect(),
             values: self.rows.iter().map(|r| r.values.clone()).collect(),
             sorted: !sort.is_empty(),
+            lost_a_shard: self.lost_a_shard,
         }
     }
 }
