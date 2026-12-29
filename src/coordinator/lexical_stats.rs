@@ -131,7 +131,9 @@ impl CoordinatorServiceImpl {
         Ok(out)
     }
 
-    /// Each shard's dictionary matches for one normalized prefix.
+    /// Each shard's dictionary matches for one normalized prefix. They are not
+    /// remembered as the counts are, so this needs a shard that the filter of
+    /// the request rules out as well.
     async fn prefix_expansions(
         &self,
         field: &str,
@@ -155,6 +157,10 @@ impl CoordinatorServiceImpl {
         let shards = 0..self.node_addrs.len();
         self.ask_shards(QueryStage::Lexical, "prefix expansion", shards, ask)
             .await
+            .map_err(|error| match self.ruled_out {
+                Some(_) => said_of_prefixes(error),
+                None => error,
+            })
     }
 
     /// The union of the shards' dictionary matches, refusing a prefix that
@@ -411,4 +417,20 @@ fn prefix_expansion_cap(prefix: &crate::pb::TermPrefix) -> Result<usize, Status>
         n => n as usize,
     };
     Ok(cap)
+}
+
+/// `error` of a shard, for a request that goes on without the shards its filter
+/// rules out in all it asks but this.
+fn said_of_prefixes(error: Status) -> Status {
+    let message = format!(
+        "{}; the words that begin with a prefix are read from every shard, also from \
+         one that the filter rules out",
+        error.message()
+    );
+    Status::with_details_and_metadata(
+        error.code(),
+        message,
+        error.details().to_vec().into(),
+        error.metadata().clone(),
+    )
 }

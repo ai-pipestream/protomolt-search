@@ -1,0 +1,161 @@
+//! `Query`, in every shape, when a shard that its filter rules out goes away:
+//! under remembered statistics it goes on as if nothing had happened, and one
+//! that wants a row of the shard does not.
+
+use super::hybrid_shards::{placed_over, relayed};
+use super::queries::{answer, of, of_text, of_vectors_and_filters, red, vectors};
+use super::ruled_out_down::{sorted_fleet, SHARD_TIMEOUT_MS, SOON};
+use super::*;
+use pipestream_search::coordinator::FanoutLimits;
+use std::time::Duration;
+
+/// The filter that rules shard 0 out, where only red rows are.
+fn blue() -> SelectionQuery {
+    SelectionQuery {
+        node: Some(selection_query::Node::Filter(FilterQuery {
+            id: "blue".into(),
+            predicate: Some(filter_query::Predicate::Cel("color == 'blue'".into())),
+        })),
+    }
+}
+
+/// `query` with [`blue`] as a condition of every row, in place of the red
+/// ones it may ask for.
+fn of_blue(mut query: QueryRequest) -> QueryRequest {
+    let whole = query.selection.take().unwrap();
+    let and = |mut clauses: Vec<SelectionQuery>| {
+        clauses.retain(|clause| *clause != red());
+        clauses.push(blue());
+        clauses
+    };
+    let node = match whole.node.clone().unwrap() {
+        selection_query::Node::Filter(_) => blue().node.unwrap(),
+        selection_query::Node::Boolean(mut root) => {
+            root.must = and(root.must);
+            selection_query::Node::Boolean(root)
+        }
+        node => {
+            let clauses = match node {
+                selection_query::Node::Composite(all)
+                    if all.operator() == SelectionOperator::And =>
+                {
+                    all.clauses
+                }
+                _ => vec![whole],
+            };
+            selection_query::Node::Composite(CompositeSearchStrategy {
+                operator: SelectionOperator::And as i32,
+                clauses: and(clauses),
+                scoring: None,
+            })
+        }
+    };
+    QueryRequest {
+        selection: Some(SelectionQuery { node: Some(node) }),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+        allow_partial_results: Some(false),
+        ..query
+    }
+}
+
+/// Every shape but one: the words with a beginning are read from all shards.
+fn shapes() -> Vec<(&'static str, QueryRequest)> {
+    let shapes = of_text().into_iter().chain(of_vectors_and_filters());
+    let shapes = shapes
+        .chain(super::documents::of_groups())
+        .chain(super::documents::of_whole_documents())
+        .chain(super::boolean::of_clauses())
+        .filter(|(name, _)| !name.contains("beginning"));
+    shapes.map(|(name, query)| (name, of_blue(query))).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remembered_query_does_without_a_ruled_out_shard_that_is_down() {
+    does_without(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_remembered_query_does_without_a_ruled_out_relay_whose_shard_is_down() {
+    does_without(true).await;
+}
+
+/// Ask every shape once, and again while the shard the filter rules out, or the
+/// one under its relay, is gone or frozen.
+async fn does_without(relay: bool) {
+    let fleet = sorted_fleet().await;
+    let mut links = fleet.links.clone();
+    if relay {
+        links[0] = relayed(&links[0]).await;
+    }
+    for (name, mut query) in shapes() {
+        let limits = FanoutLimits {
+            version_check_timeout: Duration::from_millis(50),
+            ..Default::default()
+        };
+        // It remembers what this query told it, and no more.
+        let service = placed_over(&links).with_limits(limits);
+        let whole = answer(&service, &query).await.expect(name);
+        assert_eq!(whole.status, QueryStatus::Success as i32, "{name}");
+        assert!(!whole.hits.is_empty() || !whole.groups.is_empty(), "{name}");
+        for (frozen, partial) in [(false, false), (false, true), (true, false), (true, true)] {
+            match frozen {
+                false => fleet.faults[0].take_down(tonic::Code::Unavailable),
+                true => fleet.faults[0].freeze(),
+            }
+            query.allow_partial_results = Some(partial);
+            let case = format!("{name}, relay {relay}, frozen {frozen}, partial {partial}");
+            let found = tokio::time::timeout(SOON, answer(&service, &query)).await;
+            assert_eq!(found.expect(&case).expect(&case), whole, "{case}");
+        }
+        fleet.faults[0].heal();
+    }
+}
+
+/// What a ruled-out shard is still needed for, and a shard that is wanted.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_query_that_needs_the_shard_that_is_down_is_refused() {
+    let fleet = sorted_fleet().await;
+    let service = placed_over(&fleet.links);
+    let needing = super::boolean::of_beginnings().into_iter();
+    let needing: Vec<_> = needing
+        .map(|(name, query)| (name, of_blue(query)))
+        .collect();
+    let unknown = QueryRequest {
+        projections: vec![NamedProjection {
+            name: "p".into(),
+            expression: "nowhere".into(),
+        }],
+        selection_k: 0,
+        ..of_blue(of(vectors()))
+    };
+    for (name, query) in shapes().iter().chain(&needing) {
+        answer(&service, query).await.expect(name);
+    }
+    let misspelled = answer(&service, &unknown).await.unwrap_err();
+    assert_eq!(misspelled.code(), tonic::Code::InvalidArgument);
+    assert!(misspelled.message().contains("nowhere"), "{misspelled}");
+    fleet.faults[0].take_down(tonic::Code::Unavailable);
+    let refused = answer(&service, &needing[0].1).await.unwrap_err();
+    let reason = "also from one that the filter rules out";
+    assert!(refused.message().contains(reason), "{refused}");
+    // The shard that is away may know the column.
+    let unknown = [("an unknown column", unknown)];
+    for (name, query) in needing.iter().chain(&unknown) {
+        let refused = answer(&service, query).await.expect_err(name);
+        assert_eq!(
+            refused.code(),
+            tonic::Code::Unavailable,
+            "{name}: {refused}"
+        );
+    }
+    fleet.faults[0].heal();
+    fleet.faults[1].take_down(tonic::Code::Unavailable);
+    for (name, query) in shapes() {
+        let refused = answer(&service, &query).await.expect_err(name);
+        assert_eq!(
+            refused.code(),
+            tonic::Code::Unavailable,
+            "{name}: {refused}"
+        );
+    }
+}

@@ -99,6 +99,9 @@ const MAX_SCOPES_PER_NODE: usize = 32;
 /// The cache: bounded visibility scopes per node, in shard order.
 pub struct StatsCache {
     nodes: Mutex<Vec<HashMap<VisibilityScope, NodeShare>>>,
+    /// The version last read of each node, whether or not statistics came
+    /// with it.
+    versions: Mutex<Vec<Option<StatsClaim>>>,
     /// TermStats RPCs the coordinator actually issued. Written by the
     /// coordinator's fetch path, read by tests proving the hit path
     /// issues none.
@@ -109,6 +112,7 @@ impl StatsCache {
     pub fn new(n_nodes: usize) -> Self {
         Self {
             nodes: Mutex::new((0..n_nodes).map(|_| HashMap::new()).collect()),
+            versions: Mutex::new(vec![None; n_nodes]),
             fetches: AtomicU64::new(0),
         }
     }
@@ -117,6 +121,21 @@ impl StatsCache {
     pub fn claim(&self, node: usize) -> Option<StatsClaim> {
         let guard = self.nodes.lock().expect("stats cache lock poisoned");
         guard.get(node)?.values().next().map(|share| share.epoch)
+    }
+
+    /// Note that `node` was at `version`.
+    pub(crate) fn note_version(&self, node: usize, version: StatsClaim) {
+        let mut guard = self.versions.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            *slot = Some(version);
+        }
+    }
+
+    /// The version last noted of this node. It may be long out of date, and no
+    /// statistics need be held of it.
+    pub(crate) fn last_version(&self, node: usize) -> Option<StatsClaim> {
+        let guard = self.versions.lock().expect("stats cache lock poisoned");
+        guard.get(node).copied().flatten()
     }
 
     /// Body-channel lookup: `Some` only when EVERY requested term is

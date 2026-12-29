@@ -18,6 +18,8 @@ mod hybrid_shards;
 mod named_versions;
 #[path = "vector_as_of/queries.rs"]
 mod queries;
+#[path = "vector_as_of/query_ruled_out.rs"]
+mod query_ruled_out;
 #[path = "vector_as_of/ruled_out_down.rs"]
 mod ruled_out_down;
 #[path = "vector_as_of/scanned_then_down.rs"]

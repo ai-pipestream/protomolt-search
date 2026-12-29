@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use super::lexical_leg::LexicalLeg;
+use super::shard_asks::known_without;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -49,9 +50,12 @@ impl CoordinatorServiceImpl {
         let mut scores = HashMap::new();
         let mut held_binding = None;
         for (shard, requested, task) in tasks {
-            let response = task
+            let answer = task
                 .await
-                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))?;
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             Self::check_vector_binding(field, response.vector_binding.as_ref(), &mut held_binding)?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             for hit in response.hits {
@@ -136,10 +140,15 @@ impl CoordinatorServiceImpl {
         let mut scores = HashMap::new();
         let mut debug = HashMap::new();
         let mut stage_known = vec![false; score_stages.len()];
+        let mut away = None;
         for (shard, requested, task) in tasks {
-            let (rpc_ms, response) = task.await.map_err(|error| {
-                Status::internal(format!("BM25 rescore task failed: {error}"))
-            })??;
+            let answer = task
+                .await
+                .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
+            let answer = self.wanted_answer(shard as usize, answer, &mut away)?;
+            let Some((rpc_ms, response)) = answer else {
+                continue;
+            };
             let claim =
                 self.check_read_view(shard as usize, &scope, &response, &mut visibility_known)?;
             if claim != claims[shard as usize] {
@@ -159,7 +168,10 @@ impl CoordinatorServiceImpl {
             merge_bm25_rescore_hits(&mut scores, &requested, response.hits)?;
         }
         self.check_visibility_columns(&visibility_known)?;
-        refuse_unknown_stage_columns(score_stages, stage_known)?;
+        known_without(
+            refuse_unknown_stage_columns(score_stages, stage_known),
+            away,
+        )?;
         Ok((scores, debug))
     }
 
@@ -187,9 +199,10 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
-                shard as usize,
+                shard,
                 requested,
                 tokio::spawn(async move {
                     let call = client.vector_rescore(request);
@@ -233,9 +246,10 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
-                shard,
+                shard as u32,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();

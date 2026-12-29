@@ -269,7 +269,7 @@ mod tests {
         ));
         add_text(&node, "first passage").await;
         let mut reader = CoordinatorServiceImpl::with_local_nodes(vec![node.clone()]);
-        let versions = reader.read_query_versions(true).await.unwrap();
+        let (_, versions) = reader.pin_read_versions().await.unwrap();
         let named: Vec<_> = versions.into_iter().map(|(_, claim)| claim).collect();
         assert!(named[0].as_of().is_some());
         reader.query_read_versions = Some(std::sync::Arc::new(named.clone()));

@@ -156,17 +156,9 @@ impl CoordinatorServiceImpl {
     /// `pinning` reads the versions a query is about to hold: a replica may
     /// stand in for its primary, and a request that accepts a partial
     /// answer goes on without a shard that cannot be read. A shard the
-    /// request goes on without is not read and holds no version.
-    pub(in crate::coordinator) async fn read_query_versions(
-        &self,
-        pinning: bool,
-    ) -> Result<Vec<(String, StatsClaim)>, Status> {
-        self.read_versions_or(pinning, &[]).await
-    }
-
-    /// [`Self::read_query_versions`], where a shard that cannot be reached, or
-    /// says nothing within the version check timeout, is at the version
-    /// `remembered` holds for it, if any.
+    /// request goes on without is not read and holds no version. One that cannot
+    /// be reached, or says nothing within the version check timeout, is at the
+    /// version `remembered` holds for it, if any.
     async fn read_versions_or(
         &self,
         pinning: bool,
@@ -209,7 +201,12 @@ impl CoordinatorServiceImpl {
             for (known, present) in known.iter_mut().zip(&response.visibility_columns_known) {
                 *known |= present;
             }
-            versions[shard] = (address, StatsClaim::just_read(&response)?);
+            let version = StatsClaim::just_read(&response)?;
+            // A copy numbers its versions on its own.
+            if address == self.node_addrs[shard] && self.left_out(shard).is_empty() {
+                self.stats_cache.note_version(shard, version);
+            }
+            versions[shard] = (address, version);
         }
         self.check_visibility_columns(&known)?;
         Ok(versions)
@@ -237,6 +234,24 @@ impl CoordinatorServiceImpl {
         Some((claim, claim.as_of()?))
     }
 
+    /// For each shard that `mask` rules out, the version of the statistics
+    /// remembered of it, or else the last one read: that serves a request which
+    /// takes no statistics.
+    fn remembered_versions(
+        &self,
+        mask: Option<&crate::placement::ShardMask>,
+    ) -> Vec<Option<StatsClaim>> {
+        let skipped = |shard: &usize| mask.is_some_and(|mask| mask.skipped[*shard]);
+        let held = |shard| {
+            let counted = self.stats_cache.claim(shard).map(StatsClaim::naming);
+            counted.or_else(|| self.stats_cache.last_version(shard))
+        };
+        let shards = 0..self.node_addrs.len();
+        shards
+            .map(|shard| Some(shard).filter(skipped).and_then(held))
+            .collect()
+    }
+
     /// This request at versions pinned now, for a route whose every call can
     /// read the rows of one, and what [`Self::validate_read_versions`] is to
     /// check when a shard named none.
@@ -248,12 +263,7 @@ impl CoordinatorServiceImpl {
         &self,
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
-        let skipped = |shard: &usize| mask.is_some_and(|mask| mask.skipped[*shard]);
-        let held = |shard| self.stats_cache.claim(shard).map(StatsClaim::naming);
-        let shards = 0..self.node_addrs.len();
-        let remembered: Vec<_> = shards
-            .map(|shard| Some(shard).filter(skipped).and_then(held))
-            .collect();
+        let remembered = self.remembered_versions(mask);
         let reads = self.read_versions_or(true, &remembered).await?;
         let mut pinned = self.pinned_at(&reads);
         pinned.reads_at_pin = pinned.names_pinned_rows();
@@ -289,10 +299,71 @@ impl CoordinatorServiceImpl {
         Ok(())
     }
 
+    /// The reader for a query whose every row passes `filter`, so that it
+    /// takes none from a shard that the filter rules out. A shard's counts may
+    /// then come from what is remembered of them, see [`Self::pin_whole_read`],
+    /// and the other reads of it end when a version check would.
+    pub(in crate::coordinator) fn ruling_out_by(
+        &self,
+        filter: Option<&crate::pb::FilterExpr>,
+    ) -> Self {
+        let whole_view = self.document_visibility.is_none() && !self.scoped_vector_scan();
+        self.ruling_out(
+            filter
+                .filter(|_| whole_view)
+                .and_then(|it| self.shard_mask(Some(it))),
+        )
+    }
+
+    /// Whether the filter of this request rules out `shard`.
+    pub(in crate::coordinator) fn rules_out(&self, shard: usize) -> bool {
+        let ruled_out = self.ruled_out.as_ref();
+        ruled_out.is_some_and(|mask| mask.skipped[shard])
+    }
+
+    /// Whether this request goes on without what `shard` was to say, because
+    /// its filter rules the shard out and `error` is that the shard is away.
+    pub(in crate::coordinator) fn does_without(&self, shard: usize, error: &Status) -> bool {
+        self.rules_out(shard) && may_degrade(shard_reason(error))
+    }
+
+    /// What `shard` answered, or none when this request goes on without it. Its
+    /// error is then left in `away`: what no other shard knows, this one might.
+    pub(in crate::coordinator) fn wanted_answer<T>(
+        &self,
+        shard: usize,
+        answer: Result<T, Status>,
+        away: &mut Option<Status>,
+    ) -> Result<Option<T>, Status> {
+        match answer {
+            Err(error) if self.does_without(shard, &error) => {
+                *away = Some(error);
+                Ok(None)
+            }
+            answer => answer.map(Some),
+        }
+    }
+
+    /// `deadline`, or for a shard that is ruled out the end of a version check
+    /// when that comes first.
+    pub(in crate::coordinator) fn deadline_of(
+        &self,
+        shard: usize,
+        deadline: tokio::time::Instant,
+    ) -> tokio::time::Instant {
+        let check = tokio::time::Instant::now() + self.limits.version_check_timeout;
+        match self.rules_out(shard) {
+            true => deadline.min(check),
+            false => deadline,
+        }
+    }
+
     pub(in crate::coordinator) async fn pin_read_versions(
         &self,
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
-        let reads = self.read_query_versions(true).await?;
+        let ruled_out = self.ruled_out.clone();
+        let remembered = self.remembered_versions(ruled_out.as_deref());
+        let reads = self.read_versions_or(true, &remembered).await?;
         Ok((self.pinned_at(&reads), reads))
     }
 
@@ -497,7 +568,11 @@ impl CoordinatorServiceImpl {
         if self.reads_at_pin {
             return Ok(());
         }
-        let now = self.read_query_versions(false).await?;
+        let held = |(shard, (_, claim)): (usize, &(String, StatsClaim))| {
+            self.rules_out(shard).then_some(*claim)
+        };
+        let held: Vec<_> = reads.iter().enumerate().map(held).collect();
+        let now = self.read_versions_or(false, &held).await?;
         let unchanged = now.len() == reads.len()
             && now
                 .iter()

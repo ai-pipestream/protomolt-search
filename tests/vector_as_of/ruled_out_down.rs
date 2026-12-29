@@ -11,10 +11,10 @@ use super::hybrid::{cold_over, hybrid};
 use super::hybrid_shards::{one, placed_over, relayed};
 use super::*;
 
-const SHARD_TIMEOUT_MS: u32 = 20_000;
+pub(super) const SHARD_TIMEOUT_MS: u32 = 20_000;
 
 /// Far more than a version check may take, and far less than a shard may.
-const SOON: Duration = Duration::from_secs(5);
+pub(super) const SOON: Duration = Duration::from_secs(5);
 
 /// The filter that rules shard 0 out, where only red rows are.
 const BLUE: &str = "color == 'blue'";
@@ -77,7 +77,7 @@ async fn ask(
 }
 
 /// Shard 0 holds red rows only and shard 1 blue ones, as the placement says.
-async fn sorted_fleet() -> Fleet {
+pub(super) async fn sorted_fleet() -> Fleet {
     let fleet = fleet().await;
     let odd = (0..ROWS as u64).filter(|row| row % 2 == 1);
     delete(&fleet.nodes[0], odd.collect()).await;

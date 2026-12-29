@@ -56,6 +56,7 @@ mod selection;
 
 pub(crate) use dense_targets::{plans_a_dense_leaf, require_dense_targets};
 pub(crate) use entry::execute;
+pub(crate) use selection::required_filter;
 
 use tonic::Status;
 

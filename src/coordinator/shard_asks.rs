@@ -107,6 +107,18 @@ impl ShardCall {
     }
 }
 
+/// `result`, or the error of a shard the request went on without when the
+/// others know a column the request names not at all: that shard may.
+pub(super) fn known_without<T>(
+    result: Result<T, Status>,
+    away: Option<Status>,
+) -> Result<T, Status> {
+    result.map_err(|error| match away {
+        Some(away) if error.code() == tonic::Code::InvalidArgument => away,
+        _ => error,
+    })
+}
+
 impl CoordinatorServiceImpl {
     /// A unary call to `shard` that waits until `deadline`.
     pub(in crate::coordinator) fn shard_call(

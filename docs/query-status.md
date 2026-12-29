@@ -207,12 +207,13 @@ shard neither of whose copies says anything within the shard timeout has
 timed out, so the request goes on without it when it may and fails
 otherwise.
 
-The reads before a search do not know the request's filter. The version
-read that pins every `Query` and a `Search` that names a vector field, the
-backend read of a `Search` and of a dense `Query` leaf off the clustered
-backend, the read of each shard's vector backend that a `Search` or a
-`HybridSearch` with raw dense controls and a dense `Query` leaf off the
-clustered backend make, and the row-count probe all ask a shard the filter
+A `Query` goes on without a shard its filter rules out
+([queries under writes](query-read-versions.md#queries-under-writes)). The other
+reads before a search do not know the request's filter. The version
+read that pins a `Search` that names a vector field, the backend read of a
+`Search`, the read of each shard's vector backend that a `Search` or a
+`HybridSearch` with raw dense controls makes, and the row-count probe all ask
+a shard the filter
 rules out. A filtered-out shard that is down or silent at one of the first
 three is counted as planned and missing: a request that refuses a partial
 answer fails although the search would not have asked it, a lenient one

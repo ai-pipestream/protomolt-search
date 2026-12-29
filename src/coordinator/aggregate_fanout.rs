@@ -4,6 +4,7 @@ mod fold;
 mod percentiles;
 
 use self::fold::AggregateFold;
+use super::shard_asks::known_without;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -60,7 +61,7 @@ impl CoordinatorServiceImpl {
                 restrict_doc_ids: doc_ids.is_some(),
             };
             let client = self.node_client(node);
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
                 shard,
                 tokio::spawn(async move {
@@ -71,21 +72,23 @@ impl CoordinatorServiceImpl {
             ));
         }
         let mut responses = Vec::with_capacity(tasks.len());
+        let mut away = None;
         for (shard, task) in tasks {
-            responses.push((
-                shard,
-                task.await
-                    .map_err(|e| Status::internal(format!("aggregate task failed: {e}")))??,
-            ));
+            let answer = task
+                .await
+                .map_err(|e| Status::internal(format!("aggregate task failed: {e}")))?;
+            if let Some(answer) = self.wanted_answer(shard, answer, &mut away)? {
+                responses.push((shard, answer));
+            }
         }
-        self.merge_aggregate_responses(
+        let folded = self.merge_aggregate_responses(
             filters,
             compiled,
             mask.as_ref(),
             responses,
             PercentileScope::Ids(doc_ids),
-        )
-        .await
+        );
+        known_without(folded.await, away)
     }
 
     /// The merge of the shards' folds (`AggregateShard` answers, or the
