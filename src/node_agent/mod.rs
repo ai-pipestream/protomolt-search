@@ -44,6 +44,8 @@ mod moves_order_tests;
 #[cfg(test)]
 mod moves_plan_tests;
 #[cfg(test)]
+mod moves_round_tests;
+#[cfg(test)]
 mod moves_tests;
 mod placed;
 #[cfg(test)]

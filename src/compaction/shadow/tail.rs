@@ -359,9 +359,12 @@ impl NodeServiceImpl {
         shadow: &mut Shadow,
         watermark: u64,
     ) -> Result<(), Status> {
+        // Reading the name of the live log changes nothing in the shard.
         let log_id = {
-            let mut guard = crate::node::write_shard(&self.state);
-            compacted_wal(&mut guard, pre)?.log_id().to_string()
+            let guard = crate::node::read_shard(&self.state);
+            let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
+            still_compacted(wal, pre)?;
+            wal.log_id().to_string()
         };
         let wal = shadow.state.wal.as_mut();
         wal.expect("the shadow keeps its writer")
@@ -377,10 +380,17 @@ pub(in crate::compaction) fn compacted_wal<'a>(
     guard: &'a mut ShardState,
     pre: &Preflight,
 ) -> Result<&'a mut WalWriter, Status> {
-    let wal = guard
-        .wal
-        .as_mut()
-        .ok_or_else(|| Status::failed_precondition("the shard lost its WAL during compaction"))?;
+    let wal = guard.wal.as_mut().ok_or_else(lost_wal)?;
+    still_compacted(wal, pre)?;
+    Ok(wal)
+}
+
+fn lost_wal() -> Status {
+    Status::failed_precondition("the shard lost its WAL during compaction")
+}
+
+/// Whether the live WAL is still the generation this run compacts.
+fn still_compacted(wal: &WalWriter, pre: &Preflight) -> Result<(), Status> {
     if wal.generation() != pre.cutoff_generation {
         return Err(Status::aborted(format!(
             "a snapshot was installed on this shard during compaction (the WAL rotated from \
@@ -389,7 +399,7 @@ pub(in crate::compaction) fn compacted_wal<'a>(
             wal.generation()
         )));
     }
-    Ok(wal)
+    Ok(())
 }
 
 fn map_tailed(id_map: &mut BTreeMap<u64, u64>, old: u64, new: u64) -> Result<(), Status> {
