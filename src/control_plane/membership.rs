@@ -210,6 +210,7 @@ impl DurableControlPlane {
                 closed_for,
                 asks_to_close_for: replica.asks_to_close_for,
                 removed: replica.removed,
+                given_up: replica.removed && replica.given_up,
                 configured: replica.configured,
             },
         );

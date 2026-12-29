@@ -1,7 +1,7 @@
 //! Which copies take over from a primary whose log a compaction made from
 //! another one.
 
-use crate::pb::{LogOrigin, LogPosition};
+use crate::pb::{ClusterPlan, LogOrigin, LogPosition};
 
 use super::promotion::renew;
 use super::*;
@@ -133,4 +133,103 @@ fn two_logs_without_a_whole_note_between_them_are_not_comparable() {
             assert!(why.contains("not comparable"), "{note:?}: {why}");
         }
     }
+}
+
+/// The plan once the node of the primary, which was at `primary`, is lost,
+/// with the copies at `copies`; a removal is queued of those in `to_go`.
+fn lost_primary(
+    primary: LogPosition,
+    copies: [(&str, LogPosition); 2],
+    to_go: &[&str],
+) -> ClusterPlan {
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        lease_ms: 10_000,
+        replication_factor: 3,
+        ..Default::default()
+    });
+    let all = [("a", primary, ShardReplicaRole::Primary)].into_iter();
+    let copies = copies.map(|(node, position)| (node, position, ShardReplicaRole::Replica));
+    for (node, position, role) in all.chain(copies) {
+        let lease = register(&plane, node, &format!("http://{node}"), node, 100);
+        let held = ShardReplicaState {
+            log_position: Some(position),
+            ..replica_state("s0", role, 10, 1, 0..=u64::MAX)
+        };
+        report_replica(&plane, &lease, held, 100);
+        if node != "a" {
+            renew(&plane, &lease, 5_000);
+        }
+        if to_go.contains(&node) {
+            super::needed_copies::queue_removal(&plane, &lease, "s0");
+        }
+    }
+    plane.reconcile(false, 10_101).unwrap().0
+}
+
+fn primary_of(plan: &ClusterPlan) -> Option<String> {
+    let mut copies = plan.replicas.iter();
+    let primary = copies.find(|copy| copy.role() == ShardReplicaRole::Primary);
+    primary.map(|it| it.node_id.clone())
+}
+
+/// The node of the primary is lost, and both copies have all that it had
+/// reported. `c` is still at the end of the log before the compaction, `d` is in
+/// the compacted one and has read more there. The numbers of two logs say
+/// nothing about each other: `d` has all that `c` has, and more.
+fn successor(primary: LogPosition, c: LogPosition, d: LogPosition) -> String {
+    primary_of(&lost_primary(primary, [("c", c), ("d", d)], &[])).unwrap()
+}
+
+/// A copy with more records takes over although its removal is queued, and
+/// one that stays has fewer: the removal waits instead.
+#[test]
+fn the_copy_with_more_records_takes_over_before_one_that_stays() {
+    let plan = lost_primary(before(10), [("c", before(12)), ("d", before(15))], &["d"]);
+    assert_eq!(primary_of(&plan).as_deref(), Some("d"));
+}
+
+/// `c` and `d` have the same records, and the node id order would choose `c`;
+/// `c` is to go, so `d`, which stays, takes over.
+#[test]
+fn of_copies_alike_the_one_that_stays_takes_over() {
+    for (to_go, chosen) in [("c", "d"), ("d", "c")] {
+        let plan = lost_primary(before(10), [("c", before(12)), ("d", before(12))], &[to_go]);
+        assert_eq!(primary_of(&plan).as_deref(), Some(chosen), "{to_go} to go");
+    }
+}
+
+/// `c` has read the log before to its end. `d` is in a log that a second
+/// compaction made from the one after it. Both have all that the primary
+/// reported, and neither shows that it has all the other has: no copy is
+/// chosen, and the refusal names both.
+#[test]
+fn copies_in_logs_that_do_not_compare_are_named_and_not_chosen() {
+    let d = LogPosition {
+        wal_generation: 3,
+        clock: 5,
+        log_id: "later".into(),
+        made_from: Some(LogOrigin {
+            wal_generation: 2,
+            log_id: "after".into(),
+            end_clock: Some(8),
+            clock: Some(3),
+        }),
+    };
+    let plan = lost_primary(after(8, Some(ORIGIN())), [("c", before(15)), ("d", d)], &[]);
+    let wanted = PlacementActionKind::PromoteReplica as i32;
+    let refused = plan.refused_actions.iter().find(|it| it.kind == wanted);
+    let why = &refused.expect("a refused promotion").reason;
+    assert_eq!(primary_of(&plan).as_deref(), Some("a"), "{why}");
+    assert!(
+        why.contains(r#"["c", "d"]"#) && why.contains("neither has all"),
+        "{why}"
+    );
+}
+
+#[test]
+fn the_copy_with_more_rows_takes_over_whichever_log_it_is_in() {
+    let d = || after(12, Some(ORIGIN()));
+    let last_reported = [after(8, Some(ORIGIN())), before(15), before(12)];
+    let chosen = last_reported.map(|primary| successor(primary, before(15), d()));
+    assert_eq!(chosen, ["d", "d", "d"]);
 }

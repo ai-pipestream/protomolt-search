@@ -91,6 +91,7 @@ impl DurableControlPlane {
             closed_for: 0,
             asks_to_close_for: output.asks_to_close_for,
             removed: false,
+            given_up: false,
             configured: false,
         })
     }

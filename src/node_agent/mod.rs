@@ -20,6 +20,8 @@ mod connections;
 mod control;
 mod copy;
 mod files;
+#[cfg(test)]
+mod given_up_tests;
 pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;

@@ -8019,6 +8019,11 @@ message ShardReplicaState {
   // image for such a copy and does not remove it, so the plane makes no copy of
   // the shard there.
   bool configured = 23;
+  // Beside `removed`: an operator stated with give-up-copy that the copy's files
+  // are lost for good, with the writes only it had. A removal the plane asked
+  // for never sets it. Only a given-up primary lets the furthest replica in its
+  // log take over without ForcePromoteReplica.
+  bool given_up = 24;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

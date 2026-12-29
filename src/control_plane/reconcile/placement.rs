@@ -148,8 +148,8 @@ impl DurableControlPlane {
     /// replica, but only one reported since its node last registered
     /// ([`StoredReplica::is_sure`]), because the node can have come back with
     /// another disk, and that has applied through the primary's last reported
-    /// log position ([`caught_up_replica`]); one with no removal queued wins,
-    /// then the furthest along. With none, the shard stays without a primary
+    /// log position ([`caught_up_replica`]); the furthest along wins, then
+    /// one with no removal queued. With none, the shard stays without a primary
     /// and the refusal names each replica's position
     /// (`ClusterPlan.refused_actions`). A closed primary keeps its place until
     /// its node's lease ends. One that is to go, because its node is to be
@@ -193,7 +193,7 @@ impl DurableControlPlane {
             Err(reason) => {
                 // No copy has every write; an operator can have given the
                 // primary up.
-                if let Some(given_up) = primary.filter(|primary| Self::given_up(state, primary)) {
+                if let Some(given_up) = primary.filter(|primary| Self::given_up(primary)) {
                     Self::take_over_from_given_up(state, given_up, &candidates, now);
                     return;
                 }
@@ -443,13 +443,24 @@ fn reserve_split_ranges(
     })
 }
 
+/// Whether the copy `one` has every record that `other` has.
+fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
+    match (&one.log_position, &other.log_position) {
+        (Some(one), Some(other)) => one.has_all_of(other),
+        _ => false,
+    }
+}
+
 /// The replica to promote in place of `primary`: of the `candidates` whose
 /// log position has every record of the one the primary last reported, with as
-/// many rows, one that `stays` (no removal of
-/// it is queued) before one that is to go, then the furthest along, then the
-/// higher generation, then the lower node id. A
-/// shard whose primary record is gone, or stated no position, has no
-/// replica the plane can show holds its acknowledged writes.
+/// many rows, the ones that no other has all of and more ([`has_all_of`]; two
+/// logs compare only over a compaction that made the one from the other).
+/// Among those, which are alike, one that `stays` (no removal of it is
+/// queued) before one that is to go, then the higher generation, then the
+/// lower node id. Copies in two logs of which neither has all of the other
+/// make no choice: the refusal names them. A shard whose primary record is
+/// gone, or stated no position, has no replica the plane can show holds its
+/// acknowledged writes.
 fn caught_up_replica<'a>(
     primary: Option<&StoredReplica>,
     candidates: &[&'a StoredReplica],
@@ -477,15 +488,32 @@ fn caught_up_replica<'a>(
             position.has_all_of(target) && has_rows
         })
     };
-    if let Some(best) = candidates.iter().filter(caught_up).max_by_key(|replica| {
-        (
-            stays(replica),
-            replica.log_position.as_ref().map(|position| position.clock),
-            replica.generation,
-            std::cmp::Reverse(replica.node_id.clone()),
-        )
-    }) {
-        return Ok(best);
+    let caught: Vec<&StoredReplica> = candidates.iter().filter(caught_up).copied().collect();
+    // Drop each copy that another one has all of and more. Clocks compare only
+    // within one log: a compaction numbers the records anew.
+    let dominated = |one: &&StoredReplica| {
+        (caught.iter()).any(|other| has_all_of(other, one) && !has_all_of(one, other))
+    };
+    let furthest: Vec<&StoredReplica> =
+        caught.iter().filter(|it| !dominated(it)).copied().collect();
+    let alike = |one: &&StoredReplica| furthest.iter().all(|other| has_all_of(one, other));
+    if furthest.iter().all(alike) {
+        let best = furthest.into_iter().max_by_key(|replica| {
+            let node = std::cmp::Reverse(replica.node_id.clone());
+            (stays(replica), replica.generation, node)
+        });
+        if let Some(best) = best {
+            return Ok(best);
+        }
+    } else {
+        let nodes: Vec<&str> = furthest.iter().map(|it| it.node_id.as_str()).collect();
+        return Err(format!(
+            "shard {shard:?} has no primary: the ready copies on nodes {nodes:?} have each \
+             applied through the last report of the primary on node {:?}, but stand in logs of \
+             which neither has all that the other has; the plane waits for a report that \
+             settles it, or force one with ForcePromoteReplica",
+            primary.node_id
+        ));
     }
     let positions: Vec<String> = candidates
         .iter()

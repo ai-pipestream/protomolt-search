@@ -147,7 +147,9 @@ async fn a_shard_does_not_wait_for_a_node_that_is_configured_for_it() {
         compact_segments: u32::MAX,
         merge_rows: 0,
         ..Default::default()
-    });
+    })
+    .with_a_still_clock();
+    let clock = plane.clone();
     let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
     let mut control = ClusterControlClient::new(plane.clone());
     let (node, addr, _server) = filled(dir.join("source")).await;
@@ -163,7 +165,7 @@ async fn a_shard_does_not_wait_for_a_node_that_is_configured_for_it() {
     }
     a.report_all().await.unwrap();
     c.run_once().await.unwrap();
-    lose(&mut control, &a).await;
+    lose(&clock, &a).await;
     c.run_once().await.unwrap();
     let addr = c.shard_addr("s0").unwrap();
     add_rows(&addr, &["later".into()]).await.unwrap();

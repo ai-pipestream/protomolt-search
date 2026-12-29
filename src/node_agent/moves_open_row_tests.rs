@@ -312,7 +312,9 @@ async fn write(client: Arc<Steady>) -> Vec<String> {
                 .message()
                 .contains("another node has the primary copy");
             let is_closed = refused.code() == Code::Unavailable;
-            assert!(is_new || is_closed, "{refused}");
+            // The old node ends the connections of a shard that it removes.
+            let is_gone = || async { it.plan().await.topology[0].addr != addr };
+            assert!(is_new || is_closed || is_gone().await, "{refused}");
             tokio::time::sleep(Duration::from_millis(10)).await;
             continue;
         }

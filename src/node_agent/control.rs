@@ -241,6 +241,7 @@ impl NodeAgent {
                 .as_ref()
                 .map_or(0, |placed| placed.asks_to_close_for),
             removed: false,
+            given_up: false,
             configured: shard.placed.is_none(),
         }))
     }

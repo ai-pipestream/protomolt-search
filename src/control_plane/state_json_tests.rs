@@ -80,6 +80,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         closed_for: 1,
         asks_to_close_for: 2,
         removed: false,
+        given_up: false,
         configured: false,
     };
     let replica_b = StoredReplica {
@@ -105,6 +106,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         closed_for: 0,
         asks_to_close_for: 0,
         removed: true,
+        given_up: true,
         configured: true,
     };
     (replica_a, replica_b)
