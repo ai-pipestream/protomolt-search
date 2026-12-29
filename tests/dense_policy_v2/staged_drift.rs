@@ -123,6 +123,7 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
         let coordinator = base
             .clone()
             .with_stream_search(stream)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(staged_policy_for(&live, 5, 20, 32));
         let precisions = [
             DensePrecisionRequest::Quantized,

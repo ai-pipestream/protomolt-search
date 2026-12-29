@@ -182,17 +182,18 @@ has; that request runs unary and returns what a unary coordinator returns:
 
 | The plan | Runs | `DenseExecutionOutcome.unary_reason` |
 |---|---|---|
-| anything else | `STREAMING` | `UNSPECIFIED` |
 | `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
 | `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
 | an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`, the default) | `UNARY` | `HNSW_WALK` |
 | any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
 | the dense leg of an `RRF`, `SCORE_BLEND` or `CASCADE` composite | `UNARY` | `COMPOSITE_LEG` |
+| anything else | `STREAMING` | `UNSPECIFIED` |
 
 The planner asks the streaming route first. Only when it qualifies no point
 (and the policy did not drift) does it ask the unary route, so a point
 measured on either route keeps serving after the default changed, and a
-drift is counted once. `DenseExecutionOutcome.shape` names the transport
+drift is counted once. On a provider that can only approximate, the streaming
+route may have no plan at all; a `UNARY` point still serves there. `DenseExecutionOutcome.shape` names the transport
 that ran.
 
 A walk gets one answer per shard by default because streaming made it slower:

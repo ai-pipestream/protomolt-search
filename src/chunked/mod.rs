@@ -336,6 +336,7 @@ pub struct BatchQuery<'a> {
 }
 
 mod batch;
+pub(crate) use batch::chunk_rows_streamed;
 mod collapsed;
 mod groups;
 #[cfg(test)]

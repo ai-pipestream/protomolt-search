@@ -212,13 +212,21 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
 
 pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
     Stream {
-        stream_search: o.switch_or_bare("stream-search", file.stream_search, true),
+        stream_search: o.switch_or_bare(
+            "stream-search",
+            file.stream_search,
+            crate::coordinator::STREAM_SEARCH_BY_DEFAULT,
+        ),
         stream_hnsw: o.switch_or_bare(
             "stream-hnsw",
             file.stream_hnsw,
             crate::coordinator::STREAM_HNSW_BY_DEFAULT,
         ),
         relay: o.switch_or_bare("relay", file.relay, false),
-        bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
+        bm25_stream: o.switch_or_bare(
+            "bm25-stream",
+            file.bm25_stream,
+            crate::coordinator::BM25_STREAM_BY_DEFAULT,
+        ),
     }
 }

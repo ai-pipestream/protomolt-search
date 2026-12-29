@@ -25,6 +25,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
+use tonic::transport::Channel;
 
 use common::mock::start_mock_analysis;
 use common::{start_coordinator, start_empty_node, start_node, unit_vectors, BIT_WIDTH, DIM};
@@ -234,10 +235,102 @@ fn dense_leaf(vector: &[f32]) -> SelectionQuery {
     }
 }
 
+/// One `Search` and one `Query` for the row `query` is, document 0.
+async fn search_and_query(client: &mut SearchServiceClient<Channel>, query: &[f32], k: u32) {
+    let search = client
+        .search(SearchRequest {
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            request_id: "metrics-search".into(),
+            k,
+            vector: query.to_vec(),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(search.hits.len(), k as usize);
+    assert_eq!(search.hits[0].vector_id, 0, "the query is document 0");
+
+    let public = client
+        .query(QueryRequest {
+            request_id: "metrics-query".into(),
+            k,
+            selection: Some(dense_leaf(query)),
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(public.hits.len(), k as usize);
+}
+
+/// One `QueryStream` for `query`, read to its completion.
+async fn stream_to_completion(client: &mut SearchServiceClient<Channel>, query: &[f32], k: u32) {
+    let mut stream = client
+        .query_stream(QueryStreamRequest {
+            collection: String::new(),
+            query: Some(QueryRequest {
+                request_id: "metrics-query-stream".into(),
+                k,
+                selection: Some(dense_leaf(query)),
+                ..Default::default()
+            }),
+        })
+        .await
+        .unwrap()
+        .into_inner();
+    let mut events = 0;
+    let mut completed = false;
+    while let Some(event) = stream.next().await {
+        events += 1;
+        if let Some(query_stream_response::Payload::Completion(done)) = event.unwrap().payload {
+            assert_eq!(
+                done.status,
+                pipestream_search::pb::QueryStatus::Success as i32,
+                "{done:?}"
+            );
+            completed = true;
+        }
+    }
+    assert!(completed && events >= 2, "revision then completion");
+}
+
+/// Both phases moved once for the coordinator's stream, and on the shard
+/// once for each of the three searches.
+fn assert_phases_moved(delta: impl Fn(&str) -> u64) {
+    for phase in ["first_response", "complete"] {
+        assert_eq!(
+            delta(&format!(
+                "{DURATION}_count{{rpc=\"query_stream\",phase=\"{phase}\"}} "
+            )),
+            1,
+            "{phase}"
+        );
+        assert_eq!(
+            delta(&format!(
+                "{DURATION}_bucket{{rpc=\"query_stream\",phase=\"{phase}\",le=\"+Inf\"}} "
+            )),
+            1,
+            "{phase}"
+        );
+        // The shard's streams are the transport underneath: `Search`, the
+        // dense `Query` leaf and the streaming query all fan out over
+        // StreamSearch, each counted once per phase on the shard as well.
+        let shard = delta(&format!(
+            "{DURATION}_count{{rpc=\"search_shard\",phase=\"{phase}\"}} "
+        ));
+        let streamed = delta(&format!(
+            "{DURATION}_count{{rpc=\"stream_search\",phase=\"{phase}\"}} "
+        ));
+        assert_eq!((shard, streamed), (0, 3), "{phase}");
+    }
+}
+
 /// The coordinator's public routes are counted, and a response stream
 /// reports both phases: over a served coordinator in front of a served
 /// shard, `Search` and `Query` move their unary rows, `QueryStream`
-/// moves `first_response` and `complete`, and the shard's `SearchShard`
+/// moves `first_response` and `complete`, and the shard's `StreamSearch`
 /// stream (the fan-out's transport) moves both phases too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coordinator_routes_and_streaming_phases_move() {
@@ -260,60 +353,8 @@ async fn coordinator_routes_and_streaming_phases_move() {
     let mut client = SearchServiceClient::connect(coordinator_addr)
         .await
         .unwrap();
-    let search = client
-        .search(SearchRequest {
-            field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-            request_id: "metrics-search".into(),
-            k: K,
-            vector: query.clone(),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(search.hits.len(), K as usize);
-    assert_eq!(search.hits[0].vector_id, 0, "the query is document 0");
-
-    let public = client
-        .query(QueryRequest {
-            request_id: "metrics-query".into(),
-            k: K,
-            selection: Some(dense_leaf(&query)),
-            ..Default::default()
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(public.hits.len(), K as usize);
-
-    let mut stream = client
-        .query_stream(QueryStreamRequest {
-            collection: String::new(),
-            query: Some(QueryRequest {
-                request_id: "metrics-query-stream".into(),
-                k: K,
-                selection: Some(dense_leaf(&query)),
-                ..Default::default()
-            }),
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    let mut events = 0;
-    let mut completed = false;
-    while let Some(event) = stream.next().await {
-        events += 1;
-        if let Some(query_stream_response::Payload::Completion(done)) = event.unwrap().payload {
-            assert_eq!(
-                done.status,
-                pipestream_search::pb::QueryStatus::Success as i32,
-                "{done:?}"
-            );
-            completed = true;
-        }
-    }
-    assert!(completed && events >= 2, "revision then completion");
+    search_and_query(&mut client, &query, K).await;
+    stream_to_completion(&mut client, &query, K).await;
     let after = scrape(exporter).await;
 
     let delta = |needle: &str| counter(&after, needle) - counter(&before, needle);
@@ -322,33 +363,7 @@ async fn coordinator_routes_and_streaming_phases_move() {
     assert_eq!(delta("turbovec_requests_total{rpc=\"query\"} "), 1);
     assert_eq!(delta(&format!("{DURATION}_count{{rpc=\"query\"}} ")), 1);
     assert_eq!(delta("turbovec_requests_total{rpc=\"query_stream\"} "), 1);
-    for phase in ["first_response", "complete"] {
-        assert_eq!(
-            delta(&format!(
-                "{DURATION}_count{{rpc=\"query_stream\",phase=\"{phase}\"}} "
-            )),
-            1,
-            "{phase}"
-        );
-        assert_eq!(
-            delta(&format!(
-                "{DURATION}_bucket{{rpc=\"query_stream\",phase=\"{phase}\",le=\"+Inf\"}} "
-            )),
-            1,
-            "{phase}"
-        );
-        // The shard's streams are the transport underneath: `Search`
-        // and the dense `Query` leaf fan out over SearchShard, the
-        // streaming query over StreamSearch, each counted once per
-        // phase on the shard as well.
-        let shard = delta(&format!(
-            "{DURATION}_count{{rpc=\"search_shard\",phase=\"{phase}\"}} "
-        ));
-        let streamed = delta(&format!(
-            "{DURATION}_count{{rpc=\"stream_search\",phase=\"{phase}\"}} "
-        ));
-        assert_eq!((shard, streamed), (2, 1), "{phase}");
-    }
+    assert_phases_moved(delta);
     // Neither phase's clock can run ahead of the other on one stream.
     let sum = |page: &str, phase: &str| {
         seconds(

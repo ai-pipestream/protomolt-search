@@ -83,7 +83,7 @@ fn assert_transport(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn streamed_and_unary_vector_search_agree_bit_for_bit_past_the_bit_plane_threshold() {
     let cluster = Cluster::start_sharded(2 * ROWS_PER_SHARD, 2, 8, true).await;
-    let unary = CoordinatorServiceImpl::new(cluster.node_addrs.clone());
+    let unary = CoordinatorServiceImpl::new(cluster.node_addrs.clone()).with_stream_search(false);
     let streaming = unary.clone().with_stream_search(true);
     let queries = unit_vectors(3, DIM, 0x57E4_0001);
     for query in queries.chunks(DIM) {
@@ -140,7 +140,9 @@ async fn staged_coordinators() -> (CoordinatorServiceImpl, CoordinatorServiceImp
         )]))
         .await
         .unwrap();
-    let unary = CoordinatorServiceImpl::new(vec![addr]).with_topology_generation(3);
+    let unary = CoordinatorServiceImpl::new(vec![addr])
+        .with_topology_generation(3)
+        .with_stream_search(false);
     let streaming = unary.clone().with_stream_search(true);
     (unary, streaming, unit_vectors(1, STAGED_DIM, 0x57E4_1002))
 }

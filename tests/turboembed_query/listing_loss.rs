@@ -108,25 +108,34 @@ fn listings() -> [(QueryRequest, &'static str, &'static [u64]); 5] {
 /// The calls the last shard refuses, and the stage its loss is reported at:
 /// every call, so that it holds no version to read at; the scoring round of
 /// the text; and the listing alone, after the text was scored on it.
-fn faults() -> [(&'static str, QueryStage); 3] {
+fn faults(lexical: &'static str) -> [(&'static str, QueryStage); 3] {
     [
         ("every call", QueryStage::Admission),
-        ("Bm25Query", QueryStage::Lexical),
+        (lexical, QueryStage::Lexical),
         ("BrowseShard", QueryStage::Browse),
     ]
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_listing_without_a_shard_warns_or_fails_as_the_request_asks() {
+    for (stream, lexical) in [(true, "Bm25QueryStream"), (false, "Bm25Query")] {
+        each_listing_without_a_shard(stream, lexical).await;
+    }
+}
+
+/// Every listing with the last shard lost, its text scored through the call
+/// named `lexical`.
+async fn each_listing_without_a_shard(stream: bool, lexical: &'static str) {
     let fleet = Fleet::start().await;
     for (root_name, root, left) in fleet.roots().await {
+        let root = root.with_bm25_stream(stream);
         for (request, route, of_the_first) in listings() {
             let whole = ask(&root, &request, None).await.unwrap();
             assert_eq!(whole.executed, route, "{root_name}");
             assert_eq!(whole.status, QueryStatus::Success as i32, "{route}");
             assert_eq!(whole.hits.len(), 3 * of_the_first.len(), "{route}");
             assert_eq!(of_shards(&whole, 1), of_the_first, "{route}");
-            for (refused, stage) in faults() {
+            for (refused, stage) in faults(lexical) {
                 if stage == QueryStage::Lexical && route != "bm25_search+browse" {
                     continue;
                 }

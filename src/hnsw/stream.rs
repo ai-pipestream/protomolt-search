@@ -69,6 +69,7 @@ impl StreamTotals {
             query_count,
             emitted: self.emitted,
             units_scanned: self.units,
+            rows_scanned: 0,
             completed,
             end_reason,
             parts,

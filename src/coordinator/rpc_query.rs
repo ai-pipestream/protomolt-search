@@ -317,7 +317,10 @@ fn stream_search_response(
     summaries: &[StreamSearchSummary],
     hits: Vec<ScoredHit>,
 ) -> SearchResponse {
+    let (segments_total, segments_skipped) = summed_segments(summaries);
     SearchResponse {
+        segments_total,
+        segments_skipped,
         filter_regimes: summed_filter_regimes(summaries),
         tail_enumerated_rows: summed_tail_enumerated_rows(summaries),
         patience_stopped: summed_patience_stopped(summaries),

@@ -40,9 +40,9 @@ impl CoordinatorServiceImpl {
             request_scope: None,
             outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
-            stream_search: false,
-            stream_hnsw: true,
-            bm25_stream: false,
+            stream_search: STREAM_SEARCH_BY_DEFAULT,
+            stream_hnsw: STREAM_HNSW_BY_DEFAULT,
+            bm25_stream: BM25_STREAM_BY_DEFAULT,
             knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
                 "coordinator",
                 crate::diagnostics::CoordinatorKnobValues {
@@ -127,8 +127,8 @@ impl CoordinatorServiceImpl {
     /// Results are identical to the unary fan-out; the modes differ in where
     /// pruning happens, not in what they return. A plan that needs a
     /// unary-only technique still runs unary and says why
-    /// (`DenseExecutionOutcome.unary_reason`). The serving binary turns this
-    /// on by default (`--stream-search`); the builder leaves it off.
+    /// (`DenseExecutionOutcome.unary_reason`). On unless turned off here, as in
+    /// the serving binary (`--stream-search`).
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
         self
@@ -136,8 +136,8 @@ impl CoordinatorServiceImpl {
 
     /// Whether `with_stream_search` covers searches that walk an HNSW graph.
     /// Off, they get one answer per shard and say why
-    /// (`DENSE_UNARY_REASON_HNSW_WALK`). The builder leaves it on; the serving
-    /// binary and the embedded engine start from [`STREAM_HNSW_BY_DEFAULT`].
+    /// (`DENSE_UNARY_REASON_HNSW_WALK`). The builder, the serving binary and
+    /// the embedded engine all start from [`STREAM_HNSW_BY_DEFAULT`].
     pub fn with_stream_hnsw(mut self, on: bool) -> Self {
         self.stream_hnsw = on;
         self

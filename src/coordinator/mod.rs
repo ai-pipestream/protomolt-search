@@ -174,7 +174,9 @@ pub(crate) use dense_execution::{
     clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
     DenseScanExecution, DenseTransport,
 };
-pub use dense_execution::{FleetVectorIdentity, STREAM_HNSW_BY_DEFAULT};
+pub use dense_execution::{
+    FleetVectorIdentity, BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT,
+};
 pub(crate) use expand_parents::ExpandMerge;
 pub use expand_parents::{ExpandedDocument, ExpandedPage};
 use filters::mark_known;
@@ -205,6 +207,7 @@ use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
+use results::summed_segments;
 use results::summed_tail_enumerated_rows;
 pub use results::CollapseStreamResult;
 pub use results::FanoutResult;

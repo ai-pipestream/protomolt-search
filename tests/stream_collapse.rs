@@ -160,6 +160,7 @@ async fn start_fixture() -> Fixture {
             .with_stream_search(true)
             .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         bidi: CoordinatorServiceImpl::new(addrs)
+            .with_stream_search(false)
             .with_vector_field("vector", pipestream_search::harness::TEST_MODEL),
         corpus,
         handles,

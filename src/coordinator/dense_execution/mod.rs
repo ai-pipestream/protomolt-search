@@ -11,8 +11,8 @@ mod quality;
 mod resolve;
 mod transport;
 
-pub use transport::STREAM_HNSW_BY_DEFAULT;
 pub(crate) use transport::{plan_is_staged, DenseTransport};
+pub use transport::{BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT};
 
 pub(in crate::coordinator) use at_pin::BackendsAtPin;
 

@@ -40,7 +40,8 @@ async fn counted_fleet(seed: u64) -> (ShardFleet, Vec<Faults>) {
         )
         .with_topology_generation(GENERATION)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
-        .with_stream_search(true);
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let fleet = ShardFleet {
         coordinator,
         addrs,

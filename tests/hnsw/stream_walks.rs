@@ -40,8 +40,11 @@ async fn walks_stream_only_when_asked_to_and_exhaustive_scans_always_do() {
         identified_node(first, 0, faults.clone()).await,
         identified_node(second, IDENTIFIED, Faults::default()).await,
     ];
-    let unary = identified_coordinator(addrs);
-    let streaming = unary.clone().with_stream_search(true);
+    let unary = identified_coordinator(addrs).with_stream_search(false);
+    let streaming = unary
+        .clone()
+        .with_stream_search(true)
+        .with_stream_hnsw(true);
     let vector = unit_vectors(1, DIM, 0x5EED_0A11);
     let mut calls = Calls {
         faults: &faults,

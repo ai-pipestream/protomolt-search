@@ -161,7 +161,7 @@ fn open_fanout(args: &StreamArgs, mask: Option<&ShardMask>) -> Result<StreamFano
     )?
     .keeping(start.keep_rows, start.keep_parents);
     let open = if start.inline_identities {
-        open.with_inline_identities()?
+        open.with_inline_identities()
     } else {
         open
     };
