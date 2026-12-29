@@ -754,10 +754,23 @@ the same split:
    no search reads them, and notes so in its `placed.toml` (`replaced`), so
    that a start does not open it again. It removes the copy only when the
    plan lists that removal. Such a copy is one that was away while its
-   shard was split, after it had taken over as the primary. A plan that has
-   no record of a shard is no such proof, and changes nothing: a plane
-   started over empty, or restored from a backup older than the shard,
-   has none either, and the copy goes on taking rows. A coordinator refuses a
+   shard was split, after it had taken over as the primary. The plan
+   states the highest generation of the source and of the copies it left
+   behind, so a copy above the source (one that took a compacted image
+   while the source came back from a disk restored from before the
+   compaction) is closed too. A split or a merge gives its outputs a
+   generation above every copy of its sources on record, so a shard that
+   a merge makes again under the old name, range and first id is above
+   that generation, also under a state restored from between the split
+   and the merge. A plan that makes the copy the primary and does not name
+   its shard, as after `ForcePromoteReplica` under a state from before the
+   split, lifts the note, and clients write to it again. A plan that has
+   no record of a shard is no proof that it was replaced, and the copy
+   keeps its rows: a plane started over empty, or restored from a backup
+   older than the shard, has none either. Such a plane records a placed
+   copy that it has not seen as a replica, so from the pass after its
+   first report the copy takes no rows from clients until an operator
+   forces it to be the primary. A coordinator refuses a
    shard map whose entries' stated ranges (`slot_offset` up to
    `slot_limit`) overlap. A snapshot install fails, and the old image
    keeps serving, when the image holds ids past the target's limit.

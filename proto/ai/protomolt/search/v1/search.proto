@@ -8435,7 +8435,9 @@ message ClusterPlan {
 // A shard that a split or a merge has replaced, as it was then.
 message ReplacedShard {
   string shard_id = 1;
-  // The generation it was replaced at. Every output has a higher one.
+  // The highest generation of the shard as it was replaced and of the copies
+  // it left behind. The outputs of a split or a merge start above every copy
+  // of their sources, so above this too.
   uint64 generation = 2;
   uint64 hash_lo = 3;
   uint64 hash_hi = 4;

@@ -301,3 +301,70 @@ fn an_older_copy_or_neighbor_is_not_a_replaced_shard() {
         assert_eq!(shards_and_routes(&plane).0, ["newer", "newer", "older"]);
     }
 }
+
+/// A copy left behind stands far above its source (source 0, a copy that the
+/// plane is removing at 5). The plan states the highest of them, and the
+/// outputs start above it: the split's at 6. A merge starts above every copy
+/// of both its sources too: a copy of one part left at 9 puts it at 10. A shard that the
+/// merge makes again under the old name, range and first id is so never at or
+/// below the stated generation, also under a state restored from between the
+/// split and the merge.
+#[test]
+fn outputs_start_above_every_copy_of_their_sources() {
+    let (plane, [a, b]) = planning(ControlPolicy {
+        replication_factor: 1,
+        split_rows: 100,
+        merge_rows: 1_000,
+        ..Default::default()
+    });
+    let at = |role, generation| ShardReplicaState {
+        generation,
+        ..parent(role)
+    };
+    report_replica(&plane, &a, at(ShardReplicaRole::Primary, 0), 100);
+    report_replica(&plane, &b, at(ShardReplicaRole::Replica, 0), 100);
+    leave_behind(&plane, "parent", 5);
+    let planned = |kind: PlacementActionKind| {
+        let (plan, _) = plane.reconcile(false, 100).unwrap();
+        let action = plan
+            .actions
+            .iter()
+            .find(|it| it.kind == kind as i32)
+            .cloned();
+        (action.expect("the plane plans it"), plan)
+    };
+    let (split, _) = planned(PlacementActionKind::SplitShard);
+    assert_eq!(split.target_generation, 6);
+    let children = children(["left", "right"]).map(|it| ShardReplicaState {
+        generation: 6,
+        ..it
+    });
+    complete(&plane, &a, split.action_id, children.to_vec(), 100).unwrap();
+    report_replica(
+        &plane,
+        &b,
+        ShardReplicaState {
+            role: ShardReplicaRole::Replica as i32,
+            ..children[0].clone()
+        },
+        100,
+    );
+    leave_behind(&plane, "left", 9);
+    let (merge, plan) = planned(PlacementActionKind::MergeShards);
+    let stated = plan
+        .replaced_shards
+        .iter()
+        .map(|it| (it.shard_id.as_str(), it.generation));
+    assert_eq!(stated.collect::<Vec<_>>(), [("parent", 5)]);
+    assert_eq!(merge.target_generation, 10);
+}
+
+/// The copy of `shard_id` at `b` stands at `generation`, and the plane is
+/// removing it.
+fn leave_behind(plane: &DurableControlPlane, shard_id: &str, generation: u64) {
+    let mut state = plane.lock_state().unwrap();
+    let copies = state.replicas.values_mut();
+    for left in copies.filter(|it| it.node_id == "b" && it.shard_id == shard_id) {
+        (left.generation, left.removed) = (generation, true);
+    }
+}

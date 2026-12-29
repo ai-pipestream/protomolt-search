@@ -62,7 +62,7 @@ impl DurableControlPlane {
             replaced_shards: (state.replaced.iter())
                 .map(|replaced| crate::pb::ReplacedShard {
                     shard_id: replaced.shard_id.clone(),
-                    generation: replaced.generation,
+                    generation: replaced.highest_generation(),
                     hash_lo: replaced.hash_lo,
                     hash_hi: replaced.hash_hi,
                     slot_offset: replaced.slot_offset,
