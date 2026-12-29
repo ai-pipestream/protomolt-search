@@ -12,16 +12,19 @@
 //!
 //! Compiled only with `raft`, `tls` and `fault-injection` together (the
 //! `control_raft_snapshots` convention plus `fault-injection`: the pause
-//! hooks `arm_grant_gate` and `arm_precommit_pause` are fault-injection,
+//! hooks `arm_grant_gate` and `arm_precommit_gate` are fault-injection,
 //! and leader isolation needs `tls`). All timing derives from
 //! `raft_kit::host_config` (lease 100 ms, skew 50 ms, election
 //! 150/300 ms); every sleep is computed from those values.
 #![cfg(all(feature = "raft", feature = "tls", feature = "fault-injection"))]
 
 mod control_adversarial;
+#[path = "control_adversarial/gates.rs"]
+mod gates;
 #[path = "control_adversarial/turns.rs"]
 mod turns;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -39,8 +42,11 @@ use pipestream_search::pb::{
     DocumentWriteReceipt, ProtobufSource,
 };
 use pipestream_search::raft::{HostConfig, RaftHost};
+use pipestream_search::source_authority::AdmissionLease;
+use tokio::task::JoinHandle;
 use tonic::Code;
 
+use gates::{lapse_at, until_gate};
 use raft_kit::Voters;
 use turns::serial;
 
@@ -223,6 +229,17 @@ async fn bridge_active(
         .unwrap()
 }
 
+/// How `host` turns alice down now that her right is gone. The lease runs on a clock
+/// that stands still, so it can't end first.
+async fn denial_by(host: &RaftHost) -> tonic::Status {
+    host.arm_lease_clock();
+    host.with_admission("alice", |admission| {
+        admission.authorize(kit::COLLECTION, AccessAction::Ingest)
+    })
+    .await
+    .unwrap_err()
+}
+
 /// Rebuild the managed binding from bytes the worker persisted before the
 /// kill: the readiness check is a hash over the exact binding, so the
 /// recovery must present the original bytes, not a reconstruction.
@@ -250,7 +267,7 @@ async fn paused_grant_after_barrier_survives_no_revocation_race() {
 
     let gate = cluster.host(leader).arm_grant_gate();
     let host = Arc::new(cluster.take(leader));
-    let task = {
+    let mut task = {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
@@ -259,19 +276,10 @@ async fn paused_grant_after_barrier_survives_no_revocation_race() {
             .await
         })
     };
-    gate.reached().await;
+    until_gate(&mut task, gate.reached()).await;
 
-    // Isolate the old leader from both peers, both directions.
-    let others: Vec<u64> = cluster
-        .nodes()
-        .into_iter()
-        .filter(|n| *n != leader)
-        .collect();
     let isolated_at = Instant::now();
-    host.isolate(others.iter().copied());
-    for other in &others {
-        cluster.host(*other).isolate([leader]);
-    }
+    cut_off(&cluster, &host);
 
     // No election finishes before the election floor: the pause has already
     // outlasted lease + skew, so the resumed grant must be refused.
@@ -282,24 +290,7 @@ async fn paused_grant_after_barrier_survives_no_revocation_race() {
         isolated_at.elapsed()
     );
 
-    // The surviving quorum commits the revocation of alice.
-    let revoked = cluster
-        .propose(
-            successor,
-            "bob",
-            "revoke-alice",
-            &kit::key(),
-            revoke_alice_action(),
-        )
-        .await;
-    let _ = revoked;
-    let revoked_at = cluster
-        .host(successor)
-        .applied_position()
-        .unwrap()
-        .unwrap()
-        .index;
-
+    let revoked_at = revoke_alice_on(&mut cluster, successor).await;
     gate.release();
     let error = task.await.unwrap().unwrap_err();
     assert_eq!(
@@ -325,51 +316,71 @@ async fn paused_grant_after_barrier_survives_no_revocation_race() {
         "the old leader's barrier must fail, not serve a stale view: {error}"
     );
 
-    // Heal: the old leader catches up, applies the revocation, and alice is
-    // denied on both sides.
-    host.heal();
-    for other in &others {
-        cluster.host(*other).heal();
+    heal_and_deny(cluster, host, successor, revoked_at).await;
+}
+
+/// Isolate the leader, which `host` is, from both peers, both directions.
+fn cut_off(cluster: &Voters, host: &RaftHost) {
+    let others = cluster.nodes();
+    host.isolate(others.iter().copied());
+    for other in others {
+        cluster.host(other).isolate([host.node_id()]);
     }
+}
+
+/// The surviving quorum commits the revocation of alice: where that is in its log.
+async fn revoke_alice_on(cluster: &mut Voters, successor: u64) -> u64 {
+    let (key, action) = (kit::key(), revoke_alice_action());
+    cluster
+        .propose(successor, "bob", "revoke-alice", &key, action)
+        .await;
+    let applied = cluster.host(successor).applied_position().unwrap();
+    applied.unwrap().index
+}
+
+/// Heal: the old leader on `host` catches up and applies the revocation. Alice is
+/// denied on the current leader, and on the old one, whose lease is now forwarded from
+/// the successor and granted on the applied revocation.
+async fn heal_and_deny(mut cluster: Voters, host: Arc<RaftHost>, successor: u64, revoked_at: u64) {
     let host = Arc::try_unwrap(host).ok().expect("tasks finished");
+    let leader = host.node_id();
     cluster.insert(leader, host);
+    for node in cluster.nodes() {
+        cluster.host(node).heal();
+    }
     cluster.wait_applied(leader, revoked_at).await;
     let healed = cluster.host(leader).store().unwrap();
+    let policy = healed.policy("bob", kit::WORKSPACE, kit::COLLECTION);
     assert_eq!(
-        healed
-            .policy("bob", kit::WORKSPACE, kit::COLLECTION)
-            .unwrap()
-            .revision,
+        policy.unwrap().revision,
         2,
         "the revocation must be applied on the old leader after catch-up"
     );
     drop(healed);
-    let error = cluster
-        .host(leader)
-        .with_admission("alice", |admission| {
-            admission.authorize(kit::COLLECTION, AccessAction::Ingest)
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code(),
-        Code::PermissionDenied,
-        "the old leader forwards its lease to the successor and grants on the applied revocation, which denies alice: {error}"
-    );
-    let error = cluster
-        .host(successor)
-        .with_admission("alice", |admission| {
-            admission.authorize(kit::COLLECTION, AccessAction::Ingest)
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code(),
-        Code::PermissionDenied,
-        "the current leader must deny the revoked principal: {error}"
-    );
-
+    for (node, which) in [(leader, "old"), (successor, "current")] {
+        let error = denial_by(cluster.host(node)).await;
+        assert_eq!(
+            error.code(),
+            Code::PermissionDenied,
+            "the {which} leader must deny the revoked principal: {error}"
+        );
+    }
     cluster.shutdown().await;
+}
+
+/// Ask `host` for an admission on a task of its own: the lease it was
+/// granted under.
+fn lease_of(host: &Arc<RaftHost>) -> JoinHandle<Result<AdmissionLease, tonic::Status>> {
+    let host = Arc::clone(host);
+    tokio::spawn(async move {
+        host.with_admission("alice", |admission| {
+            let lease = admission.lease().cloned().expect("a raft lease");
+            admission
+                .authorize(kit::COLLECTION, AccessAction::Ingest)
+                .map(|_| lease)
+        })
+        .await
+    })
 }
 
 /// Positive arm: the same pause released within the interval is granted, the
@@ -384,47 +395,28 @@ async fn paused_grant_resumed_within_interval_is_granted() {
     let mut cluster = raft_kit::three_voters("admission-pause-ok", &hosted_policy()).await;
     let leader = cluster.leader().await;
 
+    // The lease ages only as this test moves its clock, however long the
+    // machine takes over a step.
+    let clock = cluster.host(leader).arm_lease_clock();
     let gate = cluster.host(leader).arm_grant_gate();
-    let before = Instant::now();
     let host = Arc::new(cluster.take(leader));
-    let task = {
-        let host = Arc::clone(&host);
-        tokio::spawn(async move {
-            host.with_admission("alice", |admission| {
-                let lease = admission.lease().cloned().expect("a raft lease");
-                admission
-                    .authorize(kit::COLLECTION, AccessAction::Ingest)
-                    .map(|_| lease)
-            })
-            .await
-        })
-    };
-    gate.reached().await;
-    let paused_at = Instant::now();
+    let mut task = lease_of(&host);
+    until_gate(&mut task, gate.reached()).await;
     // Release inside the interval: only half of it is gone.
-    tokio::time::sleep(lease / 2).await;
+    clock.advance(lease / 2);
     gate.release();
     let granted = task.await.unwrap().unwrap();
 
-    // The anchor precedes the barrier's send, and the deadline is anchored:
-    // grant time played no role in it.
-    assert!(
-        granted.anchor() >= before && granted.anchor() <= paused_at,
-        "the anchor must be taken before the barrier is invoked"
-    );
+    // The deadline is anchored: grant time played no role in it.
     assert_eq!(
         granted.deadline(),
         granted.anchor() + granted.ttl(),
         "the deadline must be anchor + ttl, not grant + ttl"
     );
-    assert!(
-        granted.deadline() <= paused_at + granted.ttl(),
-        "the deadline must not be extended by the pause"
-    );
-    let remaining = granted.deadline().saturating_duration_since(Instant::now());
-    assert!(
-        remaining > Duration::ZERO && remaining <= granted.ttl() / 2,
-        "about half the interval must remain: {remaining:?}"
+    assert_eq!(
+        granted.remaining(),
+        granted.ttl() - lease / 2,
+        "the interval must have begun before the pause and gone on during it"
     );
 
     // The granted admission authorizes now and refuses by name once the
@@ -434,7 +426,7 @@ async fn paused_grant_resumed_within_interval_is_granted() {
         admission
             .authorize(kit::COLLECTION, AccessAction::Ingest)
             .expect("the granted admission authorizes");
-        std::thread::sleep(lease.ttl() + Duration::from_millis(50));
+        clock.advance(lease.ttl());
         let error = admission.check_fresh().expect_err("past the deadline");
         assert_eq!(error.code(), Code::FailedPrecondition, "{error}");
         assert!(
@@ -467,23 +459,16 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
     let mut cluster = raft_kit::three_voters("admission-delay", &hosted_policy()).await;
     let leader = cluster.leader().await;
 
+    // The lease ages only as this test moves its clock. On the real clock a
+    // machine that stands still for the last 20 ms would end the interval.
+    let clock = cluster.host(leader).arm_lease_clock();
+
     // First admission: hold the pause for 80% of the lease, then release.
     let gate = cluster.host(leader).arm_grant_gate();
     let host = Arc::new(cluster.take(leader));
-    let task = {
-        let host = Arc::clone(&host);
-        tokio::spawn(async move {
-            host.with_admission("alice", |admission| {
-                let lease = admission.lease().cloned().expect("a raft lease");
-                admission
-                    .authorize(kit::COLLECTION, AccessAction::Ingest)
-                    .map(|_| lease)
-            })
-            .await
-        })
-    };
-    gate.reached().await;
-    tokio::time::sleep(lease * 4 / 5).await;
+    let mut task = lease_of(&host);
+    until_gate(&mut task, gate.reached()).await;
+    clock.advance(lease * 4 / 5);
     gate.release();
     let granted = task.await.unwrap().unwrap();
 
@@ -494,25 +479,16 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
         granted.anchor() + granted.ttl(),
         "the deadline must be anchored, not grant-extended"
     );
-    let remaining = granted.deadline().saturating_duration_since(Instant::now());
-    assert!(
-        remaining > Duration::ZERO,
-        "the grant must still be inside its interval"
-    );
-    assert!(
-        remaining < granted.ttl(),
-        "the elapsed 80% of the interval must be gone: {remaining:?} left of {:?}",
-        granted.ttl()
-    );
-    assert!(
-        remaining <= granted.ttl() / 5 + Duration::from_millis(20),
-        "at most ~20% of the interval may remain: {remaining:?}"
+    assert_eq!(
+        granted.remaining(),
+        granted.ttl() - lease * 4 / 5,
+        "the elapsed 80% of the interval must be gone"
     );
 
-    // Second admission: hold the pause past the whole lease on a healthy
+    // Second admission: hold the pause for the whole lease on a healthy
     // quorum. Elapsed time alone defeats the grant.
     let gate = host.arm_grant_gate();
-    let task = {
+    let mut task = {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
@@ -521,8 +497,8 @@ async fn delayed_quorum_response_cannot_extend_the_interval() {
             .await
         })
     };
-    gate.reached().await;
-    tokio::time::sleep(lease + Duration::from_millis(50)).await;
+    until_gate(&mut task, gate.reached()).await;
+    clock.advance(lease);
     gate.release();
     let error = task.await.unwrap().unwrap_err();
     assert_eq!(
@@ -597,6 +573,18 @@ async fn isolated_leader_barrier_fails_within_election_max() {
 // discloses nothing about the lease.
 // ---------------------------------------------------------------------------
 
+/// One write by alice under an admission of its own.
+async fn accept(
+    host: &RaftHost,
+    active: &ActiveManagedCatalog,
+    request: &AcceptDocumentRequest,
+) -> Result<DocumentWriteReceipt, tonic::Status> {
+    host.with_admission("alice", |admission| {
+        active.accept(admission, request).map(|a| a.into_receipt())
+    })
+    .await
+}
+
 /// A write paused inside its source transaction past the lease is refused
 /// at the final check: re-accepting the same request under a fresh
 /// admission is new work (no retry record, no durable change). A pause that
@@ -609,19 +597,19 @@ async fn write_paused_past_lease_leaves_no_durable_change() {
     let mut cluster = raft_kit::three_voters("admission-write", &hosted_policy()).await;
     let leader = cluster.leader().await;
     let dir = kit::TestDir::new("admission-write-catalog");
+    let clock = cluster.host(leader).arm_lease_clock();
     let active = bridge_active(&mut cluster, leader, &dir, "prepare-owner").await;
     let request = catalog_write(b"document-two", b"accept-two");
 
-    // Entry admits under a fresh lease; the precommit pause outlasts it;
-    // the final check refuses by name.
-    active.arm_precommit_pause(lease + Duration::from_millis(200));
-    let error = cluster
-        .host(leader)
-        .with_admission("alice", |admission| {
-            active.accept(admission, &request).map(|a| a.into_receipt())
-        })
-        .await
-        .unwrap_err();
+    // Entry admits under a fresh lease; it runs out while the write is
+    // parked before its commit; the final check refuses by name.
+    let lapsed = lapse_at(active.arm_precommit_gate(), &clock, lease);
+    let written = accept(cluster.host(leader), &active, &request).await;
+    assert!(
+        lapsed.load(Ordering::SeqCst),
+        "the write ended before its gate: {written:?}"
+    );
+    let error = written.unwrap_err();
     assert_eq!(
         error.code(),
         Code::FailedPrecondition,
@@ -634,11 +622,7 @@ async fn write_paused_past_lease_leaves_no_durable_change() {
 
     // No durable change and no retry record: the same request under a
     // fresh admission is accepted as new work at the next sequence.
-    let receipt = cluster
-        .host(leader)
-        .with_admission("alice", |admission| {
-            active.accept(admission, &request).map(|a| a.into_receipt())
-        })
+    let receipt = accept(cluster.host(leader), &active, &request)
         .await
         .unwrap();
     assert!(
@@ -653,14 +637,13 @@ async fn write_paused_past_lease_leaves_no_durable_change() {
     // Positive control: a pause that ends within the lease commits.
     let mut third = catalog_write(b"document-three", b"accept-three");
     third.expected_version = Some(0);
-    active.arm_precommit_pause(lease / 2);
-    let receipt = cluster
-        .host(leader)
-        .with_admission("alice", |admission| {
-            active.accept(admission, &third).map(|a| a.into_receipt())
-        })
-        .await
-        .unwrap();
+    let lapsed = lapse_at(active.arm_precommit_gate(), &clock, lease / 2);
+    let written = accept(cluster.host(leader), &active, &third).await;
+    assert!(
+        lapsed.load(Ordering::SeqCst),
+        "the write ended before its gate: {written:?}"
+    );
+    let receipt = written.unwrap();
     assert_eq!(receipt.accepted_sequence, 3, "the in-lease write commits");
 
     drop(active);
@@ -675,8 +658,6 @@ async fn write_paused_past_lease_leaves_no_durable_change() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn write_paused_during_revocation_is_refused_and_epoch_fenced() {
     let _serial = serial();
-    let config = raft_kit::host_config();
-    let lease = Duration::from_millis(lease_ms(&config));
     let mut cluster = raft_kit::three_voters("admission-revoke", &hosted_policy()).await;
     let leader = cluster.leader().await;
     let dir = kit::TestDir::new("admission-revoke-catalog");
@@ -704,12 +685,12 @@ async fn write_paused_during_revocation_is_refused_and_epoch_fenced() {
         .await
         .unwrap();
 
-    // Start a write paused inside its transaction, then isolate the leader
-    // and let the survivors elect and revoke alice while it sleeps.
-    active.arm_precommit_pause(lease + Duration::from_millis(300));
+    // Park a write inside its transaction, then isolate the leader and let
+    // the survivors elect and revoke alice while it is there.
+    let gate = active.arm_precommit_gate();
     let host = Arc::new(cluster.take(leader));
     let request = catalog_write(b"document-two", b"accept-two");
-    let task = {
+    let mut task = {
         let host = Arc::clone(&host);
         tokio::spawn(async move {
             host.with_admission("alice", |admission| {
@@ -718,37 +699,15 @@ async fn write_paused_during_revocation_is_refused_and_epoch_fenced() {
             .await
         })
     };
-    // The write is inside its pause before the lease expires; give the
-    // entry admit a moment to run first.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let parked = async { assert!(gate.reached().await, "the write went past the gate") };
+    until_gate(&mut task, parked).await;
 
-    let others: Vec<u64> = cluster
-        .nodes()
-        .into_iter()
-        .filter(|n| *n != leader)
-        .collect();
-    host.isolate(others.iter().copied());
-    for other in &others {
-        cluster.host(*other).isolate([leader]);
-    }
+    cut_off(&cluster, &host);
     let successor = cluster.leader_other_than(leader).await;
-    cluster
-        .propose(
-            successor,
-            "bob",
-            "revoke-alice",
-            &kit::key(),
-            revoke_alice_action(),
-        )
-        .await;
-    let revoked_at = cluster
-        .host(successor)
-        .applied_position()
-        .unwrap()
-        .unwrap()
-        .index;
+    let revoked_at = revoke_alice_on(&mut cluster, successor).await;
 
-    // The pause ends on its own; the final check finds the lease lapsed.
+    // No election ends before every lease of the old leader has.
+    gate.release();
     let error = task.await.unwrap().unwrap_err();
     assert_eq!(
         error.code(),
@@ -760,42 +719,7 @@ async fn write_paused_during_revocation_is_refused_and_epoch_fenced() {
         "the refusal must name the lease expiry: {error}"
     );
 
-    // Heal: the old leader applies the revocation; alice is denied on the
-    // current leader, and on the old leader, whose lease is now forwarded
-    // from the successor and granted on the applied revocation.
-    host.heal();
-    for other in &others {
-        cluster.host(*other).heal();
-    }
-    let host = Arc::try_unwrap(host).ok().expect("tasks finished");
-    cluster.insert(leader, host);
-    cluster.wait_applied(leader, revoked_at).await;
-    let error = cluster
-        .host(successor)
-        .with_admission("alice", |admission| {
-            admission.authorize(kit::COLLECTION, AccessAction::Ingest)
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code(),
-        Code::PermissionDenied,
-        "the revoked principal must be denied at the current leader: {error}"
-    );
-    let error = cluster
-        .host(leader)
-        .with_admission("alice", |admission| {
-            admission.authorize(kit::COLLECTION, AccessAction::Ingest)
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(
-        error.code(),
-        Code::PermissionDenied,
-        "the old leader forwards its lease and denies the revoked principal: {error}"
-    );
-
-    cluster.shutdown().await;
+    heal_and_deny(cluster, host, successor, revoked_at).await;
 }
 
 /// The receipt from an admitted write discloses nothing about the lease:
