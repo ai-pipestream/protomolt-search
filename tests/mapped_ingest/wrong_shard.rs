@@ -259,7 +259,7 @@ async fn a_broadcast_vector_backend_skips_a_node_that_is_another_shard() {
         pipestream_search::harness::embedded_broadcast_request(DIM, BIT_WIDTH, &shift, &scale, "");
     let configured = |addr: String| async move {
         let mut client = NodeServiceClient::connect(addr).await.unwrap();
-        let backend = client.get_vector_backend(GetVectorBackendRequest {}).await;
+        let backend = client.get_vector_backend(GetVectorBackendRequest::default()).await;
         backend.unwrap().into_inner().descriptor.is_some()
     };
 
