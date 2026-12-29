@@ -296,6 +296,10 @@ pub(super) struct StoredState {
     /// a named collection.
     #[serde(default)]
     pub(super) collection: String,
+    /// The identity of this state ([`crate::pb::ClusterPlan::control_history`]),
+    /// drawn when the plane opens a state that has none.
+    #[serde(default)]
+    pub(super) state_id: String,
     pub(super) revision: u64,
     pub(super) next_token: u64,
     pub(super) next_action: u64,
@@ -324,6 +328,7 @@ impl Default for StoredState {
         Self {
             format: 1,
             collection: String::new(),
+            state_id: String::new(),
             revision: 1,
             next_token: 1,
             next_action: 1,
@@ -341,6 +346,11 @@ impl Default for StoredState {
             replaced: Vec::new(),
         }
     }
+}
+
+/// A new state's identity: 16 random bytes in hex.
+pub(super) fn new_state_id() -> Result<String, String> {
+    crate::wal::new_log_id().map_err(|error| format!("draw a control state id: {error}"))
 }
 
 pub(super) fn now_ms() -> u64 {

@@ -43,6 +43,19 @@ pub struct PlacedShard {
     /// image it can't go on from the cursor.
     #[serde(default)]
     pub leads: bool,
+    /// The copy takes rows from clients: it is the primary as far as this node
+    /// knows. Written before it is let take them, and taken back before it
+    /// follows another, so a node that starts again lets clients in only when
+    /// they were let in when it stopped. A former primary has rows of its own
+    /// (`leads`) and takes none.
+    #[serde(default)]
+    pub open: bool,
+    /// What the copy held when it began to take rows from clients, after it had
+    /// followed the node of its image: its vector slots, document slots and
+    /// deleted rows. Each was a prefix of that node's log, in its order, so a
+    /// node that holds no more than this has no row that the copy lacks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_with: Option<(u64, u64, u64)>,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,

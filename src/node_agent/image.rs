@@ -53,7 +53,22 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
-        node.follow_a_primary();
+        let turn = {
+            let mut role = self.role_of(shard_id).await;
+            if !role.admits(plan, self) {
+                image.discard().await;
+                return Err(format!(
+                    "a newer plan has decided the role of shard {shard_id:?} here; it keeps what \
+                     it has"
+                ));
+            }
+            match self.served(shard_id) {
+                Some(shard) => self.follow(&shard).await?,
+                None => super::moves::follow(node).await?,
+            };
+            role.decided(plan);
+            node.follow_turn()
+        };
         let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
@@ -80,10 +95,15 @@ impl NodeAgent {
         );
         #[cfg(test)]
         self.before_install().await;
-        node.install_image(image)
+        // Refused under the shard's lock when the copy has been opened since.
+        node.install_image(image, turn)
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
         self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        // A copy opened after the swap has rows of clients on this image: it
+        // stays on record as leading, and no cursor names its rows.
+        let _role = self.role_of(shard_id).await;
+        let follows = node.follow_turn() == turn;
         self.update_placed(shard_id, |placed| {
             if is_ready {
                 placed
@@ -93,14 +113,17 @@ impl NodeAgent {
             placed.ready = is_ready;
             placed.installed = true;
             placed.image_of = source.node_id.clone();
-            placed.leads = false;
             placed.source_generation = action.target_generation;
-            (
-                placed.cursor_generation,
-                placed.cursor_clock,
-                placed.cursor_log,
-            ) = cutoff.clone();
-            placed.cursor_log_made_from = None;
+            if follows {
+                placed.leads = false;
+                placed.opened_with = None;
+                (
+                    placed.cursor_generation,
+                    placed.cursor_clock,
+                    placed.cursor_log,
+                ) = cutoff.clone();
+                placed.cursor_log_made_from = None;
+            }
         })?;
         Ok(())
     }

@@ -75,6 +75,10 @@ pub(super) struct ChildTail {
     indexes_vectors: bool,
     document_version: u32,
     vector_version: u32,
+    /// The turn the child follows the source in, when a control plane placed
+    /// it: its writes are then the source's log for the child, which takes
+    /// nothing from clients before the split's cutover opens it.
+    turn: Option<u64>,
 }
 
 impl ChildTail {
@@ -106,12 +110,22 @@ impl ChildTail {
             indexes_vectors: health.dim != 0 || health.num_vectors != 0,
             document_version: health.document_contract_version,
             vector_version: health.multi_res_vector_version,
+            turn: (health.follow_turn != 0).then_some(health.follow_turn),
         })
+    }
+
+    /// A write to the child: one of the source's log in the child's turn when
+    /// it has one, fresh ingest for a configured child.
+    fn to_child<T>(&self, mut write: tonic::Request<T>) -> tonic::Request<T> {
+        if self.turn.is_some() {
+            super::mark_replica(&mut write, self.turn);
+        }
+        write
     }
 
     pub(super) async fn bind(&mut self, binding: &LoggedBinding) -> Result<(), String> {
         let receiver = format!("live child {}", self.addr);
-        apply_logged_binding(&mut self.client, binding, &receiver).await
+        apply_logged_binding(&mut self.client, binding, (&receiver, self.turn)).await
     }
 
     /// Whether every row passed so far has all it will get.
@@ -224,7 +238,7 @@ impl ChildTail {
             return Ok(());
         }
         self.client
-            .add_vectors(keyed_request(row.vector, &row.key)?)
+            .add_vectors(self.to_child(keyed_request(row.vector, &row.key)?))
             .await
             .map_err(|error| format!("append child vector: {error}"))?;
         self.indexes_vectors = true;
@@ -240,7 +254,7 @@ impl ChildTail {
         let required = crate::document_contract::required_version(&row.document);
         let response = self
             .client
-            .add_documents(keyed_request(row.document, &row.key)?)
+            .add_documents(self.to_child(keyed_request(row.document, &row.key)?))
             .await
             .map_err(|error| format!("append child document: {error}"))?
             .into_inner();
@@ -264,7 +278,7 @@ impl ChildTail {
         // make final.
         if self.held_rows <= sent {
             self.client
-                .flush(FlushRequest {})
+                .flush(self.to_child(tonic::Request::new(FlushRequest {})))
                 .await
                 .map_err(|error| format!("flush live child {}: {error}", self.addr))?;
         }

@@ -485,10 +485,13 @@ stream that a client has open ends when the primary becomes a replica.
 
 After a promotion the new primary takes writes as soon as its node has seen that in
 the plan, up to one reconcile interval later. The node first writes down that the
-copy leads (`leads` in the record of the placed shard), and after a restart it lets
-clients in by that, before it has reached the plane. A shard from the node's
-configuration has no such record. It takes writes after a start until the node has
-read in the plan that another node has the primary.
+copy takes rows from clients (`open` in the record of the placed shard), and after
+a restart it lets clients in by that, before it has reached the plane. A copy that
+follows another again writes `open = false` first. So a former primary that starts
+again before it reaches the plane keeps its rows (`leads` stays) and takes none
+from clients. A shard from the node's configuration has no such record. It takes
+writes after a start until the node has read in the plan that another node has the
+primary.
 
 A copy that has led can have rows that no other copy has, and lack some that the
 next primary took under the same ids. So when it is a replica again, the log of the
@@ -496,6 +499,51 @@ primary does not make it whole. A copy action for it installs another image firs
 whatever the counts say. Until then it gets no further rows, and the log of its
 node says why. The plane still lists it as ready and does not plan that action for
 its own sake (see the end of "Shard split" for how to install an image by hand).
+
+### Roles and turns
+
+The node keeps the role of each placed copy in the shard's fence: it leads, it
+follows, or the plane has not placed it yet. Each change of role starts a new turn,
+a number the process draws once. The agent asks the shard for its turn as a
+catch-up begins, and every write of that catch-up carries it (the gRPC header
+`x-protomolt-follow-turn`): appends, deletes, replacements, the binding and the
+flush. The shard applies a write of another log only in the turn it follows in now.
+One that leads applies none, and one that came with no turn is refused once the
+plane has placed the copy. So a catch-up that was slow, or that the opening of the
+copy cut off, writes nothing after the role has changed: a row the new primary
+took is never covered by a late row of the old one. A shard's health reports its
+turn (`follow_turn`).
+
+An image goes over a copy that follows, in its present turn, or by hand. One that
+leads refuses `InstallSnapshotFrom`: its rows can be the only copy of what clients
+wrote. Drain the node, or make another copy the primary with
+`ForcePromoteReplica`, and install the image on this one after it follows.
+
+When the opening cuts a catch-up off, the cursor can stay behind what the copy has
+applied. The agent writes down what the copy held as it opened (`opened_with`: its
+vector slots, document slots and deleted rows), and the copy action of the old
+primary ends when that node holds no more than that.
+
+### Control states
+
+Each control state draws an identity when it is made (`control_history` in every
+plan), and a restored state file keeps the one it had. A node agent follows one
+state at a time. It writes the identity of the state it follows, and of those it
+has left, to `control-states.toml` under the collection's root, and syncs that
+before a plan of a new state decides anything. A plan of a state it has left
+decides no role again, also after the agent starts again. A plan of a new state
+that does not list a shard yet leaves the role of that shard as it is.
+
+Within one state the agent takes a plan only when its revision is not below the
+last one that decided the role of the shard. The revisions are kept in memory. So:
+
+- Turn the old control service off before a new one starts. Two services that
+  both answer make each agent follow the first it hears, and leave the other for
+  good.
+- A state restored from a backup has the identity of the old one, and a lower
+  revision than the agents have seen. They take none of its plans until they
+  start again, and the health of each shard says why (`plan_refused`). Start every
+  node agent again after a restore (issue #355 tracks doing without that).
 
 ## Moving a shard
 

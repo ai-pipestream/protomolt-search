@@ -53,6 +53,7 @@ fn two_copies() -> ClusterPlan {
             copy_on("a", ShardReplicaRole::Primary),
             copy_on("b", ShardReplicaRole::Replica),
         ],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     }
 }

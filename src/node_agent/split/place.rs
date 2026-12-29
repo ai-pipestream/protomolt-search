@@ -33,7 +33,9 @@ impl NodeAgent {
             source_generation: action.target_generation,
             installed: true,
             split_action: action.action_id,
-            leads: true,
+            // It follows the source until the cutover opens it, also when the
+            // node starts again in between.
+            leads: false,
             ..Default::default()
         }
     }

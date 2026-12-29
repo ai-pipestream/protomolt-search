@@ -144,6 +144,7 @@ fn complete_state() -> StoredState {
     StoredState {
         format: 1,
         collection: "books/2026".into(),
+        state_id: "0123456789abcdef0123456789abcdef".into(),
         revision: u64::MAX,
         next_token: u64::MAX,
         next_action: u64::MAX,

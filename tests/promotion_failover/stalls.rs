@@ -198,14 +198,15 @@ fn leads_of(agent: &NodeAgent) -> JoinHandle<()> {
     })
 }
 
-/// a answers every `ReadWal` 2 s late, ten times as long as b waits between
-/// two pings, and its connection answers the pings. b's copy is not cut off
-/// from a busy primary that answers within b's limit: it follows a's writes.
+/// a answers every `ReadWal` 2 s late, twice as long as b's limit for an
+/// answer, and its connection answers the pings. A primary reads all of the log
+/// after the cursor before its first answer, which takes long for a long log:
+/// b's copy is not cut off there, and follows a's writes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_copy_follows_a_primary_that_answers_slowly() {
+async fn a_copy_follows_a_primary_that_reads_a_long_log() {
     let c = cluster("slow-primary", 1, 2, 60_000).await;
     let b = c
-        .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 3_000))
+        .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 1_000))
         .await;
     c.copies(&b, 1).await;
     c.stop_server(0).await;
@@ -220,9 +221,9 @@ async fn a_copy_follows_a_primary_that_answers_slowly() {
     server.abort();
 }
 
-/// a's connection answers b's pings, but a's `ReadWal` handler starts no
-/// answer for a minute. b gives the read up after its limit of 1 s, and its
-/// round ends with that error, not a minute later.
+/// a's connection answers b's pings, but a's `Health` handler starts no answer
+/// for a minute. b gives the call up after its limit of 1 s, and its round ends
+/// with that error, not a minute later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_gives_up_a_read_that_a_stuck_primary_does_not_answer() {
     let c = cluster("stuck-primary", 1, 2, 60_000).await;
@@ -231,7 +232,7 @@ async fn a_copy_gives_up_a_read_that_a_stuck_primary_does_not_answer() {
         .await;
     c.copies(&b, 1).await;
     c.stop_server(0).await;
-    let stuck = ("/ReadWal", Duration::from_secs(60));
+    let stuck = ("/Health", Duration::from_secs(60));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], stuck).await;
     ingest_documents(&c.addrs_a[0], DOCS..DOCS + 5).await;
     flush(&c.addrs_a[0]).await;

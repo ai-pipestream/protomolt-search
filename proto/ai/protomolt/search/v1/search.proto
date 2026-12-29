@@ -1505,6 +1505,17 @@ message HealthResponse {
   // The log that a compaction made the live one from. Unset for a log that
   // starts in any other way.
   LogOrigin wal_made_from = 32;
+  // Set while this node's agent takes no plan for the shard, because each
+  // plan it gets has a lower control revision than the one it last acted
+  // on: the control plane was restored from an older backup, or its
+  // revision went back in another way. The text names both revisions and
+  // what to do; acting on such a plan could open a second primary.
+  string plan_refused = 33;
+  // While the shard follows a primary: the turn its catch-up writes in. A
+  // write of the primary's log that names another turn is refused, so none
+  // that a catch-up sent before the shard's role changed gets in. Zero while
+  // the shard is the primary or was not placed by a control plane.
+  uint64 follow_turn = 34;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -8340,6 +8351,16 @@ message ClusterPlan {
   repeated RefusedPlacementAction refused_actions = 9;
   // Every promotion forced with ForcePromoteReplica, oldest first.
   repeated ForcedPromotion forced_promotions = 10;
+  // The identity of the control state this plan comes from: a random id
+  // drawn when the state is created. `control_revision` counts within it
+  // alone. A node agent takes no plan without one; it follows a plan of a
+  // new state from its first revision on, and never again one of a state
+  // it has left, so a plane that starts over empty is followed at once
+  // and a late answer of the one before changes nothing. A state restored
+  // from a backup keeps its id and its older revisions, which agents do
+  // not follow (docs/cluster-control.md). Number 11 is taken on another
+  // branch.
+  string control_history = 12;
 }
 
 // ---------------------------------------------------------------------------

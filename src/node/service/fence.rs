@@ -1,13 +1,33 @@
 //! The ingest fence: which writes a shard refuses, and until when.
 
+use std::sync::atomic::AtomicU64;
 use std::sync::RwLockWriteGuard;
 
 use super::hand_over::HandsOver;
 use crate::node::*;
-use crate::replication_wire::REPLICA_WRITE_METADATA;
+use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
 
 /// Why a copy takes nothing from clients.
 const FOLLOWS: &str = "another node has the primary copy of the shard";
+
+/// The last turn handed out in this process: each role a shard is given takes
+/// the next, so no turn of a shard's earlier role, or of a shard that was here
+/// before under the same name, matches a later one.
+static TURNS: AtomicU64 = AtomicU64::new(0);
+
+/// Who a shard takes rows from. A shard that no control plane placed has the
+/// first one, and takes what it did before roles were kept.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(in crate::node) enum Role {
+    #[default]
+    Unplaced,
+    /// A copy that takes only the log of its primary, from a catch-up that
+    /// began in this turn.
+    Follows(u64),
+    /// The primary copy: it takes rows from clients, and nothing from the log
+    /// of another.
+    Leads(u64),
+}
 
 /// What keeps writes out of a shard. A write goes in when each lets it.
 #[derive(Clone, Default)]
@@ -19,8 +39,10 @@ pub(in crate::node) struct IngestFences {
     copy: Vec<String>,
     /// The shard moves to another node.
     pub(super) hands_over: Option<HandsOver>,
-    /// The shard is a copy, and another node has the primary one.
-    follows: bool,
+    /// Who the shard takes rows from.
+    role: Role,
+    /// Why the node's agent takes no plan for the shard now, if it does not.
+    plan_refused: Option<String>,
 }
 
 /// Why a shard refuses writes, and what it still takes.
@@ -42,10 +64,13 @@ enum LetsIn {
 pub(in crate::node) enum Brings {
     /// One part of each row.
     Part(RowPart),
-    /// A record of the primary's log.
-    Replay,
-    /// A whole shard for the place of this one.
-    Image,
+    /// A record of the primary's log, sent in the turn named, if one is.
+    Replay(Option<u64>),
+    /// A whole shard for the place of this one, laid in the turn named, if one
+    /// is. An operator's restore names none.
+    Image(Option<u64>),
+    /// A record of the shard's own log, brought back when it opens.
+    OwnLog,
     /// The rows that the shard has, in other files.
     Rewrite,
     Other,
@@ -84,9 +109,11 @@ impl IngestFences {
     /// its primary never gets the rows.
     fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
         let reason = match (self.copy.first(), brings) {
-            (_, Brings::Replay | Brings::Image) => return Ok(()),
+            (_, Brings::OwnLog) => return Ok(()),
+            (_, Brings::Replay(turn)) => return self.role.check_replay(turn),
+            (_, Brings::Image(turn)) => return self.role.check_image(turn),
             (Some(reason), _) => reason,
-            (None, Brings::Part(_) | Brings::Other) if self.follows => FOLLOWS,
+            (None, Brings::Part(_) | Brings::Other) if self.follows() => FOLLOWS,
             (None, _) => return Ok(()),
         };
         Err(refusal(&format!(
@@ -94,6 +121,60 @@ impl IngestFences {
              A copy takes only what its primary has, from a sender that may replay a log"
         )))
     }
+}
+
+impl IngestFences {
+    fn follows(&self) -> bool {
+        matches!(self.role, Role::Follows(_))
+    }
+}
+
+impl Role {
+    /// A record of another log comes only to a copy that follows, from the
+    /// catch-up of its present turn. One that names no turn comes from a
+    /// sender outside the control plane, and only an unplaced shard takes it.
+    fn check_replay(self, turn: Option<u64>) -> Result<(), Status> {
+        match (self, turn) {
+            (Role::Unplaced, _) => Ok(()),
+            (Role::Follows(now), Some(turn)) if turn == now => Ok(()),
+            (Role::Follows(now), Some(turn)) => Err(refusal(&format!(
+                "this record of the primary's log was sent in turn {turn}, and the copy follows \
+                 in turn {now} since: its role changed after the catch-up that sent it began"
+            ))),
+            (Role::Follows(_), None) => Err(refusal(
+                "a record of a primary's log came with no turn, and the control plane placed \
+                 this copy: only its own catch-up writes to it",
+            )),
+            (Role::Leads(_), _) => Err(refusal(
+                "this copy is the primary, and applies nothing from the log of another",
+            )),
+        }
+    }
+
+    /// An image comes to a copy that follows, laid in by its present turn or by
+    /// an operator, or to an unplaced shard.
+    fn check_image(self, turn: Option<u64>) -> Result<(), Status> {
+        match (self, turn) {
+            (Role::Unplaced | Role::Follows(_), None) => Ok(()),
+            (Role::Follows(now), Some(turn)) if turn == now => Ok(()),
+            (Role::Follows(now), Some(turn)) => Err(refusal(&format!(
+                "this image was fetched in turn {turn}, and the copy follows in turn {now} \
+                 since: its role changed after the image was asked for"
+            ))),
+            (Role::Unplaced, Some(_)) => {
+                Err(refusal("an image of a turn came to an unplaced shard"))
+            }
+            (Role::Leads(_), _) => Err(refusal(
+                "this copy is the primary, and an image would take rows of clients from it. \
+                 Restore it where the control plane has it as a copy: drain the node, or make \
+                 another copy the primary with ForcePromoteReplica, and install the image there",
+            )),
+        }
+    }
+}
+
+fn next_turn() -> u64 {
+    TURNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
 fn refusal(why: &str) -> Status {
@@ -140,20 +221,70 @@ impl NodeServiceImpl {
     /// are let in. As with [`Self::fence_clients`], each row is in the shard before
     /// this returns, or refused. Whether the shard took rows from clients before.
     pub fn follow_a_primary(&self) -> bool {
-        if self.ingest_fence.borrow().follows {
+        if self.ingest_fence.borrow().follows() {
             return false;
         }
         let _between_rows = self.write_awaited();
         self.ingest_fence
-            .send_modify(|fences| fences.follows = true);
+            .send_modify(|fences| fences.role = Role::Follows(next_turn()));
         true
     }
 
-    /// This is the primary copy, and clients write to it. Whether it followed
-    /// another before.
+    /// This is the primary copy, and clients write to it. A record of another
+    /// log that is being applied is in the shard before this returns; any that
+    /// comes after is refused. Whether the shard did not lead before.
     pub fn lead(&self) -> bool {
+        self.lead_holding().is_some()
+    }
+
+    /// [`Self::lead`], with what the shard held as it began to lead: its vector
+    /// slots, document slots and deleted rows, as its health counts them. `None`
+    /// when it led already.
+    pub fn lead_holding(&self) -> Option<(u64, u64, u64)> {
+        if matches!(self.ingest_fence.borrow().role, Role::Leads(_)) {
+            return None;
+        }
+        let guard = self.write_awaited();
+        let (vectors, documents) = guard.vector_and_document_slots();
+        let held = (vectors, documents, guard.deleted_with_the_log());
         self.ingest_fence
-            .send_if_modified(|fences| std::mem::take(&mut fences.follows))
+            .send_modify(|fences| fences.role = Role::Leads(next_turn()));
+        Some(held)
+    }
+
+    /// Refuse a call of a catch-up whose turn is not the shard's now. Any other
+    /// call passes.
+    pub(in crate::node) fn check_replay_turn(&self, brings: Brings) -> Result<(), Status> {
+        match brings {
+            Brings::Replay(turn) => self.ingest_fence.borrow().role.check_replay(turn),
+            _ => Ok(()),
+        }
+    }
+
+    /// Who the shard takes rows from now.
+    pub(in crate::node) fn role(&self) -> Role {
+        self.ingest_fence.borrow().role
+    }
+
+    /// Say in the shard's health why its agent takes no plan now, or, with
+    /// `None`, that it takes them again.
+    pub fn refuse_plans(&self, why: Option<String>) {
+        self.ingest_fence.send_if_modified(|fences| {
+            std::mem::replace(&mut fences.plan_refused, why.clone()) != why
+        });
+    }
+
+    /// Why the agent takes no plan for the shard now, if it does not.
+    pub fn plan_refused(&self) -> Option<String> {
+        self.ingest_fence.borrow().plan_refused.clone()
+    }
+
+    /// The turn of the copy's catch-up, while it follows.
+    pub fn follow_turn(&self) -> Option<u64> {
+        match self.role() {
+            Role::Follows(turn) => Some(turn),
+            _ => None,
+        }
     }
 
     fn raise_fence(&self, reason: String, lets_in: LetsIn) {
@@ -223,10 +354,12 @@ impl NodeServiceImpl {
     /// and its sender may replay one here, `or` anything else.
     pub(in crate::node) fn brought_by<T>(&self, request: &Request<T>, or: Brings) -> Brings {
         let says_so = request.metadata().contains_key(REPLICA_WRITE_METADATA);
-        match says_so && self.authorize_wal_replay(request, true).is_ok() {
-            true => Brings::Replay,
-            false => or,
+        if !(says_so && self.authorize_wal_replay(request, true).is_ok()) {
+            return or;
         }
+        let turn = request.metadata().get(FOLLOW_TURN_METADATA);
+        let turn = turn.and_then(|it| it.to_str().ok()?.parse().ok());
+        Brings::Replay(turn)
     }
 
     /// The shard for a write outside a stream, or the refusal of the fence.

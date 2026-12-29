@@ -217,7 +217,9 @@ impl NodeAgent {
     }
 
     /// One completion round: sync once more, and complete when the copy's
-    /// counts equal the live source's.
+    /// counts equal the live source's. The copy is still the one that follows in
+    /// the turn of that catch-up then, and stays so until the plane has heard of
+    /// it: one that was opened meanwhile has rows of clients.
     async fn complete_copy(
         &self,
         action: &PlacementAction,
@@ -225,7 +227,8 @@ impl NodeAgent {
         node: &NodeServiceImpl,
         source: &ShardReplicaState,
     ) -> Result<Completion, String> {
-        self.catch_up(&action.shard_id, source, 1, Duration::ZERO)
+        let behind = self
+            .catch_up(&action.shard_id, source, 1, Duration::ZERO)
             .await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
@@ -239,6 +242,14 @@ impl NodeAgent {
                 .fetch_add(1, Ordering::Relaxed);
             return Ok(Completion::SourceMoved);
         }
+        let mut role = self.role_of(&action.shard_id).await;
+        if !role.admits(plan, self) || node.follow_turn() != Some(behind.turn) {
+            return Err(format!(
+                "the copy of shard {:?} here does not follow in the turn of its catch-up any \
+                 more; it is not reported as a finished copy",
+                action.shard_id
+            ));
+        }
         let mut turn = self.turn().await;
         let shard = self
             .served(&action.shard_id)
@@ -248,16 +259,17 @@ impl NodeAgent {
         };
         output.role = ShardReplicaRole::Replica as i32;
         output.ready = true;
-        self.finish_copy(&mut turn, action, output, &source.addr)
+        self.finish_copy((&mut turn, &mut role), action, output, &source.addr)
             .await?;
         Ok(Completion::Done)
     }
 
     /// Tell the plane that `output` is the copy which `action` asks for, and
-    /// write that down.
+    /// write that down. The caller holds the shard's role, which the plane's
+    /// answer decides.
     pub(super) async fn finish_copy(
         &self,
-        turn: &mut Turn<'_>,
+        (turn, role): (&mut Turn<'_>, &mut super::roles::Role),
         action: &PlacementAction,
         output: ShardReplicaState,
         source_addr: &str,
@@ -298,7 +310,11 @@ impl NodeAgent {
         // The writes of the shard wait for this.
         let shard = self.served(&action.shard_id);
         let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
-        shard.map_or(Ok(()), |shard| self.lead(&shard).map(drop))
+        if let Some(shard) = shard.filter(|_| role.admits(&plan, self)) {
+            self.lead(&shard).await?;
+            role.decided(&plan);
+        }
+        Ok(())
     }
 
     /// `DROP_REPLICA`: remove this node's retired copy. A copy the plane

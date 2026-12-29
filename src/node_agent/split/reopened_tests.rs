@@ -315,7 +315,12 @@ async fn a_source_that_is_no_primary_any_more_follows_the_new_one_alone() {
             replica: to.clone(),
             ..Default::default()
         };
-        crate::replication::sync_once(&cursor).await.unwrap();
+        // In the turn the copy follows in, as its agent's catch-up does.
+        let turn = running.agent.served("s0").unwrap().node.follow_turn();
+        let keepalive = Default::default();
+        crate::replication::sync_once_within(&cursor, keepalive, turn)
+            .await
+            .unwrap();
         let [from, to] = [
             node_health(&from, Default::default()).await,
             node_health(&to, Default::default()).await,

@@ -34,6 +34,23 @@ mod layout_tests;
 #[cfg(test)]
 mod lead_race_tests;
 #[cfg(test)]
+mod old_log_tests;
+#[cfg(test)]
+mod plane_restart_tests;
+
+/// The control state of hand-made test plans.
+#[cfg(test)]
+const TEST_STATE: &str = "a control state of a test";
+
+/// An empty plan of [`TEST_STATE`].
+#[cfg(test)]
+fn named_plan() -> crate::pb::ClusterPlan {
+    crate::pb::ClusterPlan {
+        control_history: TEST_STATE.into(),
+        ..Default::default()
+    }
+}
+#[cfg(test)]
 mod lead_tests;
 mod lifecycle;
 #[cfg(test)]
@@ -235,8 +252,10 @@ struct Inner {
     /// The number of what the plane was told last ([`reports::Turn`]).
     told: tokio::sync::Mutex<u64>,
     /// The plan revision by which the role of each shard here was set last
-    /// ([`roles::Roles`]).
-    roles: tokio::sync::Mutex<BTreeMap<String, u64>>,
+    /// ([`roles::Role`]).
+    roles: std::sync::Mutex<roles::Records>,
+    /// The control states the agent has followed ([`roles::Followed`]).
+    followed: std::sync::Mutex<Option<roles::Followed>>,
     stats: AgentStats,
     flush_notify: Arc<Notify>,
     /// Actions logged as unhandled, by id, so the log says it once.
@@ -293,7 +312,8 @@ impl NodeAgent {
                 lease: Mutex::new(None),
                 control: Mutex::new(None),
                 told: tokio::sync::Mutex::new(0),
-                roles: tokio::sync::Mutex::new(BTreeMap::new()),
+                roles: std::sync::Mutex::new(BTreeMap::new()),
+                followed: std::sync::Mutex::new(None),
                 stats: AgentStats::default(),
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),

@@ -21,6 +21,8 @@ pub(super) struct Behind {
     pub(super) clocks: u64,
     /// How long ago the primary had no more than the copy has now.
     pub(super) since: Duration,
+    /// The turn the copy followed in: that of every round.
+    pub(super) turn: u64,
 }
 
 impl NodeAgent {
@@ -240,8 +242,13 @@ impl NodeAgent {
         let shard = self
             .served(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
-        let placed = shard
-            .placed
+        // The turn first: a cursor or a count read before it can be of a copy
+        // that clients wrote to since.
+        let turn = shard.node.follow_turn().ok_or_else(|| {
+            format!("the copy of shard {shard_id:?} here is the primary, and follows no other")
+        })?;
+        let placed = self
+            .placed(shard_id)
             .ok_or_else(|| format!("shard {shard_id:?} is configured, not placed"))?;
         // sync_once refuses a primary whose live log is not the cursor's:
         // after a promotion the new primary numbers its own log.
@@ -255,10 +262,18 @@ impl NodeAgent {
         let mut behind = Behind {
             clocks: u64::MAX,
             since: Duration::MAX,
+            turn,
         };
         for _ in 0..rounds {
             let began = Instant::now();
-            cursor = sync_once_within(&cursor, self.keepalive()).await?;
+            cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
+            let _role = self.role_of(shard_id).await;
+            if shard.node.follow_turn() != Some(turn) {
+                return Err(format!(
+                    "the copy of shard {shard_id:?} here stopped following in turn {turn} during \
+                     its catch-up; its cursor stays where it was"
+                ));
+            }
             self.update_placed(shard_id, |placed| {
                 // The note belongs to the log it was read for: under another name
                 // it says nothing until the source states it for that one.
@@ -276,6 +291,7 @@ impl NodeAgent {
             behind = Behind {
                 clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
                 since: began.elapsed(),
+                turn,
             };
             if behind.clocks <= self.inner.config.lag_bound || behind.since < soon {
                 break;

@@ -79,6 +79,7 @@ impl Move {
             slot_limit: Some(1 << 20),
             ready: true,
             leads: true,
+            open: true,
             ..Default::default()
         };
         let old_addr = a.serve_placed(placed).await.unwrap();

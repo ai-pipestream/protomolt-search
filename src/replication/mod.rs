@@ -50,8 +50,8 @@ pub use self::live::{
 pub use self::sync::{is_behind, is_behind_within, sync_once, sync_once_within};
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
-    plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,
-    WAL_REPLAY_METADATA,
+    plan_keyed_streams, FOLLOW_TURN_METADATA, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA,
+    STABLE_KEYS_METADATA, WAL_REPLAY_METADATA,
 };
 
 /// One child of a live reshard: where it serves, the hash range and
@@ -291,13 +291,22 @@ async fn health_of(
         .into_inner())
 }
 
-/// A write that brings a replica what its primary has logged.
-fn to_replica<T>(write: T) -> tonic::Request<T> {
+/// A write that brings a replica what its primary has logged, in the turn of
+/// the copy's catch-up ([`FOLLOW_TURN_METADATA`]) when it has one.
+fn to_replica<T>(write: T, turn: Option<u64>) -> tonic::Request<T> {
     let mut request = tonic::Request::new(write);
+    mark_replica(&mut request, turn);
+    request
+}
+
+/// Mark `request` as [`to_replica`] does.
+fn mark_replica<T>(request: &mut tonic::Request<T>, turn: Option<u64>) {
     let says_so = tonic::metadata::MetadataValue::from_static("1");
     let metadata = request.metadata_mut();
     metadata.insert(REPLICA_WRITE_METADATA, says_so);
-    request
+    if let Some(turn) = turn {
+        metadata.insert(FOLLOW_TURN_METADATA, turn.into());
+    }
 }
 
 /// A one-row append stream carrying the row's stable routing key.

@@ -120,6 +120,7 @@ fn a_move(shard_id: &str, from: &str, to: &str) -> ClusterPlan {
             hands_over: true,
             ..Default::default()
         }],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     }
 }
@@ -208,7 +209,11 @@ async fn a_copy_that_is_far_behind_does_not_ask_for_the_last_rows() {
     let round = it.c.round();
     let within = round - Duration::from_millis(1);
     for (clocks, since, asks) in [(1, round, false), (1, within, true), (0, round, true)] {
-        let behind = Behind { clocks, since };
+        let behind = Behind {
+            clocks,
+            since,
+            turn: 0,
+        };
         let why = it.c.why_it_does_not_ask(action, source, &behind).await;
         let why = why.unwrap().unwrap_or_default();
         let is_far = why.contains("gets more writes than the copy here can follow");

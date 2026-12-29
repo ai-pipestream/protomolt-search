@@ -50,6 +50,7 @@ async fn three_with_s0_on_b(dir: &Path) -> Three {
         slot_limit: Some(1 << 20),
         ready: true,
         leads: true,
+        open: true,
         ..Default::default()
     };
     fill(&b.serve_placed(placed).await.unwrap()).await;

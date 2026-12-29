@@ -56,6 +56,9 @@ pub(super) struct ReplicaWriter {
     /// Whether the replica may hold a document of this catch-up that is not
     /// in a segment yet.
     pub(super) unsealed_documents: bool,
+    /// The turn of the copy that this catch-up writes in, sent with each
+    /// write ([`super::to_replica`]); `None` for a copy no control plane placed.
+    pub(super) turn: Option<u64>,
 }
 
 /// The health of the primary, whose log is still the one that `cursor` is
@@ -119,8 +122,14 @@ async fn read_after(
         after_clock,
         log_id,
     };
-    let stream = primary.read_wal(request);
-    let stream = crate::http2::within(keepalive, "read primary WAL", stream).await?;
+    // The primary reads all of the log after the cursor before it answers, so
+    // the start has no limit of its own: a primary that does not answer pings is
+    // given up by the keepalive. Each frame after that comes from what it read
+    // (issue 356).
+    let stream = primary
+        .read_wal(request)
+        .await
+        .map_err(|error| format!("read primary WAL: {error}"))?;
     Ok(Frames {
         stream: stream.into_inner(),
         keepalive,
@@ -167,14 +176,17 @@ pub async fn is_behind_within(
 
 /// Bring one replica to the primary's current durable WAL high watermark.
 pub async fn sync_once(cursor: &ReplicaCursor) -> Result<ReplicaCursor, String> {
-    sync_once_within(cursor, Default::default()).await
+    sync_once_within(cursor, Default::default(), None).await
 }
 
 /// [`sync_once`], giving the primary up once `keepalive` says it does not
-/// answer.
+/// answer, into a copy that follows in `turn` ([`HealthResponse::follow_turn`])
+/// when a control plane placed it. The copy refuses each write of the round
+/// once its role has changed, and the round fails before it moves the cursor.
 pub async fn sync_once_within(
     cursor: &ReplicaCursor,
     keepalive: crate::http2::Keepalive,
+    turn: Option<u64>,
 ) -> Result<ReplicaCursor, String> {
     let mut primary = client(&cursor.primary, keepalive)?;
     let mut replica = client(&cursor.replica, keepalive)?;
@@ -185,6 +197,15 @@ pub async fn sync_once_within(
         .await
         .map_err(|error| format!("replica health {}: {error}", cursor.replica))?
         .into_inner();
+    // Its counts are read with its turn, so they are those of the copy that
+    // this round writes to.
+    if let Some(turn) = turn.filter(|turn| *turn != target.follow_turn) {
+        return Err(format!(
+            "the copy {} follows in turn {} now, not in turn {turn} of this catch-up: its role \
+             changed since the round began",
+            cursor.replica, target.follow_turn
+        ));
+    }
     if source.slot_offset != target.slot_offset {
         return Err(format!(
             "replica slot offset {} does not match primary {}",
@@ -199,6 +220,7 @@ pub async fn sync_once_within(
         requires_flush: false,
         held: Held::Nothing,
         unsealed_documents: false,
+        turn,
     };
     let (high_watermark, prefix) = writer
         .apply_stream(stream, generation, cursor.clock)
@@ -302,7 +324,7 @@ impl ReplicaWriter {
                     doc_ids: vec![delete.doc_id],
                 };
                 self.client
-                    .delete_documents(to_replica(request))
+                    .delete_documents(to_replica(request, self.turn))
                     .await
                     .map_err(|error| format!("replicate delete: {error}"))?;
                 Ok(())
@@ -316,7 +338,7 @@ impl ReplicaWriter {
                     }],
                 };
                 self.client
-                    .commit_replacements(to_replica(request))
+                    .commit_replacements(to_replica(request, self.turn))
                     .await
                     .map_err(|error| format!("replicate replacement: {error}"))?;
                 Ok(())
@@ -326,17 +348,18 @@ impl ReplicaWriter {
                 snapshot.source_generation
             )),
             Some(wal_record::Op::Bind(binding)) => {
-                apply_logged_binding(&mut self.client, &binding, "replica").await
+                apply_logged_binding(&mut self.client, &binding, ("replica", self.turn)).await
             }
             Some(wal_record::Op::Flush(_)) | None => Ok(()),
         }
     }
 
-    /// Seal every row that was sent.
+    /// Seal every row that was sent. A copy whose turn is not this
+    /// catch-up's refuses it, and the round ends before its cursor is written.
     pub(super) async fn flush(&mut self) -> Result<(), String> {
         let flushed = self
             .client
-            .flush(FlushRequest {})
+            .flush(to_replica(FlushRequest {}, self.turn))
             .await
             .map_err(|error| format!("flush replica: {error}"))?
             .into_inner();

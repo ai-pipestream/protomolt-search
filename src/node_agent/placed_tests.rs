@@ -76,6 +76,7 @@ pub(super) async fn place(agent: &NodeAgent, shard_id: &str) -> Result<u16, Stri
     let placed = PlacedShard {
         shard_id: shard_id.to_string(),
         leads: true,
+        open: true,
         ..Default::default()
     };
     let addr = agent.serve_placed(placed).await?;

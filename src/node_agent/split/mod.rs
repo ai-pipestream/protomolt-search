@@ -427,6 +427,23 @@ impl NodeAgent {
         Ok(outputs)
     }
 
+    /// The cutover: the children take rows from clients now, as primaries of
+    /// `plan`. A child whose role a newer plan has decided is left to it, and
+    /// the lead loop opens one that this misses.
+    async fn open_children(&self, split: &Split<'_>, plan: &ClusterPlan) -> Result<(), String> {
+        for child in &split.state.children {
+            let mut role = self.role_of(&child.shard_id).await;
+            let shard = self.served(&child.shard_id);
+            let is_primary = self.is_primary_of(&child.shard_id, plan);
+            let Some(shard) = shard.filter(|_| is_primary && role.admits(plan, self)) else {
+                continue;
+            };
+            self.lead(&shard).await?;
+            role.decided(plan);
+        }
+        Ok(())
+    }
+
     /// Complete the action; the plane replaces the source's record and
     /// publishes the topology. A refusal means the plane's record of the
     /// source is behind the fenced source: it is reported again (its
@@ -443,7 +460,7 @@ impl NodeAgent {
         let answer = told.await;
         drop(turn);
         match answer? {
-            Ok(_) => Ok(()),
+            Ok(plan) => self.open_children(split, &plan).await,
             Err(status) if status.code() == Code::FailedPrecondition => {
                 self.inner
                     .stats

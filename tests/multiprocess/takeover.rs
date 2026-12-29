@@ -134,6 +134,7 @@ fn spawn_cluster(dir: &Path, ports: [u16; 4], extra: &[String]) -> [Proc; 3] {
         port: placed_port,
         ready: true,
         leads: true,
+        open: true,
         ..Default::default()
     };
     let place = dir.join("a-data/unnamed/shards/s0");

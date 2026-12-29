@@ -237,6 +237,7 @@ pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPla
     };
     let plan = ClusterPlan {
         replicas: vec![source],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     };
     (action, plan)

@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use super::lead_tests::two_copies;
+use super::lead_tests::{started_again, two_copies};
 use super::moves_tests::{on_record_as_primary, Move, Writes};
-use super::split::retry_tests::{add_rows, ROWS};
+use super::split::retry_tests::{add_rows, keyed, DIM, ROWS};
 use super::NodeAgent;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
@@ -157,4 +157,156 @@ async fn a_copy_opened_while_an_image_is_laid_in_is_on_record_as_leading() {
     );
     it.a.stop();
     it.ended();
+}
+
+/// The two answers of point 3 the other way round: the lead loop opens `c` by
+/// the newer plan, and the worker's older answer comes after that. It does not
+/// let `c` follow `a` again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_plan_that_comes_after_the_opening_does_not_close_the_copy() {
+    let it = two_copies("race-swapped").await;
+    let older = it.plan().await;
+    move_primary(&it, &it.a, "c").await;
+    let newer = it.plan().await;
+    assert!(older.control_revision < newer.control_revision);
+    it.c.lead_by(&newer).await.unwrap();
+    assert!(takes_a_row(&it.c).await, "c leads");
+    it.c.settle_moves(&older).await.unwrap();
+    assert!(takes_a_row(&it.c).await, "an older answer closed c");
+    it.a.stop();
+    it.ended();
+}
+
+/// The primary's node stops while a row of a client waits for its vector. Its
+/// log keeps the row, which comes back into the shard as it starts again, and
+/// the primary takes rows of clients once it leads: the vector of that row too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_primary_brings_its_own_rows_back_and_leads_again() {
+    let it = two_copies("race-kept-rows").await;
+    let key = [b"kept in the log".to_vec()];
+    let document = crate::pb::AddDocumentsRequest {
+        text: "document kept in the log".into(),
+        analysis: Some(crate::analyzer::body_spec()),
+        ..Default::default()
+    };
+    let mut client = NodeServiceClient::connect(it.old_addr.clone())
+        .await
+        .unwrap();
+    client
+        .add_documents(keyed(vec![document], &key))
+        .await
+        .unwrap();
+    let last = it.a.served("s0").unwrap().node.flush_before_exit().await;
+    assert_eq!(last.unsealed, 1, "the row stays in the log");
+    let a = started_again(&it, &it.a).await;
+    a.register().await.unwrap();
+    a.lead_once().await.unwrap();
+    let addr = a.shard_addr("s0").unwrap();
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let vector = crate::pb::AddVectorsRequest {
+        vectors: crate::harness::unit_vectors(1, DIM, 7),
+        dim: DIM as u32,
+        embedding_model: crate::harness::TEST_MODEL.into(),
+        ..Default::default()
+    };
+    client.add_vectors(keyed(vec![vector], &key)).await.unwrap();
+    let request = crate::pb::GetDocumentsRequest {
+        doc_ids: vec![ROWS],
+        ..Default::default()
+    };
+    let held = client.get_documents(request).await.unwrap().into_inner();
+    let texts: Vec<String> = held.documents.into_iter().map(|it| it.text).collect();
+    assert_eq!(texts, ["document kept in the log"]);
+    assert!(takes_a_row(&a).await, "the primary takes rows again");
+    a.stop();
+    it.ended();
+}
+
+/// Point 9: a move, whose source is lost in the middle of the copy's round and
+/// comes back. The copy is opened in between, and a client writes to it. Its row
+/// stays, and the old copy is not given up for rows it may still have alone:
+/// the round that was cut off left no cursor that says what it applied.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_lost_in_the_middle_of_a_round_keeps_its_copy_and_no_row_goes() {
+    let it = Move::begun("race-source-back", Writes::AsRouted).await;
+    it.a.report_all().await.unwrap();
+    let hook = Arc::downgrade(&it);
+    it.c.set_before_complete(Some(Arc::new(move || {
+        let it = hook.upgrade().unwrap();
+        Box::pin(async move { late_rows_of_a(&it, false).await })
+    })));
+    let _ = it.c.run_once().await;
+    it.c.set_before_complete(None);
+    it.a.register().await.unwrap();
+    it.a.report_all().await.unwrap();
+    for _ in 0..3 {
+        let _ = it.c.run_once().await;
+        let _ = it.a.run_once().await;
+    }
+    let texts = it.texts_of_c().await;
+    for text in it.taken.lock().unwrap().iter() {
+        assert!(
+            texts.contains(text),
+            "{text:?}, written to c as primary, is gone"
+        );
+    }
+    assert!(it.a.shard_addr("s0").is_some(), "the old copy was given up");
+    it.a.stop();
+    it.ended();
+}
+
+/// Seed 21 of the random clusters: `c` has applied all of `a`'s rows when the
+/// opening cuts its round off, before it moves its cursor. Its copy action ends
+/// by itself all the same: `a` holds no more than `c` held when it opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_move_cut_off_by_the_opening_ends_by_itself() {
+    let it = Move::to_come("race-cut-off", Writes::AsRouted, 2).await;
+    it.a.report_all().await.unwrap();
+    let hook = Arc::downgrade(&it);
+    it.c.set_before_complete(Some(Arc::new(move || {
+        let it = hook.upgrade().unwrap();
+        Box::pin(async move { applied_and_cut_off(&it).await })
+    })));
+    let _ = it.c.run_once().await;
+    it.c.set_before_complete(None);
+    assert_eq!(it.primary().await, "c");
+    it.a.register().await.unwrap();
+    for _ in 0..3 {
+        let _ = it.c.run_once().await;
+    }
+    let plan = it.plan().await;
+    assert!(
+        plan.actions.is_empty(),
+        "the action does not end: {:?}",
+        plan.actions
+    );
+    *it.tried.lock().unwrap() += 1;
+    let texts = it.texts_of_c().await;
+    assert_eq!(texts.last().map(String::as_str), Some("document only in a"));
+    it.a.stop();
+    it.ended();
+}
+
+/// The first time it runs: `a` takes a row, `c`'s catch-up applies it and moves
+/// no cursor, the plane loses `a`, and the lead loop opens `c`.
+async fn applied_and_cut_off(it: &Move) {
+    if it.primary().await == "c" {
+        return;
+    }
+    add_rows(&it.old_addr, &["only in a".into()]).await.unwrap();
+    let placed = it.c.placed("s0").unwrap();
+    let cursor = crate::replication::ReplicaCursor {
+        primary: it.old_addr.clone(),
+        replica: it.c.shard_addr("s0").unwrap(),
+        wal_generation: placed.cursor_generation,
+        clock: placed.cursor_clock,
+        log_id: placed.cursor_log,
+    };
+    let turn = it.c.served("s0").unwrap().node.follow_turn();
+    crate::replication::sync_once_within(&cursor, Default::default(), turn)
+        .await
+        .unwrap();
+    it.lose(&it.a).await;
+    assert_eq!(it.primary().await, "c");
+    it.c.lead_once().await.unwrap();
 }
