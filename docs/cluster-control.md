@@ -316,9 +316,13 @@ The command fails while anything is in the shard's place
 (`<root>/shards/<shard_id>`); move that away first. It writes a removal record
 and a separate give-up mark (`<root>/given_up/<shard_id>`), and the node reports
 the copy as `removed` and `given_up` with its next report, also when it had
-reported the removal before. Unless another copy has all that the primary last
-reported, the furthest ready replica in its log then takes over (see the moves
-section). What only this copy had is lost then. The command cannot count those
+reported the removal before or the plane had the copy as not ready. Unless
+another copy has all that the primary last reported, the furthest ready replica
+in its log then takes over (see the moves section). While such a copy is on
+record and not removed, the shard waits for it and the plan names its node. If
+that node is being emptied it takes no primary and `ForcePromoteReplica` cannot
+choose it either: restart its agent, which registers the node as active again,
+or force another copy. What only this copy had is lost then. The command cannot count those
 records, since it does not see the other copies; it says so, and the plan's
 `forced_promotions` entry for the shard states the number, or that it is unknown,
 once a replica has taken over.
