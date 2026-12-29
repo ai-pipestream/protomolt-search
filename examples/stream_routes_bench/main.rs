@@ -20,10 +20,13 @@
 //!
 //! `--store=disk` serves segments flushed to disk, whose BM25 skips by
 //! block bounds; `--store=memory` serves rows that no flush has sealed yet.
-//! `--routes=BM25` and `--slow=far` leave out the other rows. The streamed
+//! `--over=relay` asks a relay over the shards instead, placed so that the
+//! first half of them holds the low values of a column, with a filter on the
+//! high ones: those shards have nothing to scan. `--routes=BM25` and `--slow=far` leave out the other rows. The streamed
 //! arm is a streaming coordinator as it is by default, which asks for one
 //! answer where a shard walks a graph; `--stream-hnsw=true` streams walks.
 
+mod placed;
 mod shard;
 mod slow;
 
@@ -55,6 +58,8 @@ struct Args {
     routes: Vec<String>,
     /// Names from [`SLOW`], or none for all of them.
     slow: Vec<String>,
+    /// Whether a relay stands before the shards, and a filter rules out half.
+    over_relay: bool,
     /// Whether the streamed arm streams graph walks.
     stream_hnsw: bool,
 }
@@ -114,6 +119,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
         },
         routes: chosen(args, "routes", &ROUTES.map(|(name, _)| name))?,
         slow: chosen(args, "slow", &SLOW)?,
+        over_relay: match value(args, "over") {
+            Ok("relay") => true,
+            Ok(other) => return Err(format!("--over={other}: want relay")),
+            Err(_) => false,
+        },
         stream_hnsw: match value(args, "stream-hnsw") {
             Ok("true") => true,
             Ok("false") => false,
@@ -149,8 +159,19 @@ impl Route {
 
 type Rows = Vec<(u64, u32)>;
 
-async fn ask(at: &CoordinatorServiceImpl, route: Route, query: (&[f32], &str), k: u32) -> Rows {
-    let (vector, text) = query;
+#[derive(Clone, Copy)]
+struct Query<'a> {
+    vector: &'a [f32],
+    text: &'a str,
+    filter: &'a str,
+}
+
+async fn ask(at: &CoordinatorServiceImpl, route: Route, query: Query<'_>, k: u32) -> Rows {
+    let Query {
+        vector,
+        text,
+        filter,
+    } = query;
     let failed = |e: tonic::Status| panic!("the search failed: {e}");
     match route {
         Route::Vector(_) => {
@@ -159,6 +180,7 @@ async fn ask(at: &CoordinatorServiceImpl, route: Route, query: (&[f32], &str), k
                 embedding_model: TEST_MODEL.into(),
                 vector: vector.to_vec(),
                 k,
+                filter: filter.into(),
                 ..Default::default()
             };
             let answer = at.search(Request::new(request)).await;
@@ -171,6 +193,7 @@ async fn ask(at: &CoordinatorServiceImpl, route: Route, query: (&[f32], &str), k
             let request = Bm25SearchRequest {
                 text: text.into(),
                 k,
+                filter: filter.into(),
                 analysis: Some(body_spec()),
                 ..Default::default()
             };
@@ -189,6 +212,7 @@ async fn ask(at: &CoordinatorServiceImpl, route: Route, query: (&[f32], &str), k
                 analysis: Some(body_spec()),
                 vector: vector.to_vec(),
                 k,
+                filter: filter.into(),
                 legs: Some(HybridLegOptions {
                     fusion_mode: mode as i32,
                     leg_k: k,
@@ -223,14 +247,15 @@ async fn compare(
     let mut rows = 0;
     // One untimed pass warms connections and page cache.
     for arm in arms {
-        ask(arm, route, (&run.vectors[..run.dim], &run.texts[0]), run.k).await;
+        let first = run.queries().next().expect("at least one query");
+        ask(arm, route, first, run.k).await;
     }
-    for (n, (vector, text)) in run.vectors.chunks(run.dim).zip(run.texts).enumerate() {
+    for (n, query) in run.queries().enumerate() {
         let mut answers = [Rows::new(), Rows::new()];
         for turn in 0..2 {
             let arm = (n + turn) % 2;
             let started = Instant::now();
-            answers[arm] = ask(arms[arm], route, (vector, text), run.k).await;
+            answers[arm] = ask(arms[arm], route, query, run.k).await;
             times[arm].push(started.elapsed());
         }
         differ += usize::from(answers[0] != answers[1]);
@@ -257,8 +282,21 @@ async fn compare(
 struct Run<'a> {
     vectors: &'a [f32],
     texts: &'a [String],
+    filter: &'a str,
     dim: usize,
     k: u32,
+}
+
+impl<'a> Run<'a> {
+    fn queries(self) -> impl Iterator<Item = Query<'a>> {
+        let filter = self.filter;
+        let vectors = self.vectors.chunks(self.dim);
+        vectors.zip(self.texts).map(move |(vector, text)| Query {
+            vector,
+            text,
+            filter,
+        })
+    }
 }
 
 /// The two arms over `addrs`: one answer per shard, and streamed.
@@ -296,7 +334,22 @@ async fn measure(args: &Args) -> Result<(), String> {
             if !args.slow.is_empty() && !args.slow.iter().any(|one| one == slow) {
                 continue;
             }
-            let [one, streamed] = arms(addrs.clone(), args.stream_hnsw);
+            let relay = match args.over_relay {
+                true => Some(placed::start_relay(addrs).await?),
+                false => None,
+            };
+            let filter = relay.as_ref().map_or("", |relay| &relay.filter);
+            let addrs = relay
+                .as_ref()
+                .map_or(addrs.clone(), |r| vec![r.addr.clone()]);
+            let [one, streamed] = arms(addrs, args.stream_hnsw);
+            let mut run = Run {
+                vectors: &vectors,
+                texts: &texts,
+                filter,
+                dim: args.dim,
+                k: 1,
+            };
             let _busy = (slow == "busy").then(|| Busy::start(last.pid()));
             for (name, route) in ROUTES.into_iter().filter(|(_, r)| r.backend() == backend) {
                 if !args.routes.is_empty() && !args.routes.iter().any(|one| one == name) {
@@ -304,17 +357,12 @@ async fn measure(args: &Args) -> Result<(), String> {
                 }
                 // A text's term statistics are fetched once and then held, so
                 // the arm that asks for a text first would pay for both.
-                for (vector, text) in vectors.chunks(args.dim).zip(&texts) {
-                    ask(&one, route, (vector, text), 1).await;
-                    ask(&streamed, route, (vector, text), 1).await;
+                for query in run.queries() {
+                    ask(&one, route, query, 1).await;
+                    ask(&streamed, route, query, 1).await;
                 }
                 for &k in &args.ks {
-                    let run = Run {
-                        vectors: &vectors,
-                        texts: &texts,
-                        dim: args.dim,
-                        k,
-                    };
+                    run.k = k;
                     compare((slow, name), [&one, &streamed], route, run).await;
                 }
             }
