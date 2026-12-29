@@ -8,11 +8,16 @@
 //! does anything else.
 //!
 //! The nodes do what `NodeAgent` does: they work through the actions of one
-//! plan before they ask for the next, ask again right before they remove a
-//! copy, and refuse to remove a primary, or a copy while the plane counts on
-//! another one of theirs with some of its rows that is not ready. A closed copy
-//! they neither remove nor replace. Every cluster has a seed of its own, so a
-//! failure names one that shows it again.
+//! plan before they ask for the next, see right before each whether the plane
+//! still has it, and refuse to remove a primary, or a copy while the plane
+//! counts on another one of theirs with some of its rows that is not ready. A
+//! copy that is closed or in their configuration they neither remove nor
+//! replace. A shard that is to move takes writes until the copy on the other
+//! node has caught up, and that copy has each of them, although nodes go by
+//! plans that others have overtaken, and clients by routes that were published
+//! long ago. What a node says to the plane can be lost, late or come twice.
+//! Every cluster has a seed of its own, so a failure names one that shows it
+//! again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,8 +26,16 @@ use crate::pb::{ClusterNode, ClusterNodeState, ClusterPlan, PlacementAction};
 
 mod closed;
 mod disk;
+mod late;
+mod lease;
+mod moves;
 mod nightly;
+mod refused;
+mod routes;
+mod tally;
 mod work;
+
+use self::tally::Tally;
 
 /// At least so many, and more until each way that a copy goes came up.
 const CLUSTERS: u64 = 300;
@@ -38,6 +51,8 @@ const SPLITS: u64 = 6;
 const NODES: usize = 4;
 /// Longer than a lease.
 const LONG: u64 = 11_000;
+/// How often a node that reaches the plane renews its lease.
+const RENEWED: u64 = 3_000;
 
 /// Whole numbers in a fixed order (splitmix64).
 struct Dice(u64);
@@ -67,6 +82,8 @@ enum Reach {
 
 struct Node {
     lease: NodeLease,
+    /// How often the plane has taken it for lost before.
+    losses: usize,
     reach: Reach,
     /// The copies on its disk, by shard. One that is broken is not ready.
     disk: BTreeMap<String, ShardReplicaState>,
@@ -74,26 +91,13 @@ struct Node {
     removed: BTreeSet<String>,
     /// It has another disk, and nobody has said yet that the copies are lost.
     has_lost_its_disk: bool,
-    /// What it has left to do of the plan it asked for last.
+    /// The plan that it asked for last and has not begun to go by.
+    seen: Option<ClusterPlan>,
+    /// What it has left to do of the plan before.
     round: Vec<PlacementAction>,
-}
-
-/// What the clusters went through, to see that they went through enough.
-#[derive(Default, Debug)]
-struct Tally {
-    splits: u64,
-    copies: u64,
-    leftovers_removed: u64,
-    replaced_removed: u64,
-    /// Removals of a plan that the plane no longer listed when the node asked
-    /// again.
-    not_listed_any_more: u64,
-    /// Removals that waited because the plane counted on another copy of the
-    /// node that was not ready.
-    not_ready_after_all: u64,
-    /// Copies that the plane counted on and the node had removed.
-    missed: u64,
-    closed: u64,
+    /// What it has done and not told the plane yet.
+    done: Option<(PlacementAction, Vec<ShardReplicaState>)>,
+    writes: BTreeMap<String, moves::Writes>,
 }
 
 struct Cluster {
@@ -102,10 +106,19 @@ struct Cluster {
     nodes: Vec<Node>,
     now: u64,
     named: usize,
+    /// The writes that each node had last of each shard, also of what is lost.
+    had: refused::Had,
     split_sources: BTreeSet<String>,
-    /// How often each copy was made since the nodes were left in peace.
-    copied: BTreeMap<u64, usize>,
+    /// How often each node copied each shard since they were left in peace.
+    copied: BTreeMap<(String, String), usize>,
+    /// The nodes and shards that a route has led to.
+    led_to: BTreeSet<(String, String)>,
     closed_primaries: BTreeSet<closed::ClosedPrimary>,
+    /// Which node had the primary copy of each shard at the last look.
+    led_by: BTreeMap<String, String>,
+    /// Which node took over which shard from which one.
+    moved: BTreeMap<(String, String), String>,
+    wire: late::Wire,
     tally: Tally,
     told: String,
 }
@@ -115,6 +128,7 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         replication_factor: 1 + dice.below(3),
         split_rows: SPLIT_ROWS,
         compact_segments: u32::MAX,
+        compact_tombstone_ppm: u32::MAX,
         ..Default::default()
     };
     let mut cluster = Cluster {
@@ -123,16 +137,23 @@ fn cluster_of(seed: u64, dice: &mut Dice) -> Cluster {
         nodes: Vec::new(),
         now: 1_000,
         named: 0,
+        had: Default::default(),
         split_sources: BTreeSet::new(),
         copied: BTreeMap::new(),
+        led_to: BTreeSet::new(),
         closed_primaries: BTreeSet::new(),
+        led_by: BTreeMap::new(),
+        moved: BTreeMap::new(),
+        wire: late::Wire::new(!seed),
         tally: Tally::default(),
     };
     for _ in 0..2 + dice.below(3) {
         cluster.join();
     }
     let root = ShardReplicaState {
+        addr: work::addr("n1", "root"),
         slot_limit: Some(1 << 20),
+        configured: dice.one_in(3),
         ..replica_state("root", ShardReplicaRole::Primary, 60, 1, 0..=u64::MAX)
     };
     cluster.nodes[0].disk.insert("root".into(), root);
@@ -159,70 +180,42 @@ impl Cluster {
         self.tell(format!("{id} joins,"));
         self.nodes.push(Node {
             lease,
+            losses: 0,
             reach: Reach::Everyone,
             disk: BTreeMap::new(),
             removed: BTreeSet::new(),
             has_lost_its_disk: false,
+            seen: None,
             round: Vec::new(),
+            done: None,
+            writes: BTreeMap::new(),
         });
     }
 
-    /// Time passes. The nodes that reach the plane renew their leases, and the
-    /// plane goes over its record.
+    /// Time passes. The nodes that reach the plane renew their leases before those
+    /// end, and the plane goes over its record.
     fn pass(&mut self, ms: u64) {
-        self.now += ms;
-        for node in &mut self.nodes {
-            if node.reach == Reach::Everyone {
-                let id = node.lease.node_id.clone();
-                let request = RenewNodeLeaseRequest {
-                    node_id: id.clone(),
-                    lease_token: node.lease.lease_token,
-                    lease_ms: 10_000,
-                    ..Default::default()
-                };
-                let renewed = self.plane.renew(request, self.now);
-                let again = |_| register(&self.plane, &id, &format!("http://{id}"), &id, self.now);
-                node.lease = renewed.unwrap_or_else(again);
+        for _ in 0..ms / RENEWED {
+            self.renew_all(RENEWED);
+        }
+        self.renew_all(ms % RENEWED);
+    }
+
+    fn renew_all(&mut self, after: u64) {
+        self.now += after;
+        for at in 0..self.nodes.len() {
+            if self.nodes[at].reach == Reach::Everyone {
+                self.renew(at);
             }
         }
         self.plane.reconcile(false, self.now).unwrap();
+        self.mend_new_primaries();
+        self.assert_routed();
+        self.a_late_one_arrives();
     }
 
     fn plan(&self) -> ClusterPlan {
         self.plane.plan().unwrap()
-    }
-
-    /// Whether the nodes that are not lost have every row of this range, maybe
-    /// each in another shard.
-    fn is_on_disk(&self, lo: u64, hi: u64) -> bool {
-        let copies = self.nodes.iter().flat_map(|node| node.disk.values());
-        let whole: Vec<_> = copies.filter(|one| one.ready).collect();
-        let mut next = lo;
-        loop {
-            let of_next = |one: &&&ShardReplicaState| (one.hash_lo..=one.hash_hi).contains(&next);
-            let furthest = whole.iter().filter(of_next).map(|one| one.hash_hi).max();
-            match furthest {
-                None => return false,
-                Some(end) if end >= hi => return true,
-                Some(end) => next = end + 1,
-            }
-        }
-    }
-
-    /// A primary has more rows now than one shard may have.
-    fn grow(&mut self, dice: &mut Dice) {
-        let primary = ShardReplicaRole::Primary as i32;
-        let mut primaries = self.plan().replicas;
-        primaries.retain(|one| one.role == primary);
-        if self.tally.splits >= SPLITS || primaries.is_empty() {
-            return;
-        }
-        let grown = &primaries[dice.below(primaries.len())];
-        let mut nodes = self.nodes.iter_mut();
-        let node = nodes.find(|one| one.lease.node_id == grown.node_id);
-        if let Some(held) = node.and_then(|one| one.disk.get_mut(&grown.shard_id)) {
-            held.rows = SPLIT_ROWS + 1;
-        }
     }
 
     /// One of the node's copies that are not the primary breaks.
@@ -263,6 +256,7 @@ impl Cluster {
         let node = &mut self.nodes[at];
         node.reach = reach;
         node.round.clear();
+        node.done = None;
         let told = format!("{} reaches {reach:?},", node.lease.node_id);
         self.tell(told);
     }
@@ -280,10 +274,28 @@ impl Cluster {
         self.pass(1);
     }
 
+    /// The node is slow, and the others do what they have to while it still goes
+    /// by the plan of before.
+    fn the_others_go_on(&mut self, at: usize, dice: &mut Dice) {
+        let others: Vec<_> = (0..self.nodes.len()).filter(|other| *other != at).collect();
+        for &other in &others {
+            if self.nodes[other].reach != Reach::Everyone {
+                self.reach(other, Reach::Everyone);
+            }
+        }
+        self.pass(1);
+        for _ in 0..4 {
+            for &other in &others {
+                self.work(other, dice);
+            }
+        }
+    }
+
     /// Every node that is not lost comes back, as does each that stops, and they
     /// work until there is nothing left to do.
     fn settle(&mut self, dice: &mut Dice) {
         self.copied.clear();
+        self.wire.is_good = true;
         for _ in 0..SETTLED {
             for at in 0..self.nodes.len() {
                 if self.nodes[at].reach != Reach::Everyone {
@@ -295,6 +307,9 @@ impl Cluster {
             self.pass(1);
             for at in 0..self.nodes.len() {
                 self.work(at, dice);
+                if self.nodes[at].seen.is_some() || self.nodes[at].done.is_some() {
+                    self.work(at, dice);
+                }
             }
         }
         let mut times = self.copied.values();
@@ -320,27 +335,34 @@ impl Cluster {
     }
 
     /// Searches go to a primary that has its rows, wherever an active node has
-    /// them.
+    /// them. A copy that is behind the primary does not have them: it takes
+    /// over only when forced.
     fn assert_served(&self) {
         let plan = self.plan();
         for primary in &plan.replicas {
             if primary.role() != ShardReplicaRole::Primary || !primary.ready {
                 continue;
             }
+            let acknowledged = self.acknowledged(&primary.node_id, &primary.shard_id);
             let has_it = |node: &&ClusterNode| {
                 let mut nodes = self.nodes.iter();
                 let it = nodes.find(|one| one.lease.node_id == node.node_id);
                 let held = it.and_then(|it| it.disk.get(&primary.shard_id));
-                node.state() == ClusterNodeState::Active && held.is_some_and(|held| held.ready)
+                let writes = self.writes_on(&node.node_id, &primary.shard_id);
+                let has_rows =
+                    |held: &ShardReplicaState| held.ready && writes.is_superset(&acknowledged);
+                node.state() == ClusterNodeState::Active && held.is_some_and(has_rows)
             };
             let holding = plan.nodes.iter().filter(has_it).map(|node| &node.node_id);
             let holding: Vec<_> = holding.collect();
             assert!(
                 holding.is_empty() || holding.contains(&&primary.node_id),
-                "{} is on {holding:?}, but the primary is {}\n{}",
+                "{} is on {holding:?}, but the primary is {}\n{}\n{:?}\n{:?}",
                 primary.shard_id,
                 primary.node_id,
-                self.told
+                self.told,
+                plan.actions,
+                plan.refused_actions
             );
         }
     }
@@ -357,12 +379,19 @@ impl Cluster {
                 if kind == Some(PlacementActionKind::DropReplica) && dice.one_in(10) {
                     self.break_a_copy(at, dice);
                 }
+                if self.nodes[at].seen.is_some() && dice.one_in(6) {
+                    self.the_others_go_on(at, dice);
+                }
                 self.work(at, dice);
+                if dice.one_in(4) {
+                    self.the_new_node_is_away(at, dice);
+                }
                 if self.nodes[at].reach != before && dice.one_in(2) {
                     self.the_others_leave(at);
                 }
             }
-            68..=75 => self.grow(dice),
+            68..=71 => self.grow(dice),
+            72..=75 => self.write(dice),
             76..=79 if self.nodes.len() > 1 => {
                 let left = [Reach::Nodes, Reach::Nobody][dice.below(2)];
                 self.reach(at, left);
@@ -374,7 +403,8 @@ impl Cluster {
                 self.tell(format!("{} IS LOST,", lost.lease.node_id));
                 self.pass(LONG);
             }
-            88..=89 if self.nodes.len() < NODES => self.join(),
+            88 if self.nodes.len() < NODES => self.join(),
+            89 => self.fill_the_disk(at),
             90 => self.break_a_copy(at, dice),
             91 => self.drain(at),
             92..=93 => self.pass(LONG),
@@ -382,36 +412,9 @@ impl Cluster {
             95 => self.come_back_with_another_disk(at),
             96 => self.close_a_copy(at, dice),
             97 => self.open_all(at),
+            98 => self.compact(at, dice),
             _ => self.pass(1 + dice.below(3_000) as u64),
         }
-    }
-}
-
-impl Tally {
-    fn add(&mut self, one: &Tally) {
-        self.splits += one.splits;
-        self.copies += one.copies;
-        self.leftovers_removed += one.leftovers_removed;
-        self.replaced_removed += one.replaced_removed;
-        self.not_listed_any_more += one.not_listed_any_more;
-        self.not_ready_after_all += one.not_ready_after_all;
-        self.missed += one.missed;
-        self.closed += one.closed;
-    }
-
-    /// Whether each way that a copy goes, or stays after all, came up.
-    fn is_enough(&self) -> bool {
-        let ways = [
-            self.splits,
-            self.copies,
-            self.leftovers_removed,
-            self.replaced_removed,
-            self.not_listed_any_more,
-            self.not_ready_after_all,
-            self.missed,
-            self.closed,
-        ];
-        ways.iter().all(|&times| times > 10)
     }
 }
 
@@ -435,9 +438,13 @@ fn play(seed: u64) -> Tally {
         cluster.something_happens(&mut dice);
         cluster.assert_one_primary();
         cluster.assert_closed_primaries_stay();
+        cluster.assert_new_primaries_are_there();
     }
     cluster.settle(&mut dice);
+    cluster.assert_refused_copies_lack_writes();
     cluster.assert_served();
     cluster.assert_all_open();
+    cluster.assert_writes_go_on();
+    cluster.assert_emptied();
     cluster.tally
 }
