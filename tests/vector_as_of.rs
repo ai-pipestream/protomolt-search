@@ -26,6 +26,8 @@ mod ruled_out_down;
 mod scanned_then_down;
 #[path = "vector_as_of/shard_reads.rs"]
 mod shard_reads;
+#[path = "vector_as_of/word_beginnings.rs"]
+mod word_beginnings;
 
 use std::sync::Arc;
 
