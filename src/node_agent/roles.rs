@@ -211,6 +211,9 @@ impl NodeAgent {
                 continue;
             };
             let led = self.take_the_lead(&shard, plan).await;
+            // Also after a failure: an older plan must not undo a lead that got
+            // part of the way. No path does today (each error of take_the_lead
+            // comes before the shard's role changes), so this is defence.
             role.decided(plan);
             if let Err(error) = led {
                 failed.push(format!("lead {shard_id:?}: {error}"));

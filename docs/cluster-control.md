@@ -520,14 +520,22 @@ wrote. Drain the node, or make another copy the primary with
 `ForcePromoteReplica`, and install the image on this one after it follows.
 
 When the opening cuts a catch-up off, the cursor can stay behind what the copy has
-applied. The agent writes down what the copy held as it opened (`opened_with`: its
-vector slots, document slots and deleted rows), and the copy action of the old
-primary ends when that node holds no more than that.
+applied. The agent writes down the log the copy followed (its identity and
+generation) and what the copy held from it as it opened (`opened_with`: vector
+slots, document slots and deleted rows). The copy action of the old primary gives
+that node up when it still writes the same log and holds exactly those counts.
+Within one log the node only appends, and every record with data moves a count, so
+equal counts mean it has nothing that the copy lacks. After a compaction, a
+restart that cut records, or a restore, the node writes another log and the
+counts say nothing: its copy stays, and the agent's error for the action names
+both logs. It waits for an operator then, as it did before this check.
 
 ### Control states
 
 Each control state draws an identity when it is made (`control_history` in every
-plan), and a restored state file keeps the one it had. A node agent follows one
+plan), and a restored state file keeps the one it had. A state file without one
+was written before identities, and the control service refuses it, naming the
+file and the way out (add a new random `state_id` with every service stopped). A node agent follows one
 state at a time. It writes the identity of the state it follows, and of those it
 has left, to `control-states.toml` under the collection's root, and syncs that
 before a plan of a new state decides anything. A plan of a state it has left

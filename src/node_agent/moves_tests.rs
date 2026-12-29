@@ -298,7 +298,7 @@ async fn a_copy_that_took_over_from_a_lost_node_replaces_the_old_one() {
             assert_eq!(it.moved().await, *it.taken.lock().unwrap());
         } else {
             let error = completed.unwrap_err();
-            assert!(error.contains("that the primary lacks"), "{error}");
+            assert!(error.contains("that the primary may lack"), "{error}");
             assert_eq!(it.a.shard_ids(), ["s0"]);
         }
         assert_eq!(it.primary().await, "c");

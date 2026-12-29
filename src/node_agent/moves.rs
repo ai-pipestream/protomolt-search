@@ -30,6 +30,7 @@ use crate::replication::{is_behind_within, ReplicaCursor};
 use super::files::{is_absent, remove_mark};
 use super::host::node_health;
 use super::reports::Turn;
+use super::state::OpenedWith;
 use super::state::{check_path_component, collection_root, load_toml, publish_toml, MOVES_DIR};
 use super::{NodeAgent, PlacedShard, ServedShard};
 
@@ -264,7 +265,10 @@ impl NodeAgent {
     /// caller holds the shard's [`super::roles::Role`].
     pub(super) async fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
         let placed = self.placed(&shard.shard_id);
-        let followed = placed.as_ref().is_some_and(|placed| !placed.leads);
+        let followed = placed
+            .as_ref()
+            .filter(|placed| !placed.leads)
+            .map(|placed| (placed.cursor_log.clone(), placed.cursor_generation));
         let wrote = placed.is_some_and(|placed| !placed.leads || !placed.open);
         if wrote {
             self.update_placed(&shard.shard_id, |placed| {
@@ -277,7 +281,17 @@ impl NodeAgent {
         let held = led.map_err(|error| format!("open the shard: {error}"))?;
         // The copy leads from here on, so no error. Without the counts the copy
         // action of the old primary waits for an operator, as it did before.
-        if let Some(held) = held.filter(|_| followed) {
+        let opened = held
+            .zip(followed)
+            .filter(|((vectors, documents, _), _)| vectors + documents > 0);
+        if let Some(((vector_slots, document_slots, deleted), (log, generation))) = opened {
+            let held = OpenedWith {
+                log,
+                generation,
+                vector_slots,
+                document_slots,
+                deleted,
+            };
             let noted = |placed: &mut PlacedShard| placed.opened_with = Some(held);
             if let Err(error) = self.update_placed(&shard.shard_id, noted) {
                 eprintln!(
@@ -408,11 +422,13 @@ impl NodeAgent {
             log_id: placed.cursor_log.clone(),
         };
         let behind = is_behind_within(&cursor, self.keepalive()).await?;
-        if behind && !self.holds_all_of(&placed, addr).await? {
-            return Err(format!(
-                "node {from:?} has taken writes for shard {shard_id:?} that the primary lacks, so \
-                 the old copy there is not given up"
-            ));
+        if behind {
+            if let Some(why) = self.why_the_source_has_more(&placed, addr).await? {
+                return Err(format!(
+                    "node {from:?} has taken writes for shard {shard_id:?} that the primary may \
+                     lack ({why}), so the old copy there is not given up"
+                ));
+            }
         }
         let mut turn = self.turn().await;
         let Some(mut output) = self.replica_state(&shard, plan).await? else {
@@ -425,20 +441,42 @@ impl NodeAgent {
 }
 
 impl NodeAgent {
-    /// Whether the copy held all that the node at `addr` has when it began to
-    /// take rows from clients. A catch-up that the opening cut off leaves the
-    /// cursor behind what it applied, and the counts say what the cursor does
-    /// not.
-    async fn holds_all_of(&self, placed: &PlacedShard, addr: &str) -> Result<bool, String> {
-        let Some(held) = placed.opened_with else {
-            return Ok(false);
+    /// Why the node at `addr` may have rows that the copy lacks, if it may. A
+    /// catch-up that the opening cut off leaves the cursor behind what the copy
+    /// applied; [`OpenedWith`] says why the counts in the same log tell what the
+    /// cursor does not, and why they tell nothing in another.
+    async fn why_the_source_has_more(
+        &self,
+        placed: &PlacedShard,
+        addr: &str,
+    ) -> Result<Option<String>, String> {
+        let Some(held) = &placed.opened_with else {
+            return Ok(Some("its log goes on past the cursor".to_string()));
         };
         let source = node_health(addr, self.keepalive()).await?;
-        Ok((
+        if !source.wal_clocked
+            || source.wal_log_id != held.log
+            || source.wal_generation != held.generation
+        {
+            return Ok(Some(format!(
+                "it writes log {:?} generation {} now, and the primary opened on log {:?} \
+                 generation {}: a compaction, restart or restore since, so its rows can't be \
+                 counted against the primary's",
+                source.wal_log_id, source.wal_generation, held.log, held.generation
+            )));
+        }
+        let now = (
             source.num_vectors,
             source.document_slots,
             source.deleted_docs,
-        ) == held)
+        );
+        let then = (held.vector_slots, held.document_slots, held.deleted);
+        Ok((now != then).then(|| {
+            format!(
+                "it holds vector slots, document slots and deleted rows {now:?}, and the primary \
+                 opened with {then:?} of the same log"
+            )
+        }))
     }
 }
 

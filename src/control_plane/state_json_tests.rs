@@ -367,7 +367,7 @@ fn json_duplicate_maps_and_sets_are_refused_instead_of_normalized() {
     replica.shard_id = "s".into();
     replica.node_id = "n".into();
     let replica = serde_json::to_string(&replica).unwrap();
-    let prefix = r#""format":1,"revision":1,"next_token":2,"next_action":10,"topology":{"generation":0,"routes":[]},"history":[]"#;
+    let prefix = r#""format":1,"state_id":"a","revision":1,"next_token":2,"next_action":10,"topology":{"generation":0,"routes":[]},"history":[]"#;
     let cases = [
         (
             "node",
@@ -392,4 +392,35 @@ fn json_duplicate_maps_and_sets_are_refused_instead_of_normalized() {
         let error = serde_json::from_str::<StoredState>(&json).unwrap_err();
         assert!(error.to_string().contains("duplicate"), "{name}: {error}");
     }
+}
+
+/// A state file written before state ids opens nowhere: a new id would make
+/// every node follow an old backup as a newer state. The refusal names the
+/// file and the way out. A plane that makes a new state draws an id, and one
+/// that opens it again keeps that id.
+#[test]
+fn a_state_file_without_an_id_is_refused_by_name() {
+    let dir = std::env::temp_dir().join(format!("control-state-id-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("control.json");
+    let made = DurableControlPlane::open(&path, ControlPolicy::default()).unwrap();
+    let id = made.state.lock().unwrap().state_id.clone();
+    assert_eq!(id.len(), 32, "{id}");
+    drop(made);
+    let again = DurableControlPlane::open(&path, ControlPolicy::default()).unwrap();
+    assert_eq!(again.state.lock().unwrap().state_id, id);
+    drop(again);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value.as_object_mut().unwrap().remove("state_id");
+    std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    let error = DurableControlPlane::open(&path, ControlPolicy::default())
+        .err()
+        .unwrap();
+    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(
+        error.contains("names no state_id") && error.contains("add \"state_id\""),
+        "{error}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -310,3 +310,65 @@ async fn applied_and_cut_off(it: &Move) {
     assert_eq!(it.primary().await, "c");
     it.c.lead_once().await.unwrap();
 }
+
+/// The same cut, and then `a` compacts and takes a row of a client: its three
+/// counts are those that `c` held as it opened again, with rows that `c` lacks.
+/// The compaction started another log, so the copy action does not give `a` up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_compacts_to_the_same_counts_is_not_given_up() {
+    let it = Move::to_come("race-cut-compact", Writes::AsRouted, 2).await;
+    it.a.report_all().await.unwrap();
+    let hook = Arc::downgrade(&it);
+    it.c.set_before_complete(Some(Arc::new(move || {
+        let it = hook.upgrade().unwrap();
+        Box::pin(async move { applied_and_cut_off(&it).await })
+    })));
+    let _ = it.c.run_once().await;
+    it.c.set_before_complete(None);
+    let held = it.c.placed("s0").unwrap().opened_with.unwrap();
+    compact_to_the_same_counts(&it).await;
+    let source = super::host::node_health(&it.old_addr, Default::default())
+        .await
+        .unwrap();
+    let counts = (
+        source.num_vectors,
+        source.document_slots,
+        source.deleted_docs,
+    );
+    assert_eq!(
+        counts,
+        (held.vector_slots, held.document_slots, held.deleted)
+    );
+    assert_ne!(
+        (source.wal_log_id, source.wal_generation),
+        (held.log, held.generation)
+    );
+    it.a.register().await.unwrap();
+    for _ in 0..3 {
+        let _ = it.c.run_once().await;
+    }
+    assert!(
+        !it.plan().await.actions.is_empty(),
+        "a was given up with a row c lacks"
+    );
+    it.a.stop();
+    it.ended();
+}
+
+/// `a` removes its first row, compacts, and takes another from a client.
+async fn compact_to_the_same_counts(it: &Move) {
+    let mut client = NodeServiceClient::connect(it.old_addr.clone())
+        .await
+        .unwrap();
+    let removal = DeleteDocumentsRequest {
+        doc_ids: vec![0],
+        ..Default::default()
+    };
+    client.delete_documents(removal).await.unwrap();
+    let node = it.a.served("s0").unwrap().node;
+    let compact = move || node.compact_shard(&Default::default());
+    tokio::task::spawn_blocking(compact).await.unwrap().unwrap();
+    add_rows(&it.old_addr, &["after the compaction".into()])
+        .await
+        .unwrap();
+}
