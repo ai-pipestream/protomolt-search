@@ -11,16 +11,17 @@ mod ingest;
 
 use std::path::PathBuf;
 
-use common::{fit_calibration, start_empty_node, unit_vectors};
+use common::faulty_node::{serve_faulty, Faults};
+use common::{fit_calibration, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::coordinator::{CoordinatorServiceImpl, ResultMemory};
 use pipestream_search::harness::{self, TEST_MODEL};
 use pipestream_search::node::{Bm25Shard, NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, DenseFilterStrategy, DocLineage, DocumentIdentity,
-    FloorPruneMode, FlushRequest, IntegerValue, SearchRequest, SearchResponse,
+    FloorPruneMode, FlushRequest, IntegerValue, QueryStatus, SearchRequest, SearchResponse,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Store};
 use pipestream_search::vector::{VectorIndex, EMBEDDED_TURBOVEC};
@@ -68,6 +69,8 @@ struct Fleet {
     addrs: Vec<String>,
     servers: Vec<Server>,
     vectors: Vec<f32>,
+    /// Which calls each shard answers.
+    faults: [Faults; SHARDS],
     /// Removed when the fleet is dropped.
     _dir: dir::TestDir,
 }
@@ -97,6 +100,7 @@ impl Fleet {
         let dir = dir::tempdir(tag);
         let vectors = unit_vectors(SHARDS * PER_SHARD, DIM, 0x2079_0001);
         let calibration = fit_calibration(DIM, 4, &vectors);
+        let faults: [Faults; SHARDS] = Default::default();
         let (mut addrs, mut servers) = (Vec::new(), Vec::new());
         for shard in 0..SHARDS {
             let index_path: PathBuf = dir.join(format!("shard-{shard}.tv"));
@@ -110,7 +114,8 @@ impl Fleet {
                 wal: false,
                 ..Default::default()
             };
-            let (addr, server) = start_empty_node(config).await;
+            let node = NodeServiceImpl::new(None, config);
+            let (addr, server) = serve_faulty(node, faults[shard].clone()).await;
             load(&addr, shard, &vectors, &calibration).await;
             addrs.push(addr);
             servers.push(server);
@@ -119,6 +124,7 @@ impl Fleet {
             addrs,
             servers,
             vectors,
+            faults,
             _dir: dir,
         }
     }
@@ -314,6 +320,44 @@ async fn both_routes_answer_every_option_alike_below_a_relay() {
     fleet.stop();
 }
 
+/// Below the relay one shard is away and the other breaks off after its first
+/// rows: the relay has rows, and no finished scan that could say which columns
+/// there are. A filter on a column both shards have is not misspelled for
+/// that. The caller gets the rows there are, as without the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filter_is_not_called_misspelled_when_no_scan_below_a_relay_finished() {
+    let fleet = Fleet::start("search-routes-broken-relay").await;
+    let below = CoordinatorServiceImpl::new(fleet.addrs[..2].to_vec());
+    let flat = below.clone();
+    let (relay, _, server) = harness::start_relay_over(below).await;
+    let over = CoordinatorServiceImpl::new(vec![relay]);
+    let away = tonic::Code::Unavailable;
+    for collapse_parents in [false, true] {
+        let asked = SearchRequest {
+            filter: "year >= 2000".into(),
+            allow_partial_results: Some(true),
+            collapse_parents,
+            ..request(&fleet.vectors[..DIM], 10)
+        };
+        let mut answers = Vec::new();
+        for coordinator in [&flat, &over] {
+            fleet.faults[0].refuse("StreamSearch", away);
+            fleet.faults[1].fail_after_rows(away);
+            answers.push(search(coordinator, asked.clone()).await);
+            fleet.faults[0].heal();
+            fleet.faults[1].heal();
+        }
+        let through_relay = answers.pop().unwrap().unwrap();
+        let without = answers.pop().unwrap().unwrap();
+        assert!(!without.hits.is_empty());
+        assert_eq!(through_relay.hits, without.hits);
+        assert_eq!(through_relay.coverage, without.coverage);
+        assert_eq!(through_relay.status, QueryStatus::Warn as i32);
+    }
+    server.abort();
+    fleet.stop();
+}
+
 /// A node with one row per text of `bytes` bytes.
 async fn texts_node(rows: usize, bytes: usize) -> (String, Server, Vec<f32>) {
     let vectors = unit_vectors(rows, 64, 0x2079_0002);
@@ -352,6 +396,34 @@ async fn texts_of_more_than_64_mib_come_back_over_both_routes() {
         assert_eq!(answer.hits.len(), rows);
         let texts = answer.hits.iter().map(|hit| &hit.rerank_candidate);
         assert!(texts.flatten().all(|held| held.text.len() == bytes));
+    }
+    server.abort();
+}
+
+/// The texts a shard sends after its scan count against the limit too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn texts_past_the_memory_of_the_coordinator_are_refused_by_name() {
+    let (rows, bytes) = (10, 1 << 20);
+    let (addr, server, vectors) = texts_node(rows, bytes).await;
+    for collapse_parents in [false, true] {
+        let asked = SearchRequest {
+            collapse_parents,
+            include_rerank_candidate: true,
+            ..request(&vectors[..64], rows as u32)
+        };
+        for (mib, answered) in [(8, false), (10, true)] {
+            let memory = ResultMemory::new(mib << 20);
+            let coordinator =
+                CoordinatorServiceImpl::new(vec![addr.clone()]).with_result_memory(memory.clone());
+            let answer = search(&coordinator, asked.clone()).await;
+            let case = format!("collapse={collapse_parents} {mib} MiB");
+            assert_eq!(answer.is_ok(), answered, "{case}");
+            if let Err(refused) = answer {
+                assert_eq!(refused.code(), tonic::Code::ResourceExhausted, "{case}");
+                assert!(refused.message().contains("--result-memory-mib"), "{case}");
+            }
+            assert_eq!(memory.used(), 0, "{case}");
+        }
     }
     server.abort();
 }

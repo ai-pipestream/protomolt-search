@@ -231,6 +231,7 @@ impl CoordinatorServiceImpl {
             scope: self.request_scope.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
+            held: self.result_memory.hold(),
             failovers,
             broke_after_scan: None,
         })

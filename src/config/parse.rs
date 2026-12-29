@@ -77,7 +77,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
             query_timeout_ms, allow_partial_results, hedge_delay_ms];
         placement => [placement_column, placement_leaf, placement_tree, derived];
         limits => [max_message_bytes, max_search_message_bytes, max_concurrent_streams,
-            stream_backlog, keepalive, max_k, signal_batch, max_rerank_bytes, demo_query,
+            stream_backlog, result_memory, keepalive, max_k, signal_batch, max_rerank_bytes, demo_query,
             query_dim, save_on_shutdown];
         stream => [stream_search, stream_hnsw, relay, bm25_stream];
         lexical => [analysis_addr, bm25_k1, bm25_b, dense_quality_profile, synonyms,

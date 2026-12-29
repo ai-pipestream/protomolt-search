@@ -23,6 +23,8 @@ mod failover_tests;
 mod late_delivery_tests;
 #[path = "race_exchange_tests.rs"]
 mod race_exchange_tests;
+#[path = "result_memory_tests.rs"]
+mod result_memory_tests;
 #[path = "stale_copy_tests.rs"]
 mod stale_copy_tests;
 
@@ -69,6 +71,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
         copies: vec![Default::default(); 2],
+        held: crate::coordinator::ResultMemory::default().hold(),
     };
     let run = StreamRun {
         query,
