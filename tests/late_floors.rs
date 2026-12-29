@@ -291,3 +291,17 @@ async fn a_sender_that_never_stops_is_reset_and_keeps_its_answer() {
         );
     }
 }
+
+/// A node opens the response to a lexical scan with the first message of it,
+/// but does not keep a client waiting that sends its start only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_opens_its_response_to_a_client_that_has_not_started() {
+    let [node, _] = node_and_relay().await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
+    let start = Words::start(&mut client).await;
+    let (tx, rx) = mpsc::channel(1);
+    let late = async move { tx.send(start).await.unwrap() };
+    let answer = Words::call(client, ReceiverStream::new(rx), late);
+    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await;
+    assert!(answer.expect("the response waits for the start").unwrap());
+}

@@ -24980,6 +24980,9 @@ export const NodeService: GenService<{
    * scoring fingerprint. Cancellation, deadline, transport loss, or a
    * missing shard therefore cannot be mistaken for a complete answer. Flat and fused multi-field
    * block-max scorers both consume the live inclusive floor.
+   * A client sends its start with the call, and floors as they rise, without
+   * waiting for the response to open: a relay opens it after the start, and a
+   * node whose scan is under way opens it with the first message of the scan.
    *
    * @generated from rpc ai.protomolt.search.v1.NodeService.Bm25QueryStream
    */
