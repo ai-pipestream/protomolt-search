@@ -5,9 +5,9 @@ use tonic::{Request, Response, Status};
 use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
 use crate::fusion::{LegBudget, LegCut};
 use crate::metrics::Route;
-use crate::pb::{ShardLegsRequest, ShardLegsResponse};
+use crate::pb::{ShardLegsRequest, ShardLegsResponse, TermStatsRequest};
 use crate::placement::ShardMask;
-use crate::stats_identity::StatsClaim;
+use crate::stats_identity::{stale_stats_epoch_status, StatsClaim};
 
 use super::fanout::{fan_out, Opened};
 use super::merge_util::KnownFlags;
@@ -64,7 +64,9 @@ impl RelayService {
                 .collect();
             let scope = LegScope::new(&opened.frozen, &req);
             let claims = read_claims.as_deref();
-            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout).await?;
+            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout);
+            let unasked = check_unasked_children(&opened, &scope, timeout);
+            let (shares, ()) = tokio::try_join!(shares, unasked)?;
             let (mut merged, receipts, binding) =
                 merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
             let cut = LegCut::raw(req.k as usize, req.tie_complete);
@@ -110,6 +112,44 @@ impl LegScope {
         };
         Self { filters, mask }
     }
+}
+
+/// Refuse the parent's claim when a child `scope` rules out changed since: it
+/// gives no legs, but its share is in the statistics of every score.
+async fn check_unasked_children(
+    opened: &Opened,
+    scope: &LegScope,
+    timeout: Option<std::time::Duration>,
+) -> Result<(), Status> {
+    let unasked = |shard: usize| {
+        let ruled_out = scope.mask.as_ref().is_some_and(|mask| mask.skipped[shard]);
+        ruled_out && opened.claims[shard] != StatsClaim::default()
+    };
+    let version = TermStatsRequest {
+        version_only: true,
+        ..Default::default()
+    };
+    let requests = (0..opened.children.len())
+        .map(|shard| unasked(shard).then(|| version.clone()))
+        .collect();
+    let versions = fan_out(
+        &opened.frozen,
+        &opened.children,
+        requests,
+        timeout,
+        "version read",
+        |mut link, request| async move { link.term_stats(request).await },
+    );
+    for (shard, now) in versions.await? {
+        let now = StatsClaim::required(now.stats_epoch, &now.stats_incarnation)?;
+        if now != opened.claims[shard] {
+            return Err(stale_stats_epoch_status(format!(
+                "relay: child {shard}, which the filter rules out, changed since its statistics \
+                 were read; refetch TermStats"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The legs of every child `scope` keeps, each with its index, and each

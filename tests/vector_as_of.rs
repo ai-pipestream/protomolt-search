@@ -8,6 +8,8 @@ mod common;
 mod dir;
 #[path = "vector_as_of/hybrid.rs"]
 mod hybrid;
+#[path = "vector_as_of/hybrid_shards.rs"]
+mod hybrid_shards;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
 

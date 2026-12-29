@@ -4,6 +4,7 @@ use super::*;
 use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
 use crate::pb::QueryStage;
 use crate::query_status::{both_failed, replica_may_answer};
+use crate::stats_identity::stale_stats_epoch_status;
 
 type VersionRead = (String, crate::pb::TermStatsResponse);
 
@@ -245,6 +246,60 @@ impl CoordinatorServiceImpl {
         }
         let claims = claims.into_iter().map(StatsClaim::enforced).collect();
         (self.clone(), claims)
+    }
+
+    /// This request with a vector scan that each shard refuses unless it still
+    /// stands at its claim in `claims`, for claims that may be out of date.
+    /// Every shard that scanned then stood there during the request, so
+    /// [`Self::reading_at`] may name the counted rows to the calls after it.
+    /// `None` when that would tell nothing: a relay's version is not one of
+    /// its rows, and a clustered provider scans instead of the shards.
+    pub(in crate::coordinator) fn scanning_under(&self, claims: &[StatsClaim]) -> Option<Self> {
+        let counted = claims.iter().all(|claim| claim.naming().as_of().is_some());
+        if self.has_clustered_vectors() || !counted {
+            return None;
+        }
+        let mut reader = self.clone();
+        // A replica is another copy, at a version of its own.
+        reader.replica_addrs.clear();
+        reader.query_read_versions = Some(Arc::new(claims.to_vec()));
+        reader.scans_under_claims = true;
+        Some(reader)
+    }
+
+    /// Refuse a scoring round whose statistics are out of date for a shard
+    /// that `mask` leaves out of it. The shards it asks take their claims with
+    /// the scoring call; the share of one it does not ask is in every score
+    /// too. Runs beside the round, and asks nothing under claims that name
+    /// their rows: the request read those itself.
+    pub(in crate::coordinator) async fn check_unasked_shards(
+        &self,
+        mask: Option<&crate::placement::ShardMask>,
+        claims: &[StatsClaim],
+    ) -> Result<(), Status> {
+        let unasked = |shard: &usize| {
+            mask.is_some_and(|mask| mask.skipped[*shard]) && claims[*shard].as_of().is_none()
+        };
+        let version = TermStatsRequest {
+            version_only: true,
+            visibility: self.document_visibility.clone(),
+            ..Default::default()
+        };
+        let ask = |shard, mut client: crate::link::NodeLink| {
+            let request = self.stats_request_of(shard, version.clone());
+            async move { client.term_stats(request).await }
+        };
+        let shards = (0..self.node_addrs.len()).filter(unasked);
+        let reads = self.ask_shards(QueryStage::Lexical, "statistics version", shards, ask);
+        for (shard, stats) in reads.await? {
+            if StatsClaim::just_read(&stats)? != claims[shard] {
+                return Err(stale_stats_epoch_status(format_args!(
+                    "shard {shard}, which the filter rules out, changed since its statistics \
+                     were read"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether each shard of this request named the rows it held at the pin.

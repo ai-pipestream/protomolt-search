@@ -51,14 +51,23 @@ the text of a row deleted since. This holds for every fusion mode.
   if the shard was written to since, and the statistics are read again, once. If
   it answers, the shard still stood there during the search, so the other calls
   can name those rows and later writes change nothing.
-- A cascade whose scan ran under cached statistics keeps its pool for that second
-  try when rows were only added, and scans again when any were deleted.
+- A cascade scans before it scores, and a shard may have no row in its pool. Under
+  cached statistics its vector scan therefore takes the claims
+  (`StartShardSearch.read_context`), at every shard: a shard written to since
+  refuses before it scans, and the scoring then names the counted rows. No call is
+  added for it.
+- A shard that a placement filter rules out is not scored, but its words count in
+  every score. Under cached statistics it is asked for its version beside the
+  scoring calls, in every mode and in `Bm25Search`. A relay does the same for a
+  child it rules out of `ShardLegs`.
 - `DECOMPOSED` also refuses a round whose lexical leg and vector scan read two
   states of a shard without naming rows. Before, a row written between the two
   could score as if it held none of the terms.
 - A relay names no rows, since each child holds a version of its own, and refuses
   a request that names some. Through a relay, and with a clustered vector
-  provider, writes refuse a hybrid as before.
+  provider, writes refuse a hybrid as before. Candidate scoring then asks every
+  shard, also one without a candidate, whether it still stands at its claim,
+  since its share is in every score.
 - A composite `Query` runs these legs too but still ends with its
   [closing probe](query-read-versions.md), so a write under it refuses it.
 

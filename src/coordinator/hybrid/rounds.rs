@@ -42,11 +42,18 @@ impl CoordinatorServiceImpl {
                 query.legs().fusion_mode != FusionMode::Decomposed || !lexical.terms.is_empty();
             let (reader, claims) = self.reading_at(claims, checked);
             let round = HybridRound::new(query, &lexical, &claims, self.node_addrs.len())?;
-            let result = match query.legs().fusion_mode {
-                FusionMode::TwoLevel => reader.fanout_hybrid_two_level(round).await.map(Some),
-                FusionMode::Decomposed => reader.fanout_hybrid_decomposed(round).await.map(Some),
-                _ => reader.fanout_hybrid_global_rank(round, vector_leg).await,
+            let legs = async {
+                match query.legs().fusion_mode {
+                    FusionMode::TwoLevel => reader.fanout_hybrid_two_level(round).await.map(Some),
+                    FusionMode::Decomposed => {
+                        reader.fanout_hybrid_decomposed(round).await.map(Some)
+                    }
+                    _ => reader.fanout_hybrid_global_rank(round, vector_leg).await,
+                }
             };
+            let mask = self.vector_scan_mask(query.input().filters().tree.as_ref());
+            let unasked = self.check_unasked_shards(mask.as_ref(), &claims);
+            let result = tokio::try_join!(legs, unasked).map(|(fused, ())| fused);
             let spoiled = match &result {
                 Ok(fused) => fused.is_none(),
                 Err(error) => is_stale_stats(error),

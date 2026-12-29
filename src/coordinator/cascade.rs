@@ -1,7 +1,7 @@
 //! Tie-complete vector candidate selection followed by lexical cascade reranking.
 
 use super::hybrid_context::{CascadeQuery, HybridInput};
-use super::lexical_leg::{HybridAnswer, HybridText};
+use super::lexical_leg::{HybridAnswer, HybridText, LexicalLeg};
 use super::*;
 
 type CascadePool = Vec<(u64, u32, f64)>;
@@ -25,13 +25,18 @@ impl CascadeScan {
     }
 }
 
+/// The pool's lexical scores, and each shard's time and scored rows.
+struct CascadeScores {
+    started: std::time::Instant,
+    scores: HashMap<u64, f64>,
+    shards: HashMap<u32, (f32, u32)>,
+}
+
 struct CascadeRescore {
     /// The terms the pool was scored with.
     terms: Vec<String>,
     stats_ms: f32,
-    started: std::time::Instant,
-    scores: HashMap<u64, f64>,
-    shards: HashMap<u32, (f32, u32)>,
+    scored: CascadeScores,
 }
 
 struct CascadeTiming {
@@ -69,11 +74,11 @@ impl CoordinatorServiceImpl {
             pool,
             millis,
         } = scan;
-        let legs_ms = millis + rescore.started.elapsed().as_secs_f32() * 1e3;
+        let legs_ms = millis + rescore.scored.started.elapsed().as_secs_f32() * 1e3;
         let fusion = std::time::Instant::now();
         let hits = rank_cascade(
             pool,
-            &rescore.scores,
+            &rescore.scored.scores,
             &mut candidates.rerank_candidates,
             input.k(),
         );
@@ -167,54 +172,82 @@ impl CoordinatorServiceImpl {
         Ok((result, exec))
     }
 
-    /// Read the statistics, scan for the pool and score it. Statistics just
-    /// read name their rows, and the scan and the scoring then read those.
-    /// Cached ones name none: when a shard was written to since, the scoring
-    /// refuses them and runs again under fresh ones, over the same pool unless
-    /// a row was deleted or numbered anew.
+    /// Read the statistics, scan for the pool and score it, every shard at the
+    /// version its statistics counted. When one was written to since cached
+    /// statistics counted it, all of it runs again under fresh ones.
     async fn cascade_rounds(
         &self,
         query: CascadeQuery<'_>,
         text: &HybridText,
     ) -> Result<(CascadeScan, CascadeRescore), Status> {
         let mut stats_ms = 0.0;
-        let mut scanned: Option<(CascadeScan, Vec<StatsClaim>)> = None;
+        let mut labels = None;
         let mut fresh = false;
         loop {
             let started = std::time::Instant::now();
             let (lexical, claims) = text.resolve(self, fresh).await?;
             stats_ms += started.elapsed().as_secs_f32() * 1e3;
-            let (reader, claims) = self.reading_at(claims, false);
-            let kept = scanned.take().filter(|(_, before)| {
-                let mut shards = claims.iter().zip(before);
-                // A clustered provider's labels outlive a shard's row numbers.
-                self.has_clustered_vectors()
-                    || shards.all(|(now, before)| now.only_adds_to(*before))
-            });
-            let scan = match kept {
-                Some((scan, _)) => scan,
-                None => reader.cascade_scan(query).await?,
-            };
-            let rescoring = std::time::Instant::now();
-            let by_shard = scan.by_shard();
-            let scored = reader.bm25_rescore_round(&lexical, &claims, &by_shard, &[]);
-            match scored.await {
+            let round = self.cascade_round(query, &lexical, claims, &mut labels);
+            match round.await {
                 Err(error) if !fresh && is_stale_stats(&error) => {
                     self.stats_cache.invalidate_all();
                     fresh = true;
-                    scanned = Some((scan, claims));
                 }
                 Err(error) => return Err(error),
-                Ok((scores, shards)) => {
+                Ok((scan, scored)) => {
                     let rescore = CascadeRescore {
                         terms: lexical.terms,
                         stats_ms,
-                        started: rescoring,
-                        scores,
-                        shards,
+                        scored,
                     };
                     return Ok((scan, rescore));
                 }
+            }
+        }
+    }
+
+    /// Statistics just read name their rows, and the scan and the scoring read
+    /// those. Cached ones may be long out of date: the scan goes out under
+    /// their claim, and the shards that take it are scored at the counted
+    /// rows. Through a relay neither is possible, so the scoring asks every
+    /// shard whether it still stands at its claim.
+    ///
+    /// `labels` keeps a clustered provider's scan for a second round: its
+    /// labels outlive a shard's row numbers.
+    async fn cascade_round(
+        &self,
+        query: CascadeQuery<'_>,
+        lexical: &LexicalLeg,
+        claims: Vec<StatsClaim>,
+        labels: &mut Option<CascadeScan>,
+    ) -> Result<(CascadeScan, CascadeScores), Status> {
+        let (mut reader, mut claims) = self.reading_at(claims, false);
+        let unproven = !reader.reads_at_pin;
+        let scan = if let Some(scan) = labels.take() {
+            scan
+        } else if let Some(checked) = reader.scanning_under(&claims).filter(|_| unproven) {
+            let scan = checked.cascade_scan(query).await?;
+            claims = claims.into_iter().map(StatsClaim::naming).collect();
+            (reader, claims) = self.reading_at(claims, true);
+            scan
+        } else {
+            reader.cascade_scan(query).await?
+        };
+        let started = std::time::Instant::now();
+        let by_shard = scan.by_shard();
+        let scored = reader.bm25_rescore_round(lexical, &claims, &by_shard, &[]);
+        match scored.await {
+            Ok((scores, shards)) => {
+                let scored = CascadeScores {
+                    started,
+                    scores,
+                    shards,
+                };
+                Ok((scan, scored))
+            }
+            Err(error) => {
+                *labels = self.has_clustered_vectors().then_some(scan);
+                Err(error)
             }
         }
     }
@@ -302,8 +335,12 @@ fn cascade_debug(
             .shard_hits
             .iter()
             .map(|(shard, hits)| {
-                let (rescore_wall, rescored) =
-                    rescore.shards.get(shard).copied().unwrap_or((0.0, 0));
+                let (rescore_wall, rescored) = rescore
+                    .scored
+                    .shards
+                    .get(shard)
+                    .copied()
+                    .unwrap_or((0.0, 0));
                 HybridShardDebug {
                     shard: *shard,
                     rpc_ms: walls.remove(shard).unwrap_or(0.0) + rescore_wall,

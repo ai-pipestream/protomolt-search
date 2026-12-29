@@ -107,9 +107,15 @@ impl CoordinatorServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard.clone();
-        if self.document_visibility.is_some() || !score_stages.is_empty() {
-            // Empty owners still acknowledge authority and stage columns.
-            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
+        let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
+        let unnamed = |shard: usize| claims[shard].as_of().is_none();
+        if self.document_visibility.is_some()
+            || !score_stages.is_empty()
+            || asked.clone().any(unnamed)
+        {
+            // Empty owners still acknowledge authority and stage columns. One
+            // whose rows are not named also tells that it was not written to
+            // since it was counted: its share is in every score.
             for shard in asked {
                 by_shard.entry(shard as u32).or_default();
             }

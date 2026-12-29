@@ -133,15 +133,6 @@ impl StatsClaim {
         }
     }
 
-    /// Whether every row `earlier` counted is a row of this claim too, under
-    /// the same number: rows were at most added. Unknown, so false, when
-    /// either tells no rows, as a relay's never do.
-    pub(crate) fn only_adds_to(self, earlier: Self) -> bool {
-        let revisions = (self.rows.zip(earlier.rows))
-            .is_some_and(|(now, before)| now.revision == before.revision);
-        revisions && self.incarnation == earlier.incarnation
-    }
-
     /// Responses used by a cache or planner must supply a complete version.
     pub fn required(epoch: u64, incarnation: &[u8]) -> Result<Self, Status> {
         let claim = Self::from_wire(epoch, incarnation)?;

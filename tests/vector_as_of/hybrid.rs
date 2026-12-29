@@ -5,18 +5,22 @@ use pipestream_search::harness;
 use super::*;
 
 /// A coordinator that has cached nothing, over the nodes of `fleet`.
-fn cold(fleet: &Fleet, streams: bool) -> CoordinatorServiceImpl {
+pub(super) fn cold(fleet: &Fleet, streams: bool) -> CoordinatorServiceImpl {
+    cold_over(&fleet.links, streams)
+}
+
+pub(super) fn cold_over(links: &[NodeLink], streams: bool) -> CoordinatorServiceImpl {
     let names = ["in-process://a", "in-process://b"];
     let coordinator = CoordinatorServiceImpl::new(names.map(String::from).to_vec())
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
         .with_stream_search(streams);
-    let links = names.into_iter().zip(&fleet.links);
+    let links = names.into_iter().zip(links);
     links.fold(coordinator, |coordinator, (name, link)| {
         coordinator.with_link(name, link.clone())
     })
 }
 
-fn hybrid(fusion_mode: FusionMode) -> HybridSearchRequest {
+pub(super) fn hybrid(fusion_mode: FusionMode) -> HybridSearchRequest {
     HybridSearchRequest {
         text: "row 5".into(),
         vector: target(),
@@ -81,9 +85,9 @@ fn searches() -> Vec<(
 }
 
 /// Every row of an answer, its scores as bits, and its text if it has one.
-type Answer = Vec<(u64, [u32; 3], Option<String>)>;
+pub(super) type Answer = Vec<(u64, [u32; 3], Option<String>)>;
 
-async fn ask(
+pub(super) async fn ask(
     service: &CoordinatorServiceImpl,
     search: &HybridSearchRequest,
 ) -> Result<Answer, Status> {
