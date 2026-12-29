@@ -3,6 +3,7 @@
 mod analysis;
 mod balance;
 mod closed;
+mod given_up;
 mod late_reports;
 mod leftover_copies;
 mod lost_primaries;

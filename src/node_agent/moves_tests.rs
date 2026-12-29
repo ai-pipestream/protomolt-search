@@ -83,6 +83,7 @@ impl Move {
         fill(&old_addr).await;
         a.register().await.unwrap();
         assert_eq!(a.report_all().await, Ok(1));
+        on_record_as_primary(&mut ClusterControlClient::new(plane.clone()), "s0", "a").await;
         c.register().await.unwrap();
         let it = Arc::new(Self {
             dir,
@@ -482,16 +483,27 @@ async fn three_with_s0_on_b(dir: &Path) -> (ClusterControlClient<Channel>, [Node
     fill(&b.serve_placed(placed).await.unwrap()).await;
     b.register().await.unwrap();
     b.report_all().await.unwrap();
+    on_record_as_primary(&mut control, "s0", "b").await;
+    a.register().await.unwrap();
+    c.register().await.unwrap();
+    (control, agents)
+}
+
+/// Give the plane its record of `node` as the primary of `shard`. A copy placed
+/// by hand has none, and the plane promotes no copy it cannot show holds the
+/// writes a primary took; with one copy there is nothing to lose.
+pub(super) async fn on_record_as_primary(
+    control: &mut ClusterControlClient<Channel>,
+    shard: &str,
+    node: &str,
+) {
     let request = crate::pb::ForcePromoteReplicaRequest {
-        shard_id: "s0".into(),
-        node_id: "b".into(),
+        shard_id: shard.into(),
+        node_id: node.into(),
         accept_record_loss: true,
         ..Default::default()
     };
     control.force_promote_replica(request).await.unwrap();
-    a.register().await.unwrap();
-    c.register().await.unwrap();
-    (control, agents)
 }
 
 /// What each node holds of s0 after step `nth`.

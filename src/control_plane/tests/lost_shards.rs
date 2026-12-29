@@ -259,3 +259,36 @@ fn the_halves_of_a_split_on_a_node_that_is_emptied_are_routed_to() {
     let routes: Vec<_> = plan.topology.iter().map(|route| &route.addr).collect();
     assert_eq!(routes, ["http://a-left", "http://a-right"]);
 }
+
+/// A plane that lost its state meets copies that nodes placed: each reports
+/// as a replica, and the plane has no primary record of either shard. It
+/// promotes neither, publishes no route, and names each shard that waits in the
+/// plan, with ForcePromoteReplica as the way on.
+#[test]
+fn a_new_plane_names_every_placed_shard_it_cannot_give_a_primary() {
+    let plane = DurableControlPlane::in_memory(ControlPolicy {
+        replication_factor: 1,
+        ..Default::default()
+    });
+    let a = join(&plane, "a", 0);
+    for shard in ["left", "right"] {
+        report_replica(&plane, &a, copy_on(&a, shard, ShardReplicaRole::Replica), 0);
+    }
+    let (plan, _) = plane.reconcile(false, 0).unwrap();
+    assert_eq!(plan.topology, []);
+    let mut waiting: Vec<(String, String)> = plan
+        .refused_actions
+        .into_iter()
+        .filter(|refused| refused.kind() == PlacementActionKind::PromoteReplica)
+        .map(|refused| (refused.shard_id, refused.reason))
+        .collect();
+    waiting.sort();
+    let expected = ["left", "right"].map(|shard| {
+        let reason = format!(
+            "shard {shard:?} has no primary record, so no replica can be shown to hold the \
+             writes a primary acknowledged; force one with ForcePromoteReplica"
+        );
+        (shard.to_string(), reason)
+    });
+    assert_eq!(waiting, expected);
+}

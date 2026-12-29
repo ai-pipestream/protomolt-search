@@ -94,8 +94,9 @@ impl DurableControlPlane {
         &self,
         state: &mut StoredState,
         shard_id: &str,
+        now: u64,
     ) -> Result<(), Status> {
-        Self::promote_ready_replica(state, shard_id);
+        Self::promote_ready_replica(state, shard_id, now);
         let primary = state
             .replicas
             .values()
@@ -153,8 +154,10 @@ impl DurableControlPlane {
     /// (`ClusterPlan.refused_actions`). A closed primary keeps its place until
     /// its node's lease ends. One that is to go, because its node is to be
     /// emptied or it moves, hands the shard over ([`super::super::moves`]): it
-    /// can have writes that no replica has, and take more.
-    fn promote_ready_replica(state: &mut StoredState, shard_id: &str) {
+    /// can have writes that no replica has, and take more. A primary an operator
+    /// gave up is replaced by the furthest replica in its log
+    /// ([`Self::take_over_from_given_up`]).
+    fn promote_ready_replica(state: &mut StoredState, shard_id: &str, now: u64) {
         if let Some(refusal) = Self::waits_for_its_primary(state, shard_id) {
             state.refused.push(refusal);
             return;
@@ -182,6 +185,10 @@ impl DurableControlPlane {
             .filter(|replica| !Self::moves_to(state, shard_id, &replica.node_id))
             .collect();
         if candidates.is_empty() {
+            return;
+        }
+        if let Some(given_up) = primary.filter(|primary| Self::given_up(state, primary)) {
+            Self::take_over_from_given_up(state, given_up, &candidates, now);
             return;
         }
         let stays = |replica: &StoredReplica| crate::control_plane::replaced::stays(state, replica);

@@ -314,8 +314,11 @@ which can be running:
 
 The command fails while anything is in the shard's place
 (`<root>/shards/<shard_id>`); move that away first. It writes the same record as
-a removal, so a ready replica on another node takes over with the next report.
-What only this copy had is lost then.
+a removal, so the furthest ready replica in its log takes over with the next
+report (see the moves section). What only this copy had is lost then. The
+command cannot count those records, since it does not see the other copies; it
+says so, and the plan's `forced_promotions` entry for the shard states the number,
+or that it is unknown, once a replica has taken over.
 
 ### Upgrade order
 
@@ -591,8 +594,17 @@ and the worker's log names the reason.
 
 A node can have removed its copy without the plane's knowledge, or an operator has
 stated that the files are lost (`give-up-copy`). It reports the copy as `removed`
-then. Nothing waits for it any more, and a ready replica takes the shard over at
-once.
+then, and nothing waits for it any more. When that copy is the primary and the plan
+lists no removal of it (the plane never lists one of a primary, and its own
+removals stay listed until they end), the plane takes it as given up by the
+operator: the ready replica furthest along in the log the primary last reported
+takes over at once, ahead of the first to report, and `forced_promotions` records
+it with the records given up, the primary's last clock minus the replica's, or
+unknown when the primary stated no position. With no ready replica in that log,
+the shard waits without a primary and `refused_actions` names it; force one with
+`ForcePromoteReplica`. A removed primary whose removal the plan lists gives nothing
+up: a replica takes over only once it has applied through the primary's last
+position.
 
 ## Shard split
 
@@ -918,6 +930,17 @@ The ways out:
   serving primary. The plan keeps a `ForcedPromotion` entry with both
   positions and the records given up: the old primary's clock minus the
   replica's when both stand in one log, unknown otherwise.
+
+A plane that lost its state (a new `--control-state`, or a node's data
+directory brought to another plane) has no primary record of any
+placed shard. A node reports a placed copy the plane has no record of
+as a replica, so each such shard has no primary and no route, and the
+plan's `refused_actions` names every one with "has no primary record".
+Configured shards are not affected: they report as primaries. The plane
+cannot tell a copy that led from a replica whose primary is gone, so it
+promotes none of them. For each named shard, pick the copy to keep and
+call `ForcePromoteReplica` with `accept_record_loss = true`; with one
+copy nothing is given up beyond what the plane could not see.
 
 After any promotion, automatic or forced, the plane's record holds the
 old primary as a replica. A report that states another role than the
