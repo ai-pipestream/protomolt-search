@@ -157,6 +157,12 @@ impl CoordinatorServiceImpl {
             // the exhaustive plan it fell back to streams.
             return Ok((unary, DenseTransport::Streaming));
         } else {
+            // No point qualified on either route. The receipt gives the
+            // verdict on the points measured nearest to the request.
+            let mut streamed = streamed;
+            if unary.measured > streamed.measured {
+                streamed.plan.fallback_reason = unary.plan.fallback_reason;
+            }
             return Ok((streamed, DenseTransport::Streaming));
         };
         Ok((unary, transport))

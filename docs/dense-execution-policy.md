@@ -198,6 +198,10 @@ The planner asks the streaming route first. Only when it qualifies no point
 measured on either route keeps serving after the default changed, and a
 drift is counted once. On a provider that can only approximate, the streaming
 route may have no plan at all; a `UNARY` point still serves there.
+When no point qualifies on either route, the exhaustive scan streams and
+`fallback_reason` is the verdict on the route whose points come nearest to the
+request: those measured for it, then those measured for another `k`, filter or
+precision.
 `DenseExecutionOutcome.shape` names the transport that ran.
 
 A walk gets one answer per shard by default because streaming made it slower:
