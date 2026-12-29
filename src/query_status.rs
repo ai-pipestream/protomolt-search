@@ -138,7 +138,8 @@ pub fn stage_reason(status: &Status) -> QueryIssueReason {
 /// the request is malformed, not allowed, or asks for a state the shard is
 /// not in, and a copy that said otherwise would hide that. A copy of a shard
 /// that is bringing back rows lacks them as well. Every other
-/// failure is the copy's own, and the other copy holds the same rows.
+/// failure is the copy's own, and the other copy holds the same rows, but for the
+/// newest ones that it has not caught up on.
 pub fn replica_may_answer(error: &Status) -> bool {
     let refused = matches!(
         shard_reason(error),
@@ -157,6 +158,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
         QueryIssueReason::ShardTimeout
             | QueryIssueReason::ShardUnavailable
             | QueryIssueReason::ReplicaFailover
+            | QueryIssueReason::ReplicaAnswered
             | QueryIssueReason::StageTimeout
             | QueryIssueReason::StageUnavailable
             | QueryIssueReason::MissingCandidate
@@ -350,9 +352,13 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
 /// replica answered for it is not one, nor is one that answers without rows
 /// it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
-    issue.shard.is_some()
-        && issue.reason != QueryIssueReason::ReplicaFailover as i32
-        && !lacks_rows(issue)
+    issue.shard.is_some() && !is_by_replica(issue) && !lacks_rows(issue)
+}
+
+/// Whether `issue` names a shard whose replica answered for it.
+pub fn is_by_replica(issue: &QueryIssue) -> bool {
+    use QueryIssueReason::{ReplicaAnswered, ReplicaFailover};
+    [ReplicaAnswered, ReplicaFailover].contains(&issue.reason())
 }
 
 /// Whether `issue` names a shard that is still bringing back rows.

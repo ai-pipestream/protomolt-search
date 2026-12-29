@@ -81,6 +81,9 @@ mod ingest;
 mod shard;
 use shard::{client, counts, flush, health, ingest_documents, ingest_range, signature};
 
+#[path = "replica_bootstrap/lagging_replica.rs"]
+mod lagging_replica;
+
 const DOCS: usize = 40;
 
 fn shard_config(index_path: PathBuf) -> NodeConfig {

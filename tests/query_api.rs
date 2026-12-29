@@ -78,6 +78,8 @@ mod document_identities;
 mod filter_limits;
 #[path = "query_api/health_marks.rs"]
 mod health_marks;
+#[path = "query_api/hedged_replica.rs"]
+mod hedged_replica;
 #[path = "query_api/hybrid_stream_loss.rs"]
 mod hybrid_stream_loss;
 #[path = "query_api/identity_exchange_loss.rs"]

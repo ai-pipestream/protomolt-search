@@ -17,7 +17,7 @@ use tonic::Code;
 
 const REFUSED: &str = "TermStats refused by the test";
 
-fn dense_page(qvec: &[f32], k: u32, cursor: &str) -> QueryRequest {
+pub(crate) fn dense_page(qvec: &[f32], k: u32, cursor: &str) -> QueryRequest {
     QueryRequest {
         k,
         selection: Some(dense_leaf("vec", qvec)),
@@ -222,13 +222,13 @@ async fn a_cursor_neither_starts_from_nor_continues_onto_a_page_served_under_a_w
 }
 
 /// What an answer says of itself: its status, rows, coverage and issues.
-type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
+pub(crate) type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
 
 /// The ways a replica comes to answer, each with the call its primary
 /// has to fail and the stage the failover is reported under. A plain
 /// search fails over in its shard call, or in its shard's stream. A `Query` pins each shard to the
 /// copy that answers its version read, and asks no other copy after that.
-const ROUTES: [(&str, &str, QueryStage); 3] = [
+pub(crate) const ROUTES: [(&str, &str, QueryStage); 3] = [
     ("search", "SearchShard", QueryStage::Dense),
     ("streamed search", "StreamSearch", QueryStage::Dense),
     ("query", "TermStats", QueryStage::Admission),
@@ -238,7 +238,7 @@ async fn ask(fleet: &FaultyFleet, route: &str) -> Result<Told, tonic::Status> {
     ask_of(&fleet.replicated(), fleet, route).await
 }
 
-async fn ask_of(
+pub(crate) async fn ask_of(
     coordinator: &CoordinatorServiceImpl,
     fleet: &FaultyFleet,
     route: &str,

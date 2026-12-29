@@ -453,6 +453,13 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Report that a shard's replica answered before its primary.
+    pub(in crate::coordinator) fn shard_by_replica(&self, shard: usize, stage: QueryStage) {
+        if let Some(scope) = &self.request_scope {
+            scope.by_replica(shard, stage);
+        }
+    }
+
     /// Take over what a shard said about its own answer: a node says it is
     /// complete, a relay may say which of its children it went on without.
     /// Outside a request nothing but a complete answer is accepted.

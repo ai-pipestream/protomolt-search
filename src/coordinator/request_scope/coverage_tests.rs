@@ -10,7 +10,7 @@ use super::{KeptRow, RequestScope, ShardAnswer, ShardLoss};
 use crate::coordinator::health_ledger::HealthLedger;
 use crate::coordinator::request_policy::{RequestAsks, RequestPolicy};
 use crate::coordinator::FanoutLimits;
-use crate::pb::QueryStage;
+use crate::pb::{QueryIssueReason, QueryStage};
 
 const A: &str = "http://shard-a";
 const B: &str = "http://shard-b";
@@ -78,4 +78,37 @@ fn leaf_shards_that_overflow_a_count_sum_to_its_most() {
     answered(&scope, 0, A);
     answered(&scope, 1, B);
     assert_eq!(counts(&scope), (u32::MAX, u32::MAX, 0, 0));
+}
+
+/// The replica of shard 0 answers two stages, and then the primary fails in a third.
+/// One issue says so at a time: first that the replica was faster, at the first stage,
+/// and then why the primary did not answer. No shard is missing for it.
+#[test]
+fn a_shard_is_named_once_for_what_its_replica_answered() {
+    let scope = scope();
+    let issues = || {
+        let issues = scope.outcome().issues.into_iter();
+        let issues: Vec<_> = issues
+            .map(|it| (it.shard, it.stage(), it.reason()))
+            .collect();
+        issues
+    };
+    answered(&scope, 0, A);
+    answered(&scope, 1, B);
+    assert_eq!(issues(), []);
+    answered(&scope, 0, "http://replica-a");
+    let faster = QueryIssueReason::ReplicaAnswered;
+    assert_eq!(issues(), [(Some(0), QueryStage::Dense, faster)]);
+    scope.by_replica(0, QueryStage::Rerank);
+    assert_eq!(issues(), [(Some(0), QueryStage::Dense, faster)]);
+    assert_eq!(counts(&scope), (2, 2, 0, 0));
+
+    let error = Status::unavailable("gone");
+    let failed = QueryIssueReason::ReplicaFailover;
+    for _ in 0..2 {
+        scope.failover(0, QueryStage::Rerank, &error);
+        scope.by_replica(0, QueryStage::Rerank);
+        assert_eq!(issues(), [(Some(0), QueryStage::Rerank, failed)]);
+    }
+    assert_eq!(counts(&scope), (2, 2, 0, 0));
 }

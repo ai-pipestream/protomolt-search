@@ -168,8 +168,12 @@ impl CoordinatorServiceImpl {
                     return Err(error);
                 }
             };
-            if let Some(error) = &primary_error {
-                self.shard_failed_over(shard, QueryStage::Admission, error);
+            match &primary_error {
+                Some(error) => self.shard_failed_over(shard, QueryStage::Admission, error),
+                None if address != self.node_addrs[shard] => {
+                    self.shard_by_replica(shard, QueryStage::Admission);
+                }
+                None => {}
             }
             scope.validate_response(&response)?;
             crate::visibility::validate_stats_mode(true, &response)?;

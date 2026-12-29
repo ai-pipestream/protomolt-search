@@ -151,6 +151,21 @@ async fn a_cap_measured_on_a_copy_the_main_pass_lost_is_dropped() {
     }
 }
 
+/// The answer names the replica that outran shard 1's slow primary in the seed pass.
+fn check_by_the_replica(name: &str, answer: &SearchResponse) {
+    let named = answer.issues.iter();
+    let named: Vec<_> = named
+        .map(|it| (it.reason(), it.stage(), it.shard))
+        .collect();
+    let answered = QueryIssueReason::ReplicaAnswered;
+    assert_eq!(
+        named,
+        [(answered, QueryStage::DenseSeed, Some(1))],
+        "{name}"
+    );
+    assert_eq!(answer.status, QueryStatus::Warn as i32, "{name}");
+}
+
 /// A replica that outruns a slow primary in the seed pass is no failure,
 /// and the main pass stays with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -170,7 +185,7 @@ async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
         let answer = search(&both, ask).await;
         check_whole(&name, &answer);
         check_cap(&name, &answer, false);
-        assert_eq!(answer.status, QueryStatus::Success as i32, "{name}");
+        check_by_the_replica(&name, &answer);
         assert_eq!(documents(&answer.hits), documents(&want.hits), "{name}");
     }
 }
@@ -235,7 +250,7 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
         faults.heal();
         check_whole("hedge", &answer);
         check_cap("hedge", &answer, false);
-        assert_eq!(answer.status, QueryStatus::Success as i32, "q{q}");
+        check_by_the_replica(&format!("hedge, q{q}"), &answer);
         assert_eq!(documents(&answer.hits), documents(&want.hits), "q{q}");
 
         faults.refuse_next("SearchShard", 1, Code::Unavailable);
