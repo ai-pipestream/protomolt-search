@@ -193,8 +193,8 @@ The planner asks the streaming route first. Only when it qualifies no point
 (and the policy did not drift) does it ask the unary route, so a point
 measured on either route keeps serving after the default changed, and a
 drift is counted once. On a provider that can only approximate, the streaming
-route may have no plan at all; a `UNARY` point still serves there. `DenseExecutionOutcome.shape` names the transport
-that ran.
+route may have no plan at all; a `UNARY` point still serves there.
+`DenseExecutionOutcome.shape` names the transport that ran.
 
 A walk gets one answer per shard by default because streaming made it slower:
 1.7 to 3.2 times as long for the same rows (#251). `--stream-hnsw` streams it.
@@ -215,6 +215,10 @@ produces the policy:
   fleet's dimension, at least 64 of them: a sweep with fewer is refused
   (`INVALID_ARGUMENT`), because each cell qualifies on worst-query recall and
   serves on a p50 that over a handful of queries is noise.
+- **Shape.** The points carry the shape the coordinator serves the measured
+  techniques in: `STREAMING` for graph walks under `--stream-search` and
+  `--stream-hnsw`, `UNARY` for every other walk and for staged selection,
+  which no stream has.
 - **Warm-up & Sweep.** For each precision pass (`QUANTIZED` native and, when
   fleet discovery reported the `fp32_sidecar` capability, reranked `FP32`),
   the coordinator runs an untimed exhaustive warm-up `Query` before timing

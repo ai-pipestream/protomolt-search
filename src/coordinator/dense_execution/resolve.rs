@@ -113,8 +113,16 @@ impl CoordinatorServiceImpl {
     /// The shard fleet's executable capabilities, identity and hardware.
     pub(in crate::coordinator) async fn dense_fleet_profile(&self) -> Result<FleetProfile, Status> {
         let facts = self.shard_dense_facts(false).await?;
+        // Staged selection exists only with one answer per shard, where a
+        // streaming coordinator serves it too.
+        let caps = facts.caps(self.stream_search);
+        let approximates = caps.walks || caps.staged;
         Ok(FleetProfile {
-            caps: facts.caps(self.stream_search),
+            caps: if approximates {
+                caps
+            } else {
+                facts.caps(false)
+            },
             identity: facts.live_identity(),
             hosts: facts.hosts.clone(),
         })
