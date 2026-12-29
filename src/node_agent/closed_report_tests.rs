@@ -140,6 +140,7 @@ async fn a_copy_whose_files_are_missing_is_closed_until_it_is_given_up() {
     let gone = ShardReplicaState {
         closed: String::new(),
         removed: true,
+        given_up: true,
         role: ShardReplicaRole::Replica as i32,
         ..closed
     };

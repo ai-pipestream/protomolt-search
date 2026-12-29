@@ -3,7 +3,9 @@
 //! A copy whose files are missing is not taken for gone: its disk can be one
 //! that is not mounted, and it can have writes that no other copy has. So the
 //! agent keeps a record of each copy it removes, `<root>/removals/<shard_id>`,
-//! until the plane knows of it or the shard is placed here again.
+//! until the plane knows of it or the shard is placed here again. A copy an
+//! operator gave up has a second mark, `<root>/given_up/<shard_id>`, so that the
+//! node can tell the plane apart from its own removals.
 
 use std::path::{Path, PathBuf};
 
@@ -13,7 +15,7 @@ use crate::pb::{
 
 use super::files::{is_absent, leave_mark, names_in, remove_mark};
 use super::reports::Turn;
-use super::state::{check_path_component, collection_root, REMOVALS_DIR, SHARDS_DIR};
+use super::state::{check_path_component, collection_root, GIVEN_UP_DIR, REMOVALS_DIR, SHARDS_DIR};
 use super::NodeAgent;
 
 impl NodeAgent {
@@ -42,7 +44,7 @@ impl NodeAgent {
             let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
             let ended = match copy {
                 None => self.forget_removal(&shard_id),
-                Some(copy) if is_missed(node_id, copy, plan) => {
+                Some(copy) if is_missed(node_id, copy, plan) || self.is_news(copy) => {
                     self.send_gone(&mut turn, copy).await
                 }
                 Some(_) => Ok(()),
@@ -62,6 +64,7 @@ impl NodeAgent {
             ready: false,
             closed: String::new(),
             removed: true,
+            given_up: self.is_given_up(&copy.shard_id),
             // The plane can have made another copy the primary since.
             role: ShardReplicaRole::Replica as i32,
             ..copy.clone()
@@ -99,7 +102,25 @@ impl NodeAgent {
 
     /// The plane knows of the removal, or the shard is placed here again.
     pub(super) fn forget_removal(&self, shard_id: &str) -> Result<(), String> {
+        check_path_component("shard id", shard_id)?;
+        remove_mark(&self.root()?.join(GIVEN_UP_DIR).join(shard_id))?;
         remove_mark(&self.removal(shard_id)?)
+    }
+
+    /// Whether an operator gave up the copy of the shard here (give-up-copy).
+    pub(crate) fn is_given_up(&self, shard_id: &str) -> bool {
+        let given_up = |root: PathBuf| root.join(GIVEN_UP_DIR).join(shard_id);
+        check_path_component("shard id", shard_id).is_ok()
+            && self.root().is_ok_and(|root| given_up(root).is_file())
+    }
+
+    /// Whether the plane has `copy` as removed, but not yet as given up, which
+    /// an operator did after the node reported the removal.
+    fn is_news(&self, copy: &ShardReplicaState) -> bool {
+        copy.node_id == self.inner.config.node_id
+            && copy.removed
+            && !copy.given_up
+            && self.is_given_up(&copy.shard_id)
     }
 }
 
@@ -126,6 +147,8 @@ pub fn give_up_copy(data_dir: &Path, collection: &str, shard_id: &str) -> Result
             place.display()
         ));
     }
+    let given_up = leave_mark(&root.join(GIVEN_UP_DIR).join(shard_id));
+    given_up.map_err(|error| format!("record the give-up: {error}"))?;
     record_removal_in(&root, shard_id)
 }
 

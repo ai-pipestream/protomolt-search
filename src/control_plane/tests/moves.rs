@@ -247,6 +247,7 @@ fn a_shard_whose_old_copy_is_removed_goes_on_with_the_new_one() {
             let removed = ShardReplicaState {
                 ready: false,
                 removed: true,
+                given_up: true,
                 ..on_a(closed_for)
             };
             it.a_reports(removed, NOW).unwrap();
@@ -497,6 +498,11 @@ fn a_copy_that_the_plan_had_removed_is_not_given_up_by_an_operator() {
     assert_eq!(plan.forced_promotions, [], "nobody gave a copy up");
 
     let c = register(&it.plane, "c", "http://c", "c", EXPIRED);
-    report_replica(&it.plane, &c, copy_of(ShardReplicaRole::Primary, 100), EXPIRED);
+    report_replica(
+        &it.plane,
+        &c,
+        copy_of(ShardReplicaRole::Primary, 100),
+        EXPIRED,
+    );
     assert_eq!(it.primary(EXPIRED), ("c".into(), 100));
 }

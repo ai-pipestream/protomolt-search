@@ -313,12 +313,20 @@ which can be running:
     pipestream-search give-up-copy --data-dir=DIR --collection=NAME --shard=ID
 
 The command fails while anything is in the shard's place
-(`<root>/shards/<shard_id>`); move that away first. It writes the same record as
-a removal, so the furthest ready replica in its log takes over with the next
-report (see the moves section). What only this copy had is lost then. The
-command cannot count those records, since it does not see the other copies; it
-says so, and the plan's `forced_promotions` entry for the shard states the number,
-or that it is unknown, once a replica has taken over.
+(`<root>/shards/<shard_id>`); move that away first. It writes a removal record
+and a separate give-up mark (`<root>/given_up/<shard_id>`), and the node reports
+the copy as `removed` and `given_up` with its next report, also when it had
+reported the removal before. Unless another copy has all that the primary last
+reported, the furthest ready replica in its log then takes over (see the moves
+section). What only this copy had is lost then. The command cannot count those
+records, since it does not see the other copies; it says so, and the plan's
+`forced_promotions` entry for the shard states the number, or that it is unknown,
+once a replica has taken over.
+
+The mark lives until the plane has the copy no more or the shard is placed on the
+node again. After a lost plane state the new plane has no record of the copy, so
+the node drops the mark: run `give-up-copy` again once the node has registered
+with the new plane, if the shard still waits.
 
 ### Upgrade order
 
@@ -594,17 +602,19 @@ and the worker's log names the reason.
 
 A node can have removed its copy without the plane's knowledge, or an operator has
 stated that the files are lost (`give-up-copy`). It reports the copy as `removed`
-then, and nothing waits for it any more. When that copy is the primary and the plan
-lists no removal of it (the plane never lists one of a primary, and its own
-removals stay listed until they end), the plane takes it as given up by the
-operator: the ready replica furthest along in the log the primary last reported
-takes over at once, ahead of the first to report, and `forced_promotions` records
-it with the records given up, the primary's last clock minus the replica's, or
-unknown when the primary stated no position. With no ready replica in that log,
-the shard waits without a primary and `refused_actions` names it; force one with
-`ForcePromoteReplica`. A removed primary whose removal the plan lists gives nothing
-up: a replica takes over only once it has applied through the primary's last
-position.
+then, and nothing waits for it any more. Only an operator's statement also sets
+`given_up`; a removal the plane asked for never does, even when the plane has made
+that copy the primary again since. A removed primary that is not given up gives
+nothing up: a replica takes over only once it has all that the primary last
+reported. When a given-up copy is the primary, the plane first looks for a copy on
+record, not removed, that has all the primary last reported, ready or not and on
+a node that is there or away; while there is one, the shard waits for it and
+`refused_actions` names its node. Otherwise the ready replica furthest along in
+the log the primary last reported takes over at once, ahead of the first to
+report, and `forced_promotions` records it with the records given up, the
+primary's last clock minus the replica's, or unknown when the primary stated no
+position. With no ready replica in that log, the shard waits without a primary
+and `refused_actions` names it. `ForcePromoteReplica` is the way out of each wait.
 
 ## Shard split
 
@@ -909,8 +919,16 @@ not comparable, neither ahead nor behind. After a promotion the other copies sti
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be
 promoted until it is copied from the new primary again. Of the
-qualifying replicas on active nodes, the one with the highest clock
-becomes the primary.
+qualifying replicas on active nodes, the plane sets aside each one that
+another has all of and more: in one log the one further along, across a
+compaction the one the note shows to hold all the other has. Clocks of two
+logs are never compared. Of the rest, which are alike, one with no removal
+queued wins, then the higher generation, then the lower node id. So a copy
+with more acknowledged records takes over even when its removal is queued,
+and the removal waits. When two qualifying copies stand in logs of which
+neither has all the other has, the plane chooses neither: the shard waits
+and `refused_actions` names both, until a report settles it or an operator
+forces one.
 
 With no qualifying replica the shard stays without a primary. The plan
 lists a `PROMOTE_REPLICA` entry in `refused_actions` that names the
@@ -939,7 +957,8 @@ The ways out:
   again when it reports, with no step by anyone.
 - `ForcePromoteReplica` with `accept_record_loss = true` makes a named
   ready replica the primary. It is refused while the shard has a
-  serving primary. The plan keeps a `ForcedPromotion` entry with both
+  serving primary: a ready one whose node holds a lease, also while that
+  node is emptied (it hands the shard over itself). The plan keeps a `ForcedPromotion` entry with both
   positions and the records given up: the old primary's clock minus the
   replica's when both stand in one log, unknown otherwise.
 

@@ -479,6 +479,20 @@ fn a_shard_with_a_serving_primary_takes_no_forced_promotion() {
     let refused = force(&plane, "b", true).expect_err("the primary serves");
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     assert!(refused.message().contains("serving primary on node \"a\""));
+    assert!(refused.message().contains("drain that node"));
+    // An emptied node holds its lease and serves until it hands the shard over.
+    let emptied = crate::pb::DrainNodeRequest {
+        collection: String::new(),
+        node_id: "a".into(),
+        lease_token: primary.lease_token,
+    };
+    plane.drain(emptied, 100).unwrap();
+    let refused = force(&plane, "b", true).expect_err("the emptied primary serves");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        refused.message().contains("is being emptied"),
+        "{refused:?}"
+    );
     assert!(plane.plan().unwrap().forced_promotions.is_empty());
 }
 

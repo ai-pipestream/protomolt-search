@@ -82,11 +82,17 @@ impl DurableControlPlane {
             .replicas
             .values()
             .find(|held| &held.shard_id == shard && held.role == StoredRole::Primary);
-        if let Some(primary) = primary {
-            if primary.ready && active(&primary.node_id) {
+        // As in reconcile: a primary serves while its node holds a lease, also
+        // while that node is emptied.
+        if let Some(primary) = primary.filter(|it| it.ready) {
+            if Self::holds_a_lease(state, &primary.node_id) {
+                let instead = match active(&primary.node_id) {
+                    true => "drain that node to move the primary instead",
+                    false => "that node is being emptied and hands the shard over to a ready copy",
+                };
                 return Err(Status::failed_precondition(format!(
-                    "shard {shard:?} has a serving primary on node {:?}; drain that node to \
-                     move the primary instead",
+                    "shard {shard:?} has a serving primary on node {:?}, which holds a lease; \
+                     {instead}",
                     primary.node_id
                 )));
             }

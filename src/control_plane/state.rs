@@ -139,6 +139,9 @@ pub(super) struct StoredReplica {
     /// Nothing of this copy is on its node any more, by what that has recorded.
     #[serde(default)]
     pub(super) removed: bool,
+    /// An operator gave the copy up (give-up-copy); absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) given_up: bool,
     /// The node's configuration names the shard, so it takes no copy of it.
     #[serde(default)]
     pub(super) configured: bool,

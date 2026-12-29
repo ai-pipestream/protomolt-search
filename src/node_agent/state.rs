@@ -408,6 +408,9 @@ pub(super) const REMOVED_DIR: &str = "removed-by-agent";
 /// The directory of an agent's root that names each placed shard it removed,
 /// until the plane knows.
 pub(super) const REMOVALS_DIR: &str = "removals";
+/// The marks of copies an operator gave up (give-up-copy), apart from the
+/// removal marks, which a start can write again.
+pub(super) const GIVEN_UP_DIR: &str = "given_up";
 /// The directory of an agent's root that names each shard it closed because
 /// another node takes it over.
 pub(super) const MOVES_DIR: &str = "moves";

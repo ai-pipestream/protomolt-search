@@ -1,13 +1,12 @@
 //! A primary whose files an operator gave up for good (`give-up-copy`).
 //!
-//! The node reports such a copy as removed while the plan lists no removal of
-//! it. The plane's own removals stay listed until they end, and it never lists
-//! one of a primary, so a removed primary with none listed is one an operator
-//! gave up, and with it the records only it had. The furthest ready replica in
-//! its log takes over, and the plan records the promotion as forced, with the
-//! records given up.
+//! The node reports such a copy as removed and given up (`given_up`), which a
+//! removal the plane asked for never sets, and with it the records only it had.
+//! While a copy on record that is not removed has all that the primary last
+//! reported, the plane waits for it by name. Otherwise the furthest ready
+//! replica in its log takes over, and the plan records the promotion as forced,
+//! with the records given up.
 
-use crate::control_plane::replaced::stays;
 use crate::control_plane::state::{
     StoredForcedPromotion, StoredRefusal, StoredReplica, StoredState,
 };
@@ -15,10 +14,9 @@ use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
 
 impl DurableControlPlane {
-    /// Whether an operator gave up `primary`: it is reported removed, and no
-    /// removal of it is listed.
-    pub(super) fn given_up(state: &StoredState, primary: &StoredReplica) -> bool {
-        primary.removed && stays(state, primary)
+    /// Whether an operator gave up `primary`, as its node reported.
+    pub(super) fn given_up(primary: &StoredReplica) -> bool {
+        primary.removed && primary.given_up
     }
 
     /// Make the furthest of `candidates` in the log `given_up` last reported
@@ -31,6 +29,19 @@ impl DurableControlPlane {
         now: u64,
     ) {
         let shard_id = given_up.shard_id.clone();
+        if let Some(complete) = complete_copy(state, given_up) {
+            state.refused.push(StoredRefusal {
+                shard_id: shard_id.clone(),
+                kind: PlacementActionKind::PromoteReplica as i32,
+                reason: format!(
+                    "shard {shard_id:?}: its primary on node {:?} was given up, and the copy on \
+                     node {complete:?} has all that it last reported; the plane waits for that \
+                     copy, or force one with ForcePromoteReplica",
+                    given_up.node_id
+                ),
+            });
+            return;
+        }
         let Some(best) = furthest_in_log(given_up, candidates) else {
             state.refused.push(StoredRefusal {
                 shard_id: shard_id.clone(),
@@ -61,6 +72,24 @@ impl DurableControlPlane {
         state.forced_promotions.push(forced);
         Self::make_primary(state, &shard_id, &node_id);
     }
+}
+
+/// The node of a copy on record, not removed, with all that `given_up` last
+/// reported: it can be away or not ready yet, and it loses nothing.
+fn complete_copy(state: &StoredState, given_up: &StoredReplica) -> Option<String> {
+    let target = given_up.log_position.as_ref()?;
+    let complete = |copy: &&StoredReplica| {
+        copy.shard_id == given_up.shard_id
+            && copy.node_id != given_up.node_id
+            && !copy.removed
+            && copy.log_position.as_ref().is_some_and(|it| {
+                // A compaction drops the rows deleted before it.
+                let has_rows = copy.rows >= given_up.rows || it.compaction_of(target).is_some();
+                it.has_all_of(target) && has_rows
+            })
+    };
+    let mut copies = state.replicas.values().filter(complete);
+    copies.next().map(|copy| copy.node_id.clone())
 }
 
 /// Of `candidates` in the log `given_up` last reported, the furthest along, then

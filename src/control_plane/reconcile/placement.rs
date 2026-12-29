@@ -193,7 +193,7 @@ impl DurableControlPlane {
             Err(reason) => {
                 // No copy has every write; an operator can have given the
                 // primary up.
-                if let Some(given_up) = primary.filter(|primary| Self::given_up(state, primary)) {
+                if let Some(given_up) = primary.filter(|primary| Self::given_up(primary)) {
                     Self::take_over_from_given_up(state, given_up, &candidates, now);
                     return;
                 }

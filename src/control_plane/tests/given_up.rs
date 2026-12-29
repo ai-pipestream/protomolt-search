@@ -33,6 +33,7 @@ fn gone(clock: u64) -> ShardReplicaState {
     ShardReplicaState {
         ready: false,
         removed: true,
+        given_up: true,
         role: ShardReplicaRole::Replica as i32,
         ..copy(ShardReplicaRole::Primary, clock, "log-a")
     }
@@ -79,26 +80,58 @@ fn the_furthest_replica_takes_over_from_a_given_up_primary() {
     assert_eq!(promotion_refusals(&plan), Vec::<String>::new());
 }
 
-/// The plane lists a removal of a's copy, so the removal is its own, not an
-/// operator's: nothing is given up, and a replica that is behind stays one.
+/// a has removed its copy, but nobody gave it up: also with a removal of it
+/// listed or none, nothing is given up, and a replica that is behind stays one.
 #[test]
-fn a_removal_the_plane_listed_gives_nothing_up() {
-    let (plane, a) = three((90, "log-a"), (95, "log-a"));
-    plane.lock_state().unwrap().actions.push(StoredAction {
-        action_id: 77,
-        kind: PlacementActionKind::DropReplica as i32,
-        shard_id: "s0".into(),
-        peer_shard_id: String::new(),
-        peer_source_generation: 0,
-        source_node_id: "a".into(),
-        target_node_id: "a".into(),
-        source_generation: 7,
-        target_generation: 7,
-        hash_lo: 0,
-        hash_hi: u64::MAX,
-        reason: "test".into(),
-        child_slot_ranges: Vec::new(),
-    });
+fn a_removal_that_is_not_given_up_gives_nothing_up() {
+    for listed in [false, true] {
+        let (plane, a) = three((90, "log-a"), (95, "log-a"));
+        if listed {
+            plane.lock_state().unwrap().actions.push(StoredAction {
+                action_id: 77,
+                kind: PlacementActionKind::DropReplica as i32,
+                shard_id: "s0".into(),
+                peer_shard_id: String::new(),
+                peer_source_generation: 0,
+                source_node_id: "a".into(),
+                target_node_id: "a".into(),
+                source_generation: 7,
+                target_generation: 7,
+                hash_lo: 0,
+                hash_hi: u64::MAX,
+                reason: "test".into(),
+                child_slot_ranges: Vec::new(),
+            });
+        }
+        let removed = ShardReplicaState {
+            given_up: false,
+            ..gone(100)
+        };
+        report_replica(&plane, &a, removed, 1);
+        let (plan, _) = plane.reconcile(false, 1).unwrap();
+        assert_eq!(primary_of(&plan), Some(("a".into(), 100)), "{listed}");
+        assert_eq!(plan.forced_promotions, []);
+        let refusals = promotion_refusals(&plan);
+        assert!(
+            refusals
+                .iter()
+                .any(|reason| reason.contains("has no primary: the primary on node \"a\"")),
+            "{refusals:?}"
+        );
+    }
+}
+
+/// a is given up, b is ready and behind, and c has all that a reported but is
+/// not ready yet: nothing is given up while c can come, and the plan names it.
+#[test]
+fn a_given_up_primary_waits_for_a_copy_that_has_all_it_had() {
+    let (plane, a) = three((90, "log-a"), (100, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 1);
+    let waits = ShardReplicaState {
+        ready: false,
+        ..copy(ShardReplicaRole::Replica, 100, "log-a")
+    };
+    report_replica(&plane, &c, waits, 1);
     report_replica(&plane, &a, gone(100), 1);
     let (plan, _) = plane.reconcile(false, 1).unwrap();
     assert_eq!(primary_of(&plan), Some(("a".into(), 100)));
@@ -107,9 +140,13 @@ fn a_removal_the_plane_listed_gives_nothing_up() {
     assert!(
         refusals
             .iter()
-            .any(|reason| reason.contains("has no primary: the primary on node \"a\"")),
+            .any(|reason| reason.contains("the copy on node \"c\" has all")),
         "{refusals:?}"
     );
+    report_replica(&plane, &c, copy(ShardReplicaRole::Replica, 100, "log-a"), 2);
+    let (plan, _) = plane.reconcile(false, 2).unwrap();
+    assert_eq!(primary_of(&plan), Some(("c".into(), 100)));
+    assert_eq!(plan.forced_promotions, []);
 }
 
 /// Neither replica follows a's log: the shard stays without a primary, and the
