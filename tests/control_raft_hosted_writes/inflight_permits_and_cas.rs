@@ -1,5 +1,6 @@
 //! Dropped-client permit retention, revoked-access receipt withholding, and CAS.
 
+use super::served::Served;
 use super::*;
 
 fn one_in_flight() -> DocumentWriteServiceLimits {
@@ -16,65 +17,31 @@ fn one_in_flight() -> DocumentWriteServiceLimits {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_client_that_drops_its_call_leaves_the_worker_to_finish_under_its_permits() {
     let _serial = serial();
-    let mut cluster = raft_kit::three_voters_with(
+    let config = slow_lease_config();
+    let begun = Served::begin_with(
         "hosted-dropped-call",
-        &hosted_policy(),
-        &slow_lease_config(),
-    )
-    .await;
-    let leader = cluster.leader().await;
-    let dir = kit::TestDir::new("hosted-dropped-call-catalog");
-    let catalog = Arc::new(bridge_active(&mut cluster, leader, &dir, "hosted-prepare").await);
-    let host = take_host(&mut cluster, leader);
-    let service = HostedDocumentWriteService::new(
+        &config,
         principals(),
-        Arc::clone(&host),
-        vec![Arc::clone(&catalog)],
         one_in_flight(),
-    )
-    .unwrap();
-    let (mut client, server) = serve(service).await;
-    let target = client
-        .get_write_target(auth(
-            GetDocumentWriteTargetRequest {
-                collection: kit::COLLECTION.into(),
-            },
-            "alice",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
+    );
+    let mut served = begun.await;
 
     // Park the next write inside its transaction, after the staging and
-    // before the final check, for less than the lease; drop the call while
-    // it is parked.
-    let pause = Duration::from_millis(300);
-    catalog.arm_precommit_pause(pause);
-    let request = network_write(
-        target.history_id.clone(),
-        b"hosted-dropped",
-        b"dropped-op",
-        0,
-    );
-    let started = Instant::now();
-    let dropped = tokio::time::timeout(
-        Duration::from_millis(60),
-        client.accept_document(auth(request.clone(), "alice")),
-    )
-    .await;
-    assert!(
-        dropped.is_err(),
-        "the call must still be parked when the client drops it"
-    );
+    // before the final check, on a lease that does not age; drop the call
+    // while it is parked.
+    served.host.arm_lease_clock();
+    let gate = served.catalog.arm_precommit_gate();
+    let request = served.write_of(b"hosted-dropped", b"dropped-op");
+    tokio::select! {
+        answer = served.accept(&request) => {
+            panic!("the call must be parked when the client drops it: {answer:?}")
+        }
+        parked = gate.reached() => assert!(parked, "the write went past the gate"),
+    }
 
     // The worker holds the only in-flight permit until it returns.
-    let refused = client
-        .accept_document(auth(
-            network_write(target.history_id.clone(), b"hosted-second", b"second-op", 0),
-            "alice",
-        ))
-        .await
-        .unwrap_err();
+    let second = served.write_of(b"hosted-second", b"second-op");
+    let refused = served.accept(&second).await.unwrap_err();
     assert_eq!(refused.code(), Code::ResourceExhausted, "{refused}");
     assert!(
         refused
@@ -82,17 +49,14 @@ async fn a_client_that_drops_its_call_leaves_the_worker_to_finish_under_its_perm
             .contains("source execution capacity is full"),
         "{refused}"
     );
-    assert!(
-        started.elapsed() < pause,
-        "the second call must arrive while the first is parked"
-    );
+    gate.release();
 
     // The worker commits with no client listening: once its permit is
     // free, the exact retry replays the durable row.
     let deadline = Instant::now() + Duration::from_secs(10);
     let replay = loop {
-        match client.accept_document(auth(request.clone(), "alice")).await {
-            Ok(receipt) => break receipt.into_inner(),
+        match served.accept(&request).await {
+            Ok(receipt) => break receipt,
             Err(status) if status.code() == Code::ResourceExhausted => {
                 assert!(
                     Instant::now() < deadline,
@@ -108,15 +72,7 @@ async fn a_client_that_drops_its_call_leaves_the_worker_to_finish_under_its_perm
         "the dropped call's write must be durable and replay"
     );
     assert_eq!(replay.version, 1);
-    assert!(
-        started.elapsed() >= pause,
-        "the retry can only answer after the worker's pause"
-    );
-
-    drop(client);
-    server.shutdown().await;
-    return_host(&mut cluster, leader, host);
-    cluster.shutdown().await;
+    served.end().await;
 }
 
 // The transport policy changes under a committed write: the row is durable
@@ -125,59 +81,30 @@ async fn a_client_that_drops_its_call_leaves_the_worker_to_finish_under_its_perm
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_receipt_is_kept_back_when_transport_access_changes_under_a_committed_write() {
     let _serial = serial();
-    let mut cluster = raft_kit::three_voters_with(
-        "hosted-receipt-race",
-        &hosted_policy(),
-        &slow_lease_config(),
-    )
-    .await;
-    let leader = cluster.leader().await;
-    let dir = kit::TestDir::new("hosted-receipt-race-catalog");
-    let catalog = Arc::new(bridge_active(&mut cluster, leader, &dir, "hosted-prepare").await);
-    let host = take_host(&mut cluster, leader);
     let transport_policy = Arc::new(PolicyAuthority::new(hosted_policy()).unwrap());
-    let service = HostedDocumentWriteService::new(
-        principals_with(Arc::clone(&transport_policy)),
-        Arc::clone(&host),
-        vec![Arc::clone(&catalog)],
-        limits(),
-    )
-    .unwrap();
-    let (mut client, server) = serve(service).await;
-    let target = client
-        .get_write_target(auth(
-            GetDocumentWriteTargetRequest {
-                collection: kit::COLLECTION.into(),
-            },
-            "alice",
-        ))
-        .await
-        .unwrap()
-        .into_inner();
+    let config = slow_lease_config();
+    let principals = principals_with(Arc::clone(&transport_policy));
+    let mut served = Served::begin_with("hosted-receipt-race", &config, principals, limits()).await;
 
     // Park the write inside its transaction and replace the transport
     // policy without alice while it is parked. The authority policy, which
     // admits the write, is unchanged: the commit goes through, and the
     // transport gate withholds the receipt after the worker returns.
-    catalog.arm_precommit_pause(Duration::from_millis(300));
-    let request = network_write(
-        target.history_id.clone(),
-        b"hosted-withheld",
-        b"withheld-op",
-        0,
-    );
-    let call = {
-        let mut client = client.clone();
-        let request = request.clone();
-        tokio::spawn(async move { client.accept_document(auth(request, "alice")).await })
-    };
-    tokio::time::sleep(Duration::from_millis(80)).await;
+    served.host.arm_lease_clock();
+    let gate = served.catalog.arm_precommit_gate();
+    let request = served.write_of(b"hosted-withheld", b"withheld-op");
+    let mut call = served.accepting(&request);
+    tokio::select! {
+        ended = &mut call => panic!("the write ended before the gate: {ended:?}"),
+        parked = gate.reached() => assert!(parked, "the write went past the gate"),
+    }
     let mut without_alice = hosted_policy();
     without_alice.revision = 2;
     without_alice
         .grants
         .retain(|grant| grant.principal != "alice");
     transport_policy.replace(without_alice).unwrap();
+    gate.release();
     let withheld = call.await.unwrap().unwrap_err();
     assert_eq!(withheld.code(), Code::PermissionDenied, "{withheld}");
     assert_eq!(
@@ -190,18 +117,10 @@ async fn a_receipt_is_kept_back_when_transport_access_changes_under_a_committed_
     let mut restored = hosted_policy();
     restored.revision = 3;
     transport_policy.replace(restored).unwrap();
-    let replay = client
-        .accept_document(auth(request, "alice"))
-        .await
-        .unwrap()
-        .into_inner();
+    let replay = served.accept(&request).await.unwrap();
     assert!(replay.replayed && replay.durable);
     assert_eq!(replay.version, 1);
-
-    drop(client);
-    server.shutdown().await;
-    return_host(&mut cluster, leader, host);
-    cluster.shutdown().await;
+    served.end().await;
 }
 
 // The conditional write over the hosted service (

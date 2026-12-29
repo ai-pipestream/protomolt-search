@@ -222,6 +222,10 @@ pub(super) async fn heal_and_deny(cluster: &Cluster, leader: NodeId, revoked_at:
     let policy = healed.policy("bob", "workspace-a", "books").unwrap();
     assert_eq!(policy.revision, 2);
     drop(healed);
+    // What decides from here on is the right, not whether the lease lasts.
+    for host in cluster.hosts.values() {
+        host.arm_lease_clock();
+    }
     // The healed old leader forwards its lease to the successor and grants
     // on the revocation it has applied.
     let error = admit_alice(cluster.host(leader)).await.unwrap_err();
