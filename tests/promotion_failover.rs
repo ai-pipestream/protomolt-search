@@ -350,8 +350,11 @@ async fn a_copy_behind_by_deletes_is_not_promoted() {
     );
 }
 
-/// Node a again at its address, serving the shard in `folder`.
-async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>) {
+/// Node a again at its address, serving the shard in `folder`, registered and
+/// renewing its lease until the heartbeat is stopped. The tests stop the old
+/// heartbeat just before the restart, so a's lease runs through it: without
+/// that, a slow host could let it end, and the plane rightly promote b.
+async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>, Heartbeat) {
     let node = NodeServiceImpl::open(shard_config(folder.join("shard")), None).unwrap();
     let addr = c.addrs_a[0].clone();
     let server = serve_node_at(node.clone(), &addr).await;
@@ -359,7 +362,8 @@ async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>) {
     let config = agent_config("a", c.dir.join("a-data"), &c.control, &addr, 4_000);
     let a = NodeAgent::new(config, vec![served]);
     a.register().await.unwrap();
-    (a, server)
+    let beat = Heartbeat::start(&a);
+    (a, server, beat)
 }
 
 /// A primary that restarts and goes on taking writes keeps its copies:
@@ -367,16 +371,19 @@ async fn reopened_a(c: &Cluster, folder: &Path) -> (NodeAgent, JoinHandle<()>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_follows_its_primary_over_a_restart() {
     let c = cluster("restarted", 1, 2, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
+    beat.stop().await;
     c.kill_a();
-    let (a, server) = reopened_a(&c, &c.dir.join("a0")).await;
+    let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
     ingest_documents(&addr, DOCS..DOCS + 10).await;
     flush(&addr).await;
     a.report_all().await.unwrap();
     b.run_once().await.unwrap();
     b.report_all().await.unwrap();
+    beat_a.stop().await;
     server.abort();
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
@@ -392,6 +399,7 @@ async fn a_copy_follows_its_primary_over_a_restart() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
     let c = cluster("restored", 1, 2, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
     let backup = c.dir.join("backup");
@@ -401,9 +409,10 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
     b.run_once().await.unwrap();
     b.report_all().await.unwrap();
     let before = health(&c.addrs_a[0]).await;
+    beat.stop().await;
     c.kill_a();
 
-    let (a, server) = reopened_a(&c, &backup).await;
+    let (a, server, beat_a) = reopened_a(&c, &backup).await;
     let addr = c.addrs_a[0].clone();
     ingest_documents(&addr, DOCS + 20..DOCS + 30).await;
     flush(&addr).await;
@@ -417,6 +426,7 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
         "{follow:?}"
     );
     b.report_all().await.unwrap();
+    beat_a.stop().await;
     server.abort();
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
@@ -435,13 +445,15 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_behind_at_a_restart_catches_up_across_it() {
     let c = cluster("behind-restart", 1, 2, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
     ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
     let before = health(&c.addrs_a[0]).await;
+    beat.stop().await;
     c.kill_a();
-    let (a, server) = reopened_a(&c, &c.dir.join("a0")).await;
+    let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
     assert_eq!(health(&addr).await.wal_log_id, before.wal_log_id);
     ingest_documents(&addr, DOCS + 10..DOCS + 20).await;
@@ -452,6 +464,7 @@ async fn a_copy_behind_at_a_restart_catches_up_across_it() {
     b.report_all().await.unwrap();
     let copy = b.shard_addr("s0").unwrap();
     assert_eq!(counts(&copy).await, counts(&addr).await);
+    beat_a.stop().await;
     server.abort();
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
@@ -466,14 +479,16 @@ async fn a_copy_behind_at_a_restart_catches_up_across_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
     let c = cluster("restarts", 1, 2, 4_000).await;
+    let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
     let addr = c.addrs_a[0].clone();
     let folder = c.dir.join("a0");
     let mut ids = vec![health(&addr).await.wal_log_id];
+    beat.stop().await;
     c.kill_a();
     let mut docs = DOCS;
-    let (mut a, mut server) = reopened_a(&c, &folder).await;
+    let (mut a, mut server, mut beat_a) = reopened_a(&c, &folder).await;
     for round in 0..2 {
         ingest_documents(&addr, docs..docs + 5).await;
         docs += 5;
@@ -482,15 +497,17 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
         a.report_all().await.unwrap();
         b.run_once().await.unwrap();
         b.report_all().await.unwrap();
+        beat_a.stop().await;
         server.abort();
         drop(a);
-        (a, server) = reopened_a(&c, &folder).await;
+        (a, server, beat_a) = reopened_a(&c, &folder).await;
         if round == 1 {
             // A restart with no write in between keeps the identity.
             assert_eq!(health(&addr).await.wal_log_id, ids[ids.len() - 1]);
+            beat_a.stop().await;
             server.abort();
             drop(a);
-            (a, server) = reopened_a(&c, &folder).await;
+            (a, server, beat_a) = reopened_a(&c, &folder).await;
         }
     }
     ingest_documents(&addr, docs..docs + 5).await;
@@ -508,6 +525,7 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
     b.report_all().await.unwrap();
     let copy = b.shard_addr("s0").unwrap();
     assert_eq!(counts(&copy).await, counts(&addr).await);
+    beat_a.stop().await;
     server.abort();
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
