@@ -110,9 +110,9 @@ impl<'a> RawLegs<'a> {
     /// its place in the shard, so a compaction between them gives it to
     /// another row, and a row written between them is in one leg only.
     pub(super) fn read_as_one(&self, run: &StreamRunResult) -> bool {
-        self.data_versions.iter().all(|(shard, version)| {
-            !version.is_empty() && *version == run.summaries[*shard].data_version
-        })
+        self.data_versions
+            .iter()
+            .all(|(shard, version)| same_data(version, &run.summaries[*shard].data_version))
     }
 
     /// Take the streamed vector leg, and tell what its scan did. A shard's
@@ -165,5 +165,24 @@ fn scan_stats(summary: &crate::pb::StreamSearchSummary) -> ShardScanStats {
         parts_scanned: summary.parts_scanned,
         parts_staged: summary.parts_staged,
         ..Default::default()
+    }
+}
+
+/// Whether two calls that gave these `data_version`s read the same data. A
+/// relay that left a child out gives an empty one, which says nothing.
+fn same_data(one: &[u8], other: &[u8]) -> bool {
+    !one.is_empty() && one == other
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_data;
+
+    #[test]
+    fn two_calls_without_a_version_are_not_known_to_have_read_the_same_data() {
+        assert!(same_data(b"a", b"a"));
+        assert!(!same_data(b"a", b"b"));
+        assert!(!same_data(b"a", b""));
+        assert!(!same_data(b"", b""));
     }
 }

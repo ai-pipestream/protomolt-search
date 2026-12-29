@@ -141,6 +141,8 @@ mod in_process_tree;
 mod leaf_count;
 #[path = "relay/lexical_and_hybrid_fanout.rs"]
 mod lexical_and_hybrid_fanout;
+#[path = "relay/lost_child_version.rs"]
+mod lost_child_version;
 #[path = "relay/map_moves_and_route_health.rs"]
 mod map_moves_and_route_health;
 #[path = "relay/placed_hybrid.rs"]

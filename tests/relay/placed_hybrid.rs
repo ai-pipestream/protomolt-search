@@ -73,6 +73,24 @@ fn over(addrs: Vec<String>, stream: bool) -> CoordinatorServiceImpl {
         .with_stream_search(stream)
 }
 
+/// The rows with `word`, and those near the first of `vectors`.
+fn asking(vectors: &[f32], filter: &str, mode: FusionMode) -> HybridSearchRequest {
+    HybridSearchRequest {
+        field: "vector".into(),
+        embedding_model: TEST_MODEL.into(),
+        text: "word".into(),
+        vector: vectors[..DIM].to_vec(),
+        k: 5,
+        filter: filter.into(),
+        analysis: Some(body_spec()),
+        legs: Some(HybridLegOptions {
+            fusion_mode: mode as i32,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_filtered_hybrid_over_placed_children_asks_each_one_once_for_either_leg() {
     let vectors = unit_vectors(8, DIM, 0x510_0346);
@@ -97,20 +115,7 @@ async fn a_filtered_hybrid_over_placed_children_asks_each_one_once_for_either_le
     for (filter, opened) in CASES {
         for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
             let search = async |coordinator: CoordinatorServiceImpl| {
-                let request = HybridSearchRequest {
-                    field: "vector".into(),
-                    embedding_model: TEST_MODEL.into(),
-                    text: "word".into(),
-                    vector: vectors[..DIM].to_vec(),
-                    k: 5,
-                    filter: filter.into(),
-                    analysis: Some(body_spec()),
-                    legs: Some(HybridLegOptions {
-                        fusion_mode: mode as i32,
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                };
+                let request = asking(&vectors, filter, mode);
                 let answer = coordinator.hybrid_search(tonic::Request::new(request));
                 bits(answer.await.unwrap().into_inner().hits)
             };
@@ -133,5 +138,27 @@ async fn a_filtered_hybrid_over_placed_children_asks_each_one_once_for_either_le
                 assert_eq!(one_call, flat, "{case}, one call");
             }
         }
+    }
+}
+
+/// The leaf of shard 0 implies the clause, so that shard is not sent it, and
+/// shard 1 has no such column. The placement knows the column all the same:
+/// the filter is no misspelt one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_column_that_only_the_placement_vouches_for_is_known() {
+    let vectors = unit_vectors(8, DIM, 0x510_0348);
+    let old = shard(0, &[1990, 1993, 1995, 1999], &["year"], &vectors);
+    let rest = shard(4, &[2000, 2010, 2015, 2020], &["decade"], &vectors);
+    let (old, _old) = serve_faulty(old, Faults::default()).await;
+    let (rest, _rest) = serve_faulty(rest, Faults::default()).await;
+    let below = placed(CoordinatorServiceImpl::new(vec![old, rest]));
+    let (relay, _, _relay) = start_relay_over(below).await;
+    for stream in [true, false] {
+        let request = asking(&vectors, "year < 2000", FusionMode::GlobalRank);
+        let answer = over(vec![relay.clone()], stream);
+        let answer = answer.hybrid_search(tonic::Request::new(request)).await;
+        let hits = answer.unwrap().into_inner().hits;
+        assert_eq!(hits.len(), 4, "streamed: {stream}");
+        assert!(hits.iter().all(|hit| hit.doc_id < 4));
     }
 }
