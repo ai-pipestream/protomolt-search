@@ -84,6 +84,7 @@ impl Move {
         a.register().await.unwrap();
         assert_eq!(a.report_all().await, Ok(1));
         on_record_as_primary(&mut ClusterControlClient::new(plane.clone()), "s0", "a").await;
+        assert_eq!(a.report_all().await, Ok(1));
         c.register().await.unwrap();
         let it = Arc::new(Self {
             dir,

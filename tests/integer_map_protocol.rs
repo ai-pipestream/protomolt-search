@@ -34,6 +34,7 @@ fn manifest() -> WalManifest {
         vector_field: String::new(),
         log_id: wal::new_log_id().unwrap(),
         earlier: Vec::new(),
+        made_from: None,
     }
 }
 fn document() -> pb::AddDocumentsRequest {

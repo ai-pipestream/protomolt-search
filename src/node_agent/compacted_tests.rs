@@ -1,0 +1,103 @@
+//! Which copies take over from a primary that was lost after a compaction.
+
+use super::*;
+
+async fn nothing(_: Arc<Scene>) {}
+
+/// `a` is lost, and the copy of `b` stays one. Returns why.
+async fn refusal(scene: &Scene) -> String {
+    scene.b.report_all().await.unwrap();
+    scene.b_can_take_over().await;
+    scene.lose_a().await;
+    let plan = scene.plan().await;
+    let is_primary = |it: &&ShardReplicaState| it.role() == ShardReplicaRole::Primary;
+    let primaries: Vec<_> = plan.replicas.iter().filter(is_primary).collect();
+    assert_eq!(primaries.len(), 1);
+    assert_eq!(primaries[0].node_id, "a");
+    assert_eq!(plan.refused_actions.len(), 1);
+    plan.refused_actions[0].reason.clone()
+}
+
+/// The compaction left every row where it was, and one was written after it.
+#[tokio::test]
+async fn a_copy_without_the_rows_after_a_compaction_does_not_take_over() {
+    let scene = Scene::new("written-since", nothing).await;
+    add(&scene.a_addr, LATER).await;
+    scene.a.report_all().await.unwrap();
+    let why = refusal(&scene).await;
+    assert!(why.contains(" 0 records before its end"), "{why}");
+    assert!(!why.contains(" in 0 records after it"), "{why}");
+    scene.end();
+}
+
+/// The compacted log has rows that the copy had not read when it began.
+#[tokio::test]
+async fn a_copy_that_was_behind_at_a_compaction_does_not_take_over() {
+    let scene = Scene::begun("behind-at-the-end", nothing).await;
+    scene.is_copied().await;
+    add(&scene.a_addr, LATER).await;
+    scene.begin_a_new_log().await;
+    let why = refusal(&scene).await;
+    assert!(
+        why.contains(" of the log before the primary's compaction"),
+        "{why}"
+    );
+    assert!(!why.contains(" 0 records before its end"), "{why}");
+    assert!(why.contains(" in 0 records after it"), "{why}");
+    scene.end();
+}
+
+/// The copy is made from a log that the plane has never heard of, because its
+/// node was lost before it could say so.
+#[tokio::test]
+async fn a_copy_of_a_compacted_log_takes_over_before_the_plane_knows_that_log() {
+    let scene = Scene::begun("not-heard-of", nothing).await;
+    scene.a.report_all().await.unwrap();
+    scene.compact().await;
+    scene.b.run_once().await.unwrap();
+    scene.b.report_all().await.unwrap();
+    let plan = scene.plan().await;
+    let log_of = |node_id: &str| {
+        let copy = plan.replicas.iter().find(|it| it.node_id == node_id);
+        copy.unwrap().log_position.clone().unwrap()
+    };
+    let (a, b) = (log_of("a"), log_of("b"));
+    assert_eq!(b.made_from.unwrap().log_id, a.log_id);
+    assert_ne!(b.log_id, a.log_id);
+    scene.b_can_take_over().await;
+    scene.lose_a().await;
+    scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// What the source has said about the log before is not true of the next one.
+#[tokio::test]
+async fn another_image_does_not_keep_the_origin_of_the_last_log() {
+    let lost = |scene: Arc<Scene>| async move { scene.stop_a().await };
+    let scene = Scene::begun("origin-of-the-last", lost).await;
+    scene.a.report_all().await.unwrap();
+    scene.compact().await;
+    scene.is_copied().await;
+    let last = scene.b.placed("s0").unwrap();
+    assert!(last.cursor_log_made_from.is_some());
+    scene.begin_a_new_log().await;
+    scene.b.run_once().await.unwrap_err();
+    let placed = scene.b.placed("s0").unwrap();
+    assert!(placed.installed && placed.cursor_log != last.cursor_log);
+    assert_eq!(placed.cursor_log_made_from, None);
+    scene.end();
+}
+
+/// The source can be in the next log before it is asked where its log is from.
+#[tokio::test]
+async fn a_copy_does_not_take_the_origin_of_a_log_that_it_does_not_read() {
+    let scene = Scene::begun("origin-of-another", nothing).await;
+    scene.is_copied().await;
+    let placed = scene.b.placed("s0").unwrap();
+    scene.compact().await;
+    let source = node_health(&scene.a_addr).await.unwrap();
+    assert!(source.wal_made_from.is_some());
+    scene.b.note_origin_of_log("s0", &source).unwrap();
+    assert_eq!(scene.b.placed("s0").unwrap(), placed);
+    scene.end();
+}

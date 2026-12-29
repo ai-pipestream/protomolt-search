@@ -1,4 +1,5 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
+use crate::wal::MadeFrom;
 
 use super::state::{
     now_ms, StoredAction, StoredCapacity, StoredForcedPromotion, StoredLogPosition, StoredNode,
@@ -67,6 +68,12 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
             log_id: "log-a".into(),
             wal_generation: (1u64 << 53) + 7,
             clock: (1u64 << 53) + 9,
+            made_from: Some(MadeFrom {
+                wal_generation: (1u64 << 53) + 6,
+                log_id: "log-before".into(),
+                end_clock: (1u64 << 53) + 8,
+                clock: (1u64 << 53) + 7,
+            }),
         }),
         confirmed: true,
         closed: String::new(),
@@ -204,6 +211,7 @@ fn complete_forced_promotion() -> StoredForcedPromotion {
             log_id: "log-a".into(),
             wal_generation: 3,
             clock: (1u64 << 53) + 13,
+            made_from: None,
         }),
         promoted_position: None,
         unix_ms: 1_700_000_000_000,

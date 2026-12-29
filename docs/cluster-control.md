@@ -887,6 +887,14 @@ one, a new primary writes its own, and a node replaced under the same
 name and address starts from the beginning again. Equal numbers in two
 logs say nothing about each other, so a position names its log.
 
+A log that a compaction wrote also names the one it took over from
+(`made_from` in its manifest, `wal_made_from` in health): that log's
+identity, WAL generation and last clock, and the clock up to which the new
+log has no other row. The note is on disk before the compacted log is put
+in place, and a position states it with its log. A manifest with a part of
+it missing is refused like any other torn manifest, and a report with a
+part missing counts as one without.
+
 The first record after a restart goes under a new identity, and the
 log's manifest keeps the earlier ones, each with the clock it ended at.
 A replica whose position is within an earlier identity goes on from
@@ -897,8 +905,12 @@ backup or rolled back, or is a copy of one that went on elsewhere.
 
 A replica qualifies when its position is in the log the primary last
 reported, its clock is at least as far, and it holds at least as many
-rows. A position in another log is not comparable, neither ahead nor
-behind. After a promotion the other copies still stand in the old
+rows. Until its next image comes, a replica is still in the log before a
+compaction of its primary. It qualifies there when it has read that log to
+its end and the primary has reported nothing written since. A replica that
+has its image from the compacted log already qualifies when the primary
+last reported a position in the log before. A position in any other log is
+not comparable, neither ahead nor behind. After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be
 promoted until it is copied from the new primary again. Of the

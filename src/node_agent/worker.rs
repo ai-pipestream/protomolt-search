@@ -5,9 +5,11 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::pb::{
-    ClusterPlan, PlacementAction, PlacementActionKind, ShardReplicaRole, ShardReplicaState,
+    ClusterPlan, HealthResponse, PlacementAction, PlacementActionKind, ShardReplicaRole,
+    ShardReplicaState,
 };
 use crate::replication::{sync_once, ReplicaCursor};
+use crate::wal::MadeFrom;
 
 use super::host::node_health;
 use super::moves::can_take_long;
@@ -253,6 +255,7 @@ impl NodeAgent {
                 placed.cursor_log = cursor.log_id.clone();
             })?;
             let source = node_health(&primary.addr).await?;
+            self.note_origin_of_log(shard_id, &source)?;
             behind = Behind {
                 clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
                 since: began.elapsed(),
@@ -262,5 +265,30 @@ impl NodeAgent {
             }
         }
         Ok(behind)
+    }
+
+    /// Write down which log a compaction made the one from that the copy reads,
+    /// by what its source says. When that is in another log by now, it says
+    /// nothing about this one.
+    pub(super) fn note_origin_of_log(
+        &self,
+        shard_id: &str,
+        source: &HealthResponse,
+    ) -> Result<(), String> {
+        let placed = self.placed(shard_id);
+        let Some(placed) = placed.filter(|placed| {
+            placed.cursor_log == source.wal_log_id
+                && placed.cursor_generation == source.wal_generation
+        }) else {
+            return Ok(());
+        };
+        let from = source.wal_made_from.clone().and_then(MadeFrom::stated);
+        if placed.cursor_log_made_from == from {
+            return Ok(());
+        }
+        self.update_placed(shard_id, |placed| {
+            placed.cursor_log_made_from.clone_from(&from);
+        })?;
+        Ok(())
     }
 }

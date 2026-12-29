@@ -51,6 +51,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         vector_field: String::new(),
         log_id: "test-log".into(),
         earlier: Vec::new(),
+        made_from: None,
     }
 }
 
@@ -227,6 +228,7 @@ mod frames;
 mod identity;
 mod kept;
 mod marker_sync;
+mod origin;
 mod recover;
 mod sources;
 mod torture;

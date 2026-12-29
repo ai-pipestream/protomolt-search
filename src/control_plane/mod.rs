@@ -9,6 +9,7 @@
 
 mod actions;
 mod balance;
+mod log_position;
 mod membership;
 mod moves;
 #[cfg(test)]

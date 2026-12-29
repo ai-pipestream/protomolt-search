@@ -282,6 +282,7 @@ fn log_position_of(
             wal_generation: health.wal_generation,
             clock: health.wal_high_watermark,
             log_id: health.wal_log_id.clone(),
+            made_from: health.wal_made_from.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty();
@@ -289,5 +290,6 @@ fn log_position_of(
         wal_generation: placed.cursor_generation,
         clock: placed.cursor_clock,
         log_id: placed.cursor_log.clone(),
+        made_from: placed.cursor_log_made_from.clone().map(Into::into),
     })
 }
