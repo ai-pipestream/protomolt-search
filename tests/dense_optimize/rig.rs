@@ -120,7 +120,7 @@ where
         if path.ends_with("/GetVectorBackend") && (host_override.is_some() || withdrawn.is_some()) {
             return Box::pin(override_backend(node, host_override, withdrawn, request));
         }
-        let parked = if path.ends_with("/SearchShard") {
+        let parked = if path.ends_with("/SearchShard") || path.ends_with("/StreamSearch") {
             self.search_gate.take_if_matching()
         } else if path.ends_with("/TermStats") {
             self.term_gate.take_if_matching()

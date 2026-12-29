@@ -521,9 +521,7 @@ async fn bm25_stream_relay_matches_unary_exactly() {
     let unary = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis.clone()), Default::default())
         .with_bm25_stream(false);
-    let streamed = CoordinatorServiceImpl::new(addrs.clone())
-        .with_bm25(Some(analysis.clone()), Default::default())
-        .with_bm25_stream(true);
+    let streamed = unary.clone().with_bm25_stream(true);
 
     // k=4 fills no 2-doc shard heap (the relay stays silent: protocol
     // only); k=2 fills shard 0's heap on "rust", so its floor is
