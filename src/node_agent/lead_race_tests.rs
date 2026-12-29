@@ -372,3 +372,25 @@ async fn compact_to_the_same_counts(it: &Move) {
         .await
         .unwrap();
 }
+
+/// Someone decides the role of `s0` on `c`, which leads, for a long time: a
+/// question to another node, say. The lead loop does not wait for it, so the
+/// other shards of the node are opened meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_decided_elsewhere_does_not_hold_up_the_lead_loop() {
+    let it = two_copies("race-busy-role").await;
+    it.lose(&it.a).await;
+    it.c.run_once().await.unwrap();
+    assert!(takes_a_row(&it.c).await, "c leads");
+    let held = it.c.role_of("s0").await;
+    let pass = std::time::Duration::from_secs(2);
+    let pass = tokio::time::timeout(pass, it.c.lead_once()).await;
+    assert!(
+        pass.is_ok(),
+        "the lead loop waited for a role decided elsewhere"
+    );
+    pass.unwrap().unwrap();
+    drop(held);
+    it.a.stop();
+    it.ended();
+}

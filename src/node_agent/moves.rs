@@ -395,12 +395,6 @@ impl NodeAgent {
         plan: &ClusterPlan,
     ) -> Result<(), String> {
         let shard_id = &action.shard_id;
-        let mut role = self.role_of(shard_id).await;
-        if !role.admits(plan, self) {
-            return Err(format!(
-                "a newer plan has decided the role of shard {shard_id:?} here; continuing next tick"
-            ));
-        }
         let shard = self.served(shard_id);
         let shard = shard.ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
         let (from, addr) = (&source.node_id, &source.addr);
@@ -421,6 +415,9 @@ impl NodeAgent {
             clock: placed.cursor_clock,
             log_id: placed.cursor_log.clone(),
         };
+        // The old primary is asked before the role is taken: it may answer late
+        // or not at all, and the lead loop waits for no one's role.
+        let role_turn = shard.node.role_turn();
         let behind = is_behind_within(&cursor, self.keepalive()).await?;
         if behind {
             if let Some(why) = self.why_the_source_has_more(&placed, addr).await? {
@@ -429,6 +426,19 @@ impl NodeAgent {
                      lack ({why}), so the old copy there is not given up"
                 ));
             }
+        }
+        let mut role = self.role_of(shard_id).await;
+        if !role.admits(plan, self) {
+            return Err(format!(
+                "a newer plan has decided the role of shard {shard_id:?} here; continuing next tick"
+            ));
+        }
+        let unchanged = self.placed(shard_id).as_ref() == Some(&placed);
+        if !unchanged || shard.node.role_turn() != role_turn {
+            return Err(format!(
+                "the role or the record of shard {shard_id:?} here changed while node {from:?} was \
+                 asked about its rows; continuing next tick"
+            ));
         }
         let mut turn = self.turn().await;
         let Some(mut output) = self.replica_state(&shard, plan).await? else {

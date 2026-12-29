@@ -34,6 +34,8 @@ mod layout_tests;
 #[cfg(test)]
 mod lead_race_tests;
 #[cfg(test)]
+mod log_position_tests;
+#[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
 mod plane_restart_tests;
