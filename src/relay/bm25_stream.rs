@@ -1,44 +1,46 @@
 //! The streamed BM25 relay: children's candidate batches go up untouched,
 //! their cutoff raises go up monotone and across to the other children, the
 //! parent's raises and its stop go down, and the relay's completion follows the last child's.
-
-use std::time::Duration;
+//! When the parent accepts a partial answer, a child that fails is left out: at once
+//! while nothing of it was passed on, and otherwise in the stream that the parent
+//! opens next, since rows elsewhere may have been pruned by the child's.
 
 use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Response, Status, Streaming};
 
+use super::bm25_legs::ChildLegs;
+use super::bm25_progress::{records, Progress};
+use super::fanout::Opened;
+use super::first_reads::{no_child_answered, tell_parent, SaysWhatItLacks, Terms};
+use super::merge_lexical::refuse_unmerged_bm25;
+use super::stream_search::sync_map_changes;
+use super::{grpc_timeout, RelayService};
 use crate::bm25_start::Bm25Start;
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::metrics::Route;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    bm25_query_stream_request, bm25_query_stream_response, Bm25QueryRequest,
-    Bm25QueryStreamRequest, Bm25QueryStreamResponse, Bm25StreamCompletion,
+    bm25_query_stream_request, bm25_query_stream_response, Bm25QueryStreamRequest,
+    Bm25QueryStreamResponse, Bm25StreamCompletion, QueryStage,
 };
 use crate::read_to_end::ReadToEnd;
-use crate::stats_identity::StatsClaim;
-
-use super::bm25_legs::ChildLegs;
-use super::map::MapSnapshot;
-use super::merge_lexical::{merge_bm25_responses, refuse_unmerged_bm25};
-use super::stream_search::sync_map_changes;
-use super::{grpc_timeout, RelayService};
 
 type ParentTx = mpsc::Sender<Result<Bm25QueryStreamResponse, Status>>;
 pub(super) type ChildItem = (usize, Result<Option<Bm25QueryStreamResponse>, Status>);
 
 /// Everything one relayed `Bm25QueryStream` runs on.
 pub(super) struct Bm25Args {
-    pub(super) frozen: CoordinatorServiceImpl,
-    pub(super) pinned: MapSnapshot,
+    pub(super) opened: Opened,
+    /// The children as this call asks them: how long each may take, and whether
+    /// the relay goes on without one.
+    pub(super) relaying: CoordinatorServiceImpl,
     pub(super) map_changes: watch::Receiver<u64>,
     pub(super) start: Bm25Start,
-    pub(super) claims: Vec<StatsClaim>,
     pub(super) inbound: ReadToEnd<Streaming<Bm25QueryStreamRequest>>,
     pub(super) tx: ParentTx,
-    pub(super) deadline: Option<tokio::time::Instant>,
-    pub(super) timeout: Option<Duration>,
+    pub(super) deadline: Option<Instant>,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -47,44 +49,6 @@ enum Bm25Event {
     Parent(Option<Result<Bm25QueryStreamRequest, Status>>),
     Deadline,
     MapMoved(u64),
-}
-
-/// What the loop has seen so far.
-struct Progress {
-    completions: Vec<Option<Bm25StreamCompletion>>,
-    remaining: usize,
-    forwarded: u64,
-    last_up: f32,
-    last_down: f32,
-    fingerprint: Option<String>,
-    parent_open: bool,
-    map_open: bool,
-}
-
-impl Progress {
-    fn new(n: usize) -> Self {
-        Progress {
-            completions: vec![None; n],
-            remaining: n,
-            forwarded: 0,
-            last_up: f32::NEG_INFINITY,
-            last_down: f32::NEG_INFINITY,
-            fingerprint: None,
-            parent_open: true,
-            map_open: true,
-        }
-    }
-
-    /// The incomplete certificate a parent's stop is answered with.
-    fn stopped(&self) -> Bm25StreamCompletion {
-        Bm25StreamCompletion {
-            status: crate::pb::QueryStatus::Warn as i32,
-            response: None,
-            scoring_fingerprint: self.fingerprint.clone().unwrap_or_default(),
-            candidates_emitted: self.forwarded,
-            rows_coming_back: None,
-        }
-    }
 }
 
 async fn send_up(
@@ -101,16 +65,25 @@ async fn send_up(
 impl RelayService {
     /// The forwarding loop of one relayed `Bm25QueryStream`.
     async fn relay_bm25_stream(&self, mut args: Bm25Args) -> Result<(), Status> {
-        sync_map_changes(&mut args.map_changes, &args.pinned);
+        let started = Instant::now();
+        sync_map_changes(&mut args.map_changes, &args.opened.pinned);
         let (events_tx, mut events_rx) = mpsc::channel::<ChildItem>(64);
         let mut legs = ChildLegs::open(&args, events_tx).await?;
-        let mut progress = Progress::new(legs.children.len());
-        let outcome = drive(&mut args, &mut legs, &mut progress, &mut events_rx).await;
+        let mut progress = Progress::new(args.opened.left_out.clone());
+        let outcome = drive(
+            &mut args,
+            &mut legs,
+            &mut progress,
+            (&mut events_rx, started),
+        )
+        .await;
         let completion = match outcome {
             Ok(Some(incomplete)) => incomplete,
             Ok(None) => {
-                self.still_current(&args.pinned, "Bm25QueryStream")?;
-                certify(args.start.query(), &legs.children, progress)?
+                self.still_current(&args.opened.pinned, "Bm25QueryStream")?;
+                let mut whole = args.certify(&legs.children, progress)?;
+                args.tell(&mut whole)?;
+                whole
             }
             Err(status) => {
                 legs.stop().await;
@@ -135,33 +108,27 @@ impl RelayService {
     ) -> Result<Response<<Self as NodeService>::Bm25QueryStreamStream>, Status> {
         crate::metrics::timed_stream(Route::Bm25QueryStream, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
-            let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
+            let deadline = timeout.map(|d| Instant::now() + d);
             let mut inbound = ReadToEnd::new(request);
             let start = Bm25Start::read(inbound.message().await?)?;
             let req = start.query();
             refuse_unmerged_bm25("Bm25QueryStream", req)?;
-            let (pinned, frozen) = self.pin();
-            let claims = self.child_claims(
+            let opened = self.open_for_first_read(
+                "Bm25QueryStream",
+                None,
                 (req.expected_stats_epoch, &req.expected_stats_incarnation),
-                frozen.node_addresses(),
-                &[],
+                &req.left_out,
             )?;
-            if frozen.node_addresses().is_empty() {
-                return Err(Status::failed_precondition(
-                    "relay: a relay coordinator has no children",
-                ));
-            }
+            let relaying = Terms::of_scoring(req, timeout).applied_to(opened.frozen.clone());
             let (tx, rx) = mpsc::channel::<Result<Bm25QueryStreamResponse, Status>>(64);
             let args = Bm25Args {
-                frozen,
-                pinned,
+                opened,
+                relaying,
                 map_changes: self.inner.map.changes(),
                 start,
-                claims,
                 inbound,
                 tx: tx.clone(),
                 deadline,
-                timeout,
             };
             let relay = self.clone();
             tokio::spawn(async move {
@@ -181,13 +148,50 @@ impl RelayService {
     }
 }
 
-/// Run events until every child completed (`Ok(None)`), the parent
-/// stopped (`Ok(Some(incomplete))`), or something failed.
+impl Bm25Args {
+    /// The certificate of a stream whose children are all done or lost.
+    fn certify(
+        &self,
+        children: &[String],
+        progress: Progress,
+    ) -> Result<Bm25StreamCompletion, Status> {
+        if progress.gone.iter().all(|gone| *gone) {
+            return Err(no_child_answered(&self.relaying, "Bm25QueryStream"));
+        }
+        progress.certify(self.start.query(), children)
+    }
+
+    /// Say in `completion` which shards stand behind it.
+    fn tell(&self, completion: &mut Bm25StreamCompletion) -> Result<(), Status> {
+        self.relaying.every_child_answered();
+        let allow_partial = self.start.query().allow_partial_results;
+        tell_parent(&self.relaying, completion, allow_partial)
+    }
+
+    /// End a stream that a child was lost to after something of it was passed on:
+    /// the parent learns which, and asks again without it.
+    async fn ask_again(
+        &self,
+        legs: &mut ChildLegs,
+        progress: &Progress,
+    ) -> Result<Bm25StreamCompletion, Status> {
+        legs.stop().await;
+        if progress.gone.iter().all(|gone| *gone) {
+            return Err(no_child_answered(&self.relaying, "Bm25QueryStream"));
+        }
+        let mut incomplete = progress.stopped();
+        self.tell(&mut incomplete)?;
+        Ok(incomplete)
+    }
+}
+
+/// Run events until every child completed or was lost (`Ok(None)`), the stream
+/// ended without that (`Ok(Some(incomplete))`), or something failed.
 async fn drive(
     args: &mut Bm25Args,
     legs: &mut ChildLegs,
     progress: &mut Progress,
-    events: &mut mpsc::Receiver<ChildItem>,
+    (events, started): (&mut mpsc::Receiver<ChildItem>, Instant),
 ) -> Result<Option<Bm25StreamCompletion>, Status> {
     let mut sleep = args
         .deadline
@@ -210,7 +214,7 @@ async fn drive(
                 None => return Err(Status::internal("relay: every child reader ended before completion")),
             },
         };
-        if let Some(stopped) = on_event(event, args, legs, progress).await? {
+        if let Some(stopped) = on_event(event, args, legs, progress, started).await? {
             return Ok(Some(stopped));
         }
     }
@@ -222,18 +226,21 @@ async fn on_event(
     args: &Bm25Args,
     legs: &mut ChildLegs,
     progress: &mut Progress,
+    started: Instant,
 ) -> Result<Option<Bm25StreamCompletion>, Status> {
     use bm25_query_stream_request::Payload as Down;
     match event {
         Bm25Event::Deadline => Err(Status::deadline_exceeded(
             "relay: the parent's deadline passed before every child completed",
         )),
-        Bm25Event::MapMoved(revision) if revision == args.pinned.control_revision => Ok(None),
+        Bm25Event::MapMoved(revision) if revision == args.opened.pinned.control_revision => {
+            Ok(None)
+        }
         Bm25Event::MapMoved(revision) => Err(Status::failed_precondition(format!(
             "relay: the shard map moved from revision {} (generation {}) to \
              revision {revision} during Bm25QueryStream; the stream was opened \
              under the older map and is not completed; retry under the current one",
-            args.pinned.control_revision, args.pinned.topology_generation
+            args.opened.pinned.control_revision, args.opened.pinned.topology_generation
         ))),
         Bm25Event::Parent(Some(Ok(Bm25QueryStreamRequest {
             payload: Some(Down::FloorUpdate(u)),
@@ -262,7 +269,19 @@ async fn on_event(
             progress.parent_open = false;
             Ok(None)
         }
-        Bm25Event::Child(_, Err(status)) => Err(status),
+        // A connection that breaks after the last message takes nothing back.
+        Bm25Event::Child(shard, Err(_)) if progress.completions[shard].is_some() => Ok(None),
+        Bm25Event::Child(shard, Err(status)) => {
+            let stage = QueryStage::Lexical;
+            if !(args.relaying).lose_shard(shard, stage, &status, started.elapsed()) {
+                return Err(status);
+            }
+            legs.legs[shard] = None;
+            match progress.lose(shard) {
+                true => Ok(None),
+                false => args.ask_again(legs, progress).await.map(Some),
+            }
+        }
         Bm25Event::Child(shard, Ok(None)) => {
             if progress.completions[shard].is_none() {
                 return Err(Status::data_loss(format!(
@@ -274,19 +293,42 @@ async fn on_event(
             Ok(None)
         }
         Bm25Event::Child(shard, Ok(Some(message))) => {
-            on_child(&args.tx, legs, progress, shard, message).await?;
-            Ok(None)
+            match on_child(&args.tx, legs, progress, shard, message).await? {
+                Some(completion) => on_completion(args, legs, progress, shard, completion).await,
+                None => Ok(None),
+            }
         }
     }
 }
 
+/// A child is done. One that is a relay may have lost a node below it; when it says
+/// that it cannot certify the rest, the parent has to ask again without that node.
+async fn on_completion(
+    args: &Bm25Args,
+    legs: &mut ChildLegs,
+    progress: &mut Progress,
+    shard: usize,
+    mut completion: Bm25StreamCompletion,
+) -> Result<Option<Bm25StreamCompletion>, Status> {
+    let (coverage, issues) = completion.take_told();
+    let news = !args.relaying.lost_below(shard, &issues);
+    args.relaying.first_read_told(shard, coverage, issues)?;
+    legs.legs[shard] = None;
+    if news && !completion.certified() {
+        return args.ask_again(legs, progress).await.map(Some);
+    }
+    progress.accept(shard, &legs.children[shard], completion)?;
+    Ok(None)
+}
+
+/// Take in one message of a child; its completion is handed back.
 async fn on_child(
     tx: &ParentTx,
     legs: &mut ChildLegs,
     progress: &mut Progress,
     shard: usize,
     message: Bm25QueryStreamResponse,
-) -> Result<(), Status> {
+) -> Result<Option<Bm25StreamCompletion>, Status> {
     use bm25_query_stream_response::Payload as Up;
     let addr = legs.children[shard].clone();
     if progress.completions[shard].is_some() {
@@ -296,114 +338,29 @@ async fn on_child(
     }
     match message.payload {
         Some(Up::CandidateBatch(batch)) => {
-            if batch.candidates.len() % 12 != 0 {
-                return Err(Status::data_loss(format!(
-                    "relay child {shard} ({addr}): BM25 candidate batch has {} bytes, not \
-                     12-byte records",
-                    batch.candidates.len()
-                )));
-            }
-            progress.forwarded += (batch.candidates.len() / 12) as u64;
-            send_up(tx, Up::CandidateBatch(batch)).await
+            progress.forwarded += records(shard, &addr, &batch.candidates)?;
+            progress.passed_on(shard);
+            send_up(tx, Up::CandidateBatch(batch)).await?;
+            Ok(None)
         }
         Some(Up::FloorUpdate(u)) => {
             if !u.floor.is_nan() && u.floor > progress.last_up {
                 progress.last_up = u.floor;
+                progress.passed_on(shard);
                 send_up(tx, Up::FloorUpdate(u)).await?;
             }
             // The parent does not send a relay's own floors back to it, so
             // its other children learn of them here.
             if !u.floor.is_nan() && u.floor > progress.last_down {
                 progress.last_down = u.floor;
+                progress.passed_on(shard);
                 legs.raise(u.floor, Some(shard)).await;
             }
-            Ok(())
+            Ok(None)
         }
-        Some(Up::Completion(completion)) => {
-            accept_completion(progress, shard, &addr, &completion)?;
-            progress.completions[shard] = Some(completion);
-            legs.legs[shard] = None;
-            progress.remaining -= 1;
-            Ok(())
-        }
-        None => Ok(()),
+        Some(Up::Completion(completion)) => Ok(Some(completion)),
+        None => Ok(None),
     }
-}
-
-/// A child's completion must carry the one score space's fingerprint.
-fn accept_completion(
-    progress: &mut Progress,
-    shard: usize,
-    addr: &str,
-    completion: &Bm25StreamCompletion,
-) -> Result<(), Status> {
-    if completion.scoring_fingerprint.is_empty() {
-        return Err(Status::data_loss(format!(
-            "relay child {shard} ({addr}): BM25 completion omitted its scoring fingerprint"
-        )));
-    }
-    match progress.fingerprint.as_ref() {
-        Some(seen) if seen != &completion.scoring_fingerprint => {
-            Err(Status::failed_precondition(format!(
-                "relay child {shard} ({addr}): scoring fingerprint {} differs from {seen}; \
-                 one relay serves one score space",
-                completion.scoring_fingerprint
-            )))
-        }
-        None => {
-            progress.fingerprint = Some(completion.scoring_fingerprint.clone());
-            Ok(())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The relay's certificate over every child's: completed only when every
-/// child completed, the emitted count matching what was forwarded, and
-/// the children's responses merged exactly.
-fn certify(
-    req: &Bm25QueryRequest,
-    children: &[String],
-    progress: Progress,
-) -> Result<Bm25StreamCompletion, Status> {
-    let mut completed = true;
-    let mut emitted: u64 = 0;
-    let mut responses = Vec::with_capacity(children.len());
-    for (shard, completion) in progress.completions.into_iter().enumerate() {
-        let completion = completion.expect("remaining reached zero");
-        completed &= completion.certified();
-        emitted = emitted
-            .checked_add(completion.candidates_emitted)
-            .ok_or_else(|| Status::internal("relay: candidates_emitted overflows u64"))?;
-        match completion.response {
-            Some(response) => responses.push(response),
-            None if completion.certified() => {
-                return Err(Status::data_loss(format!(
-                    "relay child {shard} ({}): BM25 completion omitted its response",
-                    children[shard]
-                )));
-            }
-            None => {}
-        }
-    }
-    let forwarded = progress.forwarded;
-    if emitted != forwarded {
-        return Err(Status::data_loss(format!(
-            "relay: children certified {emitted} candidates but {forwarded} were forwarded"
-        )));
-    }
-    let response = if completed {
-        Some(merge_bm25_responses(req, responses)?)
-    } else {
-        None
-    };
-    Ok(Bm25StreamCompletion {
-        status: crate::query_status::scan_status(completed) as i32,
-        response,
-        scoring_fingerprint: progress.fingerprint.unwrap_or_default(),
-        candidates_emitted: forwarded,
-        rows_coming_back: None,
-    })
 }
 
 #[cfg(test)]
@@ -434,7 +391,7 @@ mod tests {
         let (first_tx, mut first) = mpsc::channel(8);
         let (second_tx, mut second) = mpsc::channel(8);
         let mut legs = ChildLegs::over(vec![first_tx, second_tx]);
-        let mut progress = Progress::new(2);
+        let mut progress = Progress::new(vec![false; 2]);
         let raise = |value| Bm25QueryStreamResponse {
             payload: Some(Up::FloorUpdate(floor(value))),
         };

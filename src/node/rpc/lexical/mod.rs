@@ -6,6 +6,15 @@ mod term_stats;
 use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
+/// `answer` to a request that named nodes to leave out, or `named_any` none: this
+/// node has no other rows than its own.
+fn heeding(named_any: bool, answer: Bm25QueryResponse) -> Response<Bm25QueryResponse> {
+    Response::new(Bm25QueryResponse {
+        left_out_heeded: named_any,
+        ..answer
+    })
+}
+
 impl NodeServiceImpl {
     pub(super) async fn handle_expand_term_prefix(
         &self,
@@ -67,10 +76,11 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::Bm25Query, request, |request| async move {
             let service = self.clone();
             let req = request.into_inner();
+            let named_any = !req.left_out.is_empty();
             tokio::task::spawn_blocking(move || service.run_bm25_query(req))
                 .await
                 .map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?
-                .map(Response::new)
+                .map(|answer| heeding(named_any, answer))
         })
         .await
     }
@@ -82,12 +92,14 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::Bm25PhraseQuery, request, |request| async move {
             let service = self.clone();
             let req = request.into_inner();
+            let query = req.query.as_ref();
+            let named_any = query.is_some_and(|query| !query.left_out.is_empty());
             tokio::task::spawn_blocking(move || service.run_bm25_phrase_query(req))
                 .await
                 .map_err(|error| {
                     Status::internal(format!("bm25 phrase query task failed: {error}"))
                 })?
-                .map(Response::new)
+                .map(|answer| heeding(named_any, answer))
         })
         .await
     }

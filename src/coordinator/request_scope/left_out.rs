@@ -118,15 +118,26 @@ impl CoordinatorServiceImpl {
         losses.all(|issue| known(&issue.target))
     }
 
-    /// Whether a first read of `shard` may come back without a node below it. Not
+    /// Whether a first read or a scoring round of `shard` may come back without a node below it. Not
     /// when the shard has a replica: that one may answer for all of them. Nor when
     /// rows of the relay may be in the answer already: they may be of the node it
     /// loses now, and only the relay knows which.
     pub(crate) fn may_read_partly(&self, shard: usize) -> bool {
+        self.may_list_partly(shard) && !self.gave_rows(shard)
+    }
+
+    /// As [`Self::may_read_partly`], for a listing: the route that adds listed rows
+    /// to rows it has already begins again when this loses a node.
+    pub(crate) fn may_list_partly(&self, shard: usize) -> bool {
         let replica = self.replica_addrs.get(shard).and_then(Option::as_ref);
         let allows = |scope: &Arc<RequestScope>| scope.allows_partial();
-        let allowed = self.request_scope.as_ref().is_some_and(allows);
-        allowed && replica.is_none() && !self.gave_rows(shard)
+        replica.is_none() && self.request_scope.as_ref().is_some_and(allows)
+    }
+
+    /// Whether `shard` is a relay that said in this request what it lacks.
+    pub(crate) fn tells_of_losses(&self, shard: usize) -> bool {
+        let scope = self.request_scope.as_ref();
+        scope.is_some_and(|scope| scope.state().says_what_it_lacks[shard])
     }
 
     /// Whether `shard` answered a scan or a scoring round of this run.
@@ -140,7 +151,7 @@ impl CoordinatorServiceImpl {
         self.request_scope.as_ref().is_some_and(gave)
     }
 
-    /// Take over what the relay `shard` says its first read lacks. It has to be
+    /// Take over what the relay `shard` says its first read or scoring round lacks. It has to be
     /// told before anything of the answer is kept for later requests. A node says
     /// nothing, and neither does an older relay, which answers for all.
     pub(crate) fn first_read_told(

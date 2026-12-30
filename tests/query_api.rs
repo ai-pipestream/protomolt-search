@@ -88,6 +88,8 @@ mod hedged_replica;
 mod hybrid_stream_loss;
 #[path = "query_api/identity_exchange_loss.rs"]
 mod identity_exchange_loss;
+#[path = "query_api/keywords_without_a_child.rs"]
+mod keywords_without_a_child;
 #[path = "query_api/late_loss.rs"]
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]

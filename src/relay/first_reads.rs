@@ -1,5 +1,5 @@
-//! The reads a parent begins a request with, which a relay answers without a
-//! child that failed when the parent accepts that: it says which one it lacks,
+//! The reads a parent begins a request with, and its scoring rounds, which a relay
+//! answers without a child that failed when the parent accepts that: it says which one it lacks,
 //! and the parent leaves that child out of every later call.
 
 use std::time::Duration;
@@ -7,11 +7,11 @@ use std::time::Duration;
 use tonic::{Request, Response, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{QueryCoverage, QueryIssue, QueryStage};
+use crate::pb::{Bm25QueryRequest, QueryCoverage, QueryIssue, QueryStage};
 
 use super::stream_search::child_error;
 
-/// What a parent says of how it reads, as every first read carries it.
+/// What a parent says of how it reads, as every such call carries it.
 pub(super) struct Terms<'a> {
     pub(super) allow_partial: bool,
     pub(super) caller_timeout_ms: Option<u32>,
@@ -20,7 +20,17 @@ pub(super) struct Terms<'a> {
     pub(super) left_out: &'a [String],
 }
 
-impl Terms<'_> {
+impl<'a> Terms<'a> {
+    /// Those of a scoring round.
+    pub(super) fn of_scoring(req: &'a Bm25QueryRequest, timeout: Option<Duration>) -> Self {
+        Self {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
+            timeout,
+            left_out: &req.left_out,
+        }
+    }
+
     /// `frozen` for one read under these terms.
     pub(super) fn applied_to(&self, frozen: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
         let waits = super::parent_waits(self.caller_timeout_ms, self.timeout);
@@ -55,6 +65,8 @@ says_what_it_lacks!(
     crate::pb::TermStatsResponse,
     crate::pb::GetVectorBackendResponse,
     crate::pb::BrowseShardResponse,
+    crate::pb::Bm25QueryResponse,
+    crate::pb::Bm25StreamCompletion,
 );
 
 /// Ask each child of `relaying` that is not left out for its share, by the
@@ -101,7 +113,7 @@ where
 }
 
 /// The error of a read that every child failed.
-fn no_child_answered(relaying: &CoordinatorServiceImpl, route: &str) -> Status {
+pub(super) fn no_child_answered(relaying: &CoordinatorServiceImpl, route: &str) -> Status {
     let told = relaying.lost_children();
     let told: Vec<&str> = told.iter().map(|issue| &issue.detail[..]).collect();
     let told = format!("relay: no child answered {route}: {}", told.join("; "));

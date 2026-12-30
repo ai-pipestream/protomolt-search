@@ -12,6 +12,7 @@
 mod backend_rows;
 mod bitmaps;
 mod bm25_legs;
+mod bm25_progress;
 mod bm25_stream;
 mod boolean;
 mod diagnostics;

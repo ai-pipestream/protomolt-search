@@ -1,5 +1,6 @@
 //! Shared flat and fused BM25 fan-out and certified winner reduction.
 
+use super::lexical_stream::ToldBelow;
 use super::*;
 use crate::bm25_start::Bm25Start;
 use crate::pb::QueryStage;
@@ -178,7 +179,15 @@ impl CoordinatorServiceImpl {
             let (shard, elapsed, reply) =
                 joined.map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?;
             match reply {
-                Ok(reply) => replies.push((elapsed, reply)),
+                Ok((told, reply)) => {
+                    let news = !self.lost_below(shard, &told.1);
+                    self.first_read_told(shard, told.0, told.1)?;
+                    match reply {
+                        Some(reply) => replies.push((elapsed, reply)),
+                        None if news => return Ok(None),
+                        None => return Err(incomplete(shard)),
+                    }
+                }
                 Err(error) if self.lose_shard(shard, QueryStage::Lexical, &error, elapsed) => {
                     if stream_enabled {
                         return Ok(None);
@@ -241,6 +250,9 @@ impl CoordinatorServiceImpl {
             request.expected_stats_epoch = round.claims[shard].epoch;
             request.expected_stats_incarnation = round.claims[shard].incarnation();
             request.as_of = round.claims[shard].as_of();
+            request.left_out = self.known_left_out(shard);
+            request.allow_partial_results = self.may_read_partly(shard);
+            request.caller_timeout_ms = Some(self.fanout_timeout_ms());
             let start = match round.phrase {
                 Some((leg, weights, _)) => Bm25Start::Phrase(
                     request,
@@ -289,7 +301,11 @@ impl CoordinatorServiceImpl {
 type FloorRelay = (Arc<watch::Sender<f32>>, watch::Receiver<f32>);
 /// What one task of a round returns: its index, how long it was given, and
 /// its reply.
-type RoundTask = (usize, Duration, Result<Bm25Reply, Status>);
+type RoundTask = (usize, Duration, Result<ShardReply, Status>);
+/// What a shard says of the nodes below it, and its reply. None from a relay that
+/// has to be asked again.
+type ShardReply = (ToldBelow, Option<Bm25Reply>);
+
 /// One shard's part of a round.
 struct ShardRound {
     shard: u32,
@@ -303,20 +319,29 @@ struct ShardRound {
 impl ShardRound {
     async fn run(self) -> RoundTask {
         let (shard, started) = (self.shard, std::time::Instant::now());
+        let names_any = !self.start.query().left_out.is_empty();
         let answer = self.answer().await;
         let elapsed = started.elapsed();
-        let reply = answer.map(|(response, fingerprint)| Bm25Reply {
-            shard,
-            response,
-            fingerprint,
-            millis: elapsed.as_secs_f64() * 1000.0,
+        let reply = answer.and_then(|(told, response, fingerprint)| {
+            if names_any && response.as_ref().is_some_and(|it| !it.left_out_heeded) {
+                return Err(ignored_left_out(shard));
+            }
+            let reply = response.map(|response| Bm25Reply {
+                shard,
+                response,
+                fingerprint,
+                millis: elapsed.as_secs_f64() * 1000.0,
+            });
+            Ok((told, reply))
         });
         (shard as usize, elapsed, reply)
     }
 
-    /// The shard's certified response and, from a streamed round, its
-    /// scoring fingerprint.
-    async fn answer(mut self) -> Result<(Bm25QueryResponse, Option<String>), Status> {
+    /// What the shard says of the nodes below it, its certified response and, from a
+    /// streamed round, its scoring fingerprint.
+    async fn answer(
+        mut self,
+    ) -> Result<(ToldBelow, Option<Bm25QueryResponse>, Option<String>), Status> {
         if let Some((tx, rx)) = self.relay {
             let run = stream_bm25_shard(
                 self.shard,
@@ -335,9 +360,10 @@ impl ShardRound {
                         self.shard
                     ))
                 })??;
-            return Ok((result.response, Some(result.scoring_fingerprint)));
+            let fingerprint = Some(result.scoring_fingerprint);
+            return Ok((result.told, result.response, fingerprint));
         }
-        let response = match self.start {
+        let mut response = match self.start {
             Bm25Start::Phrase(query, phrase) => {
                 let request = crate::pb::Bm25PhraseQueryRequest {
                     query: Some(query),
@@ -351,8 +377,25 @@ impl ShardRound {
                 self.asked.answer("BM25 query", call).await
             }
         }?;
-        Ok((response, None))
+        let told = (
+            response.coverage.take(),
+            std::mem::take(&mut response.issues),
+        );
+        Ok((told, Some(response), None))
     }
+}
+
+fn incomplete(shard: usize) -> Status {
+    Status::cancelled(format!("shard {shard}: BM25 scan did not complete"))
+}
+
+/// A relay of a version that takes no names for this call answered for nodes that
+/// the request goes on without.
+fn ignored_left_out(shard: u32) -> Status {
+    Status::unavailable(format!(
+        "shard {shard}: the relay did not say that it leaves out the nodes this request goes \
+         on without"
+    ))
 }
 
 fn trace_fused_timing(timing: Option<FusedTiming>, query_elapsed: Option<Duration>) {

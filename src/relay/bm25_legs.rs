@@ -1,11 +1,15 @@
 //! The child side of a relayed `Bm25QueryStream`: one outbound leg per
 //! child and the reader tasks feeding their answers into one lane.
 
+use std::future::Future;
+
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
+use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{Request, Status};
 
+use crate::link::NodeLink;
 use crate::pb::bm25_query_stream_response::Payload;
 use crate::pb::{
     bm25_query_stream_request, Bm25QueryStreamRequest, Bm25QueryStreamResponse, FloorUpdate,
@@ -39,37 +43,43 @@ fn leg_frame(payload: bm25_query_stream_request::Payload) -> Bm25QueryStreamRequ
 }
 
 impl ChildLegs {
-    /// One stream per child, each started with the parent's query and
-    /// that child's claim.
+    /// One stream per child that is not left out, each started with the parent's
+    /// query and that child's claim.
     pub(super) async fn open(
         args: &Bm25Args,
         events: mpsc::Sender<ChildItem>,
     ) -> Result<Self, Status> {
-        let children = args.frozen.node_addresses().to_vec();
+        let children = args.opened.children.clone();
+        let until = args.relaying.fanout_deadline();
         let mut legs = Vec::with_capacity(children.len());
         let mut readers = Vec::with_capacity(children.len());
         for (shard, addr) in children.iter().enumerate() {
-            let link = args.frozen.node_client(addr)?;
+            if args.opened.left_out[shard] {
+                legs.push(None);
+                continue;
+            }
+            let link = args.relaying.node_client(addr)?;
             let (out_tx, out_rx) = mpsc::channel::<Bm25QueryStreamRequest>(8);
             let mut start = args.start.clone();
             let child_req = start.query_mut();
-            child_req.expected_stats_epoch = args.claims[shard].epoch;
-            child_req.expected_stats_incarnation = args.claims[shard].incarnation();
+            let claim = args.opened.claims[shard];
+            child_req.expected_stats_epoch = claim.epoch;
+            child_req.expected_stats_incarnation = claim.incarnation();
+            child_req.caller_timeout_ms = Some(args.relaying.fanout_timeout_ms());
             out_tx
                 .send(start.into_message())
                 .await
                 .map_err(|_| Status::internal("relay: child request channel closed at start"))?;
-            let mut request = Request::new(ReceiverStream::new(out_rx));
-            if let Some(timeout) = args.timeout {
-                request.set_timeout(timeout);
-            }
-            readers.push(spawn_reader(
-                link,
-                request,
+            // The reader alone keeps the time: a deadline on the call would run out
+            // beside it and end the call as if the child had cancelled it.
+            let request = Request::new(ReceiverStream::new(out_rx));
+            let reader = Reader {
                 shard,
-                addr.clone(),
-                events.clone(),
-            ));
+                addr: addr.clone(),
+                until,
+                events: events.clone(),
+            };
+            readers.push(tokio::spawn(reader.read(link, request)));
             legs.push(Some(out_tx));
         }
         Ok(ChildLegs {
@@ -117,7 +127,7 @@ impl ChildLegs {
 
 /// Hear what a child that is a relay says at the end of its stream.
 fn heard(
-    link: &crate::link::NodeLink,
+    link: &NodeLink,
     message: Bm25QueryStreamResponse,
 ) -> Result<Bm25QueryStreamResponse, Status> {
     if let Some(Payload::Completion(completion)) = &message.payload {
@@ -126,33 +136,49 @@ fn heard(
     Ok(message)
 }
 
-fn spawn_reader(
-    mut link: crate::link::NodeLink,
-    request: Request<ReceiverStream<Bm25QueryStreamRequest>>,
+/// Reads one child's stream into the shared lane.
+struct Reader {
     shard: usize,
     addr: String,
+    /// When the relay stops waiting for the child.
+    until: Instant,
     events: mpsc::Sender<ChildItem>,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut stream = match link.bm25_query_stream(request).await {
+}
+
+impl Reader {
+    /// What the child answers in time, or an error that names it.
+    async fn in_time<T>(
+        &self,
+        answer: impl Future<Output = Result<T, Status>>,
+    ) -> Result<T, Status> {
+        let late = |_| Status::deadline_exceeded("no answer in time");
+        let answer = tokio::time::timeout_at(self.until, answer).await;
+        let answer = answer.map_err(late).and_then(|answer| answer);
+        answer.map_err(|status| child_error(self.shard, &self.addr, "bm25 stream", status))
+    }
+
+    async fn read(
+        self,
+        mut link: NodeLink,
+        request: Request<ReceiverStream<Bm25QueryStreamRequest>>,
+    ) {
+        let mut stream = match self.in_time(link.bm25_query_stream(request)).await {
             Ok(response) => response.into_inner(),
             Err(status) => {
-                let _ = events
-                    .send((shard, Err(child_error(shard, &addr, "bm25 stream", status))))
-                    .await;
+                let _ = self.events.send((self.shard, Err(status))).await;
                 return;
             }
         };
         loop {
-            let next = match stream.message().await {
-                Ok(Some(message)) => heard(&link, message).map(Some),
-                other => other,
-            };
+            let next = self.in_time(async {
+                let message = stream.message().await?;
+                message.map(|message| heard(&link, message)).transpose()
+            });
+            let next = next.await;
             let done = matches!(next, Ok(None) | Err(_));
-            let item = next.map_err(|status| child_error(shard, &addr, "bm25 stream", status));
-            if events.send((shard, item)).await.is_err() || done {
+            if self.events.send((self.shard, next)).await.is_err() || done {
                 return;
             }
         }
-    })
+    }
 }
