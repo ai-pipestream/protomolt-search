@@ -24,6 +24,7 @@ use turbo_client::proto::{
 use turbo_client::{BundleScoringSpec, ClientError, RemoteEndpointConfig, RemotePriority};
 
 use super::pool;
+use super::status::client_err_to_status;
 use crate::turbo_bridge::embed::EmbedRole;
 
 /// How to reach one endpoint, and the calls it takes. Cheap to make: the connections are
@@ -88,7 +89,7 @@ impl RemoteClient {
         &self,
         channel: Channel,
         model_name: &str,
-    ) -> Result<BundleScoringSpec, ClientError> {
+    ) -> Result<BundleScoringSpec, Unanswered> {
         let request = ModelMetadataRequest {
             name: model_name.to_owned(),
             version: String::new(),
@@ -122,14 +123,14 @@ impl RemoteClient {
         role: EmbedRole,
         priority: RemotePriority,
         timeout: Option<Duration>,
-    ) -> Result<Embeddings, ClientError> {
+    ) -> Result<Embeddings, Unanswered> {
         let request = infer_request(model_name, texts, role);
         let request = self.prepare_request(request, Some(priority), timeout)?;
         let answer = inference(channel)
             .model_infer(request)
             .await
             .map_err(unanswered)?;
-        rows_of(answer.into_inner())
+        Ok(rows_of(answer.into_inner())?)
     }
 }
 
@@ -146,18 +147,40 @@ fn inference(channel: Channel) -> GrpcInferenceServiceClient<Channel> {
     GrpcInferenceServiceClient::new(channel).max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
 }
 
-/// The error of a call that got no embedding. A connection that ends under a call leaves it
-/// `UNKNOWN` or `CANCELLED`, which would pass for a fault of the server or of the caller.
-fn unanswered(status: Status) -> ClientError {
+/// Why a call to an embedding server got nothing.
+pub(super) enum Unanswered {
+    /// The connection ended under the call, or takes no more of them: the server said nothing.
+    Lost(String),
+    Refused(ClientError),
+}
+
+impl From<ClientError> for Unanswered {
+    fn from(error: ClientError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<Unanswered> for Status {
+    fn from(error: Unanswered) -> Self {
+        client_err_to_status(match error {
+            Unanswered::Lost(why) => ClientError::Unavailable(why),
+            Unanswered::Refused(error) => error,
+        })
+    }
+}
+
+/// A connection that ends under a call leaves it `UNKNOWN` or `CANCELLED`, which would pass
+/// for a fault of the server or of the caller.
+fn unanswered(status: Status) -> Unanswered {
     let mut causes = std::iter::successors(status.source(), |&cause| cause.source());
     let lost = causes
         .next()
         .is_some_and(|cause| cause.is::<tonic::transport::Error>())
         && !causes.any(|cause| cause.is::<tonic::TimeoutExpired>());
     if lost {
-        return ClientError::Unavailable(format!("no answer: {}", status.message()));
+        return Unanswered::Lost(format!("no answer: {}", status.message()));
     }
-    status.into()
+    Unanswered::Refused(status.into())
 }
 
 fn infer_request(model_name: &str, texts: &[&str], role: EmbedRole) -> ModelInferRequest {

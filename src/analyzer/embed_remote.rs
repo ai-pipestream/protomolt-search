@@ -14,6 +14,7 @@ use turbo_client::{BundleScoringFingerprint, BundleScoringSpec, IndexGenerationH
 
 use super::embed::{parse_embed_endpoint, reported, EmbedderIdentity};
 use super::pool::{model_connection, remote_client_for};
+use super::remote_client::Unanswered;
 use super::status::{client_err_to_status, inspect_remote_status};
 use super::{RemoteCallOptions, RemoteClient};
 use crate::http2::OnlyConnection;
@@ -47,6 +48,16 @@ impl ModelConnection {
     fn stated(&self, model: &str) -> Stated {
         let mut stated = self.stated.lock().expect("stated models poisoned");
         stated.entry(model.to_owned()).or_default().clone()
+    }
+
+    /// The status of a call that got no answer over this connection. When that was for the
+    /// connection, no later call takes it: a server that ends in good order still answers
+    /// the calls it has, while it takes no new ones.
+    fn failed(&self, error: Unanswered) -> Status {
+        if matches!(error, Unanswered::Lost(_)) {
+            self.only.ends();
+        }
+        error.into()
     }
 
     /// The next call asks again.
@@ -124,11 +135,16 @@ pub(super) async fn identity(
         spec = remote.ask(&connection).await;
     }
     let spec = spec.map_err(|status| inspect_remote_status(&remote.addr, status))?;
+    // Whoever asks first holds later vectors to this answer. A named model is checked with
+    // every call.
+    if remote.expected.is_none() {
+        check_pin(&remote.addr, &remote.model, &spec)?;
+    }
     remote.identity_of(&spec)
 }
 
-/// The connection ended before the answer, as it does when a server restarts: another one
-/// is worth a try. Embedding a text twice does no harm.
+/// The connection ended before the answer, or takes no more calls, as when a server restarts:
+/// another one is worth a try. Embedding a text twice does no harm.
 fn cut_off<T>(connection: &ModelConnection, answer: &Result<T, Status>) -> bool {
     answer.is_err() && connection.is_over()
 }
@@ -160,7 +176,7 @@ impl<'a> Remote<'a> {
             .client
             .embed_texts(channel, &self.model, texts, options.role, priority, timeout)
             .await
-            .map_err(client_err_to_status)?;
+            .map_err(|error| connection.failed(error))?;
         // A server can load another model without ending its connections.
         if answer.revision != spec.revision {
             connection.forget(&self.model);
@@ -213,7 +229,7 @@ impl<'a> Remote<'a> {
     async fn ask(&self, connection: &ModelConnection) -> Result<BundleScoringSpec, Status> {
         let channel = connection.channel.clone();
         let spec = self.client.model_spec(channel, &self.model).await;
-        spec.map_err(client_err_to_status)
+        spec.map_err(|error| connection.failed(error))
     }
 
     fn identity_of(&self, spec: &BundleScoringSpec) -> Result<EmbedderIdentity, Status> {

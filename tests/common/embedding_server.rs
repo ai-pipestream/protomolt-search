@@ -1,6 +1,6 @@
 //! A server that makes vectors and says which model it does it with.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::net::TcpListener;
@@ -30,6 +30,9 @@ pub struct EmbeddingServer {
     pub returned: usize,
     /// How often it was asked for its model.
     pub asked: Arc<AtomicUsize>,
+    /// The calls for vectors that came, and whether they are answered.
+    pub called: Arc<AtomicUsize>,
+    pub silent: Arc<AtomicBool>,
 }
 
 impl EmbeddingServer {
@@ -45,13 +48,24 @@ impl EmbeddingServer {
             reported: dim,
             returned: dim,
             asked: Arc::default(),
+            called: Arc::default(),
+            silent: Arc::default(),
         }
     }
 
     pub async fn serve(self, listener: TcpListener) -> Result<(), tonic::transport::Error> {
+        self.serve_until(listener, std::future::pending()).await
+    }
+
+    /// Serves until `end`, and then ends in good order.
+    pub async fn serve_until(
+        self,
+        listener: TcpListener,
+        end: impl std::future::Future<Output = ()>,
+    ) -> Result<(), tonic::transport::Error> {
         Server::builder()
             .add_service(GrpcInferenceServiceServer::new(self))
-            .serve_with_incoming(TcpListenerStream::new(listener))
+            .serve_with_incoming_shutdown(TcpListenerStream::new(listener), end)
             .await
     }
 
@@ -111,6 +125,10 @@ impl GrpcInferenceService for EmbeddingServer {
         &self,
         request: Request<wire::ModelInferRequest>,
     ) -> Result<Response<wire::ModelInferResponse>, Status> {
+        self.called.fetch_add(1, Ordering::SeqCst);
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         let model = self.model();
         let mut vector = vec![0.0f32; self.returned];
         vector[model.axis] = 1.0;

@@ -44,7 +44,8 @@ impl OnlyConnection {
         self.over.load(Ordering::SeqCst)
     }
 
-    fn ends(&self) {
+    /// Nobody calls over it any more. A connection whose peer never said a word stays as it is.
+    pub(crate) fn ends(&self) {
         let answered = self.answered.load(Ordering::SeqCst);
         self.over.fetch_or(answered, Ordering::SeqCst);
     }

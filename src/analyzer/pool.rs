@@ -11,7 +11,7 @@ use tonic::Status;
 use super::embed::parse_embed_endpoint;
 use super::embed_remote::ModelConnection;
 use super::spec_convert::turbo_field_config;
-use super::status::{client_err_to_status, inspect_remote_client_err};
+use super::status::{client_err_to_status, inspect_remote_client_err, inspect_remote_status};
 use super::{RemoteCallOptions, RemoteClient};
 use crate::pb::AnalysisSpec;
 
@@ -132,8 +132,9 @@ pub async fn connect_verified_turbo_client(
         .map_err(client_err_to_status)?;
     if handshake.bundle.is_some() {
         let stated = remote.model_spec(remote.channel()?, &model_name).await;
-        stated
-            .and_then(|spec| handshake.verify_bundle(&spec.fingerprint()))
+        let spec = stated.map_err(|error| inspect_remote_status(&clean_addr, error.into()))?;
+        handshake
+            .verify_bundle(&spec.fingerprint())
             .map_err(|error| inspect_remote_client_err(&clean_addr, error))?;
     }
     Ok(client)

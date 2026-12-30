@@ -32,7 +32,15 @@ struct Running {
 }
 
 impl Running {
-    async fn start(at: Option<SocketAddr>, (digit, axis): (&'static str, usize)) -> Self {
+    async fn start(at: Option<SocketAddr>, model: (&'static str, usize)) -> Self {
+        let at = at.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap());
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.set_reuseaddr(true).unwrap();
+        socket.bind(at).unwrap();
+        Self::on(socket.listen(1024).unwrap().into_std().unwrap(), model)
+    }
+
+    fn on(listener: std::net::TcpListener, (digit, axis): (&'static str, usize)) -> Self {
         let server = EmbeddingServer::new("m", DIM);
         server.change(|model| (model.digit, model.axis) = (digit, axis));
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -40,15 +48,12 @@ impl Running {
             .enable_all()
             .build()
             .unwrap();
-        let at = at.unwrap_or_else(|| "127.0.0.1:0".parse().unwrap());
+        let addr = listener.local_addr().unwrap();
         let served = server.clone();
-        let (bound, addr) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let listener = TcpListener::bind(at).await.unwrap();
-            bound.send(listener.local_addr().unwrap()).unwrap();
+            let listener = TcpListener::from_std(listener).unwrap();
             served.serve(listener).await.unwrap();
         });
-        let addr = addr.await.expect("the server is at its address");
         Self {
             runtime,
             addr,
@@ -207,4 +212,93 @@ async fn no_vector_of_another_model_gets_through_restarts_under_load() {
         caller.unwrap();
     }
     server.stop().await;
+}
+
+/// The first vector may be wanted long after the model was asked for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_model_that_was_only_asked_for_is_the_one_that_makes_the_vectors() {
+    let first = Running::start(None, FIRST).await;
+    let url = first.url();
+    let options = RemoteCallOptions::default();
+    embedder_identity(&url, &options).await.unwrap();
+
+    let other = first.followed_by(OTHER).await;
+    assert_eq!(embed(&url).await, Err(Code::FailedPrecondition));
+    let refused = embedder_identity(&url, &options).await.unwrap_err();
+    assert_eq!(refused.code(), Code::FailedPrecondition);
+    other.stop().await;
+}
+
+/// The server ends while it works on a text, and the next one gets the text again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_whose_connection_is_cut_is_made_again() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let first = Running::on(listener.try_clone().unwrap(), FIRST);
+    let url = first.url();
+    assert_eq!(embed(&url).await, Ok(along(0)));
+
+    first.server.silent.store(true, Ordering::SeqCst);
+    let before = first.server.called.load(Ordering::SeqCst);
+    let waiting = tokio::spawn(async move { embed(&url).await });
+    while first.server.called.load(Ordering::SeqCst) == before {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    first.stop().await;
+    // Whoever connects meanwhile waits for the next server.
+    let second = Running::on(listener, FIRST);
+    assert_eq!(waiting.await.unwrap(), Ok(along(0)));
+    assert_eq!(second.asked(), 1);
+    second.stop().await;
+}
+
+/// A server on its way out, or a proxy before it, ends a connection in good order: calls
+/// that it has are answered, and new ones have to go elsewhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn no_call_fails_when_a_server_ends_in_good_order() {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.set_nonblocking(true).unwrap();
+    let url = format!("http://{}?model=m", socket.local_addr().unwrap());
+    let server = EmbeddingServer::new("m", DIM);
+    // Whoever connects between two servers waits for the second one.
+    let start = || {
+        let listener = TcpListener::from_std(socket.try_clone().unwrap()).unwrap();
+        let (end, ended) = tokio::sync::oneshot::channel::<()>();
+        let served = server.clone().serve_until(listener, async {
+            let _ = ended.await;
+        });
+        (end, tokio::spawn(served))
+    };
+    let mut running = start();
+    let over = Arc::new(AtomicBool::new(false));
+    let answered: Vec<_> = (0..16).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+    let mut callers = tokio::task::JoinSet::new();
+    for answered in &answered {
+        let (url, over, answered) = (url.clone(), over.clone(), answered.clone());
+        callers.spawn(async move {
+            while !over.load(Ordering::SeqCst) {
+                assert_eq!(embed(&url).await, Ok(along(0)));
+                answered.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+    }
+    for ended in 0..20 {
+        // A call that began before the last end is over, so none meets two of them.
+        let before: Vec<_> = answered.iter().map(|n| n.load(Ordering::SeqCst)).collect();
+        let goes_on =
+            |(n, before): (&Arc<AtomicUsize>, &usize)| n.load(Ordering::SeqCst) > before + 1;
+        while !answered.iter().zip(&before).all(goes_on) {
+            assert!(callers.try_join_next().is_none(), "a caller has ended");
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        assert!(server.asked.load(Ordering::SeqCst) > ended);
+        let (end, served) = running;
+        end.send(()).unwrap();
+        running = start();
+        served.await.unwrap().unwrap();
+    }
+    over.store(true, Ordering::SeqCst);
+    while let Some(caller) = callers.join_next().await {
+        caller.unwrap();
+    }
 }
