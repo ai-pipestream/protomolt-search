@@ -9,12 +9,21 @@ use tonic::transport::{Channel, Endpoint};
 use tonic::Status;
 
 use super::embed::parse_embed_endpoint;
+use super::embed_remote::ModelConnection;
 use super::spec_convert::turbo_field_config;
 use super::status::{client_err_to_status, inspect_remote_client_err};
 use super::{RemoteCallOptions, RemoteClient};
 use crate::pb::AnalysisSpec;
 
-type AnalysisChannels = Mutex<HashMap<turbo_client::RemoteEndpointConfig, Channel>>;
+type AnalysisChannels = Mutex<Channels>;
+
+#[derive(Default)]
+pub(super) struct Channels {
+    pub(super) analysis: HashMap<turbo_client::RemoteEndpointConfig, Channel>,
+    /// For embedding, by an endpoint without the limits of a single call.
+    pub(super) models: HashMap<turbo_client::RemoteEndpointConfig, Arc<ModelConnection>>,
+}
+
 type RuntimeChannelPools = Mutex<HashMap<tokio::runtime::Id, Weak<AnalysisChannels>>>;
 static CHANNEL_POOLS: OnceLock<RuntimeChannelPools> = OnceLock::new();
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -32,7 +41,9 @@ pub fn evict_unhealthy_turbo_channel(addr: &str) {
     let pools = pools.lock().expect("channel pool registry poisoned");
     for channels in pools.values().filter_map(Weak::upgrade) {
         let mut channels = channels.lock().expect("analysis channel pool poisoned");
-        channels.retain(|config, _| without_scheme(&config.endpoint) != without_scheme(addr));
+        let other = |endpoint: &str| without_scheme(endpoint) != without_scheme(addr);
+        channels.analysis.retain(|at, _| other(&at.endpoint));
+        channels.models.retain(|at, _| other(&at.endpoint));
     }
     // Who reads a new number gets no channel from before it.
     GENERATION.fetch_add(1, Ordering::SeqCst);
@@ -120,9 +131,9 @@ pub async fn connect_verified_turbo_client(
         .build()
         .map_err(client_err_to_status)?;
     if handshake.bundle.is_some() {
-        let verified = remote.verify_model_handshake(&model_name, &handshake);
-        verified
-            .await
+        let stated = remote.model_spec(remote.channel()?, &model_name).await;
+        stated
+            .and_then(|spec| handshake.verify_bundle(&spec.fingerprint()))
             .map_err(|error| inspect_remote_client_err(&clean_addr, error))?;
     }
     Ok(client)
@@ -138,7 +149,7 @@ pub(super) fn runtime_channel_pool() -> Result<Arc<AnalysisChannels>, Status> {
     if let Some(pool) = pools.get(&handle.id()).and_then(Weak::upgrade) {
         return Ok(pool);
     }
-    let pool = Arc::new(Mutex::new(HashMap::new()));
+    let pool = Arc::new(AnalysisChannels::default());
     pools.insert(handle.id(), Arc::downgrade(&pool));
     let owner = Arc::clone(&pool);
     handle.spawn(async move {
@@ -152,19 +163,46 @@ pub(super) fn runtime_channel_pool() -> Result<Arc<AnalysisChannels>, Status> {
 pub(super) fn channel(config: &turbo_client::RemoteEndpointConfig) -> Result<Channel, Status> {
     let pool = runtime_channel_pool()?;
     let mut channels = pool.lock().expect("analysis channel pool poisoned");
-    if let Some(channel) = channels.get(config) {
+    if let Some(channel) = channels.analysis.get(config) {
         return Ok(channel.clone());
     }
+    let channel = crate::http2::dialing(endpoint(config)?, dial_limit());
+    channels.analysis.insert(config.clone(), channel.clone());
+    Ok(channel)
+}
+
+/// The connection to the embedding server of `config`: a new one once the last one is gone.
+pub(super) fn model_connection(
+    config: &turbo_client::RemoteEndpointConfig,
+) -> Result<Arc<ModelConnection>, Status> {
+    let config = turbo_client::RemoteEndpointConfig {
+        default_priority: turbo_client::RemotePriority::Bulk,
+        default_timeout: None,
+        ..config.clone()
+    };
+    let pool = runtime_channel_pool()?;
+    let mut channels = pool.lock().expect("analysis channel pool poisoned");
+    if let Some(connection) = channels.models.get(&config).filter(|it| !it.is_over()) {
+        return Ok(connection.clone());
+    }
+    let (channel, only) = crate::http2::dialing_once(endpoint(&config)?, dial_limit());
+    let connection = Arc::new(ModelConnection::new(channel, only));
+    channels.models.insert(config, connection.clone());
+    Ok(connection)
+}
+
+fn dial_limit() -> std::time::Duration {
+    crate::http2::Keepalive::default().timeout
+}
+
+fn endpoint(config: &turbo_client::RemoteEndpointConfig) -> Result<Endpoint, Status> {
     let endpoint = Channel::from_shared(config.endpoint.clone()).map_err(|error| {
         Status::invalid_argument(format!(
             "bad analysis address {:?}: {error}",
             config.endpoint
         ))
     })?;
-    let endpoint = with_tls(endpoint.tcp_nodelay(true), config)?;
-    let channel = crate::http2::dialing(endpoint, crate::http2::Keepalive::default().timeout);
-    channels.insert(config.clone(), channel.clone());
-    Ok(channel)
+    with_tls(endpoint.tcp_nodelay(true), config)
 }
 
 #[cfg(feature = "tls")]

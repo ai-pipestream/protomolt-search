@@ -9,6 +9,9 @@ use tonic::transport::{Channel, Endpoint, Server};
 #[cfg(feature = "net")]
 mod tcp;
 
+#[cfg(feature = "net")]
+pub use tcp::OnlyConnection;
+
 /// How a process finds out that the machine at the other end of a connection is
 /// gone. A client that closes its connection is noticed at once; one that lost its power or its
 /// network says nothing, and its streams would stay open, with everything
@@ -69,6 +72,21 @@ pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
     endpoint
         .connect_timeout(limit)
         .connect_with_connector_lazy(tcp::Within::new(limit))
+}
+
+/// As [`dialing`], but with one connection in its life, for a caller that asks a server
+/// something that holds until the server ends. The next server at the address is never
+/// reached by this channel: once the connection is lost, a call fails with `UNAVAILABLE`,
+/// unsent, and [`OnlyConnection::is_over`] says why.
+#[cfg(feature = "net")]
+pub fn dialing_once(
+    endpoint: Endpoint,
+    limit: Duration,
+) -> (Channel, std::sync::Arc<OnlyConnection>) {
+    let only = std::sync::Arc::<OnlyConnection>::default();
+    let connector = tcp::Within::once(limit, only.clone());
+    let endpoint = endpoint.connect_timeout(limit);
+    (endpoint.connect_with_connector_lazy(connector), only)
 }
 
 /// As [`dialing`], but connected when this returns, or an error.

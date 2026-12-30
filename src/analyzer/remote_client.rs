@@ -2,10 +2,11 @@
 //!
 //! `turbo_client::RemoteClient` dials by itself and gives a server that takes a connection
 //! and then says nothing as long as it likes. This one makes the same calls over the pooled
-//! channels of this process, each of which ends such a dial and begins another one
+//! channels of this process, or over the one its caller names, each of which ends such a dial and begins another one
 //! ([`crate::http2::dialing`]).
 
 use std::collections::HashMap;
+use std::error::Error;
 use std::time::Duration;
 
 use tonic::transport::Channel;
@@ -20,10 +21,7 @@ use turbo_client::proto::{
     InferParameter, InferTensorContents, ModelInferRequest, ModelInferResponse,
     ModelMetadataRequest,
 };
-use turbo_client::{
-    BundleScoringFingerprint, BundleScoringSpec, ClientError, IndexGenerationHandshake,
-    RemoteEndpointConfig, RemotePriority,
-};
+use turbo_client::{BundleScoringSpec, ClientError, RemoteEndpointConfig, RemotePriority};
 
 use super::pool;
 use crate::turbo_bridge::embed::EmbedRole;
@@ -63,11 +61,6 @@ impl RemoteClient {
         pool::channel(self.config())
     }
 
-    fn inference(&self) -> Result<GrpcInferenceServiceClient<Channel>, Status> {
-        let client = GrpcInferenceServiceClient::new(self.channel()?);
-        Ok(client.max_decoding_message_size(crate::MAX_MESSAGE_BYTES))
-    }
-
     pub(super) fn analysis(&self) -> Result<AnalysisServiceClient<Channel>, Status> {
         Ok(AnalysisServiceClient::new(self.channel()?)
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
@@ -90,24 +83,27 @@ impl RemoteClient {
         Ok(answer.into_inner())
     }
 
-    /// What the endpoint says of a model, if its fingerprint is the one of `handshake`.
-    pub(super) async fn verify_model_handshake(
+    /// What the server at the other end of `channel` says of a model.
+    pub(super) async fn model_spec(
         &self,
+        channel: Channel,
         model_name: &str,
-        handshake: &IndexGenerationHandshake,
-    ) -> Result<(BundleScoringSpec, BundleScoringFingerprint), ClientError> {
+    ) -> Result<BundleScoringSpec, ClientError> {
         let request = ModelMetadataRequest {
             name: model_name.to_owned(),
             version: String::new(),
         };
         let request = self.prepare_request(request, Some(RemotePriority::Interactive), None)?;
-        let answer = self.inference()?.model_metadata(request).await?;
+        let answer = inference(channel)
+            .model_metadata(request)
+            .await
+            .map_err(unanswered)?;
         let mut properties = answer.into_inner().properties;
         let mut take = |name: &str| {
             let property = properties.remove(&format!("model_info.{name}"));
             property.unwrap_or_default()
         };
-        let spec = BundleScoringSpec {
+        Ok(BundleScoringSpec {
             dim: take("dim").parse().unwrap_or(0),
             model_id: take("model_id"),
             revision: take("revision"),
@@ -115,29 +111,53 @@ impl RemoteClient {
             task: take("task"),
             pooling: take("pooling"),
             normalize: take("normalize"),
-        };
-        let fingerprint = spec.fingerprint();
-        handshake.verify_bundle(&fingerprint)?;
-        Ok((spec, fingerprint))
+        })
     }
 
-    /// The embeddings of `texts`, row after row, and how long each is.
     pub(super) async fn embed_texts(
         &self,
+        channel: Channel,
         model_name: &str,
         texts: &[&str],
         role: EmbedRole,
         priority: RemotePriority,
         timeout: Option<Duration>,
-    ) -> Result<(Vec<f32>, usize), ClientError> {
-        if texts.is_empty() {
-            return Ok((Vec::new(), 0));
-        }
+    ) -> Result<Embeddings, ClientError> {
         let request = infer_request(model_name, texts, role);
         let request = self.prepare_request(request, Some(priority), timeout)?;
-        let answer = self.inference()?.model_infer(request).await?;
+        let answer = inference(channel)
+            .model_infer(request)
+            .await
+            .map_err(unanswered)?;
         rows_of(answer.into_inner())
     }
+}
+
+/// The embeddings of some texts, as one answer has them.
+pub(super) struct Embeddings {
+    /// Row after row.
+    pub(super) values: Vec<f32>,
+    pub(super) dim: usize,
+    /// The revision of the model that made them.
+    pub(super) revision: String,
+}
+
+fn inference(channel: Channel) -> GrpcInferenceServiceClient<Channel> {
+    GrpcInferenceServiceClient::new(channel).max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
+}
+
+/// The error of a call that got no embedding. A connection that ends under a call leaves it
+/// `UNKNOWN` or `CANCELLED`, which would pass for a fault of the server or of the caller.
+fn unanswered(status: Status) -> ClientError {
+    let mut causes = std::iter::successors(status.source(), |&cause| cause.source());
+    let lost = causes
+        .next()
+        .is_some_and(|cause| cause.is::<tonic::transport::Error>())
+        && !causes.any(|cause| cause.is::<tonic::TimeoutExpired>());
+    if lost {
+        return ClientError::Unavailable(format!("no answer: {}", status.message()));
+    }
+    status.into()
 }
 
 fn infer_request(model_name: &str, texts: &[&str], role: EmbedRole) -> ModelInferRequest {
@@ -166,7 +186,8 @@ fn infer_request(model_name: &str, texts: &[&str], role: EmbedRole) -> ModelInfe
     }
 }
 
-fn rows_of(answer: ModelInferResponse) -> Result<(Vec<f32>, usize), ClientError> {
+fn rows_of(answer: ModelInferResponse) -> Result<Embeddings, ClientError> {
+    let revision = answer.model_version;
     let Some(rows) = answer.outputs.into_iter().next() else {
         let error = "ModelInferResponse contained no output tensor";
         return Err(ClientError::Internal(error.into()));
@@ -175,7 +196,11 @@ fn rows_of(answer: ModelInferResponse) -> Result<(Vec<f32>, usize), ClientError>
     let raw = answer.raw_output_contents.into_iter().next();
     let Some(raw) = raw.filter(|raw| !raw.is_empty()) else {
         let contents = rows.contents.map(|contents| contents.fp32_contents);
-        return Ok((contents.unwrap_or_default(), dim));
+        return Ok(Embeddings {
+            values: contents.unwrap_or_default(),
+            dim,
+            revision,
+        });
     };
     let (values, rest) = raw.as_chunks::<4>();
     if !rest.is_empty() {
@@ -184,8 +209,9 @@ fn rows_of(answer: ModelInferResponse) -> Result<(Vec<f32>, usize), ClientError>
             raw.len()
         )));
     }
-    Ok((
-        values.iter().map(|&it| f32::from_le_bytes(it)).collect(),
+    Ok(Embeddings {
+        values: values.iter().map(|&it| f32::from_le_bytes(it)).collect(),
         dim,
-    ))
+        revision,
+    })
 }
