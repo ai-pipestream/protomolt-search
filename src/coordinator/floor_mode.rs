@@ -59,6 +59,12 @@ pub(super) fn check_floor_mode(
             "floor_prune_mode {name} prunes a walk and cannot be combined with an exact fp32 scan"
         )));
     }
+    if filters.seed_depth_percent.is_some() && !filters.measures_cap() {
+        return Err(Status::invalid_argument(
+            "seed_depth_percent requires floor pruning under SEEDED_CAP or BOUNDED_SHARED, \
+             and this search prunes LOCAL_ONLY",
+        ));
+    }
     if filters.include_rerank_candidate && filters.max_opportunistic_hops.is_some() {
         return Err(Status::invalid_argument(
             "floor_prune_mode BOUNDED_SHARED returns rows without rerank candidates and \

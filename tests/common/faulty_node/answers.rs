@@ -245,15 +245,19 @@ pub(super) fn failed_after_rows(answer: http::Response<Body>, code: Code) -> htt
 }
 
 /// `answer`, a `StreamSearch` answer, up to and with its first batch of
-/// rows, and then nothing more, not even its end. Messages are forwarded
-/// whole however the node's frames split them.
+/// rows, and then nothing more, not even its end. A scan that has no row to
+/// send first stalls before what would end it or pause it: its summary, its
+/// pause or its trailers. Messages are forwarded whole however the node's
+/// frames split them.
 pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response<Body> {
+    use stream_search_response::Payload;
     answer.map(|mut body| {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
             let mut pending = bytes::BytesMut::new();
-            while let Some(Ok(frame)) = body.frame().await {
-                pending.extend_from_slice(&frame.into_data().expect("rows before the end"));
+            'frames: while let Some(Ok(frame)) = body.frame().await {
+                let Ok(data) = frame.into_data() else { break };
+                pending.extend_from_slice(&data);
                 while let Some(prefix) = pending.get(1..5) {
                     let len = u32::from_be_bytes(prefix.try_into().expect("4 bytes")) as usize;
                     if pending.len() < 5 + len {
@@ -261,15 +265,23 @@ pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response
                     }
                     let message = pending.split_to(5 + len).freeze();
                     let answer = StreamSearchResponse::decode(&message[5..]).expect("an answer");
+                    let ends = matches!(
+                        answer.payload,
+                        Some(Payload::Summary(_) | Payload::Unsettled(_))
+                    );
+                    if ends {
+                        break 'frames;
+                    }
                     let _ = tx
                         .send(Ok::<_, Status>(http_body::Frame::data(message)))
                         .await;
-                    if let Some(stream_search_response::Payload::Batch(_)) = answer.payload {
-                        // Holds the call open until the caller drops it.
-                        return tx.closed().await;
+                    if let Some(Payload::Batch(_)) = answer.payload {
+                        break 'frames;
                     }
                 }
             }
+            // Holds the call open until the caller drops it.
+            tx.closed().await
         });
         let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
         Body::new(http_body_util::StreamBody::new(frames))

@@ -20,6 +20,7 @@ fn hybrid(mode: FusionMode, prune: Option<bool>, greediness: Option<u32>) -> Hyb
             leg_k: 64,
             ..Default::default()
         }),
+        analysis: Some(pipestream_search::analyzer::body_spec()),
         floor_prune: prune,
         floor_greediness_ppm: greediness,
         ..Default::default()

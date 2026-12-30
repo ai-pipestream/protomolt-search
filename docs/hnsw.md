@@ -74,7 +74,8 @@ walks):
   without walking the graph, and reports `resolved_mode = EXHAUSTIVE` with
   `coverage = EXHAUSTIVE_CERTIFIED` (`Fp32Scan` over every active part).
 - `BALANCED` walks the graph under `hnsw-balanced-v1` (beam
-  `max(k, selection_k, 16)`, `ENUMERATE_SMALL` filter routing by default) and
+  `max(k, selection_k) + 0.4 · sqrt(rows)`, at least 16, `ENUMERATE_SMALL`
+  filter routing by default) and
   reports `resolved_mode = BALANCED` with `coverage = CANDIDATE_SET`.
 - `FAST` walks the graph under `hnsw-fast-v1` (patience `0.99` over `15` hops,
   `SPEED` filter routing by default) and reports `resolved_mode = FAST` with
@@ -750,7 +751,10 @@ as does the walk of an unsealed tail, which writes may change.
 `SearchRequest.widen_alone` has each shard decide alone in a streamed search
 too. That finds slightly more: on 8 shards of 250,000 court rows split by topic
 99.42% against 99.15% at `k = 10`, for 77,000 scored rows against 54,000, and
-the same at `k = 1,000`.
+the same at `k = 1,000`. The hard queries show it most: in a rerun at
+`k = 10` the worst tenth found 0.935 of the true rows when shards widened
+together against 0.960 when each decided alone, and the worst single query
+0.30 against 0.60.
 
 Each shard still decides alone in a unary search, a hybrid one, a search of a
 single shard, and a streamed one that collapses parents, asks for rerank
@@ -775,7 +779,9 @@ The unary time follows its rows: about 20% more of both at `k = 100` and
 the widening buys is the hard queries: the worst tenth of queries finds 0.936
 against 0.857 of the true rows at `k = 100`, 0.959 against 0.886 at `k =
 1,000`, and the worst single query 0.86 against 0.20. Streaming, the default,
-gets the same for about 4% more rows than no widening.
+gets nearly the same for 4.4% more rows than no widening at `k = 100` and 6.4%
+more at `k = 1,000`: at `k = 100` its worst tenth finds 0.9335 and its worst
+single query 0.82.
 
 ### How a streamed scan ends
 

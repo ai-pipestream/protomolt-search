@@ -97,3 +97,28 @@ fn a_pruning_request_without_a_mode_runs_seeded_cap_where_it_can() {
         }
     }
 }
+
+/// A seed depth goes with a seeded cap: by name, or by pruning that names no
+/// mode and so runs one. Where that default falls to LOCAL_ONLY, the depth
+/// would be read by nothing, and the request is refused.
+#[test]
+fn a_seed_depth_is_refused_where_pruning_runs_local_only() {
+    let req = SearchRequest {
+        floor_prune: Some(true),
+        seed_depth_percent: Some(200),
+        ..Default::default()
+    };
+    for (exact, refused) in [(false, false), (true, true)] {
+        let mut filters = RequestFilters {
+            floor_prune: Some(true),
+            seed_depth_percent: Some(200),
+            ..Default::default()
+        };
+        choose_floor_mode(&req, &mut filters, exact);
+        let checked = check_floor_mode(&filters, exact);
+        assert_eq!(checked.is_err(), refused, "exact {exact}: {checked:?}");
+        if let Err(status) = checked {
+            assert!(status.message().contains("seed_depth_percent"), "{status}");
+        }
+    }
+}

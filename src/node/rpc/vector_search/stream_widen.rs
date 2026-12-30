@@ -422,3 +422,36 @@ pub(super) async fn widen_together(
         .await
         .map_err(|e| Status::internal(format!("widening the scan panicked: {e}")))?
 }
+
+#[cfg(test)]
+mod count_tests {
+    use super::*;
+
+    /// A walk that went on adds what it did to what its scan said at the
+    /// pause: its rows, its work, its widest beam, its doublings and the
+    /// times it set out again from the entry.
+    #[test]
+    fn a_walk_that_went_on_adds_its_restarts_and_its_work() {
+        let mut summary = StreamSearchSummary {
+            emitted: 5,
+            blocks_scanned: 100,
+            widest_beam: 71,
+            entry_restarts: 1,
+            widening: Some(widening(true, false)),
+            ..Default::default()
+        };
+        let went = Resumed {
+            emitted: 3,
+            scored: 40,
+            doublings: 1,
+            beam: 142,
+            restarts: 2,
+            stopped: false,
+        };
+        count_resumed(&mut summary, went);
+        let s = &summary;
+        let counts = (s.emitted, s.blocks_scanned, s.widest_beam, s.beam_doublings);
+        assert_eq!((counts, s.entry_restarts), ((8, 140, 142, 1), 3));
+        assert_eq!(summary.widening.unwrap().went_on, 1);
+    }
+}

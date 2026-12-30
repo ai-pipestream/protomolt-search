@@ -55,6 +55,27 @@ fn a_longer_row_put_in_order_before_the_next_search_widens_the_slack() {
     slack_covers_every_row(&index, &longer, query);
 }
 
+/// The same when a compaction puts the rows in order across segments.
+#[test]
+fn a_longer_row_put_in_global_order_before_the_next_search_widens_the_slack() {
+    let (vectors, queries) = corpus_with_queries(400, 4, DIM, 0x5644);
+    let longer: Vec<f32> = vectors[..40 * DIM].iter().map(|x| x * 1e4).collect();
+    let ordered = HnswConfig {
+        locality_order: crate::hnsw::config::LocalityOrder::Rcm,
+        ..config(BuildMode::FixedOrder)
+    };
+    let mut index = HnswIndex::new(DIM, ordered).unwrap();
+    index.add(&vectors, DIM).unwrap();
+    let query = &queries[..DIM];
+    let before = index.kernel_slack(query);
+    index.add(&longer, DIM).unwrap();
+    let order = index.reorder_global_in_place().unwrap();
+    assert!(order.is_some(), "the rows were put in another order");
+    let after = index.kernel_slack(query);
+    assert!(after > 1e3 * before, "{before} grew to {after}");
+    slack_covers_every_row(&index, &longer, query);
+}
+
 #[test]
 fn rows_too_short_for_the_kernels_norm_count_with_their_true_one() {
     let query = corpus(1, DIM, 0x5641);

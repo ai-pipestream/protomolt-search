@@ -6181,8 +6181,8 @@ export type SearchRequest = Message<"ai.protomolt.search.v1.SearchRequest"> & {
    * rows a shard is expected to give the answer with a wide margin (`gateK`),
    * and never past `k`. Deeper finds more of the best rows and takes longer;
    * at `k` a shard is searched as deep as LOCAL_ONLY searches it. At least
-   * 100, which absent means. Requires SEEDED_CAP or
-   * BOUNDED_SHARED.
+   * 100, which absent means. Requires SEEDED_CAP or BOUNDED_SHARED, by name
+   * or as the mode pruning with none named runs.
    *
    * @generated from field: optional uint32 seed_depth_percent = 27;
    */

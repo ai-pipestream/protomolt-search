@@ -114,6 +114,18 @@ fn assert_same_rows(got: &SearchResponse, want: &SearchResponse, case: &str) {
     assert_eq!(documents.len(), got.hits.len(), "{case}");
 }
 
+/// A whole answer: SUCCESS when the primary gave it, WARN naming shard 0
+/// when its replica did, and nothing else named.
+fn assert_answered_by(got: &SearchResponse, replica: bool, case: &str) {
+    let named: Vec<_> = got.issues.iter().map(|it| (it.reason(), it.shard)).collect();
+    let (status, want) = match replica {
+        true => (QueryStatus::Warn, vec![(QueryIssueReason::ReplicaAnswered, Some(0))]),
+        false => (QueryStatus::Success, Vec::new()),
+    };
+    assert_eq!(got.status, status as i32, "{case}");
+    assert_eq!(named, want, "{case}");
+}
+
 /// Whichever copy wins the race waits and is told the bar; the answer is
 /// that copy's, as if the shard had no other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -137,7 +149,7 @@ async fn the_copy_that_wins_a_race_waits_and_goes_on_for_its_shard() {
             fleet.heal();
             assert_eq!(fleet.calls(), before.map(|calls| calls + 1), "{case}");
             assert_same_rows(&got, &want, &case);
-            assert_eq!(got.status, QueryStatus::Success as i32, "{case}");
+            assert_answered_by(&got, replica_wins, &case);
             assert_eq!(got.widenings_skipped, 0, "{case}");
         }
     }
@@ -162,7 +174,7 @@ async fn a_race_winner_lost_after_its_wait_leaves_its_rows_and_no_copy_is_asked_
         fleet.heal();
         assert_eq!(fleet.calls(), before.map(|calls| calls + 1), "q{q}");
         assert_eq!(rows_of(&got), rows_of(&want), "q{q}");
-        assert_eq!(got.status, QueryStatus::Success as i32, "q{q}");
+        assert_answered_by(&got, true, &format!("q{q}"));
         assert_eq!(got.widenings_skipped, 1, "q{q}");
     }
 }

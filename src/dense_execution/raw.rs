@@ -95,16 +95,16 @@ pub(crate) fn validate_raw_controls(
     Ok(())
 }
 
-/// A known mode; one that measures a cap only where a cap means something,
-/// on a floor-pruning walk over rows, not parents; a seed depth only for such
-/// a mode; and a bound on opportunistic work with `BOUNDED_SHARED` and
-/// nothing else.
 /// Whether the raw controls turn floor pruning on.
 fn floor_asked(raw: &RawDenseControls) -> bool {
     let (on, greediness) = (raw.floor_prune, raw.floor_greediness_ppm);
     crate::vector::FloorPruneSpec::asked(on, greediness, raw.floor_clamp_min)
 }
 
+/// A known mode; one that measures a cap only where a cap means something,
+/// on a floor-pruning walk over rows, not parents; a seed depth only for such
+/// a mode, or for pruning that names none and so runs `SEEDED_CAP`; and a
+/// bound on opportunistic work with `BOUNDED_SHARED` and nothing else.
 fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionError> {
     let refuse = |message: String| Err(DenseExecutionError::InvalidRequest(message));
     let Ok(mode) = FloorPruneMode::try_from(raw.floor_prune_mode) else {
@@ -129,10 +129,12 @@ fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionEr
         }
         _ => {}
     }
+    let seeded_by_default =
+        mode == FloorPruneMode::Unspecified && floor_asked(raw) && !raw.collapse_parents;
     match raw.seed_depth_percent {
-        Some(_) if name.is_empty() => {
+        Some(_) if name.is_empty() && !seeded_by_default => {
             return refuse(
-                "seed_depth_percent requires floor_prune_mode SEEDED_CAP or BOUNDED_SHARED"
+                "seed_depth_percent requires floor pruning under SEEDED_CAP or BOUNDED_SHARED"
                     .to_string(),
             )
         }
