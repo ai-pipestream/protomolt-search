@@ -32,6 +32,9 @@ pub(super) struct Unread<T> {
     pub(super) reads_firsts: bool,
     /// Set once the client was found to have stopped reading.
     pub(super) let_go: bool,
+    /// The last message was queued, and the client did not leave before it took
+    /// it.
+    pub(super) finished: bool,
 }
 
 impl<T> Unread<T> {
@@ -46,6 +49,7 @@ impl<T> Unread<T> {
             taken: 0,
             reads_firsts: false,
             let_go: false,
+            finished: false,
         }
     }
 
