@@ -86,7 +86,7 @@ impl Gate {
                 let (mut from, _) = gate.accept().await.unwrap();
                 let less = |left: usize| left.checked_sub(1);
                 if left
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, less)
                     .is_ok()
                 {
                     held.push(from);
