@@ -341,8 +341,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// Read term statistics from each of `shards` the request still asks,
-    /// in shard order: of the version it pinned, where the shard's rows at
-    /// that version are known.
+    /// in shard order: of the version it pinned. A shard that answers another
+    /// one refuses the request, and the pinned one is not remembered any more.
     pub(super) async fn read_term_stats(
         &self,
         shards: &[usize],
@@ -362,13 +362,19 @@ impl CoordinatorServiceImpl {
         let read = self
             .ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
             .await?;
+        let Some(pinned) = self.query_read_versions.as_ref() else {
+            return Ok(read);
+        };
         for (shard, stats) in &read {
-            if let Some((claim, _)) = self.pinned_version(*shard) {
-                if StatsClaim::just_read(stats)? != claim {
-                    return Err(Status::failed_precondition(format!(
-                        "shard {shard} answered statistics of another version than the one named"
-                    )));
-                }
+            let claim = pinned[*shard];
+            if StatsClaim::just_read(stats)? != claim {
+                // A relay names no rows, so it answers as it stands now. Beside
+                // counts of the pinned version these would be of two states.
+                self.stats_cache.outdated(*shard, claim);
+                return Err(crate::stats_identity::stale_stats_epoch_status(format!(
+                    "shard {shard} answered statistics of another version than the one pinned; \
+                     search again"
+                )));
             }
         }
         Ok(read)
