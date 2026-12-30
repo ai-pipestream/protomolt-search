@@ -24,8 +24,10 @@ async fn the_copy_of_a_relay_answers_for_a_child_that_a_first_read_lost() {
 /// A coordinator over one relay whose replica is a relay over the other copy.
 fn over_copied_relays(fleet: &FaultyFleet, stream: bool) -> CoordinatorServiceImpl {
     let links = [("one", &fleet.primary), ("other", &fleet.steady)].map(|(name, second)| {
-        let below = limited(fleet.coordinator_of(&[&fleet.shard_0, second]));
-        let relay = RelayService::new(std::sync::Arc::new(below.with_stream_search(stream)));
+        let below = limited(fleet.coordinator_of(&[&fleet.shard_0, second]))
+            .with_stream_search(stream)
+            .with_bm25_stream(stream);
+        let relay = RelayService::new(std::sync::Arc::new(below));
         let (link, _) = serve_in_process(relay.into_server(pipestream_search::MAX_MESSAGE_BYTES));
         (format!("in-process://{name}"), link)
     });
@@ -35,6 +37,7 @@ fn over_copied_relays(fleet: &FaultyFleet, stream: bool) -> CoordinatorServiceIm
         .with_link(&other, to_other)
         .with_replicas(vec![Some(other)])
         .with_stream_search(stream)
+        .with_bm25_stream(stream)
 }
 
 async fn lost_after_each_call(search: Search, stream: bool) {
@@ -57,7 +60,8 @@ async fn lost_after_each_call(search: Search, stream: bool) {
             let lost = fleet.faults.changed();
             fleet.faults.heal();
             if scans() == before {
-                assert_eq!((answer.shards, answer.rows.len()), ((2, 0), 8), "{case}");
+                let whole = ((2, 0), search.rows_of(2));
+                assert_eq!((answer.shards, answer.rows.len()), whole, "{case}");
                 told += usize::from(lost);
             }
             if !lost {

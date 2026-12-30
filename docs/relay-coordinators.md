@@ -152,20 +152,21 @@ As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
 other children's lists with a WARN status, the leaf coverage and one issue
 per child left out. `BrowseShard` does the same, and so do the reads a request
 begins with, `TermStats` and `GetVectorBackend`, so a child that is down when a
-query starts is missing alone. The keyword routes and the hybrid legs do not go
-on without a child by themselves ([query status](query-status.md#relays)).
+query starts is missing alone, and the keyword routes. The hybrid legs do not go on
+without a child by themselves ([query status](query-status.md#relays)).
 
 Children left out. Once a scan or a first read of a query went on without a
 child, every later request of that query names the child in `left_out`: the
-Start of a search, `BrowseShard`, `GetVectorBackend`, `TermStats`,
-`ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
+Start of a search, `BrowseShard`, `GetVectorBackend`, `TermStats`, the keyword
+routes, `ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
 The relay asks no child named there and hands the list on, so a relay below
 finds its own children in it. The unary routes keep one version: the request
 carries the token the parent holds, the relay reads the named child's version
 out of it, holds the other children to theirs, and answers with the same token
 while none of them moved. A child lost to the first read has no version there
 but a mark, and a request under such a token that does not name the child is
-refused. A list without a token is taken by the first reads and the scans, and
+refused. A list without a token is taken by the first reads, the scans and the keyword
+routes, and
 refused by every other route, since nothing would stand for the child. Ids are
 then not routed by slot range, because a relay among the children cannot report
 its range without the node it lost: each child asked is sent every id and drops

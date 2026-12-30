@@ -287,11 +287,16 @@ fn scan_candidates(
     let flag = Arc::clone(cancelled);
     let mut hook = floor_hook(service, tx.clone(), flag, floor_rx, FIRST_RAISE_AFTER);
     let offset = service.config.slot_offset;
+    let named_any = !start.query().left_out.is_empty();
     let mut batches = CandidateBatches::new(tx, cancelled, offset, start.query().k as usize);
     let response = service.run_bm25_start(start, Some(&mut hook), Some(&mut batches));
     let emitted = batches.emitted;
     let completed = !cancelled.load(AtomicOrdering::Acquire);
-    (response, completed, emitted)
+    let heeded = |response| Bm25QueryResponse {
+        left_out_heeded: named_any,
+        ..response
+    };
+    (response.map(heeded), completed, emitted)
 }
 
 /// Run the scan on the blocking pool, once there is room for the answer that
@@ -335,7 +340,7 @@ async fn scan_and_certify(
                     response: completed.then_some(response),
                     scoring_fingerprint,
                     candidates_emitted,
-                    rows_coming_back: None,
+                    ..Default::default()
                 },
             )),
         })),
