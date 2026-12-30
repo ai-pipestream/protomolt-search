@@ -157,6 +157,20 @@ pub(super) fn add_scan_stats(
         child,
         "tail enumerated row count",
     )?;
+    add_walk_stats(acc, &share, child)?;
+    add_part_and_fp32_stats(acc, &share, child)?;
+    acc.without_vectors =
+        acc.parts_total == 0 && (acc.without_vectors || share.states_no_vectors());
+    Ok(())
+}
+
+/// The counters of the child's graph walks: its widest beam and most
+/// doublings, and the walks that stopped early or set out again.
+fn add_walk_stats(
+    acc: &mut ShardScanStats,
+    share: &ShardScanStats,
+    child: usize,
+) -> Result<(), Status> {
     acc.widest_beam = acc.widest_beam.max(share.widest_beam);
     acc.beam_doublings = acc.beam_doublings.max(share.beam_doublings);
     add_count32(
@@ -176,11 +190,7 @@ pub(super) fn add_scan_stats(
         share.entry_restarts,
         child,
         "entry restart count",
-    )?;
-    add_part_and_fp32_stats(acc, &share, child)?;
-    acc.without_vectors =
-        acc.parts_total == 0 && (acc.without_vectors || share.states_no_vectors());
-    Ok(())
+    )
 }
 
 fn add_part_and_fp32_stats(
