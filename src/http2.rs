@@ -4,9 +4,10 @@
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use hyper_util::client::legacy::connect::HttpConnector;
-#[cfg(feature = "net")]
 use tonic::transport::{Channel, Endpoint, Server};
+
+#[cfg(feature = "net")]
+mod tcp;
 
 /// How a process finds out that the machine at the other end of a connection is
 /// gone. A client that closes its connection is noticed at once; one that lost its power or its
@@ -62,17 +63,24 @@ pub fn calling(endpoint: Endpoint, keepalive: Keepalive) -> Endpoint {
 /// The limit covers the TLS handshake too. `Endpoint::connect_lazy` bounds the TCP
 /// connect only, and pings start after the handshake. A peer that accepts and then says
 /// nothing would keep every call of the channel waiting for good, although it is back.
+/// A call that waits for such a dial fails with `UNAVAILABLE`, as one that is refused.
 #[cfg(feature = "net")]
 pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
-    let mut tcp = HttpConnector::new();
-    // The endpoint does the TLS of an `https` address.
-    tcp.enforce_http(false);
-    tcp.set_nodelay(true);
-    // Shared among the addresses of a name, so one that is dead leaves time for the next.
-    tcp.set_connect_timeout(Some(limit));
     endpoint
         .connect_timeout(limit)
-        .connect_with_connector_lazy(tcp)
+        .connect_with_connector_lazy(tcp::Within::new(limit))
+}
+
+/// As [`dialing`], but connected when this returns, or an error.
+#[cfg(feature = "net")]
+pub async fn dialed(
+    endpoint: Endpoint,
+    limit: Duration,
+) -> Result<Channel, tonic::transport::Error> {
+    let endpoint = endpoint.connect_timeout(limit);
+    endpoint
+        .connect_with_connector(tcp::Within::new(limit))
+        .await
 }
 
 /// `call`, failed once it has waited `keepalive.timeout` for its answer: for a

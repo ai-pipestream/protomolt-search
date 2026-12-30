@@ -30,11 +30,11 @@ pub enum EmbedRole {
 }
 
 impl EmbedRole {
-    /// The `role` parameter `turbo-kserve` reads, if any.
+    /// The `prompt_role` parameter that `turbo-kserve` reads, if any.
     pub fn wire_name(self) -> Option<&'static str> {
         match self {
-            Self::Query => Some("query"),
-            Self::Document => Some("document"),
+            Self::Query => Some("PROMPT_QUERY"),
+            Self::Document => Some("PROMPT_DOCUMENT"),
             Self::None => None,
         }
     }
