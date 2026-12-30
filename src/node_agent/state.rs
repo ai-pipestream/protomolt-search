@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::pb::LogPosition;
 use crate::wal::MadeFrom;
 
 /// The durable record of a dynamically placed shard
@@ -119,6 +120,16 @@ pub struct OpenedWith {
 }
 
 impl PlacedShard {
+    /// The place in its source's log up to which the copy has read.
+    pub(super) fn cursor(&self) -> LogPosition {
+        LogPosition {
+            wal_generation: self.cursor_generation,
+            clock: self.cursor_clock,
+            log_id: self.cursor_log.clone(),
+            made_from: self.cursor_log_made_from.clone().map(Into::into),
+        }
+    }
+
     /// The generation to report. That of a primary is the one that it has.
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);

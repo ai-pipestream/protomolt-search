@@ -139,7 +139,8 @@ impl DurableControlPlane {
         Ok(())
     }
 
-    /// Replace the shard's copies with its compacted primary.
+    /// Replace the shard's copies with its compacted primary. One under its name that has
+    /// rows of another shard stays.
     fn complete_compact(
         state: &mut StoredState,
         completion: &Completion<'_>,
@@ -165,7 +166,7 @@ impl DurableControlPlane {
         }
         state
             .replicas
-            .retain(|_, held| held.shard_id != source.shard_id);
+            .retain(|_, held| held.shard_id != source.shard_id || held.begins_unlike(source));
         state.replicas.insert(
             replica_key(&output.shard_id, &output.node_id),
             output.clone(),
