@@ -752,6 +752,25 @@ candidates, prunes with the shared floor, walks share-first, asks for
 opportunistic rows or scans exact vectors. A streamed and a unary search can
 therefore differ in a few rows.
 
+Deciding alone costs a unary search time. Its unsettled walks all widen at
+once, on every shard, while in a streamed search most paused walks find no
+row at the bar and end there. On 8 shards of 1,000,000 court rows placed
+evenly, 200 queries, one machine under other load, against the same walk
+without widening at the same first beam:
+
+| `k` | rows scored, unary | rows, streamed together | rows, no widening | mean time, unary | no widening |
+|---|---|---|---|---|---|
+| 100 | 133,131 | 115,983 | 111,059 | 4.5 to 4.7 ms | 3.8 to 4.0 ms |
+| 1,000 | 303,913 | 267,545 | 251,504 | 9.5 to 9.9 ms | 8.2 ms |
+| 10,000 | 1,087,951 | 1,064,294 | 1,054,999 | 38.4 to 41.3 ms | 37.5 to 38.2 ms |
+
+The unary time follows its rows: about 20% more of both at `k = 100` and
+`k = 1,000`, and little at `k = 10,000`, where few walks are unsettled. What
+the widening buys is the hard queries: the worst tenth of queries finds 0.936
+against 0.857 of the true rows at `k = 100`, 0.959 against 0.886 at `k =
+1,000`, and the worst single query 0.86 against 0.20. Streaming, the default,
+gets the same for about 4% more rows than no widening.
+
 ### How a streamed scan ends
 
 A shard's scan ends in one of two ways, and the certificate says which:
