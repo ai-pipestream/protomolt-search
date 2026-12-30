@@ -91,6 +91,8 @@ struct ScopeState {
     shards_held: bool,
     /// Set by a route whose answer stands only on every row of its shards.
     every_row_needed: bool,
+    /// Whether a filter ruled shards out of a fan-out.
+    ruled_shards_out: bool,
     /// The shards that said they are still bringing back rows.
     coming_back: Vec<Option<coming_back::ComingBack>>,
     /// What the lexical selection was scored under. A later stage that
@@ -120,6 +122,7 @@ impl ScopeState {
             timed_out: false,
             shards_held: false,
             every_row_needed: false,
+            ruled_shards_out: false,
             coming_back: vec![None; shards],
             lexical_basis: None,
             #[cfg(feature = "net")]
@@ -264,6 +267,12 @@ impl RequestScope {
         (now + self.policy.shard_timeout).min(end)
     }
 
+    /// Whether a wait until `deadline` uses up the request's fan-out budget. One that
+    /// ends before it is ended by the shard timeout.
+    pub(crate) fn ends_the_budget(&self, deadline: Instant) -> bool {
+        deadline >= self.fanout_deadline
+    }
+
     pub(crate) fn is_lost(&self, shard: usize) -> bool {
         matches!(
             self.state().shards.get(shard),
@@ -351,11 +360,17 @@ impl RequestScope {
     }
 
     /// Mark the health of a shard whose failure fails the request. Nothing
-    /// of the request changes: no answer goes on without the shard.
+    /// of the request changes: no answer goes on without the shard. A request with no
+    /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
         self.state().copies.failed(shard, error);
-        self.ledger
-            .issue(&self.primaries[shard], shard_reason(error));
+        let reason = shard_reason(error);
+        let ended_by_its_caller = self.policy.without_query_timeout
+            && reason == QueryIssueReason::ShardTimeout
+            && self.ends_the_budget(Instant::now());
+        if !ended_by_its_caller {
+            self.ledger.issue(&self.primaries[shard], reason);
+        }
     }
 
     /// Record that the answer dropped a lost shard's primary rows that had
@@ -399,7 +414,9 @@ impl RequestScope {
             });
         }
         drop(state);
-        if by_primary && whole {
+        if !by_primary {
+            self.by_replica(answer.shard, answer.stage);
+        } else if whole {
             self.ledger.query_ok(answer.target);
         }
     }
@@ -567,6 +584,7 @@ mod coverage_tests;
 mod left_out;
 mod lexical_basis;
 pub(super) mod other_copies;
+mod replicas;
 mod stages;
 
 #[cfg(test)]

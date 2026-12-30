@@ -81,10 +81,7 @@ impl CoordinatorServiceImpl {
             responses,
             PercentileScope::Ids(doc_ids),
         );
-        self.known_without(folded.await, away, |reader| async move {
-            reader.fanout_aggregate(filters, compiled, doc_ids).await
-        })
-        .await
+        self.known_without(folded.await, away)
     }
 
     /// The shards' answers to `tasks`, beside the error of one this request goes
@@ -152,6 +149,7 @@ impl CoordinatorServiceImpl {
             },
             histograms: hist_results,
             percentiles: pct_results,
+            ..Default::default()
         })
     }
 }

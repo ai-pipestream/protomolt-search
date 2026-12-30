@@ -9,6 +9,7 @@ pub(super) fn route(addr: &str, lo: u64, hi: u64) -> TopologyRoute {
         replica: None,
         hash_range: Some((lo, hi)),
         placement: None,
+        slot_offset: None,
     }
 }
 
@@ -35,6 +36,7 @@ fn topology_refuses_ragged_or_incomplete_hash_space() {
                 replica: None,
                 hash_range: None,
                 placement: None,
+                slot_offset: None,
             }
         ],
         None
@@ -50,6 +52,7 @@ fn topology_refuses_ragged_or_incomplete_hash_space() {
                 replica: Some("b".into()),
                 hash_range: Some((0, 9)),
                 placement: None,
+                slot_offset: None,
             },
             route("b", 10, u64::MAX),
         ],
@@ -121,6 +124,7 @@ async fn cutover_barrier_publishes_a_new_shard_count_atomically() {
                     hash_hi: split,
                     has_placement: false,
                     placement: 0,
+                    slot_offset: Some(0),
                 },
                 crate::pb::PublishedTopologyShard {
                     addr: "b:50051".into(),
@@ -129,6 +133,7 @@ async fn cutover_barrier_publishes_a_new_shard_count_atomically() {
                     hash_hi: u64::MAX,
                     has_placement: false,
                     placement: 0,
+                    slot_offset: Some(1_000),
                 },
             ],
         }),
@@ -235,6 +240,7 @@ async fn a_reload_overtaken_by_a_granted_freeze_is_refused() {
     let published = crate::pb::PublishedTopologyShard {
         addr: "published:50051".into(),
         hash_hi: u64::MAX,
+        slot_offset: Some(0),
         ..Default::default()
     };
     SearchService::publish_topology(

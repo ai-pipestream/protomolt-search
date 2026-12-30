@@ -77,6 +77,7 @@ async fn publish(
             hash_hi: u64::MAX,
             has_placement: false,
             placement: 0,
+            slot_offset: Some(0),
         }],
     });
     SearchService::publish_topology(coordinator, request)
@@ -97,6 +98,8 @@ async fn a_freeze_dropped_behind_a_routed_ingest_leaves_no_cutover_pending() {
     let coordinator = CoordinatorServiceImpl::new(vec![addr.clone()])
         .with_topology_generation(10)
         .with_bm25(Some(analysis), Default::default())
+        .with_slot_offsets(vec![Some(0)])
+        .unwrap()
         .with_hot_topology(vec![Some((0, u64::MAX))])
         .unwrap();
     let reload = |generation| {
@@ -105,6 +108,7 @@ async fn a_freeze_dropped_behind_a_routed_ingest_leaves_no_cutover_pending() {
             replica: None,
             hash_range: Some((0, u64::MAX)),
             placement: None,
+            slot_offset: Some(0),
         };
         coordinator.reload_topology(generation, vec![route], None)
     };

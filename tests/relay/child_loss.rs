@@ -297,8 +297,13 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
         "the replica twice"
     );
     assert_eq!(bits(&answer.hits), bits(&whole.hits));
-    assert_eq!(answer.status, QueryStatus::Success as i32, "{answer:?}");
-    assert!(answer.issues.is_empty(), "{:?}", answer.issues);
+    // It is named under the shard of the root, and no leaf is missing.
+    assert_eq!(answer.status, QueryStatus::Warn as i32, "{answer:?}");
+    let named: Vec<_> = (answer.issues.iter())
+        .map(|it| (it.reason(), it.stage(), it.shard))
+        .collect();
+    let by_the_replica = QueryIssueReason::ReplicaAnswered;
+    assert_eq!(named, [(by_the_replica, QueryStage::Dense, Some(1))]);
     assert_eq!(answer.coverage, whole.coverage);
 
     // The fan-out's own counts include the pass it dropped, and the hedge

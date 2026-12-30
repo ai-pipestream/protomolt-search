@@ -16,6 +16,8 @@ mod hybrid;
 mod hybrid_shards;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
+#[path = "vector_as_of/pruned_columns.rs"]
+mod pruned_columns;
 #[path = "vector_as_of/queries.rs"]
 mod queries;
 #[path = "vector_as_of/query_ruled_out.rs"]

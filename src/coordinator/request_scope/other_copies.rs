@@ -80,34 +80,6 @@ impl OtherCopy {
 }
 
 impl RequestScope {
-    /// Record that a shard's replica answered because its primary failed.
-    /// The rows are complete, so this is recorded whatever the request
-    /// allows. Several calls of one stage may each find the primary gone:
-    /// the answer tells of it once.
-    pub(crate) fn failover(&self, shard: usize, stage: QueryStage, primary_error: &Status) {
-        let primary = &self.primaries[shard];
-        let mut state = self.state();
-        state.copies.primary_failed(shard, primary, primary_error);
-        let told = state.issues.iter().any(|issue| {
-            issue.reason() == QueryIssueReason::ReplicaFailover
-                && issue.stage() == stage
-                && issue.shard == Some(shard as u32)
-        });
-        if !told {
-            state.issues.push(QueryIssue {
-                reason: QueryIssueReason::ReplicaFailover as i32,
-                stage: stage as i32,
-                shard: Some(shard as u32),
-                target: primary.clone(),
-                detail: primary_error.message().to_string(),
-                rows_retained: 0,
-            });
-        }
-        drop(state);
-        self.ledger
-            .issue(primary, QueryIssueReason::ReplicaFailover);
-    }
-
     /// The request reads each shard at its address in `copies` from here on.
     pub(in crate::coordinator) fn reads_copies(&self, copies: &[String]) {
         self.state().copies.read = copies.to_vec();

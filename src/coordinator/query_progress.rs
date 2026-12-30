@@ -148,7 +148,12 @@ impl CoordinatorServiceImpl {
             reader.query_progress = None;
             publisher.reads_with(reader);
         }
-        let result = crate::query::execute(&scoped, request, cursor.moment()).await;
+        let moment = cursor.moment();
+        let search = |reader: Self| {
+            let request = request.clone();
+            async move { crate::query::execute(&reader, request, moment).await }
+        };
+        let result = scoped.knowing_every_column(search).await;
         let mut response = scoped.certify_reads(result, &reads).await?;
         #[cfg(feature = "net")]
         self.recheck_pinned_backend_rows().await?;
@@ -434,12 +439,23 @@ impl CoordinatorServiceImpl {
 
 /// A cursor continues a complete answer only. A page that is not one is
 /// refused when it was asked for with a cursor, and carries no cursor to
-/// the page after it.
+/// the page after it. One of which a replica gave a part before its primary did is
+/// complete: the cursor names the versions of the copies that were read, and the
+/// next page is refused when it reads others.
 fn continue_only_a_complete_answer(
     resumed: bool,
     response: &mut crate::pb::QueryResponse,
 ) -> Result<(), Status> {
-    if response.status == crate::pb::QueryStatus::Success as i32 {
+    use crate::pb::{QueryIssueReason::ReplicaAnswered, QueryStatus};
+    let issues = &response.issues;
+    let is_complete = match response.status() {
+        QueryStatus::Success => true,
+        QueryStatus::Warn => {
+            !issues.is_empty() && issues.iter().all(|it| it.reason() == ReplicaAnswered)
+        }
+        _ => false,
+    };
+    if is_complete {
         return Ok(());
     }
     if resumed {

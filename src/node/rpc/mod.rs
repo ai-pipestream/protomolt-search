@@ -21,6 +21,24 @@ trait RequestLeg<M>: Stream<Item = Result<M, Status>> + Unpin {}
 
 impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 
+impl NodeServiceImpl {
+    /// The shard this node is.
+    pub(crate) fn shard_identity(&self) -> crate::pb::ShardIdentity {
+        crate::pb::ShardIdentity {
+            collection: self.config.collection.clone(),
+            slot_offset: self.config.slot_offset,
+        }
+    }
+
+    /// `request`, unless it names another shard. Every call passes here
+    /// before its handler, so a call meant for another shard reads and
+    /// stores nothing.
+    fn meant_here<T>(&self, request: Request<T>) -> Result<Request<T>, Status> {
+        crate::shard_name::check(request.metadata(), &self.shard_identity())?;
+        Ok(request)
+    }
+}
+
 /// A call that changes the shard first waits until the rows are back that the
 /// last stop kept in the log. A call that selects or counts rows is served
 /// without them, and says so beside its answer.
@@ -38,7 +56,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<SearchShardRequest>>,
     ) -> Result<Response<Self::SearchShardStream>, Status> {
-        beside(self.rows_coming_back(), self.handle_search_shard(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_search_shard(self.meant_here(request)?),
+        )
+        .await
     }
 
     /// Filter-only browse: admitted ids above the floor, ascending, at
@@ -49,7 +71,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::BrowseShardRequest>,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_browse_shard(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_browse_shard(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn resolve_filter_bitmap(
@@ -58,7 +84,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::FilterBitmapResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_resolve_filter_bitmap(request),
+            self.handle_resolve_filter_bitmap(self.meant_here(request)?),
         )
         .await
     }
@@ -69,7 +95,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::CheckBackendRowsResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_check_backend_rows(request),
+            self.handle_check_backend_rows(self.meant_here(request)?),
         )
         .await
     }
@@ -80,7 +106,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_resolve_lexical_bitmap(request),
+            self.handle_resolve_lexical_bitmap(self.meant_here(request)?),
         )
         .await
     }
@@ -91,7 +117,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_resolve_vector_bitmap(request),
+            self.handle_resolve_vector_bitmap(self.meant_here(request)?),
         )
         .await
     }
@@ -102,7 +128,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::BooleanShardResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_evaluate_boolean(request),
+            self.handle_evaluate_boolean(self.meant_here(request)?),
         )
         .await
     }
@@ -113,7 +139,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::AggregateShardResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_aggregate_shard(request),
+            self.handle_aggregate_shard(self.meant_here(request)?),
         )
         .await
     }
@@ -124,7 +150,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::QuantileCountsResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_quantile_counts(request),
+            self.handle_quantile_counts(self.meant_here(request)?),
         )
         .await
     }
@@ -133,7 +159,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ReadWalRequest>,
     ) -> Result<Response<Self::ReadWalStream>, Status> {
-        self.handle_read_wal(request).await
+        self.handle_read_wal(self.meant_here(request)?).await
     }
 
     async fn apply_wal_binding(
@@ -141,7 +167,8 @@ impl NodeService for NodeServiceImpl {
         request: Request<crate::pb::ApplyWalBindingRequest>,
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_apply_wal_binding(request).await
+        self.handle_apply_wal_binding(self.meant_here(request)?)
+            .await
     }
 
     async fn compact_shard(
@@ -149,28 +176,37 @@ impl NodeService for NodeServiceImpl {
         request: Request<crate::pb::CompactShardRequest>,
     ) -> Result<Response<crate::pb::CompactShardResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_compact_shard(request).await
+        self.handle_compact_shard(self.meant_here(request)?).await
     }
 
     async fn health(
         &self,
         request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_health(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_health(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn stream_search(
         &self,
         request: Request<Streaming<StreamSearchRequest>>,
     ) -> Result<Response<Self::StreamSearchStream>, Status> {
-        beside(self.rows_coming_back(), self.handle_stream_search(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_stream_search(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn get_vector_backend(
         &self,
         request: Request<GetVectorBackendRequest>,
     ) -> Result<Response<GetVectorBackendResponse>, Status> {
-        self.handle_get_vector_backend(request).await
+        self.handle_get_vector_backend(self.meant_here(request)?)
+            .await
     }
 
     async fn configure_vector_backend(
@@ -178,13 +214,15 @@ impl NodeService for NodeServiceImpl {
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_configure_vector_backend(request).await
+        self.handle_configure_vector_backend(self.meant_here(request)?)
+            .await
     }
 
     async fn add_vectors(
         &self,
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
+        let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
         let node = self.for_stream(brings);
@@ -199,28 +237,29 @@ impl NodeService for NodeServiceImpl {
         request: Request<FlushRequest>,
     ) -> Result<Response<FlushResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_flush(request).await
+        self.handle_flush(self.meant_here(request)?).await
     }
 
     async fn install_snapshot(
         &self,
         request: Request<Streaming<SnapshotChunk>>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
-        self.handle_install_snapshot(request).await
+        self.handle_install_snapshot(self.meant_here(request)?)
+            .await
     }
 
     async fn export_snapshot(
         &self,
         request: Request<ExportSnapshotRequest>,
     ) -> Result<Response<ExportSnapshotResponse>, Status> {
-        self.handle_export_snapshot(request).await
+        self.handle_export_snapshot(self.meant_here(request)?).await
     }
 
     async fn stream_snapshot(
         &self,
         request: Request<StreamSnapshotRequest>,
     ) -> Result<Response<Self::StreamSnapshotStream>, Status> {
-        self.handle_stream_snapshot(request).await
+        self.handle_stream_snapshot(self.meant_here(request)?).await
     }
 
     async fn install_snapshot_from(
@@ -228,13 +267,15 @@ impl NodeService for NodeServiceImpl {
         request: Request<InstallSnapshotFromRequest>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_install_snapshot_from(request).await
+        self.handle_install_snapshot_from(self.meant_here(request)?)
+            .await
     }
 
     async fn add_documents(
         &self,
         request: Request<Streaming<AddDocumentsRequest>>,
     ) -> Result<Response<AddDocumentsResponse>, Status> {
+        let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
         let node = self.for_stream(brings);
@@ -249,7 +290,8 @@ impl NodeService for NodeServiceImpl {
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_delete_documents(request).await
+        self.handle_delete_documents(self.meant_here(request)?)
+            .await
     }
 
     async fn commit_replacements(
@@ -257,13 +299,15 @@ impl NodeService for NodeServiceImpl {
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
         self.rows_restored().await?;
-        self.handle_commit_replacements(request).await
+        self.handle_commit_replacements(self.meant_here(request)?)
+            .await
     }
 
     async fn ingest_mapped(
         &self,
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
+        let request = self.meant_here(request)?;
         self.rows_restored().await?;
         crate::metrics::timed(Route::IngestMapped, request, |request| {
             self.unless_fenced(self.handle_ingest_mapped(crate::metrics::nested(request)))
@@ -275,7 +319,11 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<TermStatsRequest>,
     ) -> Result<Response<TermStatsResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_term_stats(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_term_stats(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn expand_term_prefix(
@@ -284,7 +332,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::ExpandTermPrefixResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_expand_term_prefix(request),
+            self.handle_expand_term_prefix(self.meant_here(request)?),
         )
         .await
     }
@@ -293,14 +341,22 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::SuggestTermsRequest>,
     ) -> Result<Response<crate::pb::SuggestTermsResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_suggest_terms(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_suggest_terms(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn bm25_query(
         &self,
         request: Request<Bm25QueryRequest>,
     ) -> Result<Response<Bm25QueryResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_bm25_query(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_bm25_query(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn bm25_phrase_query(
@@ -309,7 +365,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<Bm25QueryResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_bm25_phrase_query(request),
+            self.handle_bm25_phrase_query(self.meant_here(request)?),
         )
         .await
     }
@@ -320,7 +376,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<Self::Bm25QueryStreamStream>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_bm25_query_stream(request),
+            self.handle_bm25_query_stream(self.meant_here(request)?),
         )
         .await
     }
@@ -329,35 +385,36 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Bm25RescoreRequest>,
     ) -> Result<Response<Bm25RescoreResponse>, Status> {
-        self.handle_bm25_rescore(request).await
+        self.handle_bm25_rescore(self.meant_here(request)?).await
     }
 
     async fn fetch_values(
         &self,
         request: Request<crate::pb::FetchValuesRequest>,
     ) -> Result<Response<crate::pb::FetchValuesResponse>, Status> {
-        self.handle_fetch_values(request).await
+        self.handle_fetch_values(self.meant_here(request)?).await
     }
 
     async fn vector_rescore(
         &self,
         request: Request<VectorRescoreRequest>,
     ) -> Result<Response<VectorRescoreResponse>, Status> {
-        self.handle_vector_rescore(request).await
+        self.handle_vector_rescore(self.meant_here(request)?).await
     }
 
     async fn exact_vector_rescore(
         &self,
         request: Request<ExactVectorRescoreRequest>,
     ) -> Result<Response<ExactVectorRescoreResponse>, Status> {
-        self.handle_exact_vector_rescore(request).await
+        self.handle_exact_vector_rescore(self.meant_here(request)?)
+            .await
     }
 
     async fn get_documents(
         &self,
         request: Request<GetDocumentsRequest>,
     ) -> Result<Response<GetDocumentsResponse>, Status> {
-        self.handle_get_documents(request).await
+        self.handle_get_documents(self.meant_here(request)?).await
     }
 
     async fn resolve_parents(
@@ -366,7 +423,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<ResolveParentsResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_resolve_parents(request),
+            self.handle_resolve_parents(self.meant_here(request)?),
         )
         .await
     }
@@ -375,34 +432,47 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::ExpandParentsRequest>,
     ) -> Result<Response<crate::pb::ExpandParentsResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_expand_parents(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_expand_parents(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn hybrid_shard(
         &self,
         request: Request<HybridShardRequest>,
     ) -> Result<Response<HybridShardResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_hybrid_shard(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_hybrid_shard(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn shard_legs(
         &self,
         request: Request<ShardLegsRequest>,
     ) -> Result<Response<ShardLegsResponse>, Status> {
-        beside(self.rows_coming_back(), self.handle_shard_legs(request)).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_shard_legs(self.meant_here(request)?),
+        )
+        .await
     }
 
     async fn score_splade(
         &self,
         request: Request<crate::pb::ScoreSpladeRequest>,
     ) -> Result<Response<crate::pb::ScoreSpladeResponse>, Status> {
-        self.handle_score_splade(request).await
+        self.handle_score_splade(self.meant_here(request)?).await
     }
 
     async fn rescore_matryoshka(
         &self,
         request: Request<crate::pb::RescoreMatryoshkaRequest>,
     ) -> Result<Response<crate::pb::RescoreMatryoshkaResponse>, Status> {
-        self.handle_rescore_matryoshka(request).await
+        self.handle_rescore_matryoshka(self.meant_here(request)?)
+            .await
     }
 }

@@ -575,6 +575,11 @@ service SearchService {
   // and forwards one ordinary IngestMapped stream per owning shard. A write
   // must name the exact generation it was planned against; zero is refused.
   // This prevents an automatic retry from silently crossing a reshard cutover.
+  //
+  // The topology must state the first id of every shard, FAILED_PRECONDITION
+  // otherwise. Each call to a shard names the shard it is meant for
+  // (ShardIdentity). If any primary is another shard, or does not check, the
+  // whole write is refused before a document is sent.
   rpc RoutedIngestMapped(stream RoutedIngestMappedRequest) returns (RoutedIngestMappedResponse);
 
   // Control-plane cutover handshake. Freeze waits for every routed write in
@@ -1107,6 +1112,8 @@ message FilterBitmapRequest {
   // the bitmap is resolved under, and admits no row past the recorded ones.
   // Unset for a filter of any other read.
   BackendRows built_from = 4;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 5;
 }
 
 // The first `rows` rows a shard sealed, by what they are: the same rows
@@ -1430,6 +1437,22 @@ message CompactShardResponse {
   string partition_column = 14;
 }
 
+// One shard: the one a call is meant for, or the one a node is. A shard's
+// primary and its replica are the same one, and no two shards are.
+//
+// A caller that means one shard names it in the metadata entry
+// `x-protomolt-shard-bin`, which holds this message. A node that is another
+// shard refuses the call with UNAVAILABLE before it reads or stores anything,
+// so a wrong address in a shard map or a reused port cannot put a document
+// into the wrong shard. A call that names none is for the node at that
+// address, whichever shard it is.
+message ShardIdentity {
+  // The collection the shard belongs to; empty for the unnamed dataset.
+  string collection = 1;
+  // The first id the shard gives out.
+  uint64 slot_offset = 2;
+}
+
 // One shard's liveness and shape.
 message HealthResponse {
   // Vectors resident in the vector index (0 for an empty shard).
@@ -1496,6 +1519,10 @@ message HealthResponse {
   // still answers for the ids it had before. Empty when wal_clocked is
   // false.
   string wal_log_id = 26;
+  // The shard this node is. A node that states it refuses every call that
+  // names another one (ShardIdentity). Absent from a relay, and from a node
+  // that does not check: nothing is copied to or from that one.
+  ShardIdentity shard = 28;
   // The rows this shard has sealed: what a clustered vector backend built
   // from the shard names in its `built_from` setting
   // (docs/clustered-turbovec.md). Unset while the shard has sealed none, and
@@ -1793,6 +1820,11 @@ message StartShardSearch {
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
   RowsAsOf as_of = 29;
+  // Set when the search ran before and no shard it asked knew some column. A
+  // relay then also asks the children that its placement rules out by the
+  // filter, since one of those may have the column. A node has no children and
+  // ignores it.
+  bool ask_every_child = 30;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -1915,6 +1947,11 @@ message ShardScanStats {
   uint64 fp32_logical_bytes = 19;
   uint64 fp32_pages_touched = 20;
   uint32 fp32_tasks = 21;
+  // The shard holds no row with a vector, though it may hold documents, so
+  // it had no part to count. Without it, a `parts_total` of 0 from a shard
+  // that is known to hold vectors means that its counts are missing. A relay
+  // says it when no child has a part and a child that answered says it.
+  bool without_vectors = 22;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -2090,6 +2127,8 @@ message StartStreamSearch {
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
   RowsAsOf as_of = 34;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 35;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -2294,6 +2333,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
+  // As `ShardScanStats.without_vectors`.
+  bool without_vectors = 30;
   // As `ShardLegsResponse.data_version`, read under this scan's lock. Empty
   // when the scan read an earlier version of the rows than the current one.
   bytes data_version = 60;
@@ -2424,6 +2465,10 @@ message GetVectorBackendResponse {
   // library-embedded node that states none; a dense quality profile or
   // execution policy is then refused.
   VectorEmbedding vector_embedding = 12;
+  // The shard this node is. A node that states it refuses every call that
+  // names another one (ShardIdentity). Absent from a relay, and from a node
+  // that does not check: no routed write goes to that one.
+  ShardIdentity shard = 15;
   // The version of the rows this answer describes, as TermStatsResponse names
   // it: equal to the version a query pinned only when the answer stands for
   // that query. A node's is its stats_epoch and stats_incarnation. A relay's
@@ -5770,6 +5815,8 @@ message ShardLegsRequest {
   // at most half of it for a child that the filter rules out, so that it still
   // answers in time without that child. Unset: the caller did not say.
   optional uint32 caller_timeout_ms = 32;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 33;
 }
 
 // One raw leg hit.
@@ -7986,6 +8033,10 @@ message PublishedTopologyShard {
   // The placement code this shard serves, when the map has a tree.
   bool has_placement = 5;
   uint64 placement = 6;
+  // The first id of the shard. PublishTopology requires it: a routed write
+  // goes to a node only if that is the node's first id too (ShardIdentity).
+  // Absent from a plan whose topology was stored without it.
+  optional uint64 slot_offset = 7;
 }
 
 message PublishTopologyRequest {
@@ -8917,6 +8968,13 @@ message AggregateResponse {
 
   // One result per requested percentile spec, in request order.
   repeated PercentileResult percentiles = 6;
+
+  // An aggregate counts every shard or fails, so WARN only says that a
+  // replica answered for a shard, and `issues` names each such shard: a
+  // replica can lack its primary's newest rows. Both are unset in a
+  // `QueryResponse`, which states them for the whole query.
+  QueryStatus status = 7;
+  repeated QueryIssue issues = 8;
 }
 
 // One percentile spec's answers.

@@ -129,6 +129,8 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
 async fn cluster_over(addr: &str, dir: &Path) -> (CoordinatorServiceImpl, String) {
     let coordinator = CoordinatorServiceImpl::new(vec![addr.to_string()])
         .with_topology_generation(1)
+        .with_slot_offsets(vec![Some(0)])
+        .unwrap()
         .with_hot_topology(vec![Some((0, u64::MAX))])
         .unwrap();
     let plane = DurableControlPlane::open(
@@ -207,6 +209,7 @@ async fn the_observed_rate_reaches_the_authority_on_renewal() {
             Some((0, u64::MAX)),
         )],
     );
+    common::fixed_disk(&agent);
     agent.register().await.unwrap();
 
     let (bytes_before, nanos_before) = pipestream_search::metrics::scan_pass_totals();
