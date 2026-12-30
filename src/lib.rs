@@ -172,6 +172,7 @@ mod rangefacet;
 pub(crate) mod rankdiff;
 mod read_to_end;
 mod rows_coming_back;
+pub(crate) mod shard_name;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;

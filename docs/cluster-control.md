@@ -312,9 +312,13 @@ The command fails while anything is in the shard's place
 (`<root>/shards/<shard_id>`); move that away first. It writes a removal record
 and a separate give-up mark (`<root>/given_up/<shard_id>`), and the node reports
 the copy as `removed` and `given_up` with its next report, also when it had
-reported the removal before. Unless another copy has all that the primary last
-reported, the furthest ready replica in its log then takes over (see the moves
-section). What only this copy had is lost then. The command cannot count those
+reported the removal before or the plane had the copy as not ready. Unless
+another copy has all that the primary last reported, the furthest ready replica
+in its log then takes over (see the moves section). While such a copy is on
+record and not removed, the shard waits for it and the plan names its node. If
+that node is being emptied it takes no primary and `ForcePromoteReplica` cannot
+choose it either: restart its agent, which registers the node as active again,
+or force another copy. What only this copy had is lost then. The command cannot count those
 records, since it does not see the other copies; it says so, and the plan's
 `forced_promotions` entry for the shard states the number, or that it is unknown,
 once a replica has taken over.
@@ -417,7 +421,11 @@ which the plane acknowledges):
    until the source's watermark is within `--replica-lag-bound` clocks
    of the cursor (0 means exactly caught up, which a source under
    continuous ingest never is — give a bound there). Ready is reported
-   then.
+   then. Both ends must be the same shard, by collection and first id.
+   Every call names it, and a node that is another shard, or that does
+   not say which one it is, ends the catch-up before a record is read
+   from it or written to it (`docs/resharding.md`, "Hot shard map and
+   write barrier").
 4. Complete: sync once more, compare the copy's rows and tombstones to
    the source's live health — a source that moved is synced again before
    anything is sent — and `CompletePlacementAction` with the copy's
@@ -774,7 +782,8 @@ the same split:
      for it and start the agent again. The step refuses a shard with no
      record, a limit at or below its offset, and a change to a limit
      already stated. There is no automatic default.
-   - A shard map entry: `slot_limit`, beside `slot_offset`.
+   - A shard map entry: `slot_limit`, beside `slot_offset`. A limit
+     without the offset is refused.
 
    Startup and the plane's `ReportShard` both fail a limit at or below
    the shard's offset, or below the ids it already holds. Health and

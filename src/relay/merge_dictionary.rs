@@ -4,51 +4,55 @@ use tonic::Status;
 
 use super::merge_util::add_count;
 
-/// The children's prefix expansions as one dictionary's: the union in
+/// The children's prefix expansions as one dictionary's, see
+/// [`merge_prefix_matches`].
+pub fn merge_prefix_expansions(
+    cap: u32,
+    shares: &[crate::pb::ExpandTermPrefixResponse],
+) -> crate::pb::ExpandTermPrefixResponse {
+    let children = shares
+        .iter()
+        .map(|share| (share.known, share.count, &share.terms[..]));
+    let merged = merge_prefix_matches(cap, children);
+    crate::pb::ExpandTermPrefixResponse {
+        terms: merged.terms,
+        count: merged.count,
+        known: merged.known,
+        visibility_fingerprint: Vec::new(),
+        visibility_columns_known: Vec::new(),
+    }
+}
+
+/// What the children found for one prefix, each `(known, count, terms)`, as
+/// one dictionary's: the union in
 /// byte order and its exact size when every child stayed within the
 /// cap; a child past the cap answers no terms and a count above it, and
 /// the relay then answers the largest such count (a lower bound on the
 /// subtree's, enough for the root's refusal) and no terms, as a node
 /// past the cap does. `known` when any child knows the field.
-pub fn merge_prefix_expansions(
+pub(super) fn merge_prefix_matches<'a>(
     cap: u32,
-    shares: &[crate::pb::ExpandTermPrefixResponse],
-) -> crate::pb::ExpandTermPrefixResponse {
+    children: impl Iterator<Item = (bool, u64, &'a [String])>,
+) -> crate::pb::TermPrefixMatches {
     let mut union = std::collections::BTreeSet::new();
-    let mut known = false;
     let mut past_cap: u64 = 0;
-    for share in shares {
-        if !share.known {
+    let mut merged = crate::pb::TermPrefixMatches::default();
+    for (_, count, terms) in children.filter(|(known, _, _)| *known) {
+        merged.known = true;
+        if count > u64::from(cap) {
+            past_cap = past_cap.max(count);
             continue;
         }
-        known = true;
-        if share.count > u64::from(cap) {
-            past_cap = past_cap.max(share.count);
-            continue;
-        }
-        union.extend(share.terms.iter().cloned());
+        union.extend(terms.iter().cloned());
     }
-    if past_cap > 0 {
-        return crate::pb::ExpandTermPrefixResponse {
-            terms: Vec::new(),
-            count: past_cap,
-            known,
-            visibility_fingerprint: Vec::new(),
-            visibility_columns_known: Vec::new(),
-        };
+    merged.count = match past_cap {
+        0 => union.len() as u64,
+        past_cap => past_cap,
+    };
+    if merged.count <= u64::from(cap) {
+        merged.terms = union.into_iter().collect();
     }
-    let count = union.len() as u64;
-    crate::pb::ExpandTermPrefixResponse {
-        terms: if count > u64::from(cap) {
-            Vec::new()
-        } else {
-            union.into_iter().collect()
-        },
-        count,
-        known,
-        visibility_fingerprint: Vec::new(),
-        visibility_columns_known: Vec::new(),
-    }
+    merged
 }
 
 /// The children's dictionary scans as one: entries unioned in byte order

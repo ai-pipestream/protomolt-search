@@ -56,9 +56,14 @@ everything no longer fails it.
   shard while its version, or the counts of a word it ranks by, are not
   remembered yet, for the words that begin with a prefix, under a mandatory view,
   and to say that a column it names exists on no shard.
-  A shard that is slow to tell its version and has ended the remembered one, by a
-  restart or a compaction, refuses the query once: that version is then forgotten,
-  and the next query waits for the shard.
+  A shard that was away or silent when the query pinned its versions is asked
+  nothing more, so it costs the query one version check timeout in all. Two things
+  are still read from it, at the remembered version: the counts of new words, and
+  whether it has a column that the query names and no other shard knows. The
+  counts that were remembered at the pin serve the whole query, also when the
+  shard tells another version meanwhile. If the
+  shard has ended that one, by a restart or a compaction, the query is refused
+  once: the version is then forgotten, and the next query waits for the shard.
 - The shard keeps no copy of anything. A scan is cut at the last row of the
   version, with one bit per row while it runs, and rows deleted since come from
   the [history of deletes](statistics-lifetimes.md#the-rows-the-statistics-counted)
@@ -76,8 +81,9 @@ everything no longer fails it.
 - A query through a relay still takes the closing probe. A relay names no rows,
   because each child holds a version of its own. So does any query over a
   clustered vector provider.
-- `Aggregate`, and a `HybridSearch` with a boost, pin the versions of their
-  shards and read them the same way. Beside a relay both read the versions again
+- `Aggregate`, a `HybridSearch` with a boost, and a `HybridSearch` or
+  `Bm25Search` for the words that begin with a prefix, pin the versions of their
+  shards and read them the same way. Beside a relay they read the versions again
   at their end.
 - The next page of a cursor still needs unchanged data.
 - With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
@@ -94,8 +100,9 @@ these probes do not establish a new cross-provider snapshot guarantee.
 
 `TermStatsRequest.version_only = true` requires empty terms and fields. Nodes
 return only their version, the row counts it stands for, canonical visibility
-fingerprint and column-known flags, with `TermStatsResponse.version_only = true`. Corpus counts and lengths
-are zero and statistics shares are empty. The node does not walk rows, postings
+fingerprint and column-known flags, with `TermStatsResponse.version_only = true`,
+and the words that begin with each of the `prefixes` the request names. Corpus counts and lengths
+are zero and statistics shares are empty. Without `prefixes` the node does not walk rows, postings
 or tombstones for this probe, and can report its version during a bulk build;
 that does not make the unfinished build searchable.
 

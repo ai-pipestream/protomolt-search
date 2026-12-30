@@ -171,6 +171,7 @@ impl CoordinatorServiceImpl {
         if stood {
             fold_seed(&mut replies, seed.replies);
         } else {
+            self.seeded_passes_dropped();
             let mut dropped = DroppedPasses::default();
             dropped.note(&scan);
             let again = VectorAsk {
