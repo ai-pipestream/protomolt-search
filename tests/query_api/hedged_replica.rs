@@ -164,7 +164,10 @@ async fn an_aggregate_names_the_replica_that_counted_for_a_shard() {
 /// its failure and not the primary's, which has every row: the answer is whole.
 #[test]
 fn a_replica_that_goes_down_after_a_hedge_leaves_the_search_to_its_primary() {
+    // A keyword search hedges none of its calls.
+    let hedges = |search: &Search| !matches!(search, Search::Bm25);
     let searches = || SEARCHES.into_iter().chain([Search::Decomposed]);
+    let searches = || searches().filter(hedges);
     let ways = [(false, false), (false, true), (true, false), (true, true)];
     let cells = ways.map(|way| searches().map(move |search| (search, way)));
     let cells: Vec<_> = cells.into_iter().flatten().collect();
