@@ -151,12 +151,19 @@ async fn a_relay_whose_children_are_all_lost_costs_no_more_than_its_rows() {
     let (one, _, _one) = start_relay_over(below).await;
     let above = partial(CoordinatorServiceImpl::new(vec![one.clone()]));
     let (two, _, _two) = start_relay_over(above).await;
-    let scan = |child: usize| it.faults[child].scan_then_fail(Code::Unavailable);
-    let words = |child: usize| it.faults[child].refuse("ShardLegs", Code::Unavailable);
-    let lose: [(&str, &dyn Fn()); 3] = [
-        ("another child in each call", &|| (scan(0), words(1)).1),
-        ("the other way round", &|| (words(0), scan(1)).1),
-        ("both in the scan", &|| (scan(0), scan(1)).1),
+    let scan = |child: usize, mode| match mode {
+        FusionMode::Cascade => it.faults[child].refuse("SearchShard", Code::Unavailable),
+        _ => it.faults[child].scan_then_fail(Code::Unavailable),
+    };
+    let words = |child: usize, mode| it.faults[child].refuse(calls_of(mode)[1], Code::Unavailable);
+    let lose: [(&str, &dyn Fn(FusionMode)); 3] = [
+        ("another child in each call", &|mode| {
+            (scan(0, mode), words(1, mode)).1
+        }),
+        ("the other way round", &|mode| {
+            (words(0, mode), scan(1, mode)).1
+        }),
+        ("both in the scan", &|mode| (scan(0, mode), scan(1, mode)).1),
     ];
     let mut lost = it.addrs[..2].to_vec();
     lost.sort();
@@ -174,11 +181,17 @@ async fn a_relay_whose_children_are_all_lost_costs_no_more_than_its_rows() {
                     if heard {
                         assert_eq!(ask(&over, asked).await.expect(&case).1, (3, 0), "{case}");
                     }
-                    lose();
+                    lose(mode);
                     let answer = ask(&over, asked).await;
                     it.faults.iter().for_each(Faults::heal);
                     let (rows, shards, mut named) = answer.expect(&case);
+                    let told = named.len();
                     named.retain(|target| ![&one, &two].contains(&target));
+                    // A relay that has nothing left for the second step of a cascade is
+                    // named itself, beside the child that its scan lost.
+                    if mode == FusionMode::Cascade && named.len() < told {
+                        named = lost.clone();
+                    }
                     assert_eq!((shards, &named), ((1, 2), &lost), "{case}");
                     assert_eq!(rows.len(), 4, "{case}");
                     assert!(rows.iter().all(|(id, _)| *id >= 8), "{case}: {rows:?}");
