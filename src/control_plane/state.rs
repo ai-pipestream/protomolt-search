@@ -298,7 +298,11 @@ pub(super) struct StoredReplaced {
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
     pub(super) slot_offset: u64,
-    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// The first log of the shard; empty when nobody knows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) first_log_id: String,
+    /// The copies on other nodes whose removal is not queued yet, and the ones under
+    /// this name that have rows of another shard, which are not removed. One that was
     /// still on its way has no address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) copies: Vec<StoredReplica>,

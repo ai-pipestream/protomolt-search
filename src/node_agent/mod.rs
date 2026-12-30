@@ -45,6 +45,8 @@ mod merged_name_tests;
 #[cfg(test)]
 mod old_log_tests;
 #[cfg(test)]
+mod other_rows_tests;
+#[cfg(test)]
 mod plane_restart_tests;
 #[cfg(test)]
 mod replaced_copy_tests;

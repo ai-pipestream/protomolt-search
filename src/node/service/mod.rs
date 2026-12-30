@@ -19,7 +19,7 @@ pub(in crate::node) use self::fence::Brings;
 pub use self::grants::{HostTime, WriteGrants};
 pub use self::hand_over::Closing;
 #[cfg(feature = "net")]
-pub(crate) use self::lacks::{GivenBy, Lacks};
+pub(crate) use self::lacks::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]

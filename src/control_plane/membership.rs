@@ -186,6 +186,11 @@ impl DurableControlPlane {
                 "shard report node_id differs from the lease owner",
             ));
         }
+        if Self::gives_up_a_leftover(&mut state, &replica, &request.node_id) {
+            Self::has_heard(&mut state, &request.node_id, request.number);
+            state.revision = revision;
+            return self.persist_or_restore(&mut state, before);
+        }
         Self::check_not_replaced(&state, &replica)?;
         Self::check_range_is_free(&state, &replica)?;
         let addr = Self::shard_addr(&state, &request.node_id, &node_addr, replica.addr.clone())?;
@@ -232,11 +237,20 @@ impl DurableControlPlane {
             },
         );
         state.revision = revision;
-        if let Err(error) = self.persist_locked(&state) {
+        self.persist_or_restore(&mut state, before)
+    }
+
+    /// Keep the change of `state`, or take it back to `before`.
+    fn persist_or_restore(
+        &self,
+        state: &mut StoredState,
+        before: StoredState,
+    ) -> Result<(), Status> {
+        let kept = self.persist_locked(state).map_err(Status::internal);
+        if kept.is_err() {
             *state = before;
-            return Err(Status::internal(error));
         }
-        Ok(())
+        kept
     }
 
     /// Refuse what a node said before something that the plane has taken. It can

@@ -53,6 +53,9 @@ impl DurableControlPlane {
             let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
             reason += &match copy.is_closed() {
                 true => format!("; its copy on node {node_id:?} is closed ({})", copy.closed),
+                false if copy.begins_unlike(primary) => {
+                    format!("; the one on node {node_id:?} has rows of another shard")
+                }
                 false => format!("; the one on node {node_id:?} is in its configuration"),
             };
         }

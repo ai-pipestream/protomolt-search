@@ -31,6 +31,7 @@ fn from(node_id: &str) -> GivenBy {
     GivenBy {
         peer: Some(format!("http://{node_id}:1")),
         accepts_loss: false,
+        asked: None,
     }
 }
 
@@ -43,10 +44,10 @@ fn an_image_of_any_log_opens_a_shard_that_had_no_row() {
     };
     for (rows, clock, is_taken) in [(0, 0, true), (0, 3, false), (1, 3, false)] {
         let had = lacks(vec![copy("a", rows, clock)]);
-        let taken = had.check(&image, &GivenBy::default());
+        let taken = had.first_log_with(&image, &GivenBy::default());
         assert_eq!(taken.is_ok(), is_taken, "{rows} rows, clock {clock}");
         // The address of the shard itself says nothing more about the image.
-        assert_eq!(had.check(&image, &from("a")).is_ok(), is_taken);
+        assert_eq!(had.first_log_with(&image, &from("a")).is_ok(), is_taken);
     }
 }
 
@@ -74,9 +75,26 @@ fn the_image_of_the_primary_is_whole() {
             ..copy("c", 2, 9)
         };
         let had = lacks(vec![copy("a", 3, 10), c]);
-        let taken = had.check(&image, &from("c"));
+        let taken = had.first_log_with(&image, &from("c"));
         assert_eq!(taken.is_ok(), is_taken, "{role:?}, ready: {ready}");
-        assert!(had.check(&image, &GivenBy::default()).is_err());
-        assert!(had.check(&unsealed, &from("c")).is_err());
+        assert!(had.first_log_with(&image, &GivenBy::default()).is_err());
+        assert!(had.first_log_with(&unsealed, &from("c")).is_err());
+    }
+}
+
+/// Without clocks the place where the log of an image ends says nothing.
+#[test]
+fn an_image_without_clocks_is_not_known_to_be_whole() {
+    let had = lacks(vec![copy("a", 2, 5)]);
+    for wal_clocked in [true, false] {
+        let image = RepositoryManifest {
+            wal_generation: 1,
+            wal_log_id: "log-1".into(),
+            wal_high_watermark: 5,
+            wal_clocked,
+            ..manifest()
+        };
+        let taken = had.first_log_with(&image, &GivenBy::default());
+        assert_eq!(taken.is_ok(), wal_clocked, "{taken:?}");
     }
 }

@@ -53,6 +53,15 @@ impl Pair {
         Self::of(dir, copies, node, addr, ROWS).await
     }
 
+    /// [`Self::new`], with a copy of the same generation as the shard.
+    pub(super) async fn not_compacted(name: &str) -> Self {
+        let dir = directory(&format!("empty-start-{name}"));
+        let (node, addr, _) = filled(dir.join("source")).await;
+        let it = Self::over(dir, 2, node, addr);
+        it.copy(2, ROWS).await;
+        it
+    }
+
     /// With the shard `node` at `addr`, which has `rows` rows.
     async fn of(
         dir: PathBuf,
@@ -61,6 +70,14 @@ impl Pair {
         addr: String,
         rows: u64,
     ) -> Self {
+        let it = Self::over(dir, copies, node, addr);
+        // The log that the copy is made from is not the first one.
+        it.compact().await;
+        it.copy(copies, rows).await;
+        it
+    }
+
+    fn over(dir: PathBuf, copies: usize, node: NodeServiceImpl, addr: String) -> Self {
         let clock = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: copies,
             split_rows: u64::MAX,
@@ -73,25 +90,25 @@ impl Pair {
         let a = configured(dir.join("a"), &plane, node, addr);
         let c = agent_with(&dir.join("c"), "c", "http://plane", Vec::new());
         let c = over(plane.clone(), c.inner.config.clone());
-        let it = Self {
+        Self {
             dir,
             plane,
             clock,
             a,
             c,
-        };
-        // The log that the copy is made from is not the first one.
-        it.compact().await;
-        it.a.register().await.unwrap();
-        if copies > 1 {
-            it.c.register().await.unwrap();
         }
-        it.a.report_all().await.unwrap();
+    }
+
+    async fn copy(&self, copies: usize, rows: u64) {
+        self.a.register().await.unwrap();
         if copies > 1 {
-            it.c.run_once().await.unwrap();
-            assert_eq!(it.rows_of_c().await, rows);
+            self.c.register().await.unwrap();
         }
-        it
+        self.a.report_all().await.unwrap();
+        if copies > 1 {
+            self.c.run_once().await.unwrap();
+            assert_eq!(self.rows_of_c().await, rows);
+        }
     }
 
     async fn compact(&self) {
@@ -358,6 +375,16 @@ async fn a_shard_that_is_well_again_is_not_given_up_any_more() {
         };
         assert!(!a.close_if_begun_anew(&shard, &plan, &health).unwrap());
         assert!(!a.is_given_up("s0"), "{nodes:?}");
+        // An image came while the node looked, so what it read is of another shard.
+        let before = HealthResponse {
+            wal_first_log_id: "before the image".into(),
+            ..Default::default()
+        };
+        let mut plan = plan;
+        for copy in &mut plan.replicas {
+            copy.first_log_id = "before the image".into();
+        }
+        assert!(a.close_if_begun_anew(&shard, &plan, &before).is_err());
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }

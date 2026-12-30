@@ -13,6 +13,7 @@ mod lost_primaries;
 mod lost_shards;
 mod moves;
 mod needed_copies;
+mod other_rows;
 mod promotion;
 mod random_clusters;
 mod reconcile;

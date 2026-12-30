@@ -6,11 +6,15 @@
 //! would take their rows from it. A placed shard whose files are gone is not opened
 //! at all ([`super::closed`]).
 
-use crate::node::{Lacks, NodeServiceImpl};
+use crate::node::{KnowsTheRows, Lacks, NodeServiceImpl, IF_IT_IS_LOST};
 use crate::pb::{ClusterPlan, HealthResponse, ShardReplicaState};
 
+use std::sync::{Arc, Weak};
+
+use super::files::leave_mark;
 use super::host::rows_of;
-use super::{NodeAgent, ServedShard};
+use super::state::GIVEN_UP_DIR;
+use super::{Inner, NodeAgent, ServedShard};
 
 /// Close a new shard from the configuration until its agent has read whether the plane
 /// knows of its rows. Nobody may find it empty before that, and the plane can be away.
@@ -60,6 +64,36 @@ fn goes_on_as(shard: &ServedShard, first_log_id: &str) -> Result<(), String> {
     }
 }
 
+/// The agent of a closed shard. The shard does not keep it alive.
+struct AgentOf {
+    agent: Weak<Inner>,
+    shard_id: String,
+}
+
+impl AgentOf {
+    fn agent(&self) -> Result<NodeAgent, String> {
+        let inner = self.agent.upgrade();
+        let inner = inner.ok_or("the agent of this node has ended")?;
+        Ok(NodeAgent { inner })
+    }
+}
+
+#[tonic::async_trait]
+impl KnowsTheRows for AgentOf {
+    async fn lacks_now(&self) -> Result<Option<Lacks>, String> {
+        let agent = self.agent()?;
+        let plan = agent.plan().await?;
+        let shard = agent.served(&self.shard_id);
+        let shard = shard.ok_or("the node serves this shard no more")?;
+        agent.begun_anew(&self.shard_id, &plan, &shard.node.first_log_id())
+    }
+
+    fn goes_on_without(&self) -> Result<(), String> {
+        let given_up = self.agent()?.root()?.join(GIVEN_UP_DIR);
+        leave_mark(&given_up.join(&self.shard_id)).map_err(|error| error.to_string())
+    }
+}
+
 impl NodeAgent {
     /// Close `shard` if it began anew while `plan` has a copy of the one that it
     /// should be, and open it if not. Returns whether it is closed.
@@ -83,7 +117,13 @@ impl NodeAgent {
         if shard.node.closed_for().is_none() {
             eprintln!("node {:?}: {reason}", self.inner.config.node_id);
         }
-        shard.node.close_without_rows(reason, lacks);
+        let agent = AgentOf {
+            agent: Arc::downgrade(&self.inner),
+            shard_id: shard.shard_id.clone(),
+        };
+        shard
+            .node
+            .close_without_rows(reason, lacks, Arc::new(agent));
         Ok(true)
     }
 
@@ -174,7 +214,8 @@ fn why_closed(shard_id: &str, lacks: &Lacks, rows: u64) -> String {
     let way_out = match elsewhere {
         Some(copy) => format!(
             "Node {:?} has {} rows of the one before: make that copy the primary with \
-             ForcePromoteReplica, or run give-up-copy for it there if its rows are not needed",
+             ForcePromoteReplica, or run give-up-copy for it there if its rows are not needed. \
+             {IF_IT_IS_LOST}",
             copy.node_id, copy.rows
         ),
         None => "To go on with what is here, run give-up-copy for it on this node".to_string(),

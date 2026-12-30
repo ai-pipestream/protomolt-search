@@ -21,7 +21,7 @@ use super::NodeAgent;
 impl NodeAgent {
     /// Report each copy that this node has removed, and that `plan` still has
     /// as a ready one of it, as not ready, so that another copy takes its
-    /// place. The plane can count on a copy again while its node removes it.
+    /// place, and each one that an operator gave up. The plane can count on a copy again while its node removes it.
     /// The answer names each report that failed.
     ///
     /// `served` is what the node served before it read `plan`: it serves a
@@ -43,7 +43,7 @@ impl NodeAgent {
             let mut copies = plan.replicas.iter();
             let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
             let ended = match copy {
-                None => self.forget_removal(&shard_id),
+                None => self.end_leftover(&mut turn, &shard_id, plan).await,
                 Some(copy) if is_missed(node_id, copy, plan) || self.is_news(copy) => {
                     self.send_gone(&mut turn, copy).await
                 }
@@ -52,6 +52,32 @@ impl NodeAgent {
             failed.extend(ended.err());
         }
         failed
+    }
+
+    /// The plane has no such copy on record. It can still name one of a shard that a
+    /// split or a merge has replaced, until it hears that an operator gave that up.
+    async fn end_leftover(
+        &self,
+        turn: &mut Turn<'_>,
+        shard_id: &str,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        let mut replaced = plan.replaced_shards.iter();
+        let replaced = replaced.find(|it| it.shard_id == shard_id);
+        if let Some(replaced) = replaced.filter(|_| self.is_given_up(shard_id)) {
+            let copy = ShardReplicaState {
+                shard_id: shard_id.to_string(),
+                node_id: self.inner.config.node_id.clone(),
+                collection: self.inner.config.collection.clone(),
+                generation: replaced.generation,
+                hash_lo: replaced.hash_lo,
+                hash_hi: replaced.hash_hi,
+                slot_offset: replaced.slot_offset,
+                ..Default::default()
+            };
+            self.send_gone(turn, &copy).await?;
+        }
+        self.forget_removal(shard_id)
     }
 
     async fn send_gone(&self, turn: &mut Turn<'_>, copy: &ShardReplicaState) -> Result<(), String> {
@@ -116,11 +142,11 @@ impl NodeAgent {
             && self.root().is_ok_and(|root| given_up(root).is_file())
     }
 
-    /// Whether the plane has `copy` as removed, but not yet as given up, which
-    /// an operator did after the node reported the removal.
+    /// Whether the plane does not have `copy` as given up, which an operator did. It
+    /// hears of that also when no other node can take over: the copy has no rows, and
+    /// an image or a backup can open the shard elsewhere.
     fn is_news(&self, copy: &ShardReplicaState) -> bool {
         copy.node_id == self.inner.config.node_id
-            && copy.removed
             && !copy.given_up
             && self.is_given_up(&copy.shard_id)
     }

@@ -5503,7 +5503,9 @@ export type InstallSnapshotFromRequest = Message<"ai.protomolt.search.v1.Install
    * takes an image that has all that the control plane knows of its rows. Any other
    * is refused with what it lacks, unless this gives those records up, as in
    * ForcePromoteReplicaRequest. It is refused all the same while another node has a
-   * copy.
+   * copy, for which the node asks the control plane again (UNAVAILABLE without an
+   * answer). The shard is another one from then on: a copy that turns up later with
+   * the missing records does not take its image.
    *
    * @generated from field: bool accept_record_loss = 6;
    */

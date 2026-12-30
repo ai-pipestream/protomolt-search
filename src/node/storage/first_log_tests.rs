@@ -51,6 +51,19 @@ fn a_new_shard_that_is_the_right_one_keeps_its_first_log() {
     remove_shard(&own);
 }
 
+struct NobodyAsks;
+
+#[tonic::async_trait]
+impl KnowsTheRows for NobodyAsks {
+    async fn lacks_now(&self) -> Result<Option<Lacks>, String> {
+        unreachable!("no operator gives rows up here")
+    }
+
+    fn goes_on_without(&self) -> Result<(), String> {
+        unreachable!("no operator gives rows up here")
+    }
+}
+
 /// What the shard lacked while it was closed says nothing about a later image.
 #[test]
 fn a_shard_that_is_open_again_lacks_nothing() {
@@ -69,7 +82,7 @@ fn a_shard_that_is_open_again_lacks_nothing() {
         first_log_id: "first".into(),
         copies: vec![copy],
     };
-    node.close_without_rows("it has no files".into(), lacks);
+    node.close_without_rows("it has no files".into(), lacks, Arc::new(NobodyAsks));
     assert!(name().is_err());
     node.close_for(None);
     assert!(node.is_the_one(&own));

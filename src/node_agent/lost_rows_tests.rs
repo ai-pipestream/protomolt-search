@@ -3,10 +3,11 @@
 
 use tonic::{Code, Status};
 
+use super::closed_tests::over;
 use super::empty_start_tests::{assert_closed, configured, writes_to, Pair};
 use super::lifecycle_tests::channel_to;
 use super::moves_tests::lose;
-use super::split::retry_tests::{add_rows, filled, shard_config, ROWS};
+use super::split::retry_tests::{add_rows, agent_with, filled, shard_config, ROWS};
 use super::{wait_for_the_plan, NodeAgent};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::node::NodeServiceImpl;
@@ -31,7 +32,7 @@ async fn rounds(it: &Pair, a: &NodeAgent) {
 }
 
 /// What the shard at `addr` has now, written to a directory.
-async fn backup_of(it: &Pair, addr: &str, name: &str) -> Source {
+pub(super) async fn backup_of(it: &Pair, addr: &str, name: &str) -> Source {
     let directory = it.dir.join(name).display().to_string();
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
@@ -42,7 +43,11 @@ async fn backup_of(it: &Pair, addr: &str, name: &str) -> Source {
     Source::Directory(directory)
 }
 
-async fn install(a: &NodeAgent, source: Source, accept_record_loss: bool) -> Result<(), Status> {
+pub(super) async fn install(
+    a: &NodeAgent,
+    source: Source,
+    accept_record_loss: bool,
+) -> Result<(), Status> {
     let addr = a.shard_addr("s0").unwrap();
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
     let request = InstallSnapshotFromRequest {
@@ -53,7 +58,7 @@ async fn install(a: &NodeAgent, source: Source, accept_record_loss: bool) -> Res
     client.install_snapshot_from(request).await.map(drop)
 }
 
-async fn add_a_row(a: &NodeAgent, row: &str) {
+pub(super) async fn add_a_row(a: &NodeAgent, row: &str) {
     let addr = a.shard_addr("s0").unwrap();
     add_rows(&addr, &[row.to_string()]).await.unwrap();
 }
@@ -165,20 +170,30 @@ async fn a_backup_that_turns_up_after_the_shard_was_given_up_still_helps() {
 
 /// A plane of its own for the nodes of `it`, without any records.
 async fn new_plane(it: &Pair) -> (tonic::transport::Channel, DurableControlPlane) {
+    let (plane, clock) = empty_plane(u64::MAX);
+    connect(&it.c, &plane);
+    (plane, clock)
+}
+
+pub(super) fn connect(agent: &NodeAgent, plane: &tonic::transport::Channel) {
+    *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane.clone()));
+}
+
+/// A plane without any records, which splits a shard that has more than `split_rows`.
+pub(super) fn empty_plane(split_rows: u64) -> (tonic::transport::Channel, DurableControlPlane) {
     let clock = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 2,
-        split_rows: u64::MAX,
+        split_rows,
         compact_segments: u32::MAX,
         merge_rows: 0,
         ..Default::default()
     })
     .with_a_still_clock();
     let plane = channel_to(ClusterControlService::new(clock.clone()).into_server(1 << 20));
-    *it.c.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane.clone()));
     (plane, clock)
 }
 
-async fn plan_of(plane: &tonic::transport::Channel) -> ClusterPlan {
+pub(super) async fn plan_of(plane: &tonic::transport::Channel) -> ClusterPlan {
     let mut control = ClusterControlClient::new(plane.clone());
     let request = ReconcileClusterRequest::default();
     control
@@ -188,7 +203,7 @@ async fn plan_of(plane: &tonic::transport::Channel) -> ClusterPlan {
         .into_inner()
 }
 
-async fn force(plane: &tonic::transport::Channel, node_id: &str) {
+pub(super) async fn force(plane: &tonic::transport::Channel, node_id: &str) {
     let request = ForcePromoteReplicaRequest {
         shard_id: "s0".into(),
         node_id: node_id.into(),
@@ -280,9 +295,6 @@ async fn a_shard_that_is_given_up_stays_closed_beside_a_copy_that_led() {
 async fn a_shard_stays_closed_beside_an_older_state_until_it_is_said_again() {
     let it = Pair::new("lost-older-state", 1).await;
     let (older, _clock) = new_plane(&it).await;
-    let connect = |a: &NodeAgent, plane: &tonic::transport::Channel| {
-        *a.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane.clone()));
-    };
     connect(&it.a, &older);
     it.a.register().await.unwrap();
     it.a.report_all().await.unwrap();
@@ -305,4 +317,47 @@ async fn a_shard_stays_closed_beside_an_older_state_until_it_is_said_again() {
     assert_open(&it, &again, 1).await;
     add_a_row(&again, "one more").await;
     it.end();
+}
+
+/// The node `c` on a new machine: its disk is empty, and the plane is the same.
+async fn c_starts_again(it: &mut Pair) {
+    let c = agent_with(&it.dir.join("c again"), "c", "http://plane", Vec::new());
+    it.c = over(it.plane.clone(), c.inner.config.clone());
+    it.c.register().await.unwrap();
+}
+
+/// Both machines are lost. New ones have their names, and an operator gives both copies
+/// up: the shard goes on with a backup that lacks the last row, or as an empty one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_of_which_every_copy_is_lost_goes_on_once_they_are_given_up() {
+    for has_backup in [true, false] {
+        let mut it = Pair::new(&format!("lost-everywhere-{has_backup}"), 2).await;
+        let addr = it.a.shard_addr("s0").unwrap();
+        let backup = backup_of(&it, &addr, "backup").await;
+        add_a_row(&it.a, "after the backup").await;
+        rounds(&it, &it.a).await;
+        c_starts_again(&mut it).await;
+        let again = it.starts_again("empty").await;
+        rounds(&it, &again).await;
+        // Nobody has said yet that the copy of `c` is lost.
+        assert_refused(&again, backup.clone(), true, "run give-up-copy").await;
+        super::give_up_copy(&it.c.inner.config.data_dir, "", "s0").unwrap();
+        rounds(&it, &again).await;
+        let c = it.record_of("c").await;
+        assert!(c.removed && c.given_up && c.closed.is_empty(), "{c:?}");
+        assert_closed(&again).await;
+        let rows = match has_backup {
+            true => {
+                install(&again, backup, true).await.unwrap();
+                ROWS
+            }
+            false => {
+                super::give_up_copy(&again.inner.config.data_dir, "", "s0").unwrap();
+                0
+            }
+        };
+        assert_open(&it, &again, rows).await;
+        add_a_row(&again, "of a client").await;
+        it.end();
+    }
 }

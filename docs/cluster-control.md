@@ -349,12 +349,24 @@ over with the image.
   the new shard is open, because nothing tells it from the first one of a new
   cluster. Rows that it takes until then stay on its disk, and the operator decides
   which of the two copies counts. A shard of which another node has rows by then
-  stays open, because nothing says which of the two shards is the wrong one. The
-  copy with other rows keeps them.
+  stays open, because nothing says which of the two shards is the wrong one.
+- The copy with other rows keeps them, and the plane mixes the two shards nowhere:
+  that copy is in no route, does not count towards `replication_factor`, and is
+  removed neither after a split nor for any other reason. `refused_actions` names it
+  until an operator has decided, and the shard is neither split nor merged meanwhile.
+  If its rows are not needed, run `give-up-copy` for it on its node. If they are the
+  ones that count, give up the other copies, the primary first, and make it the
+  primary with `ForcePromoteReplica`. A copy that comes back during a split keeps its
+  rows and its place in `refused_actions`, but its name is gone, so it can only be
+  given up.
 - A copy refuses the image of a shard that began with another log than its own.
 
 If the disk was not mounted, mount it and start the node again. If the files are
-lost, there are three ways:
+lost, there are three ways. A copy on another node stands in the way of the last two
+as long as the plane has it on record, also when that node is closed or away. If its
+files are lost as well, run `give-up-copy` for the shard there first. For a machine
+that never comes back, start a node with its node id and an empty disk, and run it on
+that one.
 
 - Call `InstallSnapshotFrom` on the closed shard with another copy or a backup, also
   while it is the primary. The image must have every record that the plane knows of:
@@ -362,7 +374,10 @@ lost, there are three ways:
   the log that the primary last reported and reaches that place. The shard opens with
   the next report. Any other image is refused with what it lacks. With
   `accept_record_loss` the shard takes that one as well, unless another node has a
-  copy.
+  copy. The node asks the control plane about that just before, and refuses while it
+  can't be reached. Records that are given up make the shard another one, with a first
+  log of its own. If a node that nobody knew of still has them, it keeps them, the
+  shard here is closed again, and the operator decides once more.
 - Make a copy on another node the primary with `ForcePromoteReplica`. The shard here
   stays closed until it gets the image of that one.
 - Run `give-up-copy` for it on its node. A copy on another node that has every row

@@ -222,6 +222,7 @@ fn complete_state() -> StoredState {
             hash_lo: 1,
             hash_hi: u64::MAX,
             slot_offset: (1u64 << 53) + 7,
+            first_log_id: "log-0".into(),
             copies: vec![left_behind],
         }],
     }

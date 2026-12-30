@@ -16,33 +16,56 @@ pub(crate) struct Lacks {
     pub(crate) copies: Vec<ShardReplicaState>,
 }
 
+/// What an operator can do about the copy of a node whose files are lost, too.
+pub(crate) const IF_IT_IS_LOST: &str =
+    "If the files of that node are lost as well, run give-up-copy for the shard there. If the \
+     machine is gone, do that on a new one which has its node id and an empty disk";
+
+/// Who knows what a closed shard lacks, and is told when it goes on without that.
+#[tonic::async_trait]
+pub(crate) trait KnowsTheRows: Send + Sync {
+    /// What the shard lacks by all that the control plane knows now. Nothing if it is
+    /// the one that it should be.
+    async fn lacks_now(&self) -> Result<Option<Lacks>, String>;
+
+    /// Note that an operator gave the missing rows up, so that the shard is open.
+    fn goes_on_without(&self) -> Result<(), String>;
+}
+
 /// Where an operator's image is from, and what they say about it.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GivenBy {
     /// The node that sent it.
     pub(crate) peer: Option<String>,
     pub(crate) accepts_loss: bool,
+    /// What the shard lacks, if the plane was asked for this image.
+    pub(crate) asked: Option<Lacks>,
 }
 
 impl Lacks {
-    /// Refuse an image that lacks a record which a copy had, or can lack one. The
-    /// operator can give those records up when no other node has them.
-    pub(in crate::node) fn check(
+    /// The first log that the shard names with `image`. An image that lacks a record
+    /// which a copy had, or can lack one, is refused. The operator can give those records
+    /// up when no other node has them. Then the shard is another one: a node that still
+    /// has them, and that nobody knew of, must not replace them with this image.
+    pub(in crate::node) fn first_log_with(
         &self,
         image: &RepositoryManifest,
         given: &GivenBy,
-    ) -> Result<(), Status> {
+    ) -> Result<String, Status> {
         let Some(why) = self.why_not(image, given) else {
-            return Ok(());
+            return Ok(self.first_log_id.clone());
         };
         let elsewhere = self.copies.iter().find(|it| it.node_id != self.node_id);
         let way_out = match elsewhere {
             Some(copy) => format!(
                 "Node {:?} has a copy. Install the image of a copy that has every record, or make \
-                 one of them the primary with ForcePromoteReplica",
-                copy.node_id
+                 one of them the primary with ForcePromoteReplica. {}",
+                copy.node_id, IF_IT_IS_LOST
             ),
-            None if given.accepts_loss => return Ok(()),
+            None if given.accepts_loss => {
+                return crate::wal::new_log_id()
+                    .map_err(|error| Status::internal(format!("name the shard anew: {error}")))
+            }
             None => "To go on without what is missing, repeat the call with accept_record_loss"
                 .to_string(),
         };

@@ -102,8 +102,18 @@ impl NodeServiceImpl {
             let request = request.into_inner();
             let becomes = Becomes::with(&request);
             let image = self.stage_image(request).await?;
-            let installed = self.install_image(image, becomes, None).await;
-            installed.map(Response::new)
+            #[cfg(feature = "net")]
+            let becomes = match becomes.asked_for(self).await {
+                Ok(becomes) => becomes,
+                Err(status) => {
+                    image.discard().await;
+                    return Err(status);
+                }
+            };
+            let installed = self.install_image(image, becomes, None).await?;
+            #[cfg(feature = "net")]
+            self.note_rows_given_up()?;
+            Ok(Response::new(installed))
         })
         .await
     }

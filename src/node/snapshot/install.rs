@@ -42,8 +42,19 @@ impl Becomes {
                     _ => None,
                 },
                 accepts_loss: request.accept_record_loss,
+                asked: None,
             },
         )
+    }
+
+    /// The same, once the plane was asked what the shard of `node` lacks, if that matters
+    /// ([`NodeServiceImpl::ask_what_it_lacks`]).
+    #[cfg(feature = "net")]
+    pub(in crate::node) async fn asked_for(self, node: &NodeServiceImpl) -> Result<Self, Status> {
+        match self {
+            Becomes::TheSame(given) => node.ask_what_it_lacks(given).await.map(Becomes::TheSame),
+            Becomes::ACopy => Ok(self),
+        }
     }
 
     /// [`Self::TheSame`] with an image of which nobody says more.

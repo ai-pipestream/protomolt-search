@@ -27,7 +27,7 @@ struct State {
     reason: Option<String>,
     /// What it needs to be open again, as far as the plane knows.
     #[cfg(feature = "net")]
-    lacks: Option<super::Lacks>,
+    lacks: Option<(super::Lacks, Arc<dyn super::KnowsTheRows>)>,
     /// Nobody has asked the plane yet, so not even an image is taken: whether the
     /// shard would become that of the image depends on the answer.
     is_asked_for: bool,
@@ -81,11 +81,67 @@ impl NodeServiceImpl {
     }
 
     /// [`Self::close_for`] a shard whose files are lost. It takes an image that has
-    /// what it `lacks`.
+    /// what it `lacks`, by what `agent` knows.
     #[cfg(feature = "net")]
-    pub(crate) fn close_without_rows(&self, reason: String, lacks: super::Lacks) {
-        self.close_for(Some(reason));
-        self.closed.0.write().expect("closed lock").lacks = Some(lacks);
+    pub(crate) fn close_without_rows(
+        &self,
+        reason: String,
+        lacks: super::Lacks,
+        agent: Arc<dyn super::KnowsTheRows>,
+    ) {
+        let is_new = self.closed.reason().as_ref() != Some(&reason);
+        if is_new {
+            self.fence_all_but_images(reason.clone());
+        }
+        // Both at once, or an image in between would go unchecked.
+        let before = {
+            let mut state = self.closed.0.write().expect("closed lock");
+            state.lacks = Some((lacks, agent));
+            state.is_asked_for = false;
+            state.is_the_one = false;
+            state.reason.replace(reason)
+        };
+        if let Some(before) = before.filter(|_| is_new) {
+            self.lift_ingest_fence(&before);
+        }
+    }
+
+    /// `given`, with what the shard lacks by now if the operator gives that up: a copy
+    /// can have come up since the agent read the plan, and it has the rows.
+    #[cfg(feature = "net")]
+    pub(in crate::node) async fn ask_what_it_lacks(
+        &self,
+        given: super::GivenBy,
+    ) -> Result<super::GivenBy, Status> {
+        let agent = {
+            let state = self.closed.0.read().expect("closed lock");
+            state.lacks.as_ref().map(|(_, agent)| Arc::clone(agent))
+        };
+        let Some(agent) = agent.filter(|_| given.accepts_loss) else {
+            return Ok(given);
+        };
+        let asked = agent.lacks_now().await.map_err(|error| {
+            Status::unavailable(format!(
+                "nobody can tell whether another node has the rows that this image lacks,                  because the control plane does not say: {error}"
+            ))
+        })?;
+        Ok(super::GivenBy { asked, ..given })
+    }
+
+    /// Tell the agent if the image that the shard has now is one without all rows.
+    #[cfg(feature = "net")]
+    pub(in crate::node) fn note_rows_given_up(&self) -> Result<(), Status> {
+        let state = self.closed.0.read().expect("closed lock").lacks.clone();
+        match state {
+            Some((lacks, agent)) if lacks.first_log_id != self.first_log_id() => {
+                agent.goes_on_without().map_err(|error| {
+                    Status::internal(format!(
+                        "the shard has the image, but stays closed until give-up-copy says that                          the missing rows are given up: {error}"
+                    ))
+                })
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Refuse every call for `reason`, an image as well, until [`Self::close_for`]
@@ -119,10 +175,13 @@ impl NodeServiceImpl {
         #[cfg(feature = "net")] given: &super::GivenBy,
     ) -> Result<String, Status> {
         #[cfg(feature = "net")]
-        if let Some(lacks) = self.closed.0.read().expect("closed lock").lacks.clone() {
+        if let Some((lacks, _)) = self.closed.0.read().expect("closed lock").lacks.clone() {
             self.check_no_row_of_clients(guard)?;
-            lacks.check(image, given)?;
-            return Ok(lacks.first_log_id);
+            return given
+                .asked
+                .as_ref()
+                .unwrap_or(&lacks)
+                .first_log_with(image, given);
         }
         match guard.wal.as_ref() {
             Some(wal) if !self.becomes_that_of_an_image(guard) => Ok(wal.first_log_id().into()),

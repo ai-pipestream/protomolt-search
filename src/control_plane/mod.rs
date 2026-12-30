@@ -16,6 +16,7 @@ mod log_position;
 pub(crate) use self::log_position::has_all_of;
 mod membership;
 mod moves;
+mod other_rows;
 #[cfg(test)]
 mod ownership_tests;
 #[cfg(test)]

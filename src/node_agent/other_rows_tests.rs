@@ -1,0 +1,139 @@
+//! Two shards under one name, each with rows: a node that was away comes back with those
+//! of before, and nobody loses them without an operator's word.
+
+use tonic::Code;
+
+use super::closed_tests::over;
+use super::empty_start_tests::{assert_closed, configured, writes_to, Pair};
+use super::lost_rows_tests::{add_a_row, backup_of, connect, empty_plane, force, install, plan_of};
+use super::split::retry_tests::{agent_with, shard_config, ROWS};
+use super::{wait_for_the_plan, NodeAgent};
+use crate::node::NodeServiceImpl;
+use crate::pb::{ClusterPlan, ShardReplicaRole};
+
+async fn rounds(agents: &[&NodeAgent], count: usize) {
+    for _ in 0..count {
+        for agent in agents {
+            let _ = agent.renew().await;
+            let _ = agent.report_all().await;
+            let _ = agent.run_once().await;
+            let _ = agent.report_all().await;
+        }
+    }
+}
+
+fn says(plan: &ClusterPlan, part: &str) -> bool {
+    let mut refused = plan.refused_actions.iter();
+    refused.any(|it| it.reason.contains(part))
+}
+
+/// The plane lost its records, and so did `a` with its disk. The empty shard took rows,
+/// and another node has a copy of them, before `c` is back with the rows of before. No
+/// search gets both, and `c` keeps its rows although the shard is large enough to split.
+/// The other node comes before `c` in the order of names, or after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_of_the_shard_before_keeps_its_rows_and_is_in_no_route() {
+    for other in ["b", "d"] {
+        let it = Pair::not_compacted(&format!("other-rows-{other}")).await;
+        let (plane, _clock) = empty_plane(2);
+        connect(&it.c, &plane);
+        let config = shard_config(Some(it.dir.join("empty")));
+        let node = NodeServiceImpl::open(config, None).unwrap();
+        wait_for_the_plan("s0", Some((0, u64::MAX)), &node);
+        let (addr, _server) = crate::harness::serve_node(node.clone()).await;
+        let a = configured(it.dir.join("a"), &plane, node, addr);
+        a.register().await.unwrap();
+        a.report_all().await.unwrap();
+        writes_to(&a, "of a client").await.unwrap();
+        let b = agent_with(&it.dir.join(other), other, "http://plane", Vec::new());
+        let b = over(plane.clone(), b.inner.config.clone());
+        b.register().await.unwrap();
+        rounds(&[&a, &b], 3).await;
+        let copy = b.shard_addr("s0").expect("the other node has a copy");
+        it.c.register().await.unwrap();
+        it.c.report_all().await.unwrap();
+        for row in ["two", "three", "four"] {
+            add_a_row(&a, row).await;
+        }
+        rounds(&[&a, &b, &it.c], 6).await;
+        let plan = plan_of(&plane).await;
+        assert_eq!(plan.topology[0].replica, copy, "{plan:?}");
+        assert!(says(&plan, "node \"c\" has 8 rows of another shard"));
+        assert_eq!(plan.actions, vec![]);
+        assert_eq!(it.rows_of_c().await, ROWS);
+        assert!(a.served("s0").unwrap().node.closed_for().is_none());
+        b.stop();
+        it.end();
+    }
+}
+
+/// The plane was set back to a state from before the copy on `c`, `a` lost its disk, and
+/// the backup lacks the last row. An operator who gives that row up believes that nobody
+/// has it. `c` does, and reports before the image comes or after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_that_were_given_up_stay_where_they_still_are() {
+    for is_before in [true, false] {
+        let it = Pair::not_compacted(&format!("other-rows-given-up-{is_before}")).await;
+        let (older, _clock) = empty_plane(u64::MAX);
+        let backup = backup_of(&it, &it.a.shard_addr("s0").unwrap(), "backup").await;
+        add_a_row(&it.a, "after the backup").await;
+        it.a.report_all().await.unwrap();
+        it.c.run_once().await.unwrap();
+        assert_eq!(it.rows_of_c().await, ROWS + 1);
+        connect(&it.a, &older);
+        it.a.register().await.unwrap();
+        it.a.report_all().await.unwrap();
+        let again = it.starts_again("empty").await;
+        connect(&again, &older);
+        again.register().await.unwrap();
+        again.report_all().await.unwrap();
+        assert_closed(&again).await;
+        connect(&it.c, &older);
+        if is_before {
+            it.c.register().await.unwrap();
+            it.c.report_all().await.unwrap();
+            // `again` has not read the plan since.
+            let refused = install(&again, backup, true).await.unwrap_err();
+            assert_eq!(refused.code(), Code::FailedPrecondition);
+            assert!(refused.message().contains("Node \"c\" has a copy"));
+        } else {
+            install(&again, backup, true).await.unwrap();
+            rounds(&[&again], 3).await;
+            add_a_row(&again, "of the shard that goes on").await;
+            again.report_all().await.unwrap();
+            it.c.register().await.unwrap();
+        }
+        rounds(&[&again, &it.c], 4).await;
+        assert_eq!(it.rows_of_c().await, ROWS + 1);
+        assert_closed(&again).await;
+        assert!(says(&plan_of(&older).await, "ForcePromoteReplica"));
+        force(&older, "c").await;
+        rounds(&[&again, &it.c], 4).await;
+        assert_eq!(it.record_of("c").await.role(), ShardReplicaRole::Primary);
+        add_a_row(&it.c, "of the shard before").await;
+        assert_eq!(it.rows_of_c().await, ROWS + 2);
+        it.end();
+    }
+}
+
+/// Without the plane nobody can tell whether another node has the rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_rows_are_given_up_while_the_plane_is_away() {
+    let it = Pair::new("other-rows-no-plane", 1).await;
+    let backup = backup_of(&it, &it.a.shard_addr("s0").unwrap(), "backup").await;
+    add_a_row(&it.a, "after the backup").await;
+    it.a.report_all().await.unwrap();
+    let again = it.starts_again("empty").await;
+    again.report_all().await.unwrap();
+    assert_closed(&again).await;
+    let away = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+    connect(&again, &away);
+    let refused = install(&again, backup.clone(), true).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+    assert_closed(&again).await;
+    connect(&again, &it.plane);
+    install(&again, backup, true).await.unwrap();
+    rounds(&[&again], 2).await;
+    assert_eq!(it.record_of("a").await.rows, ROWS);
+    it.end();
+}
