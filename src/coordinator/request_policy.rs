@@ -130,7 +130,7 @@ mod tests {
         let configured = FanoutLimits {
             shard_timeout: Duration::from_millis(700),
             query_timeout: Duration::from_millis(900),
-            hedge_delay: None,
+            ..Default::default()
         };
         let policy = RequestPolicy::resolve(RequestAsks::default(), configured, false, None);
         let policy = policy.unwrap();

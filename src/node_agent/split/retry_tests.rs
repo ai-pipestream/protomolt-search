@@ -8,7 +8,8 @@ use tokio::net::TcpStream;
 use tokio::task::JoinHandle;
 use tokio_stream::Iter;
 use tonic::metadata::MetadataValue;
-use tonic::Request;
+use tonic::transport::Channel;
+use tonic::{Request, Status};
 
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::{
@@ -17,8 +18,8 @@ use crate::harness::{
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, PlacementAction,
-    ShardReplicaRole, ShardReplicaState, SlotRange,
+    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, NodeLease, PlacementAction,
+    ShardReplicaRole, ShardReplicaState, SlotRange, WriteGrant,
 };
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
@@ -57,7 +58,7 @@ const HANG: std::time::Duration = std::time::Duration::from_secs(20);
 
 pub(in crate::node_agent) type Server = JoinHandle<Result<(), tonic::transport::Error>>;
 
-pub(super) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
+pub(in crate::node_agent) fn shard_config(index_path: Option<PathBuf>) -> NodeConfig {
     NodeConfig {
         index_path,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -92,31 +93,97 @@ pub(super) async fn source(dir: &Path) -> ServedShard {
 pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, String, Server) {
     let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
     let (addr, server) = serve_node(node.clone()).await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    fill(&addr).await;
+    (node, addr, server)
+}
+
+/// A served shard with the vector backend of `s0` and no rows.
+pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, String, Server) {
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, server) = serve_node(node.clone()).await;
+    configure(&addr).await;
+    (node, addr, server)
+}
+
+/// Set the vector backend of `s0` on the shard at `addr`.
+async fn configure(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
     client.configure_vector_backend(backend).await.unwrap();
+}
+
+/// Give the shard at `addr` the rows of `s0`, all on disk.
+pub(in crate::node_agent) async fn fill(addr: &str) {
+    configure(addr).await;
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The number comes first, or every key hashes into the same child.
-    let keys: Vec<Vec<u8>> = (0..ROWS)
-        .map(|i| format!("{i} of the cases").into_bytes())
-        .collect();
+    let keys = (0..ROWS).map(|i| format!("{i} of the cases"));
+    add_rows(addr, &keys.collect::<Vec<_>>()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+}
+
+/// Write a row for each of `keys` to the shard at `addr`: the documents, then
+/// the vectors.
+pub(in crate::node_agent) async fn add_rows(addr: &str, keys: &[String]) -> Result<(), Status> {
+    add_documents_of(addr, keys).await?;
+    add_vectors_of(addr, keys).await
+}
+
+async fn client_of(addr: &str) -> Result<NodeServiceClient<Channel>, Status> {
+    let client = NodeServiceClient::connect(addr.to_string()).await;
+    client.map_err(|error| Status::unavailable(error.to_string()))
+}
+
+fn bytes_of(keys: &[String]) -> Vec<Vec<u8>> {
+    keys.iter().map(|key| key.clone().into_bytes()).collect()
+}
+
+pub(in crate::node_agent) async fn add_documents_of(
+    addr: &str,
+    keys: &[String],
+) -> Result<(), Status> {
     let documents = keys.iter().map(|key| AddDocumentsRequest {
-        text: format!("document {}", String::from_utf8_lossy(key)),
+        text: format!("document {key}"),
         analysis: Some(body_spec()),
         ..Default::default()
     });
-    let documents: Vec<_> = documents.collect();
-    let vectors = (0..ROWS).map(|i| AddVectorsRequest {
+    let request = keyed(documents.collect(), &bytes_of(keys));
+    client_of(addr).await?.add_documents(request).await?;
+    Ok(())
+}
+
+pub(in crate::node_agent) async fn add_vectors_of(
+    addr: &str,
+    keys: &[String],
+) -> Result<(), Status> {
+    let vectors = (0..keys.len() as u64).map(|i| AddVectorsRequest {
         vectors: unit_vectors(1, DIM, i),
         dim: DIM as u32,
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
-    let vectors: Vec<_> = vectors.collect();
-    client.add_documents(keyed(documents, &keys)).await.unwrap();
-    client.add_vectors(keyed(vectors, &keys)).await.unwrap();
-    client.flush(FlushRequest {}).await.unwrap();
-    (node, addr, server)
+    let request = keyed(vectors.collect(), &bytes_of(keys));
+    client_of(addr).await?.add_vectors(request).await?;
+    Ok(())
+}
+
+impl NodeAgent {
+    /// As if a plane had named the node for these shards, for longer than any test
+    /// takes. The next lease replaces that.
+    pub(in crate::node_agent) fn takes_writes_for(&self, shard_ids: &[&str]) {
+        let grants = shard_ids.iter().map(|shard_id| WriteGrant {
+            shard_id: shard_id.to_string(),
+            outlasts_lease: false,
+        });
+        let lease = NodeLease {
+            write_grants: grants.collect(),
+            lease_ms: 3_600_000,
+            ..Default::default()
+        };
+        let grants = &self.inner.grants;
+        grants.go_by(&lease, grants.now());
+    }
 }
 
 fn agent_over(dir: &Path, source: ServedShard) -> NodeAgent {
@@ -160,7 +227,10 @@ pub(in crate::node_agent) fn agent_with(
         keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
-    NodeAgent::new(config, configured)
+    let agent = NodeAgent::new(config, configured);
+    agent.inner.grants.stand_still();
+    agent.takes_writes_for(&["s0"]);
+    agent
 }
 
 /// The split of `s0` on `node_id` as the plane plans it, with the children
@@ -188,6 +258,7 @@ pub(super) fn planned(node_id: &str, first: u64) -> (PlacementAction, ClusterPla
     };
     let plan = ClusterPlan {
         replicas: vec![source],
+        control_history: crate::node_agent::TEST_STATE.into(),
         ..Default::default()
     };
     (action, plan)
@@ -283,7 +354,7 @@ async fn assert_goes_on(agent: &NodeAgent, stopped: &str) {
     let mut rows = 0;
     for id in CHILDREN {
         let addr = agent.shard_addr(id).expect("the child is served");
-        let in_child = rows_of(&node_health(&addr).await.unwrap());
+        let in_child = rows_of(&node_health(&addr, Default::default()).await.unwrap());
         assert!(in_child > 0, "{id} got none of the rows");
         rows += in_child;
     }

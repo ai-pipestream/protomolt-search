@@ -33,6 +33,9 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--version-check-timeout-ms` (250) is how long a search waits for a shard that
+  its filter rules out to say whether its cached word counts still hold. A frozen
+  machine costs such a search no more than this, and the answer stays whole.
 - `--result-memory-mib` (512) is what one coordinator or relay process keeps in
   memory for the document identities and texts of the rows that its streamed
   vector searches collect. One search may hold up to 256 MiB of each. All
@@ -75,7 +78,8 @@ Useful settings:
 - `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
   how every listener notices that a client's machine is gone: it pings each
   connection and closes the ones that do not answer in time. A client that is
-  alive answers by itself, however slowly it reads.
+  alive answers by itself, however slowly it reads. A node pings its control plane
+  in the same way.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall
@@ -318,6 +322,18 @@ differ by at least 15 percentage points of disk use.
 
 Lease credentials are returned only to the node that registered; they are not
 part of a published plan.
+
+Run one control service at a time. Each control state has an identity, and a
+node follows one state: after it has taken a plan of a new one, it takes no plan
+of the old one again, also after a restart (it keeps the identities in
+`control-states.toml` under its collection's root). So turn the old service off
+before a new one starts. A state file restored from a backup keeps its identity
+but is behind what the nodes have seen: they refuse its plans, and each shard's
+health says why in `plan_refused`, until their agents start again. Start every
+node again after a restore. The primary copy of a shard refuses an image laid
+over it by hand with `InstallSnapshotFrom`; drain its node or force another copy
+to be the primary first. See `docs/cluster-control.md`, "Which copy takes
+writes".
 
 ## The console
 

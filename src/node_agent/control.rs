@@ -1,16 +1,13 @@
-//! The agent's calls to the control plane: the lease, the plan, and the
-//! shard reports.
-
-use std::sync::atomic::Ordering;
+//! What the agent asks of the control plane beside its lease: the plan. And the
+//! state of a shard as the plane is to hear it.
 
 use tonic::transport::Channel;
-use tonic::{Code, Request};
+use tonic::Request;
 
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
-    ClusterPlan, CompletePlacementActionRequest, GetClusterPlanRequest, HealthRequest,
-    NodeCapacity, NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest,
+    ClusterPlan, GetClusterPlanRequest, HealthRequest, HealthResponse, LogPosition, NodeCapacity,
     ShardReplicaRole, ShardReplicaState,
 };
 
@@ -27,6 +24,7 @@ impl NodeAgent {
             tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(&addr))
                 .map_err(|e| format!("control address {addr}: {e}"))?
                 .tcp_nodelay(true);
+        let endpoint = crate::http2::calling(endpoint, self.inner.config.keepalive);
         let endpoint = crate::security::secure_endpoint(endpoint)?;
         let client = ClusterControlClient::new(endpoint.connect_lazy())
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
@@ -35,9 +33,33 @@ impl NodeAgent {
         Ok(client)
     }
 
+    /// How long a call to another node or to the plane may go unanswered
+    /// ([`crate::http2::Keepalive`]).
+    pub(super) fn keepalive(&self) -> crate::http2::Keepalive {
+        self.inner.config.keepalive
+    }
+
+    /// The bytes of the disk that the node's shards are on, and those in use.
+    fn disk(&self) -> (u64, u64) {
+        #[cfg(any(test, feature = "test-disk"))]
+        if let Some(disk) = self.inner.disk.get() {
+            return *disk;
+        }
+        filesystem_bytes(&self.inner.config.data_dir)
+    }
+
+    /// Report `disk_bytes` with `used_disk_bytes` of them in use from now on, in
+    /// place of the filesystem's numbers: test nodes share one disk that others
+    /// write to, so the plane's choice of target would follow those writes. Only
+    /// the first call counts.
+    #[cfg(any(test, feature = "test-disk"))]
+    pub fn report_disk(&self, disk_bytes: u64, used_disk_bytes: u64) {
+        let _ = self.inner.disk.set((disk_bytes, used_disk_bytes));
+    }
+
     /// Disk, memory, and thread capacity for the register/renew calls.
     pub fn capacity(&self) -> NodeCapacity {
-        let (disk_bytes, used_disk_bytes) = filesystem_bytes(&self.inner.config.data_dir);
+        let (disk_bytes, used_disk_bytes) = self.disk();
         let search_threads = if self.inner.config.scan_parallel == 0 {
             std::thread::available_parallelism()
                 .map(|n| (n.get() / 2).max(1))
@@ -64,105 +86,18 @@ impl NodeAgent {
         }
     }
 
-    /// `RegisterNode`: a fresh lease for this node at its address.
-    pub async fn register(&self) -> Result<NodeLease, String> {
-        let mut control = self.control().await?;
-        let lease = control
-            .register_node(RegisterNodeRequest {
-                node_id: self.inner.config.node_id.clone(),
-                addr: self.inner.config.node_addr.clone(),
-                capacity: Some(self.capacity()),
-                lease_ms: self.inner.config.lease_ms,
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map_err(|e| format!("register node {:?}: {e}", self.inner.config.node_id))?
-            .into_inner();
-        let lease = with_length(lease)?;
-        *self.inner.lease.lock().expect("lease lock") = Some(lease.clone());
-        self.inner
-            .stats
-            .registrations
-            .fetch_add(1, Ordering::Relaxed);
-        Ok(lease)
-    }
-
-    /// `RenewNodeLease`; a lease the plane no longer holds re-registers.
-    pub async fn renew(&self) -> Result<NodeLease, String> {
-        let Some(lease) = self.lease() else {
-            return self.register().await;
-        };
-        let mut control = self.control().await?;
-        let request = RenewNodeLeaseRequest {
-            node_id: self.inner.config.node_id.clone(),
-            lease_token: lease.lease_token,
-            capacity: Some(self.capacity()),
-            lease_ms: self.inner.config.lease_ms,
-            collection: self.inner.config.collection.clone(),
-        };
-        match control.renew_node_lease(request).await {
-            Ok(renewed) => {
-                let renewed = with_length(renewed.into_inner())?;
-                *self.inner.lease.lock().expect("lease lock") = Some(renewed.clone());
-                self.inner.stats.renewals.fetch_add(1, Ordering::Relaxed);
-                Ok(renewed)
-            }
-            Err(status) if matches!(status.code(), Code::NotFound | Code::FailedPrecondition) => {
-                eprintln!(
-                    "node {:?}: lease not renewable ({}); registering again",
-                    self.inner.config.node_id,
-                    status.message()
-                );
-                self.register().await
-            }
-            Err(status) => Err(format!(
-                "renew lease of node {:?}: {status}",
-                self.inner.config.node_id
-            )),
-        }
-    }
-
-    pub(super) async fn lease_token(&self) -> Result<u64, String> {
-        match self.lease() {
-            Some(lease) => Ok(lease.lease_token),
-            None => self.register().await.map(|lease| lease.lease_token),
-        }
-    }
-
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
-        let plan = control
-            .get_cluster_plan(GetClusterPlanRequest {
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map_err(|e| format!("get cluster plan: {e}"))?
+        let request = GetClusterPlanRequest {
+            collection: self.inner.config.collection.clone(),
+        };
+        let plan = control.get_cluster_plan(request);
+        let plan = crate::http2::within(self.keepalive(), "get cluster plan", plan)
+            .await?
             .into_inner();
         self.remember_plan_ports(&plan);
         Ok(plan)
-    }
-
-    /// `CompletePlacementAction` under this node's lease: the outer error
-    /// is a local failure to reach the plane, the inner one the plane's
-    /// answer.
-    pub(super) async fn complete_action(
-        &self,
-        action_id: u64,
-        outputs: Vec<ShardReplicaState>,
-    ) -> Result<Result<(), tonic::Status>, String> {
-        let token = self.lease_token().await?;
-        let mut control = self.control().await?;
-        Ok(control
-            .complete_placement_action(CompletePlacementActionRequest {
-                node_id: self.inner.config.node_id.clone(),
-                lease_token: token,
-                action_id,
-                outputs,
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map(|_| ()))
     }
 
     /// The hash range a served shard reports: the configuration's, else
@@ -195,6 +130,8 @@ impl NodeAgent {
             self.log_unranged(shard);
             return Ok(None);
         };
+        // From this report on the plane can give the shard to another node.
+        shard.node.go_by_grants(&shard.shard_id, &self.inner.grants);
         let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
@@ -227,6 +164,7 @@ impl NodeAgent {
             }
             None => (health.wal_generation, true),
         };
+        let log_position = log_position_of(role, &health, shard.placed.as_ref());
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -246,7 +184,16 @@ impl NodeAgent {
             immutable_segments: shard.node.immutable_segments(),
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
+            log_position,
             closed: String::new(),
+            closed_for: self.closed_for(shard),
+            asks_to_close_for: shard
+                .placed
+                .as_ref()
+                .map_or(0, |placed| placed.asks_to_close_for),
+            removed: false,
+            given_up: false,
+            configured: shard.placed.is_none(),
         }))
     }
 
@@ -265,129 +212,32 @@ impl NodeAgent {
             );
         }
     }
-
-    /// `ReportShard` for one shard; `Ok(false)` when it has no range yet.
-    pub async fn report_shard(&self, shard_id: &str) -> Result<bool, String> {
-        let plan = self.plan().await?;
-        self.report_shard_with(shard_id, &plan).await
-    }
-
-    pub(super) async fn report_shard_with(
-        &self,
-        shard_id: &str,
-        plan: &ClusterPlan,
-    ) -> Result<bool, String> {
-        let shard = self
-            .served(shard_id)
-            .ok_or_else(|| format!("shard {shard_id:?} is not served here"))?;
-        let Some(replica) = self.replica_state(&shard, plan).await? else {
-            return Ok(false);
-        };
-        self.send_report(replica).await?;
-        Ok(true)
-    }
-
-    /// `ReportShard` under this node's lease, or under a new one if the plane
-    /// no longer holds that.
-    pub(super) async fn send_report(&self, replica: ShardReplicaState) -> Result<(), String> {
-        let shard_id = replica.shard_id.clone();
-        let token = self.lease_token().await?;
-        let mut control = self.control().await?;
-        let request = ReportShardRequest {
-            node_id: self.inner.config.node_id.clone(),
-            lease_token: token,
-            replica: Some(replica),
-            collection: self.inner.config.collection.clone(),
-        };
-        match control.report_shard(request.clone()).await {
-            Ok(_) => {}
-            Err(status)
-                if matches!(status.code(), Code::NotFound | Code::FailedPrecondition)
-                    && status.message().contains("lease") =>
-            {
-                let lease = self.register().await?;
-                control
-                    .report_shard(ReportShardRequest {
-                        lease_token: lease.lease_token,
-                        ..request
-                    })
-                    .await
-                    .map_err(|e| format!("report shard {shard_id:?}: {e}"))?;
-            }
-            Err(status) => return Err(format!("report shard {shard_id:?}: {status}")),
-        }
-        self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-
-    /// Report every copy that is gone ([`Self::report_gone`]) or closed
-    /// ([`Self::report_closed`]), and every served shard but the children of a
-    /// split that the plane has not taken, and the source of one that it has:
-    /// it holds the ids of the first for that split, and the second is out of
-    /// use. A report that fails does not keep the others from the plane, and
-    /// the error names every one that did.
-    pub async fn report_all(&self) -> Result<usize, String> {
-        let served = self.shard_ids();
-        let plan = self.plan().await?;
-        self.report_all_with(&served, &plan).await
-    }
-
-    /// `served` is what the node served before it read `plan`.
-    pub(super) async fn report_all_with(
-        &self,
-        served: &[String],
-        plan: &ClusterPlan,
-    ) -> Result<usize, String> {
-        let mut reported = 0;
-        let mut failed = self.report_gone(served, plan).await;
-        failed.extend(self.report_closed(served, plan).await);
-        for shard_id in self.shard_ids() {
-            if self.awaits_its_split(&shard_id, plan) {
-                continue;
-            }
-            if let Some(shard) = self.served(&shard_id) {
-                match self.is_replaced(&shard, plan) {
-                    Ok(true) => continue,
-                    Ok(false) => {}
-                    Err(error) => failed.push(error),
-                }
-            }
-            match self.report_shard_with(&shard_id, plan).await {
-                Ok(true) => reported += 1,
-                Ok(false) => {}
-                Err(error) => failed.push(error),
-            }
-        }
-        if failed.is_empty() {
-            Ok(reported)
-        } else {
-            Err(failed.join("; "))
-        }
-    }
-
-    /// Whether a split placed the shard here as a child and is not finished,
-    /// as far as this node and `plan` know. A node can stop after the plane
-    /// took the children and before it wrote that down.
-    pub(super) fn awaits_its_split(&self, shard_id: &str, plan: &ClusterPlan) -> bool {
-        let is_child = |placed: PlacedShard| placed.split_action != 0;
-        let node_id = &self.inner.config.node_id;
-        let mut records = plan.replicas.iter();
-        self.placed(shard_id).is_some_and(is_child)
-            && !records.any(|record| record.shard_id == shard_id && &record.node_id == node_id)
-    }
 }
 
-/// A lease the node takes: one that states its length. Renewals are
-/// timed from the length alone, so a lease without one is not stored
-/// and the call fails, in place of renewing on a guess. A control plane
-/// built before leases stated their length sends none.
-fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
-    if lease.lease_ms == 0 {
-        return Err(format!(
-            "the control plane granted node {:?} a lease that states no length \
-             (a control plane older than this node sends none)",
-            lease.node_id
-        ));
+/// How far the copy's log reaches. A primary states its own log tip; a
+/// placed replica the primary position its catch-up has applied through. A
+/// configured copy the plane made a replica follows no primary yet, so it
+/// states none, and neither does a copy that has led since its image: it can
+/// lack rows that came after its cursor, so that cursor says nothing of what
+/// it has, until another image replaces its rows (`PlacedShard::leads`).
+pub(super) fn log_position_of(
+    role: i32,
+    health: &HealthResponse,
+    placed: Option<&PlacedShard>,
+) -> Option<LogPosition> {
+    if role == ShardReplicaRole::Primary as i32 {
+        return health.wal_clocked.then(|| LogPosition {
+            wal_generation: health.wal_generation,
+            clock: health.wal_high_watermark,
+            log_id: health.wal_log_id.clone(),
+            made_from: health.wal_made_from.clone(),
+        });
     }
-    Ok(lease)
+    let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
+    placed.filter(known).map(|placed| LogPosition {
+        wal_generation: placed.cursor_generation,
+        clock: placed.cursor_clock,
+        log_id: placed.cursor_log.clone(),
+        made_from: placed.cursor_log_made_from.clone().map(Into::into),
+    })
 }

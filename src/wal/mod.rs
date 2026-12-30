@@ -19,7 +19,7 @@
 //!   id, so they get their own small file instead of fanning out to every
 //!   bucket).
 //! - `kept-rows.toml` — only after an orderly stop that left rows unsealed;
-//!   see [`kept`].
+//!   see `kept`.
 //! - `sources.wal` — descriptor and original-source blobs shared
 //!   by the generation's document records. Readers resolve their addresses
 //!   before replay or replication; Flush syncs sources before row logs.
@@ -48,6 +48,7 @@ mod layout;
 mod manifest;
 mod manifest_update;
 mod merge;
+mod origin;
 mod recover;
 mod sources;
 mod tail;
@@ -66,8 +67,10 @@ pub use layout::{
     bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
 };
 pub use manifest::{
-    check_manifest_tables, read_manifest, write_manifest, ColumnTable, WalManifest,
+    check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
+    WalManifest,
 };
+pub use origin::MadeFrom;
 pub use recover::durable_clock;
 #[cfg(test)]
 pub(crate) use tail::LARGEST_READ;

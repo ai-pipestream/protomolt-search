@@ -29,6 +29,7 @@ fn state(source: (u64, u64), children: &[(u64, u64)]) -> LiveReshardState {
         source_hash_hi: source.1,
         source_wal_generation: 1,
         source_clock: 0,
+        source_log_id: "source-log".to_string(),
         old_topology_generation: 7,
         new_topology_generation: 8,
         children: children

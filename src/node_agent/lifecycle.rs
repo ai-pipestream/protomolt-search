@@ -14,6 +14,9 @@ use super::NodeAgent;
 /// loop.
 const MIN_RENEW_MS: u64 = 200;
 
+/// The longest wait after a renewal that failed, as after a registration.
+const TRIED_AGAIN: Duration = Duration::from_secs(1);
+
 /// How long after the request that granted a lease was sent the next
 /// renewal is: a third of the granted length, which puts two attempts
 /// inside the lease. The length is the plane's own statement of it; the
@@ -25,10 +28,10 @@ pub(super) fn renew_interval(lease_ms: u64) -> Duration {
 
 impl NodeAgent {
     /// Open the placed shards, and register meanwhile (retrying until the
-    /// plane grants a lease). After both, start the membership loops: renew a
-    /// third of the granted lease after the request that granted it, report on
-    /// the timer and after every flush, and run the worker every reconcile
-    /// interval. Each loop ends when `shutdown` turns true.
+    /// plane grants a lease). From then on renew it, a third of the granted
+    /// lease after the request that granted it. After both, start the other
+    /// membership loops: report on the timer and after every flush, and run the
+    /// worker every reconcile interval. Each loop ends when `shutdown` turns true.
     ///
     /// What concerns every placed shard fails here, before one opens: a data
     /// directory in the layout from before collection roots, or one that
@@ -54,10 +57,13 @@ impl NodeAgent {
     }
 
     async fn run(&self, opening: JoinHandle<()>, mut shutdown: watch::Receiver<bool>) {
-        // The loops wait for both.
         let granted = self.register_until_granted(&mut shutdown).await;
+        // The shards take no more writes when the lease ends, so the renewals wait
+        // for nothing. The other loops wait for both.
+        let lease_loop =
+            granted.map(|(sent, lease_ms)| self.spawn_lease_loop(sent, lease_ms, shutdown.clone()));
         opening.await.expect("the placed shards are opened");
-        let Some((sent, lease_ms)) = granted else {
+        let Some(lease_loop) = lease_loop else {
             return;
         };
         if let Err(error) = self.first_report().await {
@@ -65,21 +71,22 @@ impl NodeAgent {
         }
         let report_every = Duration::from_millis(self.inner.config.report_ms.max(100));
         let reconcile_every = Duration::from_millis(self.inner.config.reconcile_ms.max(100));
-        let lease_loop = self.spawn_lease_loop(sent, lease_ms, shutdown.clone());
         let report_loop = self.spawn_report_loop(report_every, shutdown.clone());
+        let lead_loop = self.spawn_lead_loop(reconcile_every, shutdown.clone());
         let worker_loop = self.spawn_worker_loop(reconcile_every, shutdown);
-        let _ = tokio::join!(lease_loop, report_loop, worker_loop);
+        let _ = tokio::join!(lease_loop, report_loop, lead_loop, worker_loop);
     }
 
-    /// End what splits left when the node stopped, and report every served
-    /// shard after it: a source that its children have replaced is none of
-    /// them any more.
-    async fn first_report(&self) -> Result<usize, String> {
+    /// End what splits and moves left when the node stopped, and report every
+    /// served shard after it: a source that its children have replaced is none
+    /// of them any more.
+    pub(super) async fn first_report(&self) -> Result<usize, String> {
         let served = self.shard_ids();
         let plan = self.plan().await?;
-        let settled = self.settle_splits(&plan).await;
+        let splits = self.settle_splits(&plan).await;
+        let moves = self.settle_moves(&plan).await;
         let reported = self.report_all_with(&served, &plan).await;
-        settled.and(reported)
+        splits.and(moves).and(reported)
     }
 
     /// Register, retrying every second until the plane grants a lease.
@@ -107,7 +114,7 @@ impl NodeAgent {
                 Err(error) => {
                     eprintln!("node {:?}: {error}; retrying", config.node_id);
                     tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = tokio::time::sleep(TRIED_AGAIN) => {}
                         _ = shutdown.changed() => return None,
                     }
                 }
@@ -127,30 +134,37 @@ impl NodeAgent {
 
     /// Renew until shutdown, starting from a lease of `lease_ms` granted
     /// to the registration sent at `sent`. The first wait runs from that
-    /// registration, so the time the node took to start afterwards
-    /// comes out of it and a slow start renews at once. Each later wait
+    /// registration, so a slow answer comes out of it. Each later wait
     /// runs from when the previous renewal was sent, so a slow answer
     /// does not stretch the gap, on the length that renewal was granted,
     /// so a plane that starts granting another length is renewed on it
-    /// from the next round. A renewal that fails keeps the last granted
-    /// length. Shutdown is looked at first, so a renewal that is already
-    /// due is not sent by a node that is stopping.
+    /// from the next round. A renewal that fails is tried again after
+    /// [`TRIED_AGAIN`], because the shards take no more writes when the lease
+    /// ends. Shutdown is looked at first, so a renewal that is already due is
+    /// not sent by a node that is stopping.
     async fn renew_until(
         self,
         mut sent: Instant,
         mut lease_ms: u64,
         mut shutdown: watch::Receiver<bool>,
     ) {
+        let mut wait = renew_interval(lease_ms);
         loop {
             tokio::select! {
                 biased;
                 _ = shutdown.changed() => return,
-                _ = tokio::time::sleep_until(sent + renew_interval(lease_ms)) => {}
+                _ = tokio::time::sleep_until(sent + wait) => {}
             }
             sent = Instant::now();
             match self.renew().await {
-                Ok(lease) => lease_ms = lease.lease_ms,
-                Err(error) => eprintln!("node {:?}: {error}", self.inner.config.node_id),
+                Ok(lease) => {
+                    lease_ms = lease.lease_ms;
+                    wait = renew_interval(lease_ms);
+                }
+                Err(error) => {
+                    eprintln!("node {:?}: {error}", self.inner.config.node_id);
+                    wait = renew_interval(lease_ms).min(TRIED_AGAIN);
+                }
             }
         }
     }
@@ -167,6 +181,20 @@ impl NodeAgent {
             async move {
                 if let Err(error) = agent.report_all().await {
                     eprintln!("node {:?}: report: {error}", agent.inner.config.node_id);
+                }
+            }
+        }))
+    }
+
+    /// [`NodeAgent::lead_once`] on every tick: a promoted copy takes writes
+    /// while the worker still waits for another node.
+    fn spawn_lead_loop(&self, every: Duration, shutdown: watch::Receiver<bool>) -> JoinHandle<()> {
+        let agent = self.clone();
+        tokio::spawn(every_tick(every, shutdown, None, move || {
+            let agent = agent.clone();
+            async move {
+                if let Err(error) = agent.lead_once().await {
+                    eprintln!("node {:?}: lead: {error}", agent.inner.config.node_id);
                 }
             }
         }))

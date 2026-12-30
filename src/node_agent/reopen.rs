@@ -13,7 +13,7 @@ use super::{NodeAgent, PlacedShard};
 impl NodeAgent {
     /// Open and serve every shard placed here before, each where it was.
     /// Returns those that opened; [`Self::closed_shards`] has the others. Fails
-    /// only on what concerns them all ([`Self::placed_names`]).
+    /// only on what concerns them all (`placed_names`).
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let names = self.placed_names()?;
         Ok(self.open_each(names).await)
@@ -129,7 +129,7 @@ impl NodeAgent {
     }
 
     /// Delete what removals have left. A node can stop before it has written
-    /// down that it removed such a shard, and that its split is over.
+    /// down that it removed such a shard, and that its split and move are over.
     fn end_removals(&self) -> Result<(), String> {
         let rest = self.root()?.join(REMOVED_DIR);
         let ended = names_in(&rest)?.into_iter().map(|id| self.end_removal(&id));
@@ -146,6 +146,7 @@ impl NodeAgent {
             return Ok(());
         }
         self.record_removal(shard_id)?;
+        self.forget_move(shard_id)?;
         let config = &self.inner.config;
         end_split(&config.data_dir, &config.collection, shard_id, |_| true)
     }

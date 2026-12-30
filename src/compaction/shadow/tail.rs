@@ -350,6 +350,27 @@ impl NodeServiceImpl {
         compacted_wal(&mut guard, pre)?.note_synced(synced);
         Ok(through)
     }
+
+    /// Note in the shadow's log that it holds the rows of the live one up to
+    /// `watermark`. The cutover does not happen when that one has gone on since.
+    pub(in crate::compaction) fn note_log_before(
+        &self,
+        pre: &Preflight,
+        shadow: &mut Shadow,
+        watermark: u64,
+    ) -> Result<(), Status> {
+        // Reading what the live log is changes nothing in the shard.
+        let origin = {
+            let guard = crate::node::read_shard(&self.state);
+            let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
+            still_compacted(wal, pre)?;
+            wal.origin_at(watermark)
+        };
+        let wal = shadow.state.wal.as_mut();
+        wal.expect("the shadow keeps its writer")
+            .takes_over_from(origin)
+            .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
+    }
 }
 
 /// The live WAL under the caller's write guard, while it is still the
@@ -359,10 +380,17 @@ pub(in crate::compaction) fn compacted_wal<'a>(
     guard: &'a mut ShardState,
     pre: &Preflight,
 ) -> Result<&'a mut WalWriter, Status> {
-    let wal = guard
-        .wal
-        .as_mut()
-        .ok_or_else(|| Status::failed_precondition("the shard lost its WAL during compaction"))?;
+    let wal = guard.wal.as_mut().ok_or_else(lost_wal)?;
+    still_compacted(wal, pre)?;
+    Ok(wal)
+}
+
+fn lost_wal() -> Status {
+    Status::failed_precondition("the shard lost its WAL during compaction")
+}
+
+/// Whether the live WAL is still the generation this run compacts.
+fn still_compacted(wal: &WalWriter, pre: &Preflight) -> Result<(), Status> {
     if wal.generation() != pre.cutoff_generation {
         return Err(Status::aborted(format!(
             "a snapshot was installed on this shard during compaction (the WAL rotated from \
@@ -371,7 +399,7 @@ pub(in crate::compaction) fn compacted_wal<'a>(
             wal.generation()
         )));
     }
-    Ok(wal)
+    Ok(())
 }
 
 fn map_tailed(id_map: &mut BTreeMap<u64, u64>, old: u64, new: u64) -> Result<(), Status> {

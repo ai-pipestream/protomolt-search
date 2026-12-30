@@ -41,6 +41,7 @@ mod stream_search;
 mod stream_state;
 #[cfg(test)]
 mod tests;
+mod unasked;
 mod values;
 mod vector;
 

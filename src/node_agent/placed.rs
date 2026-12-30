@@ -8,7 +8,7 @@ use crate::node::NodeServiceImpl;
 
 use super::closed::ClosedShard;
 use super::files::{create_dir_durably, move_to, remove_dir};
-use super::split::restore_placed_fence;
+use super::split::restore_placed_fences;
 use super::{connections, NodeAgent, PlacedShard, ServedShard};
 
 impl NodeAgent {
@@ -48,7 +48,8 @@ impl NodeAgent {
             drop(self.bind_replica_listener(&placed).await?);
         }
         let node = self.open_placed_node(&placed, &dir)?;
-        restore_placed_fence(&self.inner.config.data_dir, &placed, &node);
+        restore_placed_fences(&self.inner.config.data_dir, &placed, &node);
+        node.go_by_grants(&placed.shard_id, &self.inner.grants);
         let listener = self.bind_replica_listener(&placed).await?;
         let bound = listener
             .local_addr()
@@ -150,7 +151,7 @@ impl NodeAgent {
     }
 
     /// Stop serving a removed placed shard, and delete its directory and the
-    /// record of its split, which has ended without its source.
+    /// records of its split, which has ended without its source, and its move.
     pub(super) async fn remove_placed(
         &self,
         shard: ServedShard,
@@ -159,6 +160,7 @@ impl NodeAgent {
         let removed = self.move_away(shard, shard_id).await?;
         self.record_removal(shard_id)?;
         remove_dir(&self.split_dir(shard_id)?)?;
+        self.forget_move(shard_id)?;
         remove_dir(&removed)?;
         self.shard_dir(shard_id)
     }

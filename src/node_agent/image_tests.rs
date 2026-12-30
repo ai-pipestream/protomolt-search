@@ -12,12 +12,13 @@ use tonic::transport::Channel;
 use super::*;
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::node_agent::lifecycle_tests::channel_over;
+use crate::node_agent::moves_tests::lose;
 use crate::node_agent::split::retry_tests::Server;
 use crate::node_agent::{Hook, ServedShard};
-use crate::pb::{
-    ClusterNode, ClusterNodeState, CompactShardRequest, FlushRequest, GetClusterPlanRequest,
-    ReconcileClusterRequest, RenewNodeLeaseRequest,
-};
+use crate::pb::{CompactShardRequest, DeleteDocumentsRequest, FlushRequest, GetClusterPlanRequest};
+
+#[path = "compacted_tests.rs"]
+mod compacted;
 
 /// A plane that runs `first` before it says what the plan is.
 #[derive(Clone)]
@@ -80,9 +81,43 @@ impl Scene {
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let scene = Self::begun(tag, between).await;
+        scene.is_copied().await;
+        scene.begin_a_new_log().await;
+        scene
+    }
+
+    /// There is no copy yet.
+    async fn begun<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Self::set_up(tag, between, true).await
+    }
+
+    /// There is no copy yet. With `fill` false the shard had only the rows of
+    /// [`FIRST`], deleted and then compacted away: its image has no rows, which
+    /// a shard that never sealed one cannot give (an export needs a catalog).
+    async fn set_up<F>(
+        tag: &str,
+        between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
+        fill: bool,
+    ) -> Arc<Self>
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
         let dir = directory(tag);
-        let (node, a_addr, server) = filled(dir.join("a")).await;
+        let (node, a_addr, server) = match fill {
+            true => filled(dir.join("a")).await,
+            false => empty(dir.join("a")).await,
+        };
         add(&a_addr, FIRST).await;
+        if !fill {
+            emptied(&a_addr).await;
+        }
         let shard = ServedShard::configured("s0", node, a_addr.clone(), Some((0, u64::MAX)));
         let plane = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: 2,
@@ -131,16 +166,20 @@ impl Scene {
         });
         scene.a.register().await.unwrap();
         scene.b.register().await.unwrap();
-        scene.is_copied().await;
-        let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
-            .await
-            .unwrap();
-        primary
-            .compact_shard(CompactShardRequest::default())
-            .await
-            .unwrap();
-        assert_eq!(scene.a.report_all().await, Ok(1));
         scene
+    }
+
+    /// `a` compacts the shard and tells the plane.
+    async fn begin_a_new_log(&self) {
+        self.compact().await;
+        assert_eq!(self.a.report_all().await, Ok(1));
+    }
+
+    async fn compact(&self) {
+        let primary = NodeServiceClient::connect(self.a_addr.clone()).await;
+        let mut primary = primary.unwrap();
+        let compacted = primary.compact_shard(CompactShardRequest::default());
+        compacted.await.unwrap();
     }
 
     fn copy(&self) -> Option<NodeServiceImpl> {
@@ -169,21 +208,7 @@ impl Scene {
     /// `a` answers nobody any more, and the plane takes it for lost.
     async fn lose_a(&self) {
         self.stop_a().await;
-        let mut control = ClusterControlClient::new(self.plane.clone());
-        let last = RenewNodeLeaseRequest {
-            node_id: "a".into(),
-            lease_token: self.a.lease().unwrap().lease_token,
-            // The shortest that there is.
-            lease_ms: 1_000,
-            ..Default::default()
-        };
-        let lease = control.renew_node_lease(last).await.unwrap().into_inner();
-        self.clock.let_pass(lease.lease_ms);
-        let request = ReconcileClusterRequest::default();
-        let plan = control.reconcile_cluster(request).await.unwrap();
-        let is_lost =
-            |it: &ClusterNode| it.node_id == "a" && it.state() == ClusterNodeState::Expired;
-        assert!(plan.into_inner().nodes.iter().any(is_lost));
+        lose(&self.clock, &self.a, &[&self.b]).await;
     }
 
     async fn stop_a(&self) {
@@ -202,7 +227,7 @@ impl Scene {
     }
 
     /// `b` is the primary, the route leads there, and it takes a write on top
-    /// of `texts`.
+    /// of `texts` once it knows.
     async fn b_has_taken_over(&self, texts: &[&str]) {
         let copy = self.copy().unwrap();
         assert_eq!(copy.fence_of_clients(), None);
@@ -213,6 +238,7 @@ impl Scene {
         assert!(b.ready && b.role() == ShardReplicaRole::Primary, "{plan:?}");
         assert_eq!(b.generation, self.b.placed("s0").unwrap().source_generation);
         assert_eq!(plan.topology[0].addr, b.addr);
+        self.b.settle_moves(&plan).await.unwrap();
         add(&b.addr, ["one after", "two after"]).await;
         assert_eq!(texts_of(&copy).await.len(), texts.len() + 2);
     }
@@ -222,6 +248,23 @@ impl Scene {
         self.b.stop();
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
+}
+
+/// Delete the rows of [`FIRST`] from the shard at `addr`, which has no others,
+/// and compact it, so it holds no row at all.
+async fn emptied(addr: &str) {
+    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap();
+    let request = DeleteDocumentsRequest {
+        doc_ids: vec![0, 1],
+        ..Default::default()
+    };
+    let deleted = client.delete_documents(request).await.unwrap();
+    assert_eq!(deleted.into_inner().deleted, 2);
+    client
+        .compact_shard(CompactShardRequest::default())
+        .await
+        .unwrap();
 }
 
 /// The texts beside those of [`filled`], all of which have to be there. They
@@ -370,6 +413,32 @@ async fn no_image_goes_over_a_copy_that_has_just_taken_over() {
     assert!(failed.contains("has become the primary"), "{failed}");
     assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
     scene.b_has_taken_over(&FIRST).await;
+    scene.end();
+}
+
+/// The log of `a` starts anew once more while the image is on its way, so the
+/// plane plans another copy in place of this one.
+#[tokio::test]
+async fn no_image_goes_over_a_ready_copy_once_the_plane_wants_another() {
+    let scene = Scene::new("taken-back", |scene| async move {
+        if scene.b.inner.stats.installs.load(Ordering::Relaxed) > 1 {
+            return;
+        }
+        scene.begin_a_new_log().await;
+    })
+    .await;
+    let before = scene.b.placed("s0").unwrap();
+    let failed = scene.b.run_once().await.unwrap_err();
+    assert!(failed.contains("has taken action"), "{failed}");
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 1);
+    let after = scene.b.placed("s0").unwrap();
+    // Its log goes on from nowhere, so it can take no shard over for now.
+    let kept = PlacedShard {
+        asks_to_close_for: 0,
+        ..before
+    };
+    assert_eq!(after, kept);
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
     scene.end();
 }
 

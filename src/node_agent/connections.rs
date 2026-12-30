@@ -14,11 +14,13 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::watch;
-use tokio_stream::wrappers::{TcpListenerStream, WatchStream};
+use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::server::{Connected, TcpConnectInfo};
+
+use crate::listener::OwnedListener;
 
 /// The owner's side: [`Self::close`] ends every connection accepted
 /// under it. Dropping it closes none.
@@ -37,10 +39,10 @@ impl ConnectionCloser {
     /// closed when this closer is.
     pub(super) fn incoming(
         &self,
-        listener: TcpListener,
+        listener: OwnedListener,
     ) -> impl Stream<Item = io::Result<ClosableStream>> {
         let closed = self.0.subscribe();
-        TcpListenerStream::new(listener).map(move |accepted| {
+        listener.incoming().map(move |accepted| {
             accepted.map(|stream| {
                 let _ = stream.set_nodelay(true);
                 ClosableStream {

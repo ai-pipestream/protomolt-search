@@ -16,10 +16,16 @@ pub fn validate_stats_request(request: &crate::pb::TermStatsRequest) -> Result<(
             "a version-only probe cannot request terms or fields",
         ));
     }
-    if request.left_out.is_empty() != (request.expected_stats_epoch == 0) {
+    if request.as_of.is_some() && (request.version_only || !request.left_out.is_empty()) {
         return Err(Status::invalid_argument(
-            "left_out and the expected version go together: the version stands for the shards \
-             left out",
+            "as_of names the rows of one shard to count: not with left_out or a version-only probe",
+        ));
+    }
+    let names_version = request.as_of.is_some() || !request.left_out.is_empty();
+    if names_version != (request.expected_stats_epoch != 0) {
+        return Err(Status::invalid_argument(
+            "the expected version goes with left_out, where it stands for the shards left out, or \
+             with as_of, which it was given with",
         ));
     }
     Ok(())

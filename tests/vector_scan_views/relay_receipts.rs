@@ -141,6 +141,7 @@ async fn both_dictionaries_are_scoped(fixture: &Fixture, client: &mut NodeServic
             prefix: "wo".into(),
             cap: 10,
             visibility: visibility.clone(),
+            as_of: None,
         })
         .await
         .unwrap()

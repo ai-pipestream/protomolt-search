@@ -131,7 +131,9 @@ impl CoordinatorServiceImpl {
         Ok(out)
     }
 
-    /// Each shard's dictionary matches for one normalized prefix.
+    /// Each shard's dictionary matches for one normalized prefix. They are not
+    /// remembered as the counts are, so this needs a shard that the filter of
+    /// the request rules out as well.
     async fn prefix_expansions(
         &self,
         field: &str,
@@ -143,14 +145,22 @@ impl CoordinatorServiceImpl {
             field: field.to_string(),
             prefix: normalized.to_string(),
             cap: cap as u32,
+            as_of: None,
         };
-        let ask = |_, mut client: crate::link::NodeLink| {
-            let request = request.clone();
+        let ask = |shard, mut client: crate::link::NodeLink| {
+            let request = crate::pb::ExpandTermPrefixRequest {
+                as_of: self.pinned_rows(shard),
+                ..request.clone()
+            };
             async move { client.expand_term_prefix(request).await }
         };
         let shards = 0..self.node_addrs.len();
         self.ask_shards(QueryStage::Lexical, "prefix expansion", shards, ask)
             .await
+            .map_err(|error| match self.ruled_out {
+                Some(_) => said_of_prefixes(error),
+                None => error,
+            })
     }
 
     /// The union of the shards' dictionary matches, refusing a prefix that
@@ -232,7 +242,11 @@ impl CoordinatorServiceImpl {
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
                 if self.stats_are_shared(i) {
-                    *share = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                    let cached = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                    *share = cached.and_then(|share| {
+                        let epoch = self.claim_at_pin(i, share.epoch)?;
+                        Some(crate::stats_cache::BodyShare { epoch, ..share })
+                    });
                 }
             }
         }
@@ -292,6 +306,17 @@ impl CoordinatorServiceImpl {
         !self.shard_lost(shard) && self.left_out(shard).is_empty()
     }
 
+    /// The claim of cached statistics as this request may use it: its pinned
+    /// one when they are of that version, and none when they are of another.
+    /// A shard the scoring leaves out has no other check of its share.
+    pub(super) fn claim_at_pin(&self, shard: usize, cached: StatsClaim) -> Option<StatsClaim> {
+        let pinned = self.query_read_versions.as_ref().map(|pins| pins[shard]);
+        match pinned {
+            Some(pinned) => (pinned == cached).then_some(pinned),
+            None => Some(cached),
+        }
+    }
+
     /// `request` as `shard` is sent it: with the nodes below it this request
     /// goes on without, and the version held of it when there are any.
     pub(in crate::coordinator) fn stats_request_of(
@@ -312,7 +337,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// Read term statistics from each of `shards` the request still asks,
-    /// in shard order.
+    /// in shard order: of the version it pinned, where the shard's rows at
+    /// that version are known.
     pub(super) async fn read_term_stats(
         &self,
         shards: &[usize],
@@ -320,12 +346,28 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<(usize, crate::pb::TermStatsResponse)>, Status> {
         let ask = |shard, mut client: crate::link::NodeLink| {
             self.stats_cache.note_fetch();
-            let request = self.stats_request_of(shard, request.clone());
+            let mut request = self.stats_request_of(shard, request.clone());
+            if let Some((claim, rows)) = self.pinned_version(shard) {
+                request.expected_stats_epoch = claim.epoch;
+                request.expected_stats_incarnation = claim.incarnation();
+                request.as_of = Some(rows);
+            }
             async move { client.term_stats(request).await }
         };
         let shards = shards.iter().copied();
-        self.ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
-            .await
+        let read = self
+            .ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
+            .await?;
+        for (shard, stats) in &read {
+            if let Some((claim, _)) = self.pinned_version(*shard) {
+                if StatsClaim::just_read(stats)? != claim {
+                    return Err(Status::failed_precondition(format!(
+                        "shard {shard} answered statistics of another version than the one named"
+                    )));
+                }
+            }
+        }
+        Ok(read)
     }
 
     /// The BM25 parameters every lexical leaf scores under.
@@ -375,4 +417,20 @@ fn prefix_expansion_cap(prefix: &crate::pb::TermPrefix) -> Result<usize, Status>
         n => n as usize,
     };
     Ok(cap)
+}
+
+/// `error` of a shard, for a request that goes on without the shards its filter
+/// rules out in all it asks but this.
+fn said_of_prefixes(error: Status) -> Status {
+    let message = format!(
+        "{}; the words that begin with a prefix are read from every shard, also from \
+         one that the filter rules out",
+        error.message()
+    );
+    Status::with_details_and_metadata(
+        error.code(),
+        message,
+        error.details().to_vec().into(),
+        error.metadata().clone(),
+    )
 }

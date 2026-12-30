@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Error as TransportError, Server};
 
 use crate::coordinator::CoordinatorServiceImpl;
@@ -262,11 +261,13 @@ pub fn write_shards(
 /// Without this, small gRPC writes (a shard's FloorUpdates, small Done
 /// messages) can stall ~40ms on the Nagle/delayed-ACK interaction, which
 /// dominates query latency on loopback and hurts on real networks too.
+/// Once the stream is dropped, the port is free.
 pub fn nodelay_incoming(
     listener: TcpListener,
 ) -> impl tokio_stream::Stream<Item = std::io::Result<tokio::net::TcpStream>> {
     use tokio_stream::StreamExt;
-    TcpListenerStream::new(listener).map(|accepted| {
+    let listener = crate::listener::OwnedListener::from(listener);
+    listener.incoming().map(|accepted| {
         accepted.inspect(|stream| {
             let _ = stream.set_nodelay(true);
         })

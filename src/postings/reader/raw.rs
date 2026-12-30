@@ -64,6 +64,13 @@ impl Bm25Reader {
     /// Index of the posting for `doc_id` in a term's fixed-stride doc run
     /// (doc ids ascending), or `None` when absent.
     pub(super) fn posting_index(&self, doc_run_off: usize, df: u32, doc_id: u32) -> Option<usize> {
+        let at = self.first_posting_from(doc_run_off, df, doc_id);
+        (at < df as usize && self.u32_at(doc_run_off + 12 * at) == doc_id).then_some(at)
+    }
+
+    /// Index of the first posting of a doc run whose document is `doc_id` or
+    /// one after it; `df` when there is none.
+    pub(super) fn first_posting_from(&self, doc_run_off: usize, df: u32, doc_id: u32) -> usize {
         let (mut lo, mut hi) = (0usize, df as usize);
         while lo < hi {
             let mid = (lo + hi) / 2;
@@ -73,7 +80,7 @@ impl Bm25Reader {
                 hi = mid;
             }
         }
-        (lo < df as usize && self.u32_at(doc_run_off + 12 * lo) == doc_id).then_some(lo)
+        lo
     }
 
     pub(super) fn u32_at(&self, off: usize) -> u32 {

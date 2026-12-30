@@ -11,13 +11,22 @@ use crate::query_status::both_failed;
 pub(in crate::coordinator) struct ShardMark {
     shard: usize,
     scope: Option<Arc<super::request_scope::RequestScope>>,
+    /// The version the request holds the shard to, and where it may have been
+    /// remembered from.
+    held: Option<(Arc<crate::stats_cache::StatsCache>, StatsClaim)>,
 }
 
 impl ShardMark {
-    /// Pass `answer` on, marking the shard when it is a failure.
+    /// Pass `answer` on, marking the shard when it is a failure. A version that
+    /// the shard refuses as out of date is not remembered for the next request.
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
         if let (Err(error), Some(scope)) = (&answer, &self.scope) {
             scope.failed(self.shard, error);
+        }
+        if let (Err(error), Some((cache, claim))) = (&answer, &self.held) {
+            if is_stale_stats(error) {
+                cache.outdated(self.shard, *claim);
+            }
         }
         answer
     }
@@ -110,6 +119,18 @@ impl ShardCall {
     }
 }
 
+/// `result`, or the error of a shard the request went on without when the
+/// others know a column the request names not at all: that shard may.
+pub(super) fn known_without<T>(
+    result: Result<T, Status>,
+    away: Option<Status>,
+) -> Result<T, Status> {
+    result.map_err(|error| match away {
+        Some(away) if error.code() == tonic::Code::InvalidArgument => away,
+        _ => error,
+    })
+}
+
 impl CoordinatorServiceImpl {
     /// A unary call to `shard` that waits until `deadline`.
     pub(in crate::coordinator) fn shard_call(
@@ -132,9 +153,12 @@ impl CoordinatorServiceImpl {
     /// The health mark of `shard`, for a call that runs on a clock of its
     /// own.
     pub(in crate::coordinator) fn shard_mark(&self, shard: usize) -> ShardMark {
+        let claims = self.query_read_versions.as_ref();
+        let held = claims.and_then(|claims| claims.get(shard));
         ShardMark {
             shard,
             scope: self.request_scope.clone(),
+            held: held.map(|claim| (Arc::clone(&self.stats_cache), *claim)),
         }
     }
 
