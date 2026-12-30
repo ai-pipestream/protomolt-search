@@ -165,7 +165,14 @@ impl WalWriter {
     /// Note that this log has every record of `logs` from now on, each up to its
     /// end. It holds them in its records up to here: a recovery that cuts the log
     /// back before here drops the note ([`WalManifest::drop_origin_past`]).
+    ///
+    /// The records go to the disk first. A crash after the note would otherwise
+    /// lose an unsynced tail and, with it, the note.
     pub(crate) fn takes_in(&mut self, logs: Vec<EarlierLog>) -> io::Result<()> {
+        if logs.is_empty() {
+            return Ok(());
+        }
+        self.flush()?;
         let mut manifest = self.manifest.clone();
         manifest.take_in(logs, self.high_watermark());
         if manifest != self.manifest {

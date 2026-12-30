@@ -208,3 +208,21 @@ fn a_log_names_only_the_latest_of_many() {
     assert_eq!((named.len(), named[0].as_str()), (128, "72"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The records under a note are on the disk before it: when they cannot be
+/// synced, no note is written.
+#[test]
+fn a_log_syncs_its_records_before_it_names_another() {
+    let dir = tempdir("origin-took-in-synced");
+    let mut log = WalWriter::create(&dir, manifest(4)).unwrap();
+    log.append(add_op(0)).unwrap();
+    FAIL_MARKER_SYNC.with(|fail| fail.set(Some(MarkerFault::Unsynced)));
+    let failed = log.takes_in(vec![end_of("of a", 7)]);
+    FAIL_MARKER_SYNC.with(std::cell::Cell::take);
+    assert!(failed.is_err());
+    assert_eq!(log.took_in(), []);
+    assert_eq!(read_manifest(log.dir()).unwrap().took_in, []);
+    log.takes_in(vec![end_of("of a", 7)]).unwrap();
+    assert_eq!(read_manifest(log.dir()).unwrap().took_in.len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
