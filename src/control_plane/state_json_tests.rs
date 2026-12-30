@@ -1,10 +1,11 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 use crate::wal::MadeFrom;
 
+use super::clock::time_of_day_ms;
 use super::state::{
-    now_ms, StoredAction, StoredCapacity, StoredForcedPromotion, StoredLogPosition, StoredNode,
-    StoredNodeState, StoredRefusal, StoredReplaced, StoredReplica, StoredRole, StoredRoute,
-    StoredState, StoredTopology,
+    StoredAction, StoredCapacity, StoredForcedPromotion, StoredGrant, StoredLogPosition,
+    StoredNode, StoredNodeState, StoredRefusal, StoredReplaced, StoredReplica, StoredRole,
+    StoredRoute, StoredState, StoredTopology,
 };
 
 use super::*;
@@ -28,8 +29,26 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
         state: StoredNodeState::Active,
         lease_token: u64::MAX - 2,
         expires_unix_ms: (1u64 << 53) + 900_000,
+        lease_ms: (1u64 << 53) + 15_000,
         capacity: capacity.clone(),
         heard: (1u64 << 53) + 3,
+        grants: [
+            (
+                "shard-a".to_string(),
+                StoredGrant {
+                    revision: (1u64 << 53) + 5,
+                    outlasting: Some((1u64 << 53) + 1),
+                },
+            ),
+            (
+                "shard-b".to_string(),
+                StoredGrant {
+                    revision: 7,
+                    outlasting: None,
+                },
+            ),
+        ]
+        .into(),
     };
     let node_b = StoredNode {
         node_id: "node z".into(),
@@ -37,11 +56,13 @@ fn complete_nodes() -> (StoredNode, StoredNode) {
         state: StoredNodeState::Draining,
         lease_token: u64::MAX - 1,
         expires_unix_ms: (1u64 << 53) + 900_001,
+        lease_ms: 0,
         capacity: StoredCapacity {
             residency: NodeResidency::Device as i32,
             ..capacity
         },
         heard: 0,
+        grants: Default::default(),
     };
     (node_a, node_b)
 }
@@ -327,7 +348,7 @@ fn assert_damaged_state_is_refused_without_rewrite() {
     let root = std::env::temp_dir().join(format!(
         "control-state-json-{}-{}",
         std::process::id(),
-        now_ms()
+        time_of_day_ms()
     ));
     std::fs::create_dir(&root).unwrap();
     let path = root.join("state.json");

@@ -272,12 +272,13 @@ async fn hand_over(running: &Running, plane: &mut Plane, dir: &Path) -> (NodeAge
         ..Default::default()
     };
     plane.client.report_shard(report).await.unwrap();
-    lose(&plane.clock, &running.agent).await;
+    lose(&plane.clock, &running.agent, &[&other]).await;
     // b's rows are its own log, not a copy of a's: the plane cannot show
     // that b holds what a acknowledged, so the hand-over is forced.
     plane.force_primary("s0", "b").await;
     running.agent.register().await.unwrap();
     plane.reconcile().await;
+    other.renew().await.unwrap();
     (other, client)
 }
 

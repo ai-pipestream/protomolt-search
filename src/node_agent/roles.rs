@@ -199,9 +199,13 @@ impl NodeAgent {
 
     /// One pass of the lead loop: read the plan, and let clients write to each
     /// copy here that it makes the primary and that no move closes. The node
-    /// runs this beside its worker, on the same interval.
+    /// runs this beside its worker, on the same interval. The lease has to name the
+    /// shard, too, so the node asks for the next one if this one does not.
     pub async fn lead_once(&self) -> Result<(), String> {
-        self.lead_by(&self.plan().await?).await
+        let plan = self.plan().await?;
+        let led = self.lead_by(&plan).await;
+        self.take_what_is_due(&plan).await;
+        led
     }
 
     /// Let the copy of the shard of `role` take rows of clients when `plan` may
@@ -225,7 +229,9 @@ impl NodeAgent {
     }
 
     /// [`Self::lead_once`] by `plan`, which can be older than the one that
-    /// decided a role here last: that shard is left as it is.
+    /// decided a role here last: that shard is left as it is. A node that is cut
+    /// off opens nothing by an old one: clients write only for as long as its
+    /// lease says so.
     ///
     /// A shard whose role someone else decides now is left to the next pass, so
     /// it holds up no other: the holder can take long, as an image swap does.

@@ -2,9 +2,11 @@
 //! knows the shards, the scan goes out beside that read, and the answer is
 //! the one a search gives that reads first.
 
+use super::replica_failover::{health, WELL};
 use super::*;
+use common::in_process_node::after;
 use pipestream_search::node::NodeServiceImpl;
-use pipestream_search::pb::{QueryStatus, SearchResponse};
+use pipestream_search::pb::{HealthStatus, QueryIssueReason, QueryStatus, SearchResponse};
 use tonic::Code;
 
 const READ: &str = "GetVectorBackend";
@@ -135,6 +137,56 @@ async fn a_shard_known_to_fail_is_read_before_it_is_searched() {
         fleet.faults.heal();
         // The first of them had its scan out already and ran it again.
         assert_eq!(asked, [2, 1], "{scan}");
+    }
+}
+
+/// Each search waits for the read before it scans while a shard fails, and until it
+/// has answered one again. Then the two go out together, whether anybody has asked for
+/// the fleet's health since or not.
+#[tokio::test(start_paused = true)]
+async fn a_shard_that_answered_again_is_searched_while_it_is_read() {
+    let fleet = FaultyFleet::start().await;
+    let [read, late] = [50, 100].map(std::time::Duration::from_millis);
+    let timed_out = (true, HealthStatus::Warn, QueryIssueReason::ShardTimeout);
+    let cases = ROUTES.map(|route| [(route, false), (route, true)]);
+    for ((streamed, scan), is_probed) in cases.into_iter().flatten() {
+        let case = format!("{scan}, probed {is_probed}");
+        let coordinator = fleet.coordinator().with_stream_search(streamed);
+        let slow = || {
+            fleet.faults.heal();
+            fleet.faults.slow_start(READ, read);
+            fleet.faults.slow_start(scan, late);
+        };
+        let answered = |answer: Result<SearchResponse, tonic::Status>| {
+            assert_eq!(
+                answer.unwrap().status,
+                QueryStatus::Success as i32,
+                "{case}"
+            );
+        };
+        slow();
+        answered(after(150, search(&coordinator, &fleet)).await);
+        answered(after(100, search(&coordinator, &fleet)).await);
+        fleet.faults.heal();
+        fleet.faults.slow_start(READ, read);
+        fleet.faults.hang(scan);
+        // The first scan ran beside the read, and the next one waits for it.
+        for wait in [SHARD_TIMEOUT_MS, SHARD_TIMEOUT_MS + 50] {
+            let partial = after(wait, search(&coordinator, &fleet)).await.unwrap();
+            let covered = partial.coverage.unwrap();
+            assert_eq!(covered.shards_missing, 1, "{case}");
+            assert!(covered.timed_out, "{case}");
+        }
+        if is_probed {
+            let standing = (HealthStatus::Warn, vec![WELL, timed_out]);
+            assert_eq!(health(&coordinator).await, standing, "{case}");
+        }
+        slow();
+        answered(after(150, search(&coordinator, &fleet)).await);
+        for _ in 0..2 {
+            answered(after(100, search(&coordinator, &fleet)).await);
+        }
+        fleet.faults.heal();
     }
 }
 

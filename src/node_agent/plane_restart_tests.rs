@@ -180,7 +180,12 @@ async fn an_agent_that_starts_again_does_not_go_back_to_a_plane_it_has_left() {
     it.c.lead_once().await.unwrap();
     assert!(takes_a_row(&it.c).await);
     let c = started_again(&it, &it.c).await;
-    assert!(takes_a_row(&c).await, "c takes rows from its record");
+    *c.inner.control.lock().unwrap() = Some(control);
+    c.register().await.unwrap();
+    assert!(
+        takes_a_row(&c).await,
+        "c takes rows from its record, with a lease"
+    );
     for _ in 0..2 {
         c.settle_moves(&old).await.unwrap();
     }

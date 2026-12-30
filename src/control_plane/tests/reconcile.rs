@@ -1,6 +1,6 @@
 //! Reconciliation: promotion, drains, listener addresses, and durability.
 
-use crate::control_plane::state::now_ms;
+use crate::control_plane::clock::time_of_day_ms;
 
 use super::*;
 
@@ -28,8 +28,9 @@ fn a_lease_states_the_length_the_plane_granted() {
         (by_policy.lease_ms, by_policy.expires_unix_ms),
         (20_000, 20_200)
     );
-    let shorter = renew(5_000, 300);
-    assert_eq!((shorter.lease_ms, shorter.expires_unix_ms), (5_000, 5_300));
+    // The longer one before it has nearly ended.
+    let shorter = renew(5_000, 15_300);
+    assert_eq!((shorter.lease_ms, shorter.expires_unix_ms), (5_000, 20_300));
     let unasked = RegisterNodeRequest {
         node_id: "b".into(),
         addr: "http://b".into(),
@@ -249,7 +250,7 @@ fn durable_state_reopens_and_dry_run_does_not_mutate() {
     let dir = std::env::temp_dir().join(format!(
         "protomolt-control-{}-{}",
         std::process::id(),
-        now_ms()
+        time_of_day_ms()
     ));
     let path = dir.join("state.json");
     let plane = DurableControlPlane::open(&path, ControlPolicy::default()).unwrap();

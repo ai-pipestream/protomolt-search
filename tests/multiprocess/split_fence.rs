@@ -90,7 +90,9 @@ async fn a_configured_shard_that_was_split_starts_closed_and_readable() {
         let (port, coord) = (held.addr.port(), held_coord.addr);
         let node = held.addr.to_string();
         let http = format!("http://{node}");
-        let process = Proc::spawn(&member_args(port, &dir));
+        // The rows are from a time without a control plane: under one, a shard
+        // takes writes only with a lease, and here there is none to be had.
+        let process = Proc::spawn(&node_args(port, &dir.join("s0.tv"), 0));
         let _coordinator = Proc::spawn(&[
             "--role=coordinator".into(),
             format!("--coord-listen={coord}"),
@@ -128,12 +130,37 @@ async fn a_configured_shard_that_was_split_starts_closed_and_readable() {
 /// listener of the first one can have closed that one.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_that_was_split_is_closed_before_it_listens() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("split_listens_{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+async fn a_shard_is_closed_before_it_listens() {
     let [fenced, _] = LEFT;
-    (fenced.write)(&dir.join("data"));
+    let range = format!("hash_lo = 0\nhash_hi = {}\n", i64::MAX);
+    let split = written_before_the_agent("split", &range, fenced.write).await;
+    let refused = split.unwrap_err();
+    assert!(refused.message().contains(fenced.named), "{refused}");
+    // Another node can have a shard that was not split.
+    let whole = written_before_the_agent("whole", &range, |_| ()).await;
+    let refused = whole.unwrap_err();
+    let no_lease = "has no lease from its control plane yet";
+    assert!(refused.message().contains(no_lease), "{refused}");
+    // The plane does not know a shard without a range, so no other node has it.
+    // It is open, and all that the row lacks is a vector backend.
+    let unknown = written_before_the_agent("unknown", "", |_| ()).await;
+    let refused = unknown.unwrap_err();
+    let no_backend = "no index or calibration yet";
+    assert!(refused.message().contains(no_backend), "{refused}");
+}
+
+/// Write a row to a shard whose process has no agent yet. `range` is what its
+/// configuration says of its keys, and `left` writes what its data directory has.
+#[cfg(unix)]
+async fn written_before_the_agent(
+    name: &str,
+    range: &str,
+    left: fn(&Path),
+) -> Result<(), tonic::Status> {
+    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}_listens_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    left(&dir.join("data"));
     // Whoever reads a pipe waits for somebody who writes into it.
     let pipe = dir.join("pipe");
     let made = Command::new("mkfifo").arg(&pipe).status();
@@ -141,7 +168,7 @@ async fn a_shard_that_was_split_is_closed_before_it_listens() {
     let shard = |id: &str, port: u16, slot_offset: u64, index: &Path| {
         format!(
             "[[shards]]\nshard_id = \"{id}\"\nlisten = \"127.0.0.1:{port}\"\n\
-             slot_offset = {slot_offset}\nindex = \"{}\"\n",
+             slot_offset = {slot_offset}\nindex = \"{}\"\n{range}",
             index.display()
         )
     };
@@ -163,8 +190,7 @@ async fn a_shard_that_was_split_is_closed_before_it_listens() {
     let _process = Proc::spawn(&args);
     let node = held.addr.to_string();
     wait_ready(&node).await;
-    let refused = write_a_row(&format!("http://{node}")).await.unwrap_err();
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(refused.message().contains(fenced.named), "{refused}");
+    let written = write_a_row(&format!("http://{node}")).await;
     std::fs::remove_dir_all(&dir).unwrap();
+    written
 }

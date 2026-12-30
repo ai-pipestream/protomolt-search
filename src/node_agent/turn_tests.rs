@@ -132,6 +132,7 @@ async fn a_shard_that_opens_before_a_second_report_is_not_reported_as_closed() {
 async fn a_shard_that_opens_is_open_before_the_next_report() {
     let it = Told::new("turn-lifted").await;
     it.serve().await;
+    it.agent.takes_writes_for(&["s0"]);
     it.agent.close(&it.agent.served("s0").unwrap(), 7).unwrap();
     let telling = async {
         let opens = it.agent.settle_moves(&it.plan);
