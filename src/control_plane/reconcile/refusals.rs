@@ -56,6 +56,11 @@ impl DurableControlPlane {
                 false if copy.begins_unlike(primary) => {
                     format!("; the one on node {node_id:?} has rows of another shard")
                 }
+                false if copy.is_of_an_earlier_primary => format!(
+                    "; the one on node {node_id:?} is in its configuration and was made before \
+                     the primary took over, so it lacks the rows taken since and takes no image; \
+                     another active node can take the copy that the shard lacks"
+                ),
                 false => format!("; the one on node {node_id:?} is in its configuration"),
             };
         }

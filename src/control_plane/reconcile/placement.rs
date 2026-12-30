@@ -273,7 +273,11 @@ impl DurableControlPlane {
 
     /// Queue a replica copy when the shard is under its replication
     /// factor or its primary's node is draining or expired. While the primary may have to
-    /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that.
+    /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that. A copy
+    /// made before another one took over ([`StoredReplica::is_of_an_earlier_primary`])
+    /// counts for nothing here: its node takes no rows of the new primary until it has
+    /// an image, so the rows taken since are on the primary's node alone. It can still
+    /// take the shard over by [`Self::successor`]'s rules.
     fn queue_copy(
         &self,
         state: &mut StoredState,
@@ -287,6 +291,7 @@ impl DurableControlPlane {
             .filter(|replica| {
                 replica.shard_id == primary.shard_id
                     && replica.ready
+                    && !replica.is_of_an_earlier_primary
                     && !replica.begins_unlike(primary)
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint

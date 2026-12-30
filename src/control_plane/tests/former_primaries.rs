@@ -25,6 +25,8 @@ struct Cluster {
     c: NodeLease,
     /// The log that `b` writes.
     log: Option<&'static str>,
+    /// The rows of `b`: 100 of them from the first node, and those it took since.
+    rows: u64,
 }
 
 fn policy() -> ControlPolicy {
@@ -98,6 +100,11 @@ fn action(plan: &ClusterPlan, kind: PlacementActionKind) -> PlacementAction {
 impl Cluster {
     /// The first node says that its copy stands in the log `old`, if that is one.
     fn new(first: &str, log: Option<&'static str>, old: Option<&str>) -> Self {
+        Self::with_rows(first, log, old, 150)
+    }
+
+    /// `b` has `rows` rows when the first node is back.
+    fn with_rows(first: &str, log: Option<&'static str>, old: Option<&str>, rows: u64) -> Self {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
         let name = format!("control-former-{}-{count}", std::process::id());
@@ -111,7 +118,7 @@ impl Cluster {
         renew(&plane, &b, 9_000);
         let taken_over = plane.reconcile(false, BACK).unwrap().0;
         assert_eq!(primary(&taken_over), ("b", 100));
-        report_replica(&plane, &b, took_in_log_a(copy_of(Primary, 150, log)), BACK);
+        report_replica(&plane, &b, took_in_log_a(copy_of(Primary, rows, log)), BACK);
         let first = join(&plane, first, BACK);
         report_replica(&plane, &first, copy_of(Replica, 100, old), BACK);
         let c = join(&plane, "c", BACK);
@@ -122,6 +129,7 @@ impl Cluster {
             b,
             c,
             log,
+            rows,
         }
     }
 
@@ -129,12 +137,12 @@ impl Cluster {
         self.plane.reconcile(false, now).unwrap().0
     }
 
-    /// The target of `copy` has made it, with all 150 rows.
+    /// The target of `copy` has made it, with every row of `b`.
     fn copied(&self, copy: &PlacementAction, now: u64) {
         let nodes = [&self.first, &self.b, &self.c];
         let target = nodes.into_iter();
         let mut target = target.filter(|node| node.node_id == copy.target_node_id);
-        let made = vec![copy_of(Replica, 150, self.log)];
+        let made = vec![copy_of(Replica, self.rows, self.log)];
         let target = target.next().unwrap();
         complete(&self.plane, target, copy.action_id, made, now).unwrap();
     }
@@ -287,4 +295,88 @@ fn every_way_to_a_new_primary_leaves_old_copies_behind() {
     stops_writes(&it.plane, "b", copy.action_id);
     it.copied(&copy, BACK);
     assert_eq!(route(&it.plan(BACK)), ("a", ""));
+}
+
+fn copies_planned(plan: &ClusterPlan) -> Vec<PlacementAction> {
+    let mut copies = plan.actions.clone();
+    copies.retain(|action| action.kind() == CopyReplica);
+    copies
+}
+
+/// The old copy takes no rows of `b` before it has an image, so it is no copy of `b`:
+/// the shard is short of one from the start, and gets one, on the old copy's node or
+/// on `c`. Once that one is made, no other is planned.
+#[test]
+fn a_copy_of_an_earlier_primary_does_not_count_as_one() {
+    for (first, old) in CASES {
+        let it = Cluster::new(first, Some("log-b"), old);
+        let plan = it.plan(BACK);
+        let copy = action(&plan, CopyReplica);
+        let made = (&*copy.source_node_id, &*copy.reason);
+        assert_eq!(made, ("b", MISSING), "{first}, {old:?}");
+        assert!(
+            plan.refused_actions.is_empty(),
+            "{:?}",
+            plan.refused_actions
+        );
+        it.copied(&copy, BACK);
+        let plan = it.plan(BACK);
+        assert_eq!(route(&plan), ("b", &*copy.target_node_id), "{first}");
+        assert!(copies_planned(&plan).is_empty(), "{first}: {plan:?}");
+    }
+}
+
+/// `b` is lost before the new copy is made, with rows taken since the takeover or with
+/// none. The old copy is still asked for by the rules of a takeover: no log tells that
+/// it has every row of `b`, so it does not lead, and the plan names it.
+#[test]
+fn an_old_copy_still_stands_for_a_takeover_while_the_new_one_is_made() {
+    for (first, old) in CASES {
+        for rows in [100, 150] {
+            let it = Cluster::with_rows(first, Some("log-b"), old, rows);
+            assert_eq!(copies_planned(&it.plan(BACK)).len(), 1, "{first}, {rows}");
+            let plan = it.lose_b();
+            assert_eq!(primary(&plan), ("b", rows), "{first}, {old:?}, {rows}");
+            let mut refused = plan.refused_actions.iter();
+            let refusal = refused.find(|it| it.shard_id == "s0" && it.kind() == PromoteReplica);
+            let refusal = refusal.unwrap_or_else(|| panic!("{:?}", plan.refused_actions));
+            let named = format!("node {first:?}");
+            assert!(refusal.reason.contains(&named), "{}", refusal.reason);
+        }
+    }
+}
+
+/// The old copy is in its node's configuration, so it takes no image: the new copy is
+/// made on `c`. With `c` to be emptied, the shard keeps one copy, and the plan says so,
+/// with the reason and the way out.
+#[test]
+fn a_configured_copy_of_an_earlier_primary_is_named_when_no_node_takes_one() {
+    for (first, old) in CASES {
+        for has_c in [true, false] {
+            let it = Cluster::new(first, Some("log-b"), old);
+            let mut configured = copy_of(Replica, 100, old);
+            configured.configured = true;
+            report_replica(&it.plane, &it.first, configured, BACK);
+            if !has_c {
+                drain(&it.plane, &it.c);
+            }
+            let plan = it.plan(BACK);
+            let targets: Vec<_> = copies_planned(&plan)
+                .into_iter()
+                .map(|it| it.target_node_id);
+            let wanted: &[&str] = if has_c { &["c"] } else { &[] };
+            assert_eq!(targets, wanted, "{first}, {old:?}");
+            let mut refused = plan.refused_actions.iter();
+            let refusal = refused.find(|it| it.kind() == CopyReplica);
+            assert_eq!(refusal.is_some(), !has_c, "{:?}", plan.refused_actions);
+            let Some(refusal) = refusal else { continue };
+            let why = format!("node {first:?} is in its configuration and was made before");
+            assert!(refusal.reason.contains(&why), "{}", refusal.reason);
+            assert!(
+                refusal.reason.contains("another active node"),
+                "{}",
+                refusal.reason
+            );
+        }
+    }
 }
