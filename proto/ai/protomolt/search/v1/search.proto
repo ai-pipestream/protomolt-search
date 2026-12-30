@@ -1940,6 +1940,11 @@ message ShardScanStats {
   uint64 fp32_logical_bytes = 19;
   uint64 fp32_pages_touched = 20;
   uint32 fp32_tasks = 21;
+  // The shard holds no row with a vector, though it may hold documents, so
+  // it had no part to count. Without it, a `parts_total` of 0 from a shard
+  // that is known to hold vectors means that its counts are missing. A relay
+  // says it when no child has a part and a child that answered says it.
+  bool without_vectors = 22;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -2319,6 +2324,8 @@ message StreamSearchSummary {
   bool parents_colocated = 25;
   // As `SearchShardDone.rows_version`.
   bytes rows_version = 29;
+  // As `ShardScanStats.without_vectors`.
+  bool without_vectors = 30;
   // As `ShardLegsResponse.data_version`, read under this scan's lock. Empty
   // when the scan read an earlier version of the rows than the current one.
   bytes data_version = 60;
