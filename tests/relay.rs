@@ -147,6 +147,8 @@ mod lost_child_version;
 mod map_moves_and_route_health;
 #[path = "relay/placed_hybrid.rs"]
 mod placed_hybrid;
+#[path = "relay/rows_behind_a_vector.rs"]
+mod rows_behind_a_vector;
 #[path = "relay/rows_without_certificate.rs"]
 mod rows_without_certificate;
 #[path = "relay/unary_cascade_and_boolean.rs"]
