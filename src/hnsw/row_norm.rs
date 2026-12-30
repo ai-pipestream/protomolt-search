@@ -49,4 +49,11 @@ impl LargestNorm {
         *known = Some((rows, norm));
         norm
     }
+
+    /// How many rows the bound was last read over, if any.
+    #[cfg(test)]
+    pub(super) fn rows_known(&self) -> Option<usize> {
+        let known = self.0.lock().expect("no holder of this lock panics");
+        known.map(|(rows, _)| rows)
+    }
 }

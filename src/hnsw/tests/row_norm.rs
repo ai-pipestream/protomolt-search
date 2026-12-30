@@ -69,8 +69,16 @@ fn a_longer_row_put_in_global_order_before_the_next_search_widens_the_slack() {
     let query = &queries[..DIM];
     let before = index.kernel_slack(query);
     index.add(&longer, DIM).unwrap();
+    assert_eq!(index.largest_norm.rows_known(), Some(400));
     let order = index.reorder_global_in_place().unwrap();
     assert!(order.is_some(), "the rows were put in another order");
+    // The order may leave every longer row at the end, where a bound that
+    // went on from the first 400 would still find them: it must forget them.
+    assert_eq!(
+        index.largest_norm.rows_known(),
+        None,
+        "the bound is read anew"
+    );
     let after = index.kernel_slack(query);
     assert!(after > 1e3 * before, "{before} grew to {after}");
     slack_covers_every_row(&index, &longer, query);
