@@ -3,7 +3,7 @@
 //! `turbo_client::RemoteClient` dials by itself and gives a server that takes a connection
 //! and then says nothing as long as it likes. This one makes the same calls over the pooled
 //! channels of this process, each of which ends such a dial and begins another one
-//! ([`crate::http2::dialing`]).
+//! ([`crate::http2::watching`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
@@ -27,6 +27,10 @@ use turbo_client::{
 
 use super::pool;
 use crate::turbo_bridge::embed::EmbedRole;
+
+/// The largest answer that is taken from a model: rows of numbers, or the passages of one
+/// request. An analysis can be longer, and has the limit of the other calls.
+const MAX_ANSWER_BYTES: usize = 64 << 20;
 
 /// How to reach one endpoint, and the calls it takes. Cheap to make: the connections are
 /// the pool's.
@@ -65,7 +69,7 @@ impl RemoteClient {
 
     fn inference(&self) -> Result<GrpcInferenceServiceClient<Channel>, Status> {
         let client = GrpcInferenceServiceClient::new(self.channel()?);
-        Ok(client.max_decoding_message_size(crate::MAX_MESSAGE_BYTES))
+        Ok(client.max_decoding_message_size(MAX_ANSWER_BYTES))
     }
 
     pub(super) fn analysis(&self) -> Result<AnalysisServiceClient<Channel>, Status> {
@@ -76,7 +80,7 @@ impl RemoteClient {
 
     pub(crate) fn vocabulary(&self) -> Result<TurboVocabularyServiceClient<Channel>, Status> {
         let client = TurboVocabularyServiceClient::new(self.channel()?);
-        Ok(client.max_decoding_message_size(crate::MAX_MESSAGE_BYTES))
+        Ok(client.max_decoding_message_size(MAX_ANSWER_BYTES))
     }
 
     pub(crate) async fn rerank_and_highlight(
@@ -86,7 +90,9 @@ impl RemoteClient {
     ) -> Result<RerankAndHighlightResponse, ClientError> {
         let interactive = Some(RemotePriority::Interactive);
         let request = self.prepare_request(request, interactive, timeout)?;
-        let answer = self.analysis()?.rerank_and_highlight(request).await?;
+        let client = AnalysisServiceClient::new(self.channel()?);
+        let mut client = client.max_decoding_message_size(MAX_ANSWER_BYTES);
+        let answer = client.rerank_and_highlight(request).await?;
         Ok(answer.into_inner())
     }
 

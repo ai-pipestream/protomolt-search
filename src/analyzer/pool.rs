@@ -162,7 +162,7 @@ pub(super) fn channel(config: &turbo_client::RemoteEndpointConfig) -> Result<Cha
         ))
     })?;
     let endpoint = with_tls(endpoint.tcp_nodelay(true), config)?;
-    let channel = crate::http2::dialing(endpoint, crate::http2::Keepalive::default().timeout);
+    let channel = crate::http2::watching(endpoint, crate::http2::Keepalive::default().timeout);
     channels.insert(config.clone(), channel.clone());
     Ok(channel)
 }

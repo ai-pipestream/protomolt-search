@@ -269,7 +269,7 @@ mod imp {
             let endpoint = Endpoint::from_shared(endpoint.to_string()).map_err(|error| {
                 format!("invalid TurboVec coordinator endpoint {endpoint:?}: {error}")
             })?;
-            let client = CoordinatorClient::new(crate::http2::dialing(
+            let client = CoordinatorClient::new(crate::http2::watching(
                 endpoint,
                 crate::http2::Keepalive::default().timeout,
             ))

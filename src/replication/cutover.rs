@@ -34,7 +34,7 @@ pub async fn atomic_live_cutover(
             .map_err(|error| format!("invalid coordinator address: {error}"))?;
     let endpoint = crate::security::secure_endpoint(endpoint)?;
     let limit = crate::http2::Keepalive::default().timeout;
-    let mut control = SearchServiceClient::new(crate::http2::dialing(endpoint, limit))
+    let mut control = SearchServiceClient::new(crate::http2::watching(endpoint, limit))
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES);
     let frozen = control
