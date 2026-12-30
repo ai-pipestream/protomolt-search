@@ -56,6 +56,25 @@ async fn only_an_operator_gives_a_copy_up() {
     }
 }
 
+/// Nobody else has the rows, so the copy would stay as a closed one if its node had
+/// removed it. The operator has decided, and the plane hears of nothing else.
+#[tokio::test]
+async fn the_only_copy_is_given_up_and_not_closed() {
+    let (agent, plane) = agent("given-up-the-only-one").await;
+    let data_dir = agent.inner.config.data_dir.clone();
+    let mut plan = two_copies_of(&["s0"]);
+    plan.replicas.truncate(1);
+    agent.record_removal("s0").unwrap();
+    let kept = round(&agent, &plane, &plan).await;
+    let [kept] = kept.as_slice() else {
+        panic!("{kept:?}");
+    };
+    assert!(!kept.closed.is_empty() && !kept.removed, "{kept:?}");
+    give_up_copy(&data_dir, "", "s0").unwrap();
+    assert_eq!(round(&agent, &plane, &plan).await, [gone(&plan, true)]);
+    std::fs::remove_dir_all(&data_dir).unwrap();
+}
+
 /// The plane has heard of the removal already, but not of the give-up, which
 /// came after: the node tells it, although the copy is neither ready nor closed.
 #[tokio::test]
