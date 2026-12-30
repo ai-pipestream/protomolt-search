@@ -142,6 +142,26 @@ impl NodeServiceImpl {
         Ok(allow)
     }
 
+    /// What each of the prefixes `req` names finds in the shard as it stands.
+    fn prefix_matches(
+        &self,
+        guard: &ShardState,
+        req: &TermStatsRequest,
+    ) -> Result<Vec<crate::pb::TermPrefixMatches>, Status> {
+        let read = guard.rows_now();
+        let found = |lookup: &crate::pb::TermPrefixLookup| {
+            let (cap, view) = (lookup.cap as usize, req.visibility.as_ref());
+            let shard = (guard, &read);
+            let scan = self.scan_dictionary_at(shard, &lookup.field, &lookup.prefix, cap, view)?;
+            Ok(crate::pb::TermPrefixMatches {
+                terms: scan.entries.into_iter().map(|entry| entry.term).collect(),
+                count: scan.count,
+                known: scan.known,
+            })
+        };
+        req.prefixes.iter().map(found).collect()
+    }
+
     fn live_term_stats(
         &self,
         req: &TermStatsRequest,
@@ -156,8 +176,10 @@ impl NodeServiceImpl {
         if req.version_only {
             let (_, visibility_columns_known) =
                 filter_known_flags(guard.bm25.as_ref(), &[], visibility_filter);
+            let prefix_matches = self.prefix_matches(&guard, req)?;
             return Ok(Response::new(TermStatsResponse {
                 version_only: true,
+                prefix_matches,
                 stats_epoch: guard.stats_epoch,
                 stats_incarnation: guard.stats_incarnation.bytes()?,
                 visibility_fingerprint: scope.fingerprint().to_vec(),
@@ -214,6 +236,7 @@ impl NodeServiceImpl {
                 Some(named) => named.clone(),
                 None => guard.rows_as_of()?,
             }),
+            prefix_matches: Vec::new(),
         }))
     }
 
@@ -222,7 +245,14 @@ impl NodeServiceImpl {
         request: Request<TermStatsRequest>,
     ) -> Result<Response<TermStatsResponse>, Status> {
         crate::metrics::timed(Route::TermStats, request, |request| async move {
-            self.live_term_stats(&request.into_inner())
+            let req = request.into_inner();
+            if req.prefixes.is_empty() {
+                return self.live_term_stats(&req);
+            }
+            let service = self.clone();
+            tokio::task::spawn_blocking(move || service.live_term_stats(&req))
+                .await
+                .map_err(|e| Status::internal(format!("term stats task failed: {e}")))?
         })
         .await
     }

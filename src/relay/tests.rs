@@ -292,6 +292,7 @@ async fn reads_of_one_childs_version_are_not_forwarded() {
 fn share(doc_count: u64, dfs: &[u32], known: bool, positions: bool) -> TermStatsResponse {
     TermStatsResponse {
         rows: None,
+        prefix_matches: Vec::new(),
         version_only: false,
         visibility_fingerprint: Vec::new(),
         visibility_columns_known: Vec::new(),
@@ -338,13 +339,14 @@ fn version_probes_refuse_legacy_mixed_or_nonempty_statistics() {
     let merged = merge_term_stats(&request, &[probe.clone(), probe.clone()]).unwrap();
     assert!(merged.version_only);
     assert_eq!(merged.doc_count, 0);
-    for case in 0..5 {
+    for case in 0..6 {
         let mut malformed = probe.clone();
         match case {
             0 => malformed.version_only = false,
             1 => malformed.doc_count = 1,
             2 => malformed.total_doc_length = 1,
             3 => malformed.doc_frequencies.push(0),
+            4 => malformed.prefix_matches.push(Default::default()),
             _ => malformed.field_stats.push(Default::default()),
         }
         assert_eq!(

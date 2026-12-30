@@ -1,22 +1,12 @@
-//! Global term statistics, prefix expansion, and synonym expansion.
+//! Global term statistics and synonym expansion.
 
 mod fused;
+mod prefixes;
 
 use super::*;
 use crate::pb::QueryStage;
-
-/// Maximum `TermPrefix` constraints accepted on one lexical field per query.
-pub(crate) const MAX_QUERY_PREFIXES: usize = 32;
-
-fn check_query_prefixes(prefixes: &[crate::pb::TermPrefix]) -> Result<(), Status> {
-    if prefixes.len() > MAX_QUERY_PREFIXES {
-        return Err(Status::invalid_argument(format!(
-            "query takes at most {MAX_QUERY_PREFIXES} term prefixes per field, got {}",
-            prefixes.len()
-        )));
-    }
-    Ok(())
-}
+use prefixes::check_query_prefixes;
+pub(in crate::coordinator) use prefixes::PrefixLookups;
 
 /// Analyze query text for one field, returning an empty analysis when text is
 /// empty and prefix expansions are present, while preserving the analyzer's
@@ -97,124 +87,6 @@ impl CoordinatorServiceImpl {
             analyze,
         )
         .await
-    }
-
-    /// Normalize each [`crate::pb::TermPrefix`] under `field`'s char filters,
-    /// union dictionary matches across all shards, and append expansions to
-    /// `terms`, failing with `InvalidArgument` if any shard or the union exceeds `cap`.
-    pub(super) async fn expand_prefixes(
-        &self,
-        field: &str,
-        spec: Option<&crate::pb::AnalysisSpec>,
-        prefixes: &[crate::pb::TermPrefix],
-        terms: &mut Vec<String>,
-    ) -> Result<Vec<crate::pb::PrefixExpansion>, Status> {
-        check_query_prefixes(prefixes)?;
-        let mut out = Vec::with_capacity(prefixes.len());
-        for prefix in prefixes {
-            let cap = prefix_expansion_cap(prefix)?;
-            let normalized = crate::analyzer::normalize_prefix(&prefix.prefix, spec)?;
-            let replies = self.prefix_expansions(field, &normalized, cap).await?;
-            let union = self.union_prefix_terms(replies, field, &normalized, cap)?;
-            let expanded: Vec<String> = union.into_iter().collect();
-            for term in &expanded {
-                if !terms.contains(term) {
-                    terms.push(term.clone());
-                }
-            }
-            out.push(crate::pb::PrefixExpansion {
-                field: field.to_string(),
-                prefix: normalized,
-                terms: expanded,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Each shard's dictionary matches for one normalized prefix. They are not
-    /// remembered as the counts are, so this needs a shard that the filter of
-    /// the request rules out as well.
-    async fn prefix_expansions(
-        &self,
-        field: &str,
-        normalized: &str,
-        cap: usize,
-    ) -> Result<Vec<(usize, crate::pb::ExpandTermPrefixResponse)>, Status> {
-        let request = crate::pb::ExpandTermPrefixRequest {
-            visibility: self.document_visibility.clone(),
-            field: field.to_string(),
-            prefix: normalized.to_string(),
-            cap: cap as u32,
-            as_of: None,
-        };
-        let ask = |shard, mut client: crate::link::NodeLink| {
-            let request = crate::pb::ExpandTermPrefixRequest {
-                as_of: self.pinned_rows(shard),
-                ..request.clone()
-            };
-            async move { client.expand_term_prefix(request).await }
-        };
-        let shards = 0..self.node_addrs.len();
-        self.ask_shards(QueryStage::Lexical, "prefix expansion", shards, ask)
-            .await
-            .map_err(|error| match self.ruled_out {
-                Some(_) => said_of_prefixes(error),
-                None => error,
-            })
-    }
-
-    /// The union of the shards' dictionary matches, refusing a prefix that
-    /// exceeds `cap` on one shard or across the fleet, or that no shard
-    /// indexes.
-    fn union_prefix_terms(
-        &self,
-        replies: Vec<(usize, crate::pb::ExpandTermPrefixResponse)>,
-        field: &str,
-        normalized: &str,
-        cap: usize,
-    ) -> Result<std::collections::BTreeSet<String>, Status> {
-        let mut union = std::collections::BTreeSet::new();
-        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
-        let mut visibility_known = vec![false; scope.column_count()];
-        let mut known = false;
-        for (shard, resp) in replies {
-            scope.validate_echo(&resp.visibility_fingerprint, &resp.visibility_columns_known)?;
-            for (known, present) in visibility_known
-                .iter_mut()
-                .zip(&resp.visibility_columns_known)
-            {
-                *known |= present;
-            }
-            if !resp.known {
-                continue;
-            }
-            known = true;
-            if resp.count as usize > cap {
-                return Err(Status::invalid_argument(format!(
-                    "prefix {normalized:?} on field {field:?} expands to {} terms on shard \
-                     {shard}; the cap is {cap} (raise max_expansions up to \
-                     {MAX_PREFIX_EXPANSIONS}, or lengthen the prefix)",
-                    resp.count
-                )));
-            }
-            union.extend(resp.terms);
-        }
-        self.check_visibility_columns(&visibility_known)?;
-        if !known {
-            return Err(Status::invalid_argument(format!(
-                "no shard indexes field {field:?}; prefix {normalized:?} has no dictionary \
-                 to expand in"
-            )));
-        }
-        if union.len() > cap {
-            return Err(Status::invalid_argument(format!(
-                "prefix {normalized:?} on field {field:?} expands to {} terms across the \
-                 fleet; the cap is {cap} (raise max_expansions up to \
-                 {MAX_PREFIX_EXPANSIONS}, or lengthen the prefix)",
-                union.len()
-            )));
-        }
-        Ok(union)
     }
 
     /// GLOBAL BM25 corpus stats for `terms`, summed over per-node shares
@@ -406,35 +278,4 @@ impl CoordinatorServiceImpl {
         }
         Ok(terms)
     }
-}
-
-fn prefix_expansion_cap(prefix: &crate::pb::TermPrefix) -> Result<usize, Status> {
-    let cap = match prefix.max_expansions {
-        0 => DEFAULT_PREFIX_EXPANSIONS,
-        n if n as usize > MAX_PREFIX_EXPANSIONS => {
-            return Err(Status::invalid_argument(format!(
-                "prefix {:?}: max_expansions {n} exceeds the maximum \
-                 {MAX_PREFIX_EXPANSIONS}",
-                prefix.prefix
-            )))
-        }
-        n => n as usize,
-    };
-    Ok(cap)
-}
-
-/// `error` of a shard, for a request that goes on without the shards its filter
-/// rules out in all it asks but this.
-fn said_of_prefixes(error: Status) -> Status {
-    let message = format!(
-        "{}; the words that begin with a prefix are read from every shard, also from \
-         one that the filter rules out",
-        error.message()
-    );
-    Status::with_details_and_metadata(
-        error.code(),
-        message,
-        error.details().to_vec().into(),
-        error.metadata().clone(),
-    )
 }
