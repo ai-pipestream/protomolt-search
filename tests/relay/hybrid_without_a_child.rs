@@ -10,7 +10,20 @@ use pipestream_search::pb::{
 use std::time::Duration;
 use tonic::{Code, Request, Status};
 
-const MODES: [FusionMode; 2] = [FusionMode::GlobalRank, FusionMode::ScoreBlend];
+const MODES: [FusionMode; 3] = [
+    FusionMode::GlobalRank,
+    FusionMode::ScoreBlend,
+    FusionMode::Cascade,
+];
+
+/// The calls a search of `mode` makes for its two parts: at once, except in a
+/// cascade, which scores the words of the rows its scan found.
+fn calls_of(mode: FusionMode) -> [&'static str; 2] {
+    match mode {
+        FusionMode::Cascade => ["SearchShard", "Bm25Rescore"],
+        _ => ["StreamSearch", "ShardLegs"],
+    }
+}
 
 struct Shards {
     vectors: Vec<f32>,
@@ -51,8 +64,14 @@ fn told(answer: HybridSearchResponse) -> Told {
     let coverage = answer.coverage.expect("every answer states it");
     let mut lost: Vec<String> = answer.issues.into_iter().map(|it| it.target).collect();
     lost.sort();
+    let cascade = answer.cascade_hits.iter();
+    let cascade = cascade.map(|hit| {
+        let scores = [hit.bm25_score, hit.vector_score].map(f32::to_bits);
+        (hit.doc_id, scores[0] ^ scores[1].rotate_left(1))
+    });
     (
         hits.map(|hit| (hit.doc_id, hit.fused_score.to_bits()))
+            .chain(cascade)
             .collect(),
         (coverage.shards_complete, coverage.shards_missing),
         lost,
@@ -95,8 +114,9 @@ async fn two_calls_that_lose_two_children_leave_both_out_of_both_legs() {
             let over = partial(over(targets, true));
             let whole = ask(&over, asked).await.expect(&case);
             assert_eq!(whole.1, (3, 0), "{case}");
-            it.faults[1].refuse("StreamSearch", Code::Unavailable);
-            it.faults[2].refuse("ShardLegs", Code::Unavailable);
+            let [scan, words] = calls_of(mode);
+            it.faults[1].refuse(scan, Code::Unavailable);
+            it.faults[2].refuse(words, Code::Unavailable);
             let answer = ask(&over, asked).await;
             it.faults.iter().for_each(Faults::heal);
             let mut answer = answer.expect(&case);
@@ -136,7 +156,7 @@ async fn a_child_that_is_back_after_one_call_stays_out_of_both() {
     ] {
         let over = partial(over(targets, true));
         for mode in MODES {
-            for rpc in ["StreamSearch", "ShardLegs"] {
+            for rpc in calls_of(mode) {
                 let case = format!("{way}, {mode:?}, {rpc}");
                 let asked = (&it.vectors[..], "", mode);
                 assert_eq!(ask(&over, asked).await.expect(&case).1, (3, 0), "{case}");
@@ -167,18 +187,24 @@ async fn a_filter_over_placed_children_goes_on_without_the_one_that_is_down() {
         for (filter, down) in [("year >= 2000", 0), ("year >= 2000", 1), ("year > 0", 1)] {
             for mode in MODES {
                 let case = format!("{filter}, {down} down, {mode:?}, streamed {stream}");
+                let strict = over(vec![relay.clone()], stream);
                 let over = partial(over(vec![relay.clone()], stream));
                 let asked = (&it.vectors[..], filter, mode);
                 let whole = ask(&over, asked).await.expect(&case);
+                assert_eq!(ask(&strict, asked).await.expect(&case), whole, "{case}");
                 assert!(whole.2.is_empty(), "{case}: {:?}", whole.2);
-                for rpc in ["ShardLegs", "StreamSearch"] {
+                for rpc in calls_of(mode) {
                     it.faults[down].refuse(rpc, Code::Unavailable);
                 }
                 let answer = ask(&over, asked).await;
+                let strict = ask(&strict, asked).await;
                 it.faults[down].heal();
                 match (filter, down) {
                     // It is asked neither call.
-                    ("year >= 2000", 0) => assert_eq!(answer.expect(&case).0, whole.0, "{case}"),
+                    ("year >= 2000", 0) => {
+                        assert_eq!(answer.expect(&case), whole, "{case}");
+                        assert_eq!(strict.expect(&case), whole, "{case}, strict");
+                    }
                     // It has all rows there are.
                     ("year >= 2000", _) => {
                         assert_eq!(answer.expect_err(&case).code(), Code::Unavailable, "{case}")

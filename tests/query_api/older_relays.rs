@@ -45,10 +45,20 @@ async fn over_an_older_relay(search: Search, (how, fails): Fails) {
         );
         fleet.faults.heal();
         let codes = [Code::Unavailable, Code::DeadlineExceeded];
-        let refused = refused.expect_err(&case);
-        assert!(codes.contains(&refused.code()), "{case}: {refused}");
-        let answer = answer.expect(&case);
-        assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
-        assert_eq!(answer.shards, (1, 1), "{case}");
+        // With remembered counts a cascade first scans, and what a scan lost an
+        // older relay tells too.
+        let scans_first = warm && matches!(search, Search::Cascade);
+        let answers = match refused {
+            Ok(told) if scans_first => vec![answer.expect(&case), told],
+            refused => {
+                let refused = refused.expect_err(&case);
+                assert!(codes.contains(&refused.code()), "{case}: {refused}");
+                vec![answer.expect(&case)]
+            }
+        };
+        for answer in answers {
+            assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
+            assert_eq!(answer.shards, (1, 1), "{case}");
+        }
     }
 }

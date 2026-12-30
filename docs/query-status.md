@@ -646,7 +646,7 @@ is not back.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, cascade, the boolean fan-out, aggregations and
+decomposed hybrid, the boolean fan-out, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking, membership
 reads, the quality-profile preflight of a dense query, and each arm of a
 `VariantSearch`. An arm is held to every shard whatever it asks: the
@@ -669,7 +669,12 @@ from such a shard fails the read, since only that shard knows its lineage,
 and so does a shard that fails the read itself. Document expansion has its
 own [rule](query-api.md#document-mode).
 
-The boolean fan-out, decomposed hybrid and cascade hold the whole
+A cascade is no such route either. It finds rows by their vectors, then scores
+their words, each row on its own shard. A shard that is lost to the scan is missing
+from the answer. One that is lost to the scoring had rows that kept others out, so
+the request forgets that run and does both steps again without the shard.
+
+The boolean fan-out and decomposed hybrid hold the whole
 request to this from their first step. A shard that fails any call of
 theirs, the statistics round included, fails the query with its own error.
 A request that already went on without a shard, one that was unreachable
@@ -846,6 +851,8 @@ is away, too busy or silent:
   runs both again without either of them, as it does for a shard of its own. With a
   clustered vector backend, whose rows are of every shard, the relay is lost as a
   whole;
+- in the scoring of a cascade, on `Bm25Rescore`. The parent runs the scan again too,
+  as it does for a shard of its own;
 - in a vector search, on `SearchShard` unless the child's floor had counted (see
   the unary vector route above), and on a `StreamSearch` that asks for no
   identities: a relay asked for identities holds its children to the exchange, so
@@ -936,7 +943,7 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query
   whatever it accepts; a shard lost after its floor raised the shared one,
-  with the rest asked again; boolean, decomposed hybrid and cascade failing
+  with the rest asked again; boolean and decomposed hybrid failing
   at the statistics call their shard fails; a search call that breaks in
   transit counted as a shard that is away, and a version read, a scoring
   round, a boolean evaluation or a hybrid call that breaks in transit
@@ -948,8 +955,9 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 - `tests/query_api/clustered_loss.rs`: a shard that fails the hybrid call
   under the clustered backend is missing from both legs; a shard that is
   down, or fails its deleted-row count, its filter bitmap or its label range,
-  is left out of a `Search`, a `Query` and a `GLOBAL_RANK` hybrid, and fails
-  a cascade and every strict request, a silent one after one shard timeout;
+  is left out of a `Search`, a `Query` and a hybrid, and fails
+  every strict request, a silent one after one shard timeout; a cascade whose
+  shard fails the scoring;
   a shard lost once its live rows were read.
 - `tests/query_api/replica_failover.rs`: complete rows under
   `REPLICA_FAILOVER`, health WARN and CRITICAL and the return to OK, and the
