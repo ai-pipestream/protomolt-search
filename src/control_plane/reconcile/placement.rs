@@ -489,6 +489,9 @@ fn caught_up_replica<'a>(
             primary.node_id, primary.node_id
         ));
     };
+    if let Some(refusal) = super::unplaced::unplaced_copies(shard, primary, target, candidates) {
+        return Err(refusal);
+    }
     let caught_up = |replica: &&&StoredReplica| {
         replica.log_position.as_ref().is_some_and(|position| {
             // A compaction drops the rows deleted before it.
@@ -558,7 +561,7 @@ fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_row
     }
     match &replica.log_position {
         None => format!("node {node:?} stated no position"),
-        Some(position) if !position.same_log(target) => format!(
+        Some(position) if !position.same_clocks(target) => format!(
             "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
              generation {}: not comparable",
             position.log_id, position.wal_generation, target.log_id, target.wal_generation

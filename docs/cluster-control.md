@@ -1037,8 +1037,19 @@ still in the old identity up to that end. A copy that stands in an old
 identity past its end has records the live log does not hold (a backup was
 restored, or the folder is a copy of one that went on): the plane compares it
 with no other, and promotes it over none. A copy that states no earlier
-identity takes them from the primary's last report when it is in that log. A
-log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
+identity takes them from the primary's last report when it is in that log. An
+image names them with its cutoff (`SnapshotRepositoryManifest.wal_earlier_logs`),
+so a copy made from one states them before its first sync, and a compaction
+names them in its note of the log before (`LogOrigin.earlier`), so a copy of
+the compacted log is placed against a report in an identity before a restart.
+
+A ready copy that the primary's last report does not place, neither behind
+it nor through it, may hold records the primary confirmed that the others
+lack. The plane then promotes none of them and names that copy, until a
+report places it or an operator forces one. A copy that states no position is
+left out, as before.
+
+A log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
 followed by a record adds one, and a new generation starts with none.
 
 After a promotion the other copies still stand in the old

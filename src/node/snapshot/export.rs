@@ -327,6 +327,8 @@ impl NodeServiceImpl {
             .wal
             .as_ref()
             .map_or_else(String::new, |wal| wal.log_id().to_string());
+        let wal_earlier_logs =
+            (guard.wal.as_ref()).map_or_else(Vec::new, |wal| wal.earlier().to_vec());
         Ok((
             RepositoryManifest {
                 format_version: if artifacts.iter().any(|artifact| {
@@ -351,6 +353,7 @@ impl NodeServiceImpl {
                 wal_high_watermark,
                 wal_clocked,
                 wal_log_id,
+                wal_earlier_logs,
                 artifacts,
             },
             bytes,

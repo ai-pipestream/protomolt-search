@@ -32,9 +32,14 @@ impl StoredLogPosition {
 
     /// The compaction that made the log of this position from the one of
     /// `other`, if one did.
+    ///
+    /// The log before can be named by an identity it wrote under before a
+    /// restart, at or before the end of that one.
     pub(super) fn compaction_of(&self, other: &Self) -> Option<&MadeFrom> {
         let from = self.made_from.as_ref()?;
-        (from.log_id == other.log_id && from.wal_generation == other.wal_generation).then_some(from)
+        let before = |it: &EarlierLog| it.log_id == other.log_id && other.clock <= it.end_clock;
+        let named = from.log_id == other.log_id || from.earlier.iter().any(before);
+        (named && from.wal_generation == other.wal_generation).then_some(from)
     }
 
     /// Whether compactions made the logs of both positions from one, and this
@@ -43,7 +48,13 @@ impl StoredLogPosition {
         let (Some(from), Some(others)) = (&self.made_from, &other.made_from) else {
             return false;
         };
-        (&from.log_id, from.wal_generation) == (&others.log_id, others.wal_generation)
+        let names = |one: &MadeFrom, other: &MadeFrom| {
+            let before =
+                |it: &EarlierLog| it.log_id == other.log_id && other.end_clock <= it.end_clock;
+            one.log_id == other.log_id || one.earlier.iter().any(before)
+        };
+        from.wal_generation == others.wal_generation
+            && (names(from, others) || names(others, from))
             && from.end_clock >= others.end_clock
     }
 
@@ -51,7 +62,7 @@ impl StoredLogPosition {
     /// compaction drops the rows deleted before it. In one log the two have the
     /// same rows up to the lower clock, however that log was made.
     pub(super) fn can_have_fewer_rows(&self, other: &Self) -> bool {
-        !self.same_log(other)
+        !self.same_clocks(other)
             && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
     }
 

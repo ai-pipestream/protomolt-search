@@ -5,6 +5,7 @@ mod placement;
 mod rebalance;
 mod refusals;
 mod routes;
+mod unplaced;
 
 use std::collections::BTreeSet;
 

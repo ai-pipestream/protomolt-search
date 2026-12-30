@@ -102,7 +102,7 @@ fn furthest_in_log<'a>(
     let target = given_up.log_position.as_ref()?;
     let position_in_log = |copy: &StoredReplica| {
         let position = copy.log_position.as_ref()?;
-        position.same_log(target).then_some(position.clock)
+        position.same_clocks(target).then_some(position.clock)
     };
     candidates
         .iter()
@@ -118,7 +118,7 @@ fn records_given_up(given_up: &StoredReplica, promoted: &StoredReplica) -> Optio
         given_up.log_position.as_ref()?,
         promoted.log_position.as_ref()?,
     );
-    from.same_log(to)
+    from.same_clocks(to)
         .then(|| from.clock.saturating_sub(to.clock))
 }
 

@@ -1537,6 +1537,10 @@ message LogOrigin {
   optional uint64 end_clock = 3;
   // Up to this clock of its own the new log has no other row.
   optional uint64 clock = 4;
+  // The identities the log before wrote under before its restarts
+  // (HealthResponse wal_earlier_logs): a copy in one of them, at or before
+  // its end, stands in the log before.
+  repeated LogEnd earlier = 5;
 }
 
 // Rows that have only their document or only their vector.
@@ -2608,6 +2612,10 @@ message SnapshotRepositoryManifest {
   string wal_log_id = 17;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
+  // The identities that log wrote under before its restarts (HealthResponse
+  // wal_earlier_logs), read with the cutoff. A copy made from the image
+  // states them with its position.
+  repeated LogEnd wal_earlier_logs = 18;
 }
 
 message ExportSnapshotRequest {

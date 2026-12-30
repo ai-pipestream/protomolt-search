@@ -13,6 +13,7 @@ const ORIGIN: fn() -> LogOrigin = || LogOrigin {
     log_id: "before".into(),
     end_clock: Some(15),
     clock: Some(8),
+    earlier: Vec::new(),
 };
 
 fn before(clock: u64) -> LogPosition {
@@ -257,6 +258,7 @@ fn copies_in_logs_that_do_not_compare_are_named_and_not_chosen() {
             log_id: "after".into(),
             end_clock: Some(8),
             clock: Some(3),
+            earlier: Vec::new(),
         }),
         earlier: Vec::new(),
     };

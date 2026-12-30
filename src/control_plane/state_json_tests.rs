@@ -73,6 +73,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
                 log_id: "log-before".into(),
                 end_clock: (1u64 << 53) + 8,
                 clock: (1u64 << 53) + 7,
+                earlier: Vec::new(),
             }),
             earlier: Vec::new(),
         }),

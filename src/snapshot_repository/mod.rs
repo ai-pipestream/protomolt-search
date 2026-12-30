@@ -75,6 +75,9 @@ pub struct RepositoryManifest {
     /// when `wal_clocked` is false.
     #[serde(default)]
     pub wal_log_id: String,
+    /// The identities that log wrote under before its restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_earlier_logs: Vec<crate::wal::EarlierLog>,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -167,6 +170,12 @@ impl RepositoryManifest {
             wal_high_watermark: self.wal_high_watermark,
             wal_clocked: self.wal_clocked,
             wal_log_id: self.wal_log_id.clone(),
+            wal_earlier_logs: (self.wal_earlier_logs.iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -197,6 +206,12 @@ impl RepositoryManifest {
             wal_high_watermark: manifest.wal_high_watermark,
             wal_clocked: manifest.wal_clocked,
             wal_log_id: manifest.wal_log_id.clone(),
+            wal_earlier_logs: (manifest.wal_earlier_logs.iter())
+                .map(|it| crate::wal::EarlierLog {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
             artifacts: manifest
                 .artifacts
                 .iter()

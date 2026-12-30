@@ -99,7 +99,7 @@ impl DurableControlPlane {
         }
         let replaced_position = primary.and_then(|primary| primary.log_position.clone());
         let records_given_up = match (&replaced_position, &target.log_position) {
-            (Some(from), Some(to)) if from.same_log(to) => {
+            (Some(from), Some(to)) if from.same_clocks(to) => {
                 Some(from.clock.saturating_sub(to.clock))
             }
             _ => None,

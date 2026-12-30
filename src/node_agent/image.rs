@@ -92,6 +92,7 @@ impl NodeAgent {
             image.manifest.wal_high_watermark,
             image.manifest.wal_log_id.clone(),
         );
+        let earlier = image.manifest.wal_earlier_logs.clone();
         #[cfg(test)]
         self.before_install().await;
         // Refused under the shard's lock when the copy has been opened since.
@@ -122,7 +123,9 @@ impl NodeAgent {
                     placed.cursor_log,
                 ) = cutoff.clone();
                 placed.cursor_log_made_from = None;
-                placed.cursor_log_earlier.clear();
+                // With the cutoff, so a ready copy states where it stands
+                // before its next sync.
+                placed.cursor_log_earlier.clone_from(&earlier);
             }
         })?;
         Ok(())

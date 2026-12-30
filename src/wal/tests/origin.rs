@@ -27,6 +27,7 @@ fn from_the_log_before(clock: u64) -> Option<MadeFrom> {
         log_id: "the log before".into(),
         end_clock: 9,
         clock,
+        earlier: Vec::new(),
     })
 }
 

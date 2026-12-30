@@ -96,3 +96,63 @@ fn the_last_report_of_the_primary_gives_its_log_the_identities_before() {
         refused(&plan)
     );
 }
+
+/// A position in "compacted", which a compaction made at clock 11 of "new",
+/// and "new" names "old" up to clock 10 when `lineage`.
+fn compacted(lineage: bool) -> LogPosition {
+    let earlier = match lineage {
+        true => at("new", 11, &[("old", 10)]).earlier,
+        false => Vec::new(),
+    };
+    LogPosition {
+        wal_generation: 1,
+        clock: 1,
+        log_id: "compacted".into(),
+        made_from: Some(crate::pb::LogOrigin {
+            wal_generation: 1,
+            log_id: "new".into(),
+            end_clock: Some(11),
+            clock: Some(1),
+            earlier,
+        }),
+        earlier: Vec::new(),
+    }
+}
+
+/// `a` reported clock 10 of "old", restarted, wrote clock 11 under "new", and
+/// compacted that log before its next report. The copy made from the compacted
+/// log takes over from the one at the end of "old", in either place.
+#[test]
+fn the_copy_past_a_restart_and_a_compaction_takes_over() {
+    let old = || at("old", 10, &[]);
+    let plan = lost_primary(old(), [("c", compacted(true)), ("d", old())], &[]);
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+    let plan = lost_primary(old(), [("c", old()), ("d", compacted(true))], &[]);
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("d"),
+        "{:?}",
+        refused(&plan)
+    );
+}
+
+/// The same, with a note of the compaction that does not name "old": the plane
+/// cannot place the compacted copy, and chooses neither.
+#[test]
+fn a_copy_the_plane_cannot_place_is_chosen_over_by_none() {
+    let old = || at("old", 10, &[]);
+    for copies in [
+        [("c", compacted(false)), ("d", old())],
+        [("c", old()), ("d", compacted(false))],
+    ] {
+        let plan = lost_primary(old(), copies, &[]);
+        let why = refused(&plan).expect("a refused promotion");
+        assert_eq!(primary_of(&plan).as_deref(), Some("a"), "{why}");
+        assert!(why.contains("does not place"), "{why}");
+    }
+}

@@ -352,7 +352,8 @@ async fn a_closed_copy_that_opens_again_is_not_put_back_in_the_old_log() {
     it.c.lead_by(&now).await.unwrap();
     let report = reported.lock().unwrap().take();
     let _ = report.expect("the hook ran").await.unwrap();
-    let own = node_health(&it.c.shard_addr("s0").unwrap(), it.c.keepalive());
+    let c_addr = it.c.shard_addr("s0").unwrap();
+    let own = node_health(&c_addr, it.c.keepalive());
     let own = own.await.unwrap().wal_log_id;
     let plan = it.plan().await;
     let c = plan.replicas.iter().find(|r| r.node_id == "c").unwrap();

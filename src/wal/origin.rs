@@ -9,7 +9,7 @@ use std::io;
 
 use serde::{Deserialize, Serialize};
 
-use super::manifest::{write_manifest, WalManifest};
+use super::manifest::{write_manifest, EarlierLog, WalManifest};
 use super::writer::WalWriter;
 use crate::pb::LogOrigin;
 
@@ -24,6 +24,10 @@ pub struct MadeFrom {
     /// The last clock that this log had then: up to it the two hold the same
     /// rows.
     pub clock: u64,
+    /// The identities the log before wrote under before its restarts, each with
+    /// its end: a position in one of them is in the log before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<EarlierLog>,
 }
 
 impl From<MadeFrom> for LogOrigin {
@@ -33,6 +37,12 @@ impl From<MadeFrom> for LogOrigin {
             log_id: from.log_id,
             end_clock: Some(from.end_clock),
             clock: Some(from.clock),
+            earlier: (from.earlier.into_iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
         }
     }
 }
@@ -45,6 +55,12 @@ impl MadeFrom {
             end_clock: from.end_clock?,
             clock: from.clock?,
             log_id: Some(from.log_id).filter(|log_id| !log_id.is_empty())?,
+            earlier: (from.earlier.into_iter())
+                .map(|it| EarlierLog {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
         })
     }
 }
@@ -68,6 +84,7 @@ impl WalWriter {
             log_id: self.manifest.log_id.clone(),
             end_clock,
             clock: end_clock,
+            earlier: self.manifest.earlier.clone(),
         })
     }
 
