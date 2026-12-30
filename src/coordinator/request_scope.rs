@@ -91,6 +91,8 @@ struct ScopeState {
     shards_held: bool,
     /// Set by a route whose answer stands only on every row of its shards.
     every_row_needed: bool,
+    /// Whether a filter ruled shards out of a fan-out.
+    ruled_shards_out: bool,
     /// The shards that said they are still bringing back rows.
     coming_back: Vec<Option<coming_back::ComingBack>>,
     /// What the lexical selection was scored under. A later stage that
@@ -177,6 +179,7 @@ impl RequestScope {
                 timed_out: false,
                 shards_held: false,
                 every_row_needed: false,
+                ruled_shards_out: false,
                 coming_back: vec![None; shards],
                 lexical_basis: None,
                 #[cfg(feature = "net")]

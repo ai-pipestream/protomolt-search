@@ -61,25 +61,27 @@ impl CoordinatorServiceImpl {
         let expands =
             !req.prefixes.is_empty() || req.fields.iter().any(|field| !field.prefixes.is_empty());
         let pins = expands && self.query_read_versions.is_none();
-        let (mut response, shards_skipped) = match pins {
-            false => self.execute_bm25_rpc(&req, k, projections, filter).await?,
-            true => {
-                let mask = self.shard_mask(filter);
-                let search = |pinned: Self| {
-                    let req = &req;
-                    Box::pin(
-                        async move { pinned.execute_bm25_rpc(req, k, projections, filter).await },
-                    )
-                };
-                let body = ("body", req.analysis.as_ref(), &req.prefixes[..]);
-                let fields = req.fields.iter().map(|field| {
-                    let spec = field.analysis.as_ref();
-                    (&field.field[..], spec, &field.prefixes[..])
-                });
-                let reader = self.listing(std::iter::once(body).chain(fields));
-                reader.at_one_version(mask.as_ref(), search).await?
+        let req = &req;
+        let once = |reader: Self| async move {
+            let round = reader.execute_bm25_rpc(req, k, projections, filter);
+            round.await
+        };
+        let search = |reader: Self| async move {
+            match pins {
+                false => once(reader).await,
+                true => {
+                    let mask = reader.shard_mask(filter);
+                    let body = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+                    let fields = req.fields.iter().map(|field| {
+                        let spec = field.analysis.as_ref();
+                        (&field.field[..], spec, &field.prefixes[..])
+                    });
+                    let reader = reader.listing(std::iter::once(body).chain(fields));
+                    reader.at_one_version(mask.as_ref(), once).await
+                }
             }
         };
+        let (mut response, shards_skipped) = self.knowing_every_column(search).await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(fields) = &self.field_permissions {
             fields.disclose(&mut response)?;

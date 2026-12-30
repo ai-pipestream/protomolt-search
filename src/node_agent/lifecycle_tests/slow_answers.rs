@@ -78,21 +78,27 @@ async fn the_lease_is_renewed_while_the_first_plan_does_not_come() {
 }
 
 /// The machine of the plane is gone, and nobody says so: the connection is there, and
-/// nothing comes back on it. Without a ping, a report or a plan would wait for good.
+/// nothing comes back on it. Without a ping, a report would wait for good.
 #[tokio::test]
 async fn a_call_ends_when_the_machine_of_the_plane_is_gone() {
     let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let agent = agent_over(
-        channel_to(ClusterControlServer::new(ScriptedPlane::new(0, &[1]))),
+        channel_to(ClusterControlServer::new(ScriptedPlane::new(0, &[60_000]))),
         "gone",
     );
+    let lease = agent.register().await.unwrap();
     let mut config = agent.inner.config.clone();
     config.control_addr = format!("http://{}", silent.local_addr().unwrap());
     config.keepalive = crate::http2::Keepalive::from_millis(50, 50);
     let agent = NodeAgent::new(config, Vec::new());
+    *agent.inner.lease.lock().unwrap() = Some(lease);
     let _connection = async { silent.accept().await.unwrap() };
-    let call = tokio::time::timeout(Duration::from_secs(60), agent.plan());
-    let (_connection, plan) = tokio::join!(_connection, call);
-    plan.expect("the call goes on").unwrap_err();
+    let mut turn = agent.turn().await;
+    let copy = || async { Ok(Some(ShardReplicaState::default())) };
+    let report = agent.send_report(&mut turn, copy);
+    let call = tokio::time::timeout(Duration::from_secs(60), report);
+    let (_connection, reported) = tokio::join!(_connection, call);
+    reported.expect("the call goes on").unwrap_err();
+    drop(turn);
     remove_data_dir(&agent);
 }

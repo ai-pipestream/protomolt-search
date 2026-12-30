@@ -54,3 +54,22 @@ pub(super) fn time_of_day_ms() -> u64 {
         .unwrap_or_default()
         .as_millis() as u64
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Clock;
+
+    /// Somebody sets the host's clock while the plane runs. Its own began long before
+    /// that time of day, and goes on from there.
+    #[test]
+    fn the_clock_goes_on_from_where_it_began_whatever_the_time_of_day() {
+        const HOUR_MS: u64 = 3_600_000;
+        let clock = Clock {
+            began_ms: HOUR_MS,
+            ..Clock::begin()
+        };
+        let now = clock.now_ms();
+        assert!((HOUR_MS..2 * HOUR_MS).contains(&now), "{now}");
+        assert!(clock.now_ms() >= now);
+    }
+}

@@ -40,12 +40,13 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
-            let opened = self.open_children(
+            let mut opened = self.open_children(
                 "ShardLegs",
                 None,
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation,
             )?;
+            opened.frozen = opened.frozen.asking_every_shard(req.ask_every_child);
             let read_claims = req
                 .read_context
                 .as_ref()

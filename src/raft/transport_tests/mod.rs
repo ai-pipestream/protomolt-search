@@ -3,6 +3,7 @@
 //! the surviving quorum, member restart and voter replacement, and a join
 //! on a leader deposed meanwhile. Every node runs in this process on
 //! loopback with the Raft fixtures under `tests/certs/raft`.
+mod connections;
 mod deposed_leader;
 mod identity;
 mod leases;
