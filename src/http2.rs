@@ -4,7 +4,9 @@
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use tonic::transport::{Endpoint, Server};
+use hyper_util::client::legacy::connect::HttpConnector;
+#[cfg(feature = "net")]
+use tonic::transport::{Channel, Endpoint, Server};
 
 /// How a process finds out that the machine at the other end of a connection is
 /// gone. A client that closes its connection is noticed at once; one that lost its power or its
@@ -52,6 +54,25 @@ pub fn calling(endpoint: Endpoint, keepalive: Keepalive) -> Endpoint {
         .http2_keep_alive_interval(keepalive.interval)
         .keep_alive_timeout(keepalive.timeout)
         .keep_alive_while_idle(true)
+}
+
+/// A channel that connects to `endpoint` with its first call, within `limit`, and again
+/// after a failure.
+///
+/// The limit covers the TLS handshake too. `Endpoint::connect_lazy` bounds the TCP
+/// connect only, and pings start after the handshake. A peer that accepts and then says
+/// nothing would keep every call of the channel waiting for good, although it is back.
+#[cfg(feature = "net")]
+pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
+    let mut tcp = HttpConnector::new();
+    // The endpoint does the TLS of an `https` address.
+    tcp.enforce_http(false);
+    tcp.set_nodelay(true);
+    // Shared among the addresses of a name, so one that is dead leaves time for the next.
+    tcp.set_connect_timeout(Some(limit));
+    endpoint
+        .connect_timeout(limit)
+        .connect_with_connector_lazy(tcp)
 }
 
 /// `call`, failed once it has waited `keepalive.timeout` for its answer: for a

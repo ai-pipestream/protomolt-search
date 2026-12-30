@@ -492,5 +492,7 @@ pub mod fake_ann;
 /// the event a test is about.
 pub mod staged_scan;
 
+#[cfg(all(test, target_os = "linux"))]
+mod incoming_tests;
 mod replica_ports;
 pub use replica_ports::replica_listen;
