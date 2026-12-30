@@ -296,8 +296,10 @@ async fn a_refused_search_and_one_without_another_copy_run_once() {
     let whole = fleet().await;
     for (name, search) in one_of_each() {
         let search = search.under(false, LONG, LONG);
+        let service = cold_over(&whole.links, false);
+        search.ask(&service).await.unwrap();
         let before = calls(&whole);
-        search.ask(&cold_over(&whole.links, false)).await.unwrap();
+        search.ask(&service).await.unwrap();
         let once = calls(&whole) - before;
         assert!(once > 0, "{name}");
         for (code, replica) in [
@@ -312,12 +314,17 @@ async fn a_refused_search_and_one_without_another_copy_run_once() {
                 true => replicated(&fleet, &other.links[0]),
                 false => cold_over(&fleet.links, false),
             };
+            // Before it knows the shards, a coordinator asks again on its own when a
+            // column is refused: a relay may have ruled out the shard that has it.
+            search.ask(&service).await.unwrap();
+            let before = calls(&fleet);
             let faults = fleet.faults[0].clone();
             fleet.faults[0].change_after_any(0, async move { faults.take_down(code) });
             let refused = search.ask(&service).await.unwrap_err();
             assert_eq!(refused.code(), code, "{name}: {refused}");
             assert!(!refused.message().contains("started over"), "{name}");
-            assert!(calls(&fleet) <= once, "{name}, {code:?}");
+            let asked = calls(&fleet) - before;
+            assert!(asked <= once, "{name}, {code:?}: {asked} calls, not {once}");
         }
     }
 }
