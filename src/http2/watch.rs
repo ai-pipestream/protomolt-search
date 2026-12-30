@@ -164,3 +164,7 @@ fn queued(tcp: &TcpStream) -> (u64, u64) {
 fn queued(_tcp: &TcpStream) -> (u64, u64) {
     (0, 0)
 }
+
+#[cfg(test)]
+#[path = "watch_tests.rs"]
+mod tests;

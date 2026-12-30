@@ -17,6 +17,8 @@ use tonic::Code;
 #[path = "common/line.rs"]
 mod line;
 use line::{Line, State};
+#[path = "silent_death/callers.rs"]
+mod callers;
 
 /// How long a connection may be silent before it is given up in any case.
 const LIMIT: Duration = Duration::from_secs(20);

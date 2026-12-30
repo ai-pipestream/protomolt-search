@@ -3,7 +3,7 @@
 //! `turbo_client::RemoteClient` dials by itself and gives a server that takes a connection
 //! and then says nothing as long as it likes. This one makes the same calls over the pooled
 //! channels of this process, each of which ends such a dial and begins another one
-//! ([`crate::http2::dialing`]).
+//! ([`crate::http2::watching`]).
 
 use std::collections::HashMap;
 use std::time::Duration;
