@@ -201,7 +201,20 @@ async fn a_copy_of_an_empty_shard_compacted_on_its_node_still_takes_over() {
             let copy = plan.replicas.iter().find(|it| it.node_id == node_id);
             copy.unwrap().log_position.clone().unwrap()
         };
-        assert_eq!(log_of("b"), log_of("a"));
+        // The primary names the log its compacted one was made from, up to the
+        // end, in `took_in`; a copy that follows names no other log.
+        let (primary, copy) = (log_of("a"), log_of("b"));
+        let made_from = primary.made_from.clone().unwrap();
+        let names_made_from = |it: &crate::pb::LogEnd| {
+            it.log_id == made_from.log_id && Some(it.end_clock) == made_from.end_clock
+        };
+        assert!(primary.took_in.iter().all(names_made_from), "{primary:?}");
+        assert_eq!(copy.took_in, []);
+        let without_took_in = crate::pb::LogPosition {
+            took_in: Vec::new(),
+            ..primary
+        };
+        assert_eq!(copy, without_took_in);
     }
     scene.b_can_take_over().await;
     scene.lose_a().await;
@@ -240,8 +253,12 @@ async fn a_complete_copy_takes_over_from_one_left_behind(times: usize) {
     let plan = scene.plan().await;
     assert_eq!(plan.replicas.iter().filter(|it| it.ready).count(), 3);
     lose(&scene.clock, &d, &[&scene.a, &scene.b]).await;
-    let rows = [["row one", "row two"], ["row three", "row four"]];
-    for texts in rows.iter().cycle().take(times) {
+    let rows = [
+        ["row one", "row two"],
+        ["row three", "row four"],
+        ["row five", "row six"],
+    ];
+    for texts in rows.iter().take(times) {
         add(&scene.a_addr, *texts).await;
         scene.compact().await;
         for _ in 0..4 {

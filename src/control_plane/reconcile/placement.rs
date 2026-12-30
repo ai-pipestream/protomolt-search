@@ -239,7 +239,8 @@ impl DurableControlPlane {
     }
 
     /// The ready copies of the shard on active nodes, each one reported since its node
-    /// registered last ([`StoredReplica::is_sure`]).
+    /// registered last ([`StoredReplica::is_sure`]). A copy with rows of another shard
+    /// of the same name is none ([`Self::is_a_copy`]).
     fn candidates<'a>(
         state: &'a StoredState,
         shard_id: &'a str,
@@ -249,6 +250,7 @@ impl DurableControlPlane {
             .filter(move |copy| copy.shard_id == shard_id)
             .filter(|copy| copy.role == StoredRole::Replica && copy.is_sure())
             .filter(|copy| Self::active_node(state, &copy.node_id))
+            .filter(|copy| Self::is_a_copy(state, copy))
             .filter(move |copy| !Self::moves_to(state, shard_id, &copy.node_id))
     }
 
