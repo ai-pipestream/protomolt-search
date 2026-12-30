@@ -88,7 +88,7 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
     let plan = reconcile(&c.control).await;
     assert_ne!(role(&plan, "s0", "b"), "primary");
     assert!(
-        refusals(&plan).contains("does not place"),
+        refusals(&plan).contains("follows log"),
         "{}",
         refusals(&plan)
     );

@@ -182,15 +182,17 @@ async fn a_forced_primary_lost_before_its_next_report_is_not_replaced() {
     );
 }
 
-/// A primary that starts again lets clients in by its record, before it hears
-/// the plane, and its first row goes under a new identity. Its health states
-/// the identity before, and so does the report of a copy that has read that row.
+/// A primary that starts again and registers lets clients in by its record,
+/// before it hears the plan, and its first row goes under a new identity. Its
+/// health states the identity before, and so does the report of a copy that has
+/// read that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_past_a_restart_states_the_identity_before_it() {
     let it = two_copies("restart-identity").await;
     let addr = it.a.shard_addr("s0").unwrap();
     let before = node_health(&addr, it.a.keepalive()).await.unwrap();
     let a = started_again(&it, &it.a).await;
+    a.register().await.unwrap();
     let addr = a.shard_addr("s0").unwrap();
     add_rows(&addr, &["after the restart".to_string()])
         .await
@@ -202,7 +204,6 @@ async fn a_copy_past_a_restart_states_the_identity_before_it() {
         end_clock: before.wal_high_watermark,
     };
     assert_eq!(after.wal_earlier_logs.last(), Some(&earlier));
-    a.register().await.unwrap();
     it.c.run_once().await.unwrap();
     it.c.report_all().await.unwrap();
     let plan = it.plan().await;

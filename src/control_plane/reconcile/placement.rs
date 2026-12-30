@@ -563,7 +563,11 @@ fn caught_up_replica<'a>(
 }
 
 /// One replica's position against the primary's last reported one.
-fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_rows: u64) -> String {
+pub(super) fn describe_lag(
+    replica: &StoredReplica,
+    target: &StoredLogPosition,
+    primary_rows: u64,
+) -> String {
     let node = &replica.node_id;
     let compacted = |position| Some((position, target.compaction_of(position)?));
     if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
