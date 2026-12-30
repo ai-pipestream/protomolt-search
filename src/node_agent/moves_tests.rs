@@ -357,6 +357,7 @@ async fn a_flush_is_nothing_that_a_copy_lacks() {
             wal_generation: written.wal_generation,
             clock: written.wal_high_watermark - missed,
             log_id: written.wal_log_id.clone(),
+            log_earlier: Vec::new(),
         };
         assert_eq!(is_behind(&cursor).await, Ok(lacks_a_row), "{missed}");
     }

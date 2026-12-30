@@ -390,6 +390,11 @@ impl WalWriter {
         &self.manifest.log_id
     }
 
+    /// The identities this log wrote under before its restarts, oldest first.
+    pub fn earlier(&self) -> &[super::EarlierLog] {
+        &self.manifest.earlier
+    }
+
     /// Put the records after a reopening under a new identity, on disk
     /// before the first of them is written.
     pub(super) fn renew_log_id(&mut self) -> io::Result<()> {

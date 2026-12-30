@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::pb::LogPosition;
-use crate::wal::MadeFrom;
+use crate::wal::{EarlierLog, MadeFrom};
 
 /// A WAL position: comparable only within one log, named by its random
 /// identity, and with the log that a compaction made that one from.
@@ -17,6 +17,11 @@ pub(super) struct StoredLogPosition {
     /// The log that a compaction made this one from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) made_from: Option<MadeFrom>,
+    /// The identities the log wrote under before its restarts, with the last
+    /// clock of each: up to there a position in one is the same place in this
+    /// log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) earlier: Vec<EarlierLog>,
 }
 
 impl StoredLogPosition {
@@ -50,11 +55,33 @@ impl StoredLogPosition {
             && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
     }
 
+    /// Whether `other` stands in an identity that this log wrote under before
+    /// a restart, at or before the end of it: the same place in this log.
+    fn holds_place_of(&self, other: &Self) -> bool {
+        let before = |it: &EarlierLog| it.log_id == other.log_id && other.clock <= it.end_clock;
+        self.wal_generation == other.wal_generation && self.earlier.iter().any(before)
+    }
+
+    /// The same position, with the earlier identities of `log`, which is in
+    /// the same log: a copy that follows a primary stands in its log, and has
+    /// its lineage.
+    pub(super) fn with_lineage_of(&self, log: &Self) -> Self {
+        let lineage = self.same_log(log) && self.earlier.is_empty();
+        Self {
+            earlier: if lineage {
+                log.earlier.clone()
+            } else {
+                self.earlier.clone()
+            },
+            ..self.clone()
+        }
+    }
+
     /// Whether a copy here has every record that one at `other` has. Two logs
-    /// compare only over a compaction that made the one from the other, or over
-    /// two that made them from one log.
+    /// compare only over a restart of one of them, a compaction that made the
+    /// one from the other, or two that made them from one log.
     pub(super) fn has_all_of(&self, other: &Self) -> bool {
-        if self.same_log(other) {
+        if self.same_log(other) || self.holds_place_of(other) || other.holds_place_of(self) {
             return self.clock >= other.clock;
         }
         // This copy has read the log before to its end, and the compacted one
@@ -83,6 +110,12 @@ impl From<LogPosition> for StoredLogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.and_then(MadeFrom::stated),
+            earlier: (position.earlier.into_iter())
+                .map(|it| EarlierLog {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
         }
     }
 }
@@ -94,6 +127,12 @@ impl From<StoredLogPosition> for LogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.map(Into::into),
+            earlier: (position.earlier.into_iter())
+                .map(|it| crate::pb::EarlierLog {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
         }
     }
 }

@@ -998,8 +998,9 @@ in place, and a position states it with its log. A manifest with a part of
 it missing is refused like any other torn manifest, and a report with a
 part missing counts as one without.
 
-The first record after a restart goes under a new identity, and the
-log's manifest keeps the earlier ones, each with the clock it ended at.
+The first record after a restart goes under a new identity, and the log's
+manifest keeps the earlier ones, each with the clock it ended at
+(`HealthResponse.wal_earlier`), the last 32 of them.
 A replica whose position is within an earlier identity goes on from
 there and takes over the new one. A replica that stands past its end has
 records this log does not hold: the primary's folder was restored from a
@@ -1021,9 +1022,24 @@ promotion, the completion of a move's copy, and as a child of a split. While
 the plane does not hear that report, the copy takes no row and tries again on
 the next pass. A completion states where the copy stood in its source's log,
 and without the report a copy that only followed the source would look as far
-along as the new primary. A primary that restarts owes no such report: until
-its first write it states the position it last reported, and the records it
-writes after the restart continue the same log, within limit 1 below.
+along as the new primary.
+
+A primary that restarts lets clients in by its record, before it has reached
+the plane, as it did before; it owes no report first, so a node whose control
+service is down starts as it did, and so does a shard with one copy. Its log
+goes on under a new identity from its first record after the restart. The
+identities before it, each with the last clock it held, travel with the log:
+in the primary's health and report (`LogPosition.earlier`), and with the
+records a copy reads (`ReadWalResponse.earlier`), which the copy states with
+its own position. So a copy that read past the restart names the new identity
+and the old one with its end, and the plane sees that it has all of a copy
+still in the old identity up to that end. A copy that stands in an old
+identity past its end has records the live log does not hold (a backup was
+restored, or the folder is a copy of one that went on): the plane compares it
+with no other, and promotes it over none. A copy that states no earlier
+identity takes them from the primary's last report when it is in that log. A
+log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
+followed by a record adds one, and a new generation starts with none.
 
 After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up

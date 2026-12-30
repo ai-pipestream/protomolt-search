@@ -110,6 +110,10 @@ pub struct EarlierLog {
     pub end_clock: u64,
 }
 
+/// How many identities a log keeps from before its restarts. Only a restart
+/// followed by a record adds one; a new generation starts with none.
+pub const EARLIER_LOGS: usize = 32;
+
 /// A fresh log identity: 128 random bits as 32 hex digits.
 pub fn new_log_id() -> io::Result<String> {
     let mut bytes = [0u8; 16];
@@ -245,12 +249,19 @@ impl WalManifest {
     /// Go on under a new identity after `end_clock`. The records past it
     /// may exist twice: the folder can be a copy or a restored backup of a
     /// log that went on, and records lost in a crash can have been read.
+    ///
+    /// The log keeps the last [`EARLIER_LOGS`] identities. A reader that
+    /// stands in an older one is refused (`holds_position`) and copied
+    /// again, and the control plane cannot compare it with the others, so it
+    /// promotes it over none.
     pub(super) fn renew_log_id(&mut self, end_clock: u64) -> io::Result<()> {
         let log_id = std::mem::replace(&mut self.log_id, new_log_id()?);
         self.earlier.push(EarlierLog { log_id, end_clock });
         for earlier in &mut self.earlier {
             earlier.end_clock = earlier.end_clock.min(end_clock);
         }
+        let past = self.earlier.len().saturating_sub(EARLIER_LOGS);
+        self.earlier.drain(..past);
         self.drop_origin_past(end_clock);
         Ok(())
     }

@@ -464,6 +464,7 @@ impl NodeAgent {
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
             log_id: placed.cursor_log.clone(),
+            log_earlier: Vec::new(),
         };
         // The old primary is asked before the role is taken: it may answer late
         // or not at all, and the lead loop waits for no one's role.

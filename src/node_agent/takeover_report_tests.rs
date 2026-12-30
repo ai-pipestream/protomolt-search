@@ -182,27 +182,111 @@ async fn a_forced_primary_lost_before_its_next_report_is_not_replaced() {
     );
 }
 
-/// A primary that starts again states the position it last reported until it
-/// writes, so it owes the plane no report before it takes rows: they continue
-/// its log.
+/// A primary that starts again lets clients in by its record, before it hears
+/// the plane, and its first row goes under a new identity. Its health states
+/// the identity before, and so does the report of a copy that has read that row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_primary_states_its_last_position_until_it_writes() {
-    let it = two_copies("restart-position").await;
-    let at = |health: &crate::pb::HealthResponse| {
-        (
-            health.wal_log_id.clone(),
-            health.wal_generation,
-            health.wal_high_watermark,
-        )
-    };
+async fn a_copy_past_a_restart_states_the_identity_before_it() {
+    let it = two_copies("restart-identity").await;
     let addr = it.a.shard_addr("s0").unwrap();
-    let before = at(&node_health(&addr, it.a.keepalive()).await.unwrap());
+    let before = node_health(&addr, it.a.keepalive()).await.unwrap();
     let a = started_again(&it, &it.a).await;
     let addr = a.shard_addr("s0").unwrap();
-    let after = at(&node_health(&addr, a.keepalive()).await.unwrap());
-    assert_eq!(before, after);
+    add_rows(&addr, &["after the restart".to_string()])
+        .await
+        .unwrap();
+    let after = node_health(&addr, a.keepalive()).await.unwrap();
+    assert_ne!(after.wal_log_id, before.wal_log_id);
+    let earlier = crate::pb::EarlierLog {
+        log_id: before.wal_log_id.clone(),
+        end_clock: before.wal_high_watermark,
+    };
+    assert_eq!(after.wal_earlier.last(), Some(&earlier));
+    a.register().await.unwrap();
+    it.c.run_once().await.unwrap();
+    it.c.report_all().await.unwrap();
+    let plan = it.plan().await;
+    let record = plan.replicas.iter().find(|it| it.node_id == "c").unwrap();
+    let at = record.log_position.as_ref().unwrap();
+    assert_eq!(
+        (&at.log_id, at.earlier.last()),
+        (&after.wal_log_id, Some(&earlier))
+    );
     a.stop();
     it.ended();
+}
+
+/// `a` leads, `c` and `d` have level copies. With `restart`, `a` starts again
+/// and leads. It takes a row that its client is told of, `copier` copies that
+/// row and reports, and `a` is lost before its next report. The copy with the
+/// row takes over, not the other one.
+async fn the_copy_with_a_row_of_a_lost_primary_takes_over(tag: &str, restart: bool, copier: &str) {
+    let it = Move::to_come(tag, Writes::AsRouted, 3).await;
+    it.c.set_before_complete(None);
+    let dir = directory(&format!("{tag}-d"));
+    let config = agent_with(&dir, "d", "http://plane", Vec::new());
+    let d = over(it.plane.clone(), config.inner.config.clone());
+    d.register().await.unwrap();
+    for _ in 0..4 {
+        for node in [&it.a, &it.c, &d] {
+            let _ = node.report_all().await;
+            let _ = node.run_once().await;
+        }
+    }
+    let copies = it.plan().await.replicas;
+    assert_eq!(copies.iter().filter(|it| it.ready).count(), 3, "{copies:?}");
+    let a = match restart {
+        true => started_again(&it, &it.a).await,
+        false => it.a.clone(),
+    };
+    a.register().await.unwrap();
+    a.report_all().await.unwrap();
+    let row = "the confirmed one".to_string();
+    add_rows(&a.shard_addr("s0").unwrap(), std::slice::from_ref(&row))
+        .await
+        .unwrap();
+    let copier = if copier == "c" {
+        it.c.clone()
+    } else {
+        d.clone()
+    };
+    copier.run_once().await.unwrap();
+    copier.report_all().await.unwrap();
+    assert!(
+        has(&copier, &row).await,
+        "{tag}: the copy did not get the row"
+    );
+    it.lose(&a).await;
+    let now = it.primary().await;
+    if restart {
+        a.stop();
+    }
+    for node in [&it.a, &d] {
+        node.stop();
+    }
+    it.ended();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        now,
+        copier.node_id(),
+        "{tag}: {now:?} leads without the row"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_restart_the_copy_with_the_row_takes_over() {
+    for copier in ["c", "d"] {
+        let tag = format!("restart-row-{copier}");
+        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, true, copier).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_restart_the_copy_with_the_row_takes_over() {
+    for copier in ["c", "d"] {
+        let tag = format!("steady-row-{copier}");
+        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, false, copier).await;
+    }
 }
 
 /// `c` is made the primary while the plane does not answer it. It takes no row

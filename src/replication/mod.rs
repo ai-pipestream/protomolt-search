@@ -202,6 +202,10 @@ pub struct ReplicaCursor {
     /// log.
     #[serde(default)]
     pub log_id: String,
+    /// The identities that log wrote under before its restarts, as the
+    /// primary stated them with the records (`ReadWalResponse.earlier`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_earlier: Vec<crate::wal::EarlierLog>,
 }
 
 /// Every replica cursor a process keeps.

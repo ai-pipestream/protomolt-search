@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
-use crate::wal::MadeFrom;
+use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -78,6 +78,12 @@ pub struct PlacedShard {
     /// The log that a compaction made that one from, as the source says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_log_made_from: Option<MadeFrom>,
+    /// The identities that log wrote under before its restarts, as the
+    /// source sent them with the records (`ReadWalResponse.earlier`): the
+    /// copy states them with its position, so the plane sees it in the same
+    /// log as a copy that is still in one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cursor_log_earlier: Vec<EarlierLog>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for

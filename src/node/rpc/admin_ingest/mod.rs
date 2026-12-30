@@ -132,6 +132,7 @@ impl NodeServiceImpl {
             wal_clocked: wal.is_some(),
             wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
             wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
+            wal_earlier: wal.map_or_else(Vec::new, earlier_logs),
             document_slots,
             open_rows,
             plan_refused: self.plan_refused().unwrap_or_default(),
@@ -319,4 +320,15 @@ impl NodeServiceImpl {
         }
         Ok(Response::new(resp))
     }
+}
+
+/// The identities the log `wal` wrote under before its restarts, as health
+/// and the WAL feed state them.
+pub(super) fn earlier_logs(wal: &crate::wal::WalWriter) -> Vec<crate::pb::EarlierLog> {
+    (wal.earlier().iter())
+        .map(|it| crate::pb::EarlierLog {
+            log_id: it.log_id.clone(),
+            end_clock: it.end_clock,
+        })
+        .collect()
 }

@@ -924,6 +924,7 @@ async fn the_manifest_cutoff_is_where_replication_resumes() {
         wal_generation: manifest.wal_generation,
         clock: manifest.wal_high_watermark,
         log_id: manifest.wal_log_id.clone(),
+        log_earlier: Vec::new(),
     };
     let advanced = sync_once(&cursor).await.unwrap();
     assert_eq!(advanced.wal_generation, ahead.wal_generation);

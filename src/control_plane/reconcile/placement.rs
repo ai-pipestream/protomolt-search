@@ -447,10 +447,14 @@ fn reserve_split_ranges(
     })
 }
 
-/// Whether the copy `one` has every record that `other` has.
-fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
+/// Whether the copy `one` has every record that `other` has. A copy in the
+/// log of the primary's last report `target` has that log's earlier
+/// identities, so one that stands in such an identity compares with it.
+fn has_all_of(one: &StoredReplica, other: &StoredReplica, target: &StoredLogPosition) -> bool {
     match (&one.log_position, &other.log_position) {
-        (Some(one), Some(other)) => one.has_all_of(other),
+        (Some(one), Some(other)) => {
+            (one.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
+        }
         _ => false,
     }
 }
@@ -496,11 +500,13 @@ fn caught_up_replica<'a>(
     // Drop each copy that another one has all of and more. Clocks compare only
     // within one log: a compaction numbers the records anew.
     let dominated = |one: &&StoredReplica| {
-        (caught.iter()).any(|other| has_all_of(other, one) && !has_all_of(one, other))
+        let all_of = |one, other| has_all_of(one, other, target);
+        (caught.iter()).any(|other| all_of(other, one) && !all_of(one, other))
     };
     let furthest: Vec<&StoredReplica> =
         caught.iter().filter(|it| !dominated(it)).copied().collect();
-    let alike = |one: &&StoredReplica| furthest.iter().all(|other| has_all_of(one, other));
+    let alike =
+        |one: &&StoredReplica| (furthest.iter()).all(|other| has_all_of(one, other, target));
     if furthest.iter().all(alike) {
         let best = furthest.into_iter().max_by_key(|replica| {
             let node = std::cmp::Reverse(replica.node_id.clone());

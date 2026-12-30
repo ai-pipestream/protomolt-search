@@ -1,0 +1,98 @@
+//! Which copies take over from a primary whose log went on under a new
+//! identity after a restart.
+
+use crate::pb::{EarlierLog, LogPosition, PlacementActionKind};
+
+use super::compacted::{lost_primary, primary_of};
+
+/// A position in log `log_id` at `clock`, which wrote under `earlier` before.
+fn at(log_id: &str, clock: u64, earlier: &[(&str, u64)]) -> LogPosition {
+    LogPosition {
+        wal_generation: 1,
+        clock,
+        log_id: log_id.into(),
+        made_from: None,
+        earlier: (earlier.iter())
+            .map(|(log_id, end_clock)| EarlierLog {
+                log_id: (*log_id).into(),
+                end_clock: *end_clock,
+            })
+            .collect(),
+    }
+}
+
+/// The refusal of the promotion in `plan`, if one was refused.
+fn refused(plan: &crate::pb::ClusterPlan) -> Option<String> {
+    let wanted = PlacementActionKind::PromoteReplica as i32;
+    let refused = plan.refused_actions.iter().find(|it| it.kind == wanted);
+    refused.map(|it| it.reason.clone())
+}
+
+/// `a` reported clock 10 of log "old", restarted, and wrote one record under
+/// "new". The copy that read it takes over from the one still at the end of
+/// "old", in either place.
+#[test]
+fn the_copy_past_a_restart_takes_over_from_one_at_its_end() {
+    let past = || at("new", 11, &[("old", 10)]);
+    let plan = lost_primary(
+        at("old", 10, &[]),
+        [("c", past()), ("d", at("old", 10, &[]))],
+        &[],
+    );
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+    let plan = lost_primary(
+        at("old", 10, &[]),
+        [("c", at("old", 10, &[])), ("d", past())],
+        &[],
+    );
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("d"),
+        "{:?}",
+        refused(&plan)
+    );
+}
+
+/// The old identity ended at clock 10, and `d` has a record of it at 11: one the
+/// primary wrote before its crash and lost. `c` lacks it, and `d` lacks what
+/// `c` read in "new": neither takes over.
+#[test]
+fn a_record_of_the_old_identity_past_its_end_is_not_in_the_new_one() {
+    let plan = lost_primary(
+        at("old", 10, &[]),
+        [
+            ("c", at("new", 12, &[("old", 10)])),
+            ("d", at("old", 11, &[])),
+        ],
+        &[],
+    );
+    let why = refused(&plan).expect("a refused promotion");
+    assert_eq!(primary_of(&plan).as_deref(), Some("a"), "{why}");
+    assert!(why.contains("neither has all"), "{why}");
+}
+
+/// A copy in "new" that states no identity before it is not compared with one
+/// in "old", unless the primary's last report places "new" after "old".
+#[test]
+fn the_last_report_of_the_primary_gives_its_log_the_identities_before() {
+    let copies = || [("c", at("new", 12, &[])), ("d", at("old", 10, &[]))];
+    let plan = lost_primary(at("old", 10, &[]), copies(), &[]);
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("a"),
+        "{:?}",
+        refused(&plan)
+    );
+    let plan = lost_primary(at("new", 11, &[("old", 10)]), copies(), &[]);
+    assert_eq!(
+        primary_of(&plan).as_deref(),
+        Some("c"),
+        "{:?}",
+        refused(&plan)
+    );
+}
