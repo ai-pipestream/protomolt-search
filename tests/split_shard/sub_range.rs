@@ -134,6 +134,7 @@ pub(super) async fn fleet_under(
         })
         .collect();
     let agent = NodeAgent::new(agent_config(dir, &control_addr, &addrs[0]), served);
+    crate::common::fixed_disk(&agent);
     Fleet {
         nodes,
         addrs,

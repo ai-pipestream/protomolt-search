@@ -18,6 +18,7 @@ macro_rules! asks_of {
                     allow_partial_results: request.allow_partial_results,
                     shard_timeout_ms: request.shard_timeout_ms,
                     query_timeout_ms: request.query_timeout_ms,
+                    without_query_timeout: false,
                     include_shard_stats: request.include_shard_stats,
                     has_cursor: has_cursor(request),
                 }
@@ -450,6 +451,21 @@ impl CoordinatorServiceImpl {
     ) {
         if let Some(scope) = &self.request_scope {
             scope.failover(shard, stage, primary_error);
+        }
+    }
+
+    /// Report that a shard's replica answered before its primary.
+    pub(in crate::coordinator) fn shard_by_replica(&self, shard: usize, stage: QueryStage) {
+        if let Some(scope) = &self.request_scope {
+            scope.by_replica(shard, stage);
+        }
+    }
+
+    /// Report that nothing of a seed pass and of the vector pass under its cap
+    /// is in the answer.
+    pub(in crate::coordinator) fn seeded_passes_dropped(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.replicas_dropped(&[QueryStage::DenseSeed, QueryStage::Dense]);
         }
     }
 

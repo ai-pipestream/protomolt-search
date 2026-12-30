@@ -152,6 +152,7 @@ impl CoordinatorServiceImpl {
             },
             histograms: hist_results,
             percentiles: pct_results,
+            ..Default::default()
         })
     }
 }
