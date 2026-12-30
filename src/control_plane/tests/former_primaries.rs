@@ -363,7 +363,8 @@ fn a_configured_copy_of_an_earlier_primary_is_named_when_no_node_takes_one() {
             let plan = it.plan(BACK);
             let targets: Vec<_> = copies_planned(&plan)
                 .into_iter()
-                .map(|it| it.target_node_id);
+                .map(|it| it.target_node_id)
+                .collect();
             let wanted: &[&str] = if has_c { &["c"] } else { &[] };
             assert_eq!(targets, wanted, "{first}, {old:?}");
             let mut refused = plan.refused_actions.iter();
