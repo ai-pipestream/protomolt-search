@@ -692,6 +692,9 @@ follows the same rule with `INVALID_ARGUMENT`.
   coordinator timed out on its shard, found it unavailable or was served by
   its replica. The issue stands until the shard's primary has answered both a
   health probe and a query cleanly since. `standing_issue` gives the reason.
+  Searches don't wait for the probe: a vector search reads the shards before it
+  scans them, instead of at the same time, only until that primary has answered
+  a query cleanly.
 - The fleet takes the worst status among its targets, except that a shard
   with one CRITICAL target and one that is not is WARN: its queries are still
   answered.

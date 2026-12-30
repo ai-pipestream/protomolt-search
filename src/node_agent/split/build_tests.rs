@@ -109,7 +109,9 @@ fn agent(shards: Vec<ServedShard>) -> NodeAgent {
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
         keepalive: Default::default(),
     };
-    NodeAgent::new(config, shards)
+    let agent = NodeAgent::new(config, shards);
+    agent.inner.grants.stand_still();
+    agent
 }
 
 /// The plane's record of a shard on this node, as of its last report.

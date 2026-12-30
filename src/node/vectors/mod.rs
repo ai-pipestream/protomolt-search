@@ -158,7 +158,8 @@ impl NodeServiceImpl {
         self.check_takes_writes(&guard)?;
         self.check_bound_store_width(&guard, dim)?;
         if let Some(index) = guard.index.as_ref() {
-            return check_same_config(index, dim, &config).map(|()| true);
+            check_same_config(index, dim, &config)?;
+            return self.confirmed(Brings::Other, true);
         }
         if self.compacting.load(std::sync::atomic::Ordering::Acquire) {
             return Err(Status::failed_precondition(
@@ -179,7 +180,7 @@ impl NodeServiceImpl {
             guard.exact_vectors = exact;
         }
         guard.index = Some(adopted);
-        Ok(false)
+        self.confirmed(Brings::Other, false)
     }
 
     /// Apply one ingested batch under the write lock. Returns

@@ -5,6 +5,8 @@
 use super::lifecycle_tests::channel_to;
 use super::moves_tests::{lose, on_record_as_primary};
 use super::split::retry_tests::{add_rows, agent_with, directory, filled, shard_config};
+use super::state::PlacedShard;
+use super::takeover_tests::{seal_at, texts_at};
 use super::{NodeAgent, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::harness::serve_node;
@@ -193,10 +195,10 @@ async fn a_backup_from_before_a_compaction_leads_and_splits() {
 }
 async fn backup_leads(tag: &str, times: usize, name: &str) {
     let it = two(tag, times).await;
-    lose(&it.clock, &it.a).await;
+    lose(&it.clock, &it.a, &[&it.c]).await;
     rounds(&[&it.c], 1).await;
     it.c.report_all().await.unwrap();
-    lose(&it.clock, &it.c).await;
+    lose(&it.clock, &it.c, &[]).await;
     let node =
         NodeServiceImpl::open(shard_config(Some(it.dir.join("old").join("a"))), None).unwrap();
     let (addr, _s) = serve_node(node.clone()).await;
@@ -229,15 +231,91 @@ async fn backup_leads(tag: &str, times: usize, name: &str) {
 async fn an_image_and_a_compaction_before_the_split() {
     for times in [1, 2, 3] {
         let it = two(&format!("gen-image-{times}"), times).await;
-        lose(&it.clock, &it.a).await;
+        lose(&it.clock, &it.a, &[&it.c]).await;
         rounds(&[&it.c], 1).await;
         rounds(&[&it.a, &it.c], 4).await;
         rounds(&[&it.a, &it.c], 2).await;
-        lose(&it.clock, &it.c).await;
+        lose(&it.clock, &it.c, &[&it.a]).await;
         on_record_as_primary(&mut it.control.clone(), "s0", "a").await;
         rounds(&[&it.a], 1).await;
         compact(&it.a).await;
         split_at(&it, &it.a).await;
         ends(&it, &it.c, &it.a).await;
     }
+}
+
+/// `c`, stopped and started again over its files.
+async fn c_again(it: &Two) -> NodeAgent {
+    // Another test can take the port in between.
+    let any_port = |placed: &mut PlacedShard| placed.port = 0;
+    it.c.update_placed("s0", any_port).unwrap();
+    let shard = it.c.shards().remove("s0").unwrap();
+    shard.stop().await;
+    let again = NodeAgent::new(it.c.inner.config.clone(), Vec::new());
+    *again.inner.control.lock().unwrap() = Some(it.control.clone());
+    assert_eq!(again.open_placed().await.unwrap(), ["s0"]);
+    again
+}
+
+/// The control state and the disk of `a` are restored from one backup, made before a
+/// compaction. Since then `c` took the compacted image, led, and took rows. The
+/// restored plane splits `a` at generation 0, so it states `s0` as replaced at 0, and
+/// `c` stands above that: it is not closed as the replaced shard. No plan names it as
+/// the primary, so it confirms no row that no search reads, and keeps those it has.
+async fn state_and_disk_from_before_a_compaction(tag: &str, starts_again: bool) {
+    let it = two(tag, 0).await;
+    let backup = it.clock.backup();
+    compact(&it.a).await;
+    rounds(&[&it.a, &it.c], 4).await;
+    assert_eq!(it.c.placed("s0").unwrap().source_generation, 1);
+    lose(&it.clock, &it.a, &[&it.c]).await;
+    rounds(&[&it.c], 1).await;
+    take(&it.c, "by c").await.unwrap();
+    seal_at(&it.c.shard_addr("s0").unwrap()).await;
+    it.a.stop();
+
+    it.clock.restore(&backup);
+    let index = it.dir.join("old").join("a");
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, _server) = serve_node(node.clone()).await;
+    let shard = ServedShard::configured("s0", node, addr, Some((0, u64::MAX)));
+    let a = agent_with(&it.dir.join("a2-node"), "a", "http://plane", vec![shard]);
+    *a.inner.control.lock().unwrap() = Some(it.control.clone());
+    a.register().await.unwrap();
+    split_at(&it, &a).await;
+    let replaced = plan(&it.control).await.replaced_shards;
+    let stated = replaced.iter().find(|it| it.shard_id == "s0").unwrap();
+    assert_eq!(stated.generation, 0);
+
+    let c = match starts_again {
+        true => c_again(&it).await,
+        false => it.c.clone(),
+    };
+    let refuses = async |when: &str| {
+        for _ in 0..4 {
+            rounds(&[&c, &a], 1).await;
+            let late = take(&c, "late").await;
+            assert!(late.is_err(), "{when}: a row that no search reads");
+        }
+    };
+    refuses("under plans older than those it acted on").await;
+    for _ in 0..60 {
+        a.register().await.unwrap();
+        a.report_all().await.unwrap();
+    }
+    refuses("under newer plans").await;
+    let had = texts_at(&c.shard_addr("s0").unwrap()).await;
+    assert!(had.iter().any(|it| it.contains("by c")), "{had:?}");
+    a.stop();
+    c.stop();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_above_a_restored_state_and_disk_takes_no_rows() {
+    state_and_disk_from_before_a_compaction("gen-both-old", false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_above_a_restored_state_and_disk_takes_no_rows_after_a_start() {
+    state_and_disk_from_before_a_compaction("gen-both-old-start", true).await;
 }

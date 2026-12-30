@@ -13,10 +13,15 @@ pub(super) fn free_port_run() -> u16 {
 }
 
 pub(super) fn tcp_free(port: u16) -> bool {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+    listener.is_ok_and(|it| {
+        crate::listener::end_listening(&it);
+        true
+    })
 }
 
 fn udp_free(port: u16) -> bool {
+    drop(crate::test_support::lock_handoff());
     UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
@@ -68,7 +73,9 @@ pub(super) fn agent_with(
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
         keepalive: Default::default(),
     };
-    NodeAgent::new(config, configured)
+    let agent = NodeAgent::new(config, configured);
+    agent.inner.grants.stand_still();
+    agent
 }
 
 /// Place a new shard and return the port its listener bound.
@@ -457,6 +464,7 @@ async fn a_call_in_flight_at_shutdown_finishes() {
     };
     let agent = agent_with(&dir, base, Vec::new(), template);
     assert_eq!(place(&agent, "r0").await, Ok(base));
+    agent.takes_writes_for(&["r0"]);
     let mut client = NodeServiceClient::connect(format!("http://127.0.0.1:{base}"))
         .await
         .unwrap();

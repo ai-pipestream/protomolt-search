@@ -2,7 +2,7 @@
 //! found, and their union.
 
 use super::*;
-use crate::pb::{TermPrefixLookup, TermPrefixMatches};
+use crate::pb::{ExpandTermPrefixResponse, TermPrefixLookup, TermPrefixMatches};
 
 /// Maximum `TermPrefix` constraints accepted on one lexical field per query.
 const MAX_QUERY_PREFIXES: usize = 32;
@@ -143,6 +143,9 @@ impl CoordinatorServiceImpl {
         if unread.is_empty() {
             return Ok(answers);
         }
+        let (unnamed, unread): (Vec<_>, Vec<_>) = unread
+            .into_iter()
+            .partition(|shard| self.pins_no_rows(*shard));
         let ask = |shard, mut client: crate::link::NodeLink| {
             let request = crate::pb::ExpandTermPrefixRequest {
                 visibility: self.document_visibility.clone(),
@@ -153,13 +156,14 @@ impl CoordinatorServiceImpl {
             };
             async move { client.expand_term_prefix(request).await }
         };
-        let replies = self
-            .ask_shards(QueryStage::Lexical, "prefix expansion", unread, ask)
-            .await
-            .map_err(|error| match self.ruled_out {
-                Some(_) => said_of_prefixes(error),
-                None => error,
-            })?;
+        let said = |error| match self.ruled_out {
+            Some(_) => said_of_prefixes(error),
+            None => error,
+        };
+        let asked = self.ask_shards(QueryStage::Lexical, "prefix expansion", unread, ask);
+        let mut replies = asked.await.map_err(said)?;
+        let checked = self.words_at_the_pin(unnamed, lookup).await;
+        replies.extend(checked.map_err(said)?);
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut columns = vec![false; scope.column_count()];
         for (_, reply) in &replies {
@@ -184,6 +188,42 @@ impl CoordinatorServiceImpl {
         }));
         answers.sort_by_key(|(shard, _)| *shard);
         Ok(answers)
+    }
+
+    /// Whether this request pinned `shard` at a version that names no rows. A
+    /// relay has none to name, so it answers every call as it stands now.
+    fn pins_no_rows(&self, shard: usize) -> bool {
+        self.query_read_versions.is_some() && self.pinned_rows(shard).is_none()
+    }
+
+    /// What `shards` find for `lookup`, asked for together with their versions,
+    /// which are to be the pinned ones.
+    async fn words_at_the_pin(
+        &self,
+        shards: Vec<usize>,
+        lookup: &TermPrefixLookup,
+    ) -> Result<Vec<(usize, ExpandTermPrefixResponse)>, Status> {
+        let request = TermStatsRequest {
+            version_only: true,
+            visibility: self.document_visibility.clone(),
+            prefixes: vec![lookup.clone()],
+            ..Default::default()
+        };
+        let mut words = Vec::with_capacity(shards.len());
+        for (shard, told) in self.read_term_stats(&shards, request).await? {
+            crate::visibility::validate_stats_mode(true, &told)?;
+            crate::visibility::validate_prefix_matches(1, &told)?;
+            let found = told.prefix_matches.into_iter().next().unwrap_or_default();
+            let found = ExpandTermPrefixResponse {
+                terms: found.terms,
+                count: found.count,
+                known: found.known,
+                visibility_fingerprint: told.visibility_fingerprint,
+                visibility_columns_known: told.visibility_columns_known,
+            };
+            words.push((shard, found));
+        }
+        Ok(words)
     }
 }
 

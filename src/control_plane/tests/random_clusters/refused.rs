@@ -25,7 +25,7 @@ impl Had {
 
 impl Cluster {
     /// A shard waits for someone to choose a copy only while each copy that is
-    /// there lacks a write that the primary had.
+    /// there lacks a write that the primary had, or could have taken without a lease.
     pub(super) fn assert_refused_copies_lack_writes(&self) {
         let plan = self.plan();
         let is_active = |copy: &&ShardReplicaState| {
@@ -41,6 +41,9 @@ impl Cluster {
             let (primaries, copies): (Vec<_>, Vec<_>) = copies
                 .filter(|copy| copy.shard_id == refused.shard_id)
                 .partition(|copy| copy.role() == ShardReplicaRole::Primary);
+            if self.waits_for_a_lost_writer(primaries[0], &plan) {
+                continue;
+            }
             for copy in copies
                 .into_iter()
                 .filter(|copy| copy.ready)

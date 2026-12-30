@@ -78,7 +78,8 @@ Useful settings:
 - `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
   how every listener notices that a client's machine is gone: it pings each
   connection and closes the ones that do not answer in time. A client that is
-  alive answers by itself, however slowly it reads.
+  alive answers by itself, however slowly it reads. A node pings its control plane
+  in the same way.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall

@@ -61,13 +61,10 @@ impl RelaySignals {
         }
     }
 
-    // fetch_update is deprecated in favor of try_update from Rust 1.99, but the
-    // Pi binaries are built on 1.97, which lacks try_update.
-    #[allow(deprecated)]
     #[cfg(feature = "net")]
     fn accept_seq(&self, seq: u32) -> bool {
         self.last_seq
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 (seq > last).then_some(seq)
             })
             .is_ok()
