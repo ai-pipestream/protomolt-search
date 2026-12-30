@@ -27,7 +27,8 @@ impl NodeAgent {
                 .tcp_nodelay(true);
         let endpoint = crate::http2::calling(endpoint, self.inner.config.keepalive);
         let endpoint = crate::security::secure_endpoint(endpoint)?;
-        let client = ClusterControlClient::new(endpoint.connect_lazy())
+        let channel = crate::http2::dialing(endpoint, self.inner.config.keepalive.timeout);
+        let client = ClusterControlClient::new(channel)
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
             .max_encoding_message_size(crate::MAX_MESSAGE_BYTES);
         *self.inner.control.lock().expect("control lock") = Some(client.clone());

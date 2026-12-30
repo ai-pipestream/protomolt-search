@@ -30,6 +30,35 @@ impl QueryOutcome {
     }
 }
 
+/// An answer that states how complete it is.
+pub(crate) trait StatesOutcome {
+    fn issues(&mut self) -> &mut Vec<QueryIssue>;
+
+    /// How many shards the answer lacks, wholly or in part.
+    fn shards_short(&self) -> u32;
+}
+
+impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.get_mut().issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.get_ref().shards_short()
+    }
+}
+
+/// An answer beside something the caller learns of its search.
+impl<T: StatesOutcome, B> StatesOutcome for (T, B) {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.0.issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.0.shards_short()
+    }
+}
+
 macro_rules! carries_outcome {
     ($($response:ty),* $(,)?) => {$(
         impl $response {
@@ -39,6 +68,19 @@ macro_rules! carries_outcome {
                 self.coverage = Some(outcome.coverage);
                 self.issues = outcome.issues;
                 self.shard_stats = outcome.shard_stats;
+            }
+        }
+
+        impl StatesOutcome for $response {
+            fn issues(&mut self) -> &mut Vec<QueryIssue> {
+                &mut self.issues
+            }
+
+            fn shards_short(&self) -> u32 {
+                let short = |coverage: &QueryCoverage| {
+                    coverage.shards_missing.saturating_add(coverage.shards_partial)
+                };
+                self.coverage.as_ref().map_or(0, short)
             }
         }
     )*};
@@ -60,7 +102,7 @@ pub fn broke_in_transit(status: &Status) -> bool {
     matches!(
         status.code(),
         Code::Unknown | Code::Internal | Code::Cancelled | Code::ResourceExhausted
-    ) && std::error::Error::source(status).is_some()
+    ) && std::error::Error::source(status).is_some_and(|source| !source.is::<BothCopies>())
 }
 
 /// The code a failed shard call counts under: its own, or UNAVAILABLE for
@@ -166,6 +208,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::PrunedByDroppedRows
             | QueryIssueReason::RowsComingBack
             | QueryIssueReason::BackendOutOfDate
+            | QueryIssueReason::StartedOver
     )
 }
 
@@ -376,17 +419,39 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
         None if primary.code() == busy && replica.code() == busy => busy,
         None => Code::Unavailable,
     };
-    Status::new(
+    let mut both = Status::new(
         code,
         format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
-    )
+    );
+    both.set_source(std::sync::Arc::new(BothCopies));
+    both
+}
+
+/// The source of an error that stands for both copies of a shard.
+#[derive(Debug)]
+struct BothCopies;
+
+impl std::fmt::Display for BothCopies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("both copies of the shard failed")
+    }
+}
+
+impl std::error::Error for BothCopies {}
+
+/// Whether `error` came from [`both_failed`], so no copy is left to ask.
+pub(crate) fn is_of_both_copies(error: &Status) -> bool {
+    std::error::Error::source(error).is_some_and(|source| source.is::<BothCopies>())
 }
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose
-/// replica answered for it is not one, nor is one that answers without rows
-/// it is still bringing back.
+/// replica answered for it is not one, nor is one whose failure started the
+/// search over, nor one that answers without rows it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
-    issue.shard.is_some() && !is_by_replica(issue) && !lacks_rows(issue)
+    issue.shard.is_some()
+        && !is_by_replica(issue)
+        && issue.reason != QueryIssueReason::StartedOver as i32
+        && !lacks_rows(issue)
 }
 
 /// Whether `issue` names a shard whose replica answered for it.

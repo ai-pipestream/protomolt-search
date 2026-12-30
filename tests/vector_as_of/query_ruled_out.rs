@@ -62,6 +62,7 @@ pub(super) fn of_blue(mut query: QueryRequest) -> QueryRequest {
 pub(super) fn shapes() -> Vec<(&'static str, QueryRequest)> {
     let shapes = of_text().into_iter().chain(of_vectors_and_filters());
     let shapes = shapes
+        .chain(queries())
         .chain(super::documents::of_groups())
         .chain(super::documents::of_whole_documents())
         .chain(super::boolean::of_clauses())

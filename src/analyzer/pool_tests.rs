@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use super::pool::runtime_channel_pool;
-use super::shared_channel;
+use super::pool::{channel, runtime_channel_pool};
+
+fn nobody() -> turbo_client::RemoteEndpointConfig {
+    turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12345")
+}
 
 #[test]
 fn runtime_shutdown_releases_even_an_unpolled_pool_owner() {
@@ -13,7 +16,7 @@ fn runtime_shutdown_releases_even_an_unpolled_pool_owner() {
         let first = runtime_channel_pool().unwrap();
         let second = runtime_channel_pool().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-        let _channel = shared_channel("http://127.0.0.1:12345").unwrap();
+        let _channel = channel(&nobody()).unwrap();
         assert_eq!(first.lock().unwrap().len(), 1);
         Arc::downgrade(&first)
     });
@@ -27,7 +30,28 @@ fn runtime_shutdown_releases_even_an_unpolled_pool_owner() {
 
 #[test]
 fn channels_outside_a_runtime_refuse_instead_of_panicking() {
-    let error = shared_channel("http://127.0.0.1:12345").unwrap_err();
+    let error = channel(&nobody()).unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("Tokio runtime"));
+}
+
+/// The channels to the other servers are well, and dialing them anew costs time.
+#[tokio::test]
+async fn only_the_channels_of_an_unhealthy_server_are_dropped() {
+    let other = turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12346");
+    let left = || runtime_channel_pool().unwrap().lock().unwrap().len();
+    // TLS or the caller can name the same server in other ways.
+    for named in [
+        "http://127.0.0.1:12345",
+        "127.0.0.1:12345",
+        "https://127.0.0.1:12345/",
+    ] {
+        channel(&nobody()).unwrap();
+        channel(&other).unwrap();
+        assert_eq!(left(), 2);
+        let before = super::turbo_pool_generation();
+        super::evict_unhealthy_turbo_channel(named);
+        assert_eq!(left(), 1, "{named}");
+        assert!(super::turbo_pool_generation() > before);
+    }
 }

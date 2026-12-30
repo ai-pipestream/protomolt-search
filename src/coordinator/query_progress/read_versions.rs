@@ -393,6 +393,9 @@ impl CoordinatorServiceImpl {
         pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
+        if let Some(scope) = &self.request_scope {
+            scope.reads_copies(&pinned.node_addrs);
+        }
         pinned.query_read_versions =
             Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
         (pinned, reads)
@@ -512,7 +515,7 @@ impl CoordinatorServiceImpl {
             }
             let mut client = self.node_client(&self.node_addrs[shard])?;
             let request = self.stats_request_of(shard, version.clone());
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call(shard, deadline).dispensable();
             let read = async move {
                 let call = client.term_stats(request);
                 asked.answer("statistics version", call).await

@@ -96,6 +96,14 @@ enum QueryIssueReason {
   // last catch-up. One issue for each such shard, at the first stage that the
   // replica answered, and none beside `REPLICA_FAILOVER` of that shard.
   QUERY_ISSUE_REASON_REPLICA_ANSWERED = 16;
+  // A copy of the shard failed in the middle of the search, and the search ran
+  // a second time with the shard's other copy, once and within the request's
+  // own time limit. One issue for each such shard: `target` is the copy that
+  // failed and `detail` its error. The rows are of the second run alone and
+  // complete, unless another issue names a shard the answer lacks: when the
+  // second run failed too, a request that accepts a partial answer gets the
+  // first one's.
+  QUERY_ISSUE_REASON_STARTED_OVER = 17;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;

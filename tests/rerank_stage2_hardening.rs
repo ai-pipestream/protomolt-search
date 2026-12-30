@@ -3,6 +3,7 @@
 //! commensurate Stage-2 score pools, and remote tie-break / indented snippets.
 #![cfg(feature = "net")]
 
+use pipestream_search::analyzer::RemoteClient;
 use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, TURBO_ANALYSIS_BACKEND},
@@ -26,7 +27,7 @@ use pipestream_search::{
 };
 use std::sync::Arc;
 use tonic::{Code, Request, Status};
-use turbo_client::{RemoteClient, RemoteEndpointConfig, RemotePriority};
+use turbo_client::{RemoteEndpointConfig, RemotePriority};
 
 const DIM: usize = 32;
 const QUERY_TEXT: &str = "maritime appellate constitutional jurisdiction";

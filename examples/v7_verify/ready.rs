@@ -83,9 +83,9 @@ pub async fn ready_only(
         eprintln!("--ready-only needs --wait-ready=<seconds>");
         return Ok(2);
     }
-    let channel = match security.endpoint(coord)?.connect().await {
+    let channel = match security.dial(coord).await {
         Ok(channel) => channel,
-        Err(e) => return not_serving_yet_or_fatal(Box::new(e)),
+        Err(e) => return not_serving_yet_or_fatal(e),
     };
     let mut client = SearchServiceClient::with_interceptor(channel, security.bearer());
     match wait(&mut client, expect_shards, wait_ready).await {

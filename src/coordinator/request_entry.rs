@@ -172,16 +172,9 @@ impl CoordinatorServiceImpl {
         let Some(entered) = self.enter_request(asks, grpc_budget)? else {
             return Box::pin(body(self.clone())).await;
         };
-        let scope = Arc::clone(entered.entered()?);
-        let _results = scope.until_answered();
-        let work = Box::pin(body(entered));
-        match tokio::time::timeout_at(scope.query_deadline(), work).await {
-            Ok(answer) => answer.map_err(crate::query_status::passed_on),
-            Err(_) => Err(Status::deadline_exceeded(format!(
-                "the query exceeded its {}ms timeout",
-                scope.budget().as_millis()
-            ))),
-        }
+        let until = entered.entered()?.query_deadline();
+        let work = Box::pin(body(entered.clone()));
+        entered.answer_by(until, work).await
     }
 
     /// What the shards of this request did. A request no shard answered

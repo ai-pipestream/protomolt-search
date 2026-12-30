@@ -95,8 +95,8 @@ impl FleetReadiness {
 
     /// True when `error`, from connecting to the coordinator or from its
     /// `ClusterHealth` call, says only that the coordinator is not serving
-    /// yet: the connection was refused, or the call came back
-    /// `Unavailable`. Every other failure (credentials the coordinator
+    /// yet: the connection was refused or not answered in time, or
+    /// the call came back `Unavailable`. Every other failure (credentials the coordinator
     /// refuses, a TLS handshake that fails, a malformed request) will
     /// fail the same way on the next attempt.
     pub fn coordinator_not_serving_yet(error: &(dyn std::error::Error + 'static)) -> bool {
@@ -106,7 +106,11 @@ impl FleetReadiness {
                 return status.code() == tonic::Code::Unavailable;
             }
             if let Some(io) = current.downcast_ref::<std::io::Error>() {
-                return io.kind() == std::io::ErrorKind::ConnectionRefused;
+                let not_yet = [
+                    std::io::ErrorKind::ConnectionRefused,
+                    std::io::ErrorKind::TimedOut,
+                ];
+                return not_yet.contains(&io.kind());
             }
             cause = current.source();
         }
@@ -311,11 +315,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_refused_connection_or_unavailable_call_is_worth_another_attempt() {
+    fn only_a_missing_answer_or_an_unavailable_call_is_worth_another_attempt() {
         use std::io::{Error as Io, ErrorKind};
         let socket = |kind| Wrapped(Box::new(Wrapped(Box::new(Io::new(kind, "socket")))));
         let not_yet = FleetReadiness::coordinator_not_serving_yet;
         assert!(not_yet(&socket(ErrorKind::ConnectionRefused)));
+        assert!(not_yet(&socket(ErrorKind::TimedOut)));
         assert!(not_yet(&tonic::Status::unavailable("starting")));
         assert!(!not_yet(&socket(ErrorKind::InvalidData)), "a TLS failure");
         assert!(!not_yet(&tonic::Status::unauthenticated("bad token")));
