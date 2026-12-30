@@ -5,7 +5,7 @@ use super::gone_tests::two_copies_of;
 use super::lifecycle_tests::{agent_over, channel_to, ScriptedPlane};
 use super::NodeAgent;
 use crate::pb::cluster_control_server::ClusterControlServer;
-use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
+use crate::pb::{ClusterPlan, ReplacedShard, ShardReplicaRole, ShardReplicaState};
 
 /// A registered agent of node `a` over a scripted plane, and a round: the plane
 /// answers with `plan`, and the round returns what the node reported.
@@ -90,4 +90,37 @@ async fn the_give_up_mark_stays_over_a_start_and_goes_with_the_removal() {
     agent.forget_removal("s0").unwrap();
     assert!(!agent.is_given_up("s0") && !agent.removal("s0").unwrap().exists());
     std::fs::remove_dir_all(&data_dir).unwrap();
+}
+
+/// A split has replaced the shard, and the plane still names the copy here as one that
+/// it keeps, with rows of another shard. An operator's give-up is the only thing that
+/// ends that, so the node tells it once, and nothing of a removal of its own.
+#[tokio::test]
+async fn a_leftover_that_is_given_up_is_reported() {
+    for by_operator in [false, true] {
+        let (agent, plane) = agent(&format!("given-up-leftover-{by_operator}")).await;
+        let data_dir = agent.inner.config.data_dir.clone();
+        match by_operator {
+            true => give_up_copy(&data_dir, "", "s0").unwrap(),
+            false => agent.record_removal("s0").unwrap(),
+        }
+        let plan = ClusterPlan {
+            replaced_shards: vec![ReplacedShard {
+                shard_id: "s0".into(),
+                generation: 3,
+                hash_hi: 9,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let said = round(&agent, &plane, &plan).await;
+        let said: Vec<_> = said
+            .iter()
+            .map(|it| (it.shard_id.as_str(), it.generation, it.hash_hi, it.given_up))
+            .collect();
+        let expected = by_operator.then_some(("s0", 3, 9, true));
+        assert_eq!(said, Vec::from_iter(expected));
+        assert!(!agent.removal("s0").unwrap().exists());
+        std::fs::remove_dir_all(&data_dir).unwrap();
+    }
 }

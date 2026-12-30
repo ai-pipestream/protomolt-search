@@ -123,8 +123,12 @@ impl Pair {
         let config = shard_config(Some(self.dir.join(index)));
         let node = NodeServiceImpl::open(config, None).unwrap();
         wait_for_the_plan("s0", Some((0, u64::MAX)), &node);
+        self.is_a(node).await
+    }
+
+    /// The node `a` around this shard. Its other files are where they were.
+    async fn is_a(&self, node: NodeServiceImpl) -> NodeAgent {
         let (addr, _) = crate::harness::serve_node(node.clone()).await;
-        // Its other files are where they were.
         let a = configured(self.dir.join("a"), &self.plane, node, addr);
         a.register().await.unwrap();
         a
@@ -203,7 +207,10 @@ async fn an_empty_shard_takes_nothing_from_its_good_copy() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     let it = Pair::new("image", 2).await;
-    let again = it.starts_again("empty").await;
+    // This one opens its shard without a look at the plan.
+    let config = shard_config(Some(it.dir.join("empty")));
+    let empty = NodeServiceImpl::open(config, None).unwrap();
+    let again = it.is_a(empty).await;
     writes_to(&again, "of a client").await.unwrap();
     let empty = again.served("s0").unwrap();
     let as_new = Default::default();
