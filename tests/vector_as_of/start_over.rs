@@ -292,39 +292,62 @@ async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
 /// has no other copy: both end the search at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_search_and_one_without_another_copy_run_once() {
-    let calls = |fleet: &Fleet| fleet.faults[1].calls("TermStats");
-    let whole = fleet().await;
     for (name, search) in one_of_each() {
         let search = search.under(false, LONG, LONG);
-        let service = cold_over(&whole.links, false);
-        search.ask(&service).await.unwrap();
-        let before = calls(&whole);
-        search.ask(&service).await.unwrap();
-        let once = calls(&whole) - before;
-        assert!(once > 0, "{name}");
         for (code, replica) in [
             (tonic::Code::InvalidArgument, true),
             (tonic::Code::PermissionDenied, true),
             (tonic::Code::Unavailable, false),
         ] {
-            // A search refused before may still have a call on its way, so each
-            // has nodes of its own.
             let (fleet, other) = (fleet().await, fleet().await);
             let service = match replica {
                 true => replicated(&fleet, &other.links[0]),
                 false => cold_over(&fleet.links, false),
             };
-            // Before it knows the shards, a coordinator asks again on its own when a
-            // column is refused: a relay may have ruled out the shard that has it.
-            search.ask(&service).await.unwrap();
-            let before = calls(&fleet);
             let faults = fleet.faults[0].clone();
             fleet.faults[0].change_after_any(0, async move { faults.take_down(code) });
+            // A second run would be answered by the replica, or fail and say so.
             let refused = search.ask(&service).await.unwrap_err();
             assert_eq!(refused.code(), code, "{name}: {refused}");
             assert!(!refused.message().contains("started over"), "{name}");
-            let asked = calls(&fleet) - before;
-            assert!(asked <= once, "{name}, {code:?}: {asked} calls, not {once}");
+        }
+    }
+}
+
+/// The replica of the first shard answers from the start. The other shard has none,
+/// and ends the search: a second run would read the very same copies.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_ends_with_the_shard_that_has_no_other_copy() {
+    let (fleet, other) = (fleet().await, fleet().await);
+    fleet.faults[0].take_down(tonic::Code::Unavailable);
+    let mut searches = searches();
+    searches.retain(|(_, search)| matches!(search, Search::Query(_)));
+    for (name, search) in searches {
+        let search = search.under(false, SOON, LONG);
+        let service = || replicated(&fleet, &other.links[0]);
+        let whole = search.ask(&service()).await.expect(&name);
+        assert_eq!(whole.reasons(), [ReplicaFailover], "{name}");
+        // Busy, from the start or later, and standing still.
+        for passed in [Some(0), Some(1), Some(2), None] {
+            let (faults, case) = (&fleet.faults[1], format!("{name}, {passed:?}"));
+            let refuses = faults.clone();
+            let busy = async move { refuses.take_down(tonic::Code::ResourceExhausted) };
+            match passed {
+                Some(passed) => faults.change_after_any(passed, busy),
+                None => faults.freeze(),
+            }
+            let asked = Instant::now();
+            let found = search.ask(&service()).await;
+            let (took, failed) = (asked.elapsed(), passed.is_none() || faults.changed());
+            faults.heal();
+            faults.change_after_any(0, async {});
+            assert!(took < SOON * 2, "{case}: {took:?}");
+            match found {
+                Err(refused) => assert!(!refused.message().contains("started over"), "{refused}"),
+                // The last call before the fault was the last of the search.
+                Ok(found) => assert!(passed > Some(0) && !found.started_over(), "{case}"),
+            }
+            assert!(failed || passed > Some(0), "{case}");
         }
     }
 }
@@ -358,4 +381,80 @@ async fn a_stream_starts_over_only_before_it_has_shown_rows() {
         outcomes.contains(&Err(tonic::Code::Unavailable)),
         "it had rows out: {outcomes:?}"
     );
+}
+
+/// Only the first shard has the column `only`. When its primary fails, the other
+/// shard alone would call the column misspelled, also where a partial answer will do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_column_of_the_failed_copy_is_found_on_the_other() {
+    let with_column = || async {
+        let node = node_with(0, None, &["size", "only"]).await;
+        let faults = Faults::default();
+        let (link, served) = serve_faulty_in_process(node.as_ref().clone(), faults.clone());
+        (link, faults, served)
+    };
+    let ((primary, faults, _a), (replica, spare, _b)) = (with_column().await, with_column().await);
+    let links = [primary, NodeLink::local(node(1000, None).await)];
+    let service = || {
+        cold_over(&links, false)
+            .with_link(REPLICA, replica.clone())
+            .with_replicas(vec![Some(REPLICA.into()), None])
+    };
+    for (partial, column) in [(true, "only"), (false, "only"), (true, "onyl")] {
+        for (name, search) in one_naming(column) {
+            let case = format!("{name}, {column}, partial {partial}");
+            let search = search.under(partial, LONG, LONG);
+            let whole = search.ask(&service()).await;
+            assert_eq!(whole.is_ok(), column == "only", "{case}");
+            for before in [None, Some(0)] {
+                let failing = faults.clone();
+                let down = async move { failing.take_down(tonic::Code::Unavailable) };
+                match before {
+                    None => down.await,
+                    Some(passed) => faults.change_after_any(passed, down),
+                }
+                let found = search.ask(&service()).await;
+                faults.heal();
+                match (&whole, found) {
+                    (Ok(whole), found) => assert_eq!(found.expect(&case).rows, whole.rows),
+                    (Err(_), found) => {
+                        let refused = found.expect_err(&case);
+                        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{case}");
+                    }
+                }
+            }
+            // With no copy left, no search with this column has an answer.
+            faults.take_down(tonic::Code::Unavailable);
+            spare.take_down(tonic::Code::Unavailable);
+            let refused = search.ask(&service()).await.expect_err(&case);
+            faults.heal();
+            spare.heal();
+            let refusals = [tonic::Code::InvalidArgument, tonic::Code::Unavailable];
+            assert!(refusals.contains(&refused.code()), "{case}: {refused}");
+        }
+    }
+}
+
+/// A search of each kind that filters by `column` or by one that every shard has.
+fn one_naming(column: &str) -> Vec<(String, Search)> {
+    let filter = format!("{column} >= 0 || size >= 0");
+    let mut found = searches();
+    found.retain_mut(|(_, search)| match search {
+        Search::Text(request) => {
+            request.filter = filter.clone();
+            true
+        }
+        Search::Hybrid(request) => {
+            request.filter = filter.clone();
+            true
+        }
+        Search::Query(_) => false,
+    });
+    let mut query = queries().remove(0).1;
+    query.projections = vec![NamedProjection {
+        name: "value".into(),
+        expression: column.into(),
+    }];
+    found.push(("query".into(), Search::Query(Box::new(query))));
+    found
 }

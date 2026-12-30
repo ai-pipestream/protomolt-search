@@ -289,10 +289,13 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
 
 - It happens once. A second run that fails too ends the search: with the first
   run's partial answer if it had one, and otherwise with its error, which names
-  both failures.
+  both failures. When the second run hears every shard and refuses the request
+  as invalid, that is the error.
 - It happens only when a copy failed: the errors a replica may answer for,
   listed above. A refused request, a moved version or an error of the
-  coordinator's own ends the search at once.
+  coordinator's own ends the search at once. A column that no shard knows is
+  refused only once the shard that failed was asked too: when a search went on
+  without that shard, it starts over before it calls the column misspelled.
 - A search that accepts a partial answer starts over as well, so it lacks a
   shard only when both copies failed. A shard that has no replica and was lost
   stays out of the second run, so it is not waited for again.

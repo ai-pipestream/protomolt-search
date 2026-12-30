@@ -50,6 +50,7 @@ impl RequestScope {
         state.shards_held = false;
         state.every_row_needed = false;
         state.lexical_basis = None;
+        state.copies.forget_run();
         #[cfg(feature = "net")]
         state.behind_backend.fill(false);
         state.retained.clear();

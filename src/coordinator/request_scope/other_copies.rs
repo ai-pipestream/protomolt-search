@@ -12,6 +12,8 @@ pub(super) struct CopiesRead {
     /// The address each shard is read at.
     read: Vec<String>,
     failed: Vec<FailedCopy>,
+    /// The shards the run could not go on without when their copy failed.
+    needed: Vec<usize>,
 }
 
 struct FailedCopy {
@@ -25,6 +27,7 @@ impl CopiesRead {
         Self {
             read: primaries.to_vec(),
             failed: Vec::new(),
+            needed: Vec::new(),
         }
     }
 
@@ -33,6 +36,19 @@ impl CopiesRead {
     pub(super) fn failed(&mut self, shard: usize, error: &Status) {
         let address = self.read[shard].clone();
         self.note(shard, address, error);
+    }
+
+    /// As [`Self::failed`], for a shard whose failure ends the run.
+    pub(super) fn ended_by(&mut self, shard: usize, error: &Status) {
+        self.failed(shard, error);
+        if replica_may_answer(error) {
+            self.needed.push(shard);
+        }
+    }
+
+    /// The run is dropped and another begins on the same copies.
+    pub(super) fn forget_run(&mut self) {
+        self.needed.clear();
     }
 
     /// The primary of `shard` failed and its replica answered.
@@ -112,6 +128,22 @@ impl RequestScope {
             }
         }
         others
+    }
+
+    /// Whether a second run that reads `others` may have what this one lacked: a
+    /// shard it went on without or, when a copy's error `ended` it, every shard whose
+    /// failure did. A replica that answered already in this run adds nothing.
+    pub(in crate::coordinator) fn gains_from(&self, others: &[OtherCopy], ended: bool) -> bool {
+        let state = self.state();
+        let is_lost =
+            |shard: usize| matches!(state.shards[shard], Coverage::Partial | Coverage::Missing);
+        let has_other = |shard: usize| others.iter().any(|other| other.shard == shard);
+        let needed = state.copies.needed.iter().copied();
+        let mut needed = needed.filter(|shard| !is_lost(*shard)).peekable();
+        match ended && needed.peek().is_some() {
+            true => needed.all(has_other),
+            false => others.iter().any(|other| is_lost(other.shard)),
+        }
     }
 
     /// The scope of this request's second run, which reads `others`. It has

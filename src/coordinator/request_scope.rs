@@ -363,7 +363,7 @@ impl RequestScope {
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.state().copies.failed(shard, error);
+        self.state().copies.ended_by(shard, error);
         let reason = shard_reason(error);
         let ended_by_its_caller = self.policy.without_query_timeout
             && reason == QueryIssueReason::ShardTimeout

@@ -50,34 +50,46 @@ impl CoordinatorServiceImpl {
             Err(_) => until,
         };
         let work = Box::pin(body(second.clone()));
-        let second = second.answer_by(until, work).await;
-        self.better_of(first, second, &others)
+        let answer = second.answer_by(until, work).await;
+        match answer {
+            // Every shard was heard: the request itself is at fault.
+            Err(refused)
+                if refused.code() == tonic::Code::InvalidArgument
+                    && !second.entered()?.any_lost() =>
+            {
+                Err(refused)
+            }
+            answer => self.better_of(first, answer, &others),
+        }
     }
 
     /// This request on the other copies of the shards that failed it, and those
     /// copies. None when no copy failed, when no other is left, or when `error`,
-    /// which ended the first run, is not a copy's own.
+    /// which ended the first run, has nothing to do with it.
     fn with_other_copies(
         &self,
         error: Option<&Status>,
     ) -> Result<Option<(Vec<OtherCopy>, Self)>, Status> {
         let scope = self.entered()?;
-        let ended = match error {
-            None => scope.any_lost(),
-            Some(error) => replica_may_answer(error) && !is_stale_stats(error),
+        // A run that went on without a shard has a partial answer, or refused a
+        // column that perhaps only that shard knows.
+        let went_on = match error {
+            None => true,
+            Some(error) => error.code() == tonic::Code::InvalidArgument,
         };
+        let copy_failed = |error| replica_may_answer(error) && !is_stale_stats(error);
+        let may_help = went_on || error.is_some_and(copy_failed);
         // Rows that a client was shown are not taken back without a word: such
         // a stream ends as its first run did.
         let shown = self
             .query_progress
             .as_ref()
             .is_some_and(|it| it.has_shown());
-        if !ended || shown || Instant::now() >= scope.query_deadline() {
+        if !may_help || shown || Instant::now() >= scope.query_deadline() {
             return Ok(None);
         }
         let others = scope.other_copies(&self.replica_addrs);
-        let regains = error.is_some() || others.iter().any(|other| scope.is_lost(other.shard));
-        if others.is_empty() || !regains {
+        if !scope.gains_from(&others, !went_on) {
             return Ok(None);
         }
         let mut second = self.clone();
