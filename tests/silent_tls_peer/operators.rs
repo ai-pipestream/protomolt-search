@@ -55,7 +55,7 @@ async fn a_cutover_ends() {
         shards: vec![ShardMapShard {
             addr: source.into(),
             replica: None,
-            slot_offset: 0,
+            slot_offset: Some(0),
             slot_limit: None,
             hash_lo: Some(0),
             hash_hi: Some(u64::MAX),
@@ -73,6 +73,7 @@ async fn a_cutover_ends() {
         source_hash_hi: u64::MAX,
         source_wal_generation: 1,
         source_clock: 0,
+        source_slot_offset: Some(0),
         source_log_id: "log".into(),
         old_topology_generation: 1,
         new_topology_generation: 2,
