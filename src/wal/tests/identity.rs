@@ -72,3 +72,42 @@ fn a_log_and_its_copy_part_at_their_first_records() {
     assert!(!log.manifest().holds_position(&second, 1));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Restarts with no record between them draw no identity; the next record
+/// draws one, and the log keeps the identity before it once.
+#[test]
+fn restarts_without_a_record_draw_no_identity() {
+    let dir = tempdir("restarts");
+    let mut log = WalWriter::create(&dir.join("log"), manifest(4)).unwrap();
+    log.append(delete(0)).unwrap();
+    log.flush().unwrap();
+    let (first, generation) = (log.log_id().to_string(), log.dir().to_path_buf());
+    drop(log);
+    for _ in 0..3 {
+        let log = reopened(&generation);
+        assert_eq!(log.log_id(), first);
+        assert!(log.earlier().is_empty());
+    }
+    let mut log = reopened(&generation);
+    log.append(delete(1)).unwrap();
+    log.flush().unwrap();
+    let ids: Vec<_> = log.earlier().iter().map(|it| it.log_id.as_str()).collect();
+    assert_eq!(ids, [first.as_str()]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A log keeps the last identities only: a reader in an older one is refused.
+#[test]
+fn a_log_keeps_its_last_identities() {
+    let mut held = manifest(4);
+    let mut drawn = Vec::new();
+    for end_clock in 1..=(EARLIER_LOGS as u64 + 3) {
+        drawn.push(held.log_id.clone());
+        held.renew_log_id(end_clock).unwrap();
+    }
+    assert_eq!(held.earlier.len(), EARLIER_LOGS);
+    assert!(!held.holds_position(&drawn[2], 3), "an identity it let go");
+    assert!(held.holds_position(&drawn[3], 4));
+    let last = drawn.last().unwrap();
+    assert!(held.holds_position(last, EARLIER_LOGS as u64 + 3));
+}

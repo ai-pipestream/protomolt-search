@@ -298,6 +298,8 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
             false => ShardReplicaRole::Replica as i32,
         };
     }
+    // The copy reports before it leads, to a plane that answers now.
+    crate::node_agent::takeover_report_tests::with_a_plane(agent);
     agent.settle_moves(&plan).await.unwrap();
     running.write_to_source().await.unwrap();
     running.stop().await;

@@ -126,6 +126,8 @@ fn index_only_snapshot_cannot_import_or_overwrite_source_ownership() {
         wal_high_watermark: 0,
         wal_clocked: false,
         wal_log_id: String::new(),
+        wal_earlier_logs: Vec::new(),
+        wal_took_in: Vec::new(),
         wal_first_log_id: String::new(),
         artifacts: vec![],
     };

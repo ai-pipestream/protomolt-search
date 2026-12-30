@@ -1,26 +1,14 @@
 //! Batch and single-text embedding with a configured local bundle or remote model.
 
-#[cfg(feature = "net")]
-use std::collections::HashMap;
-#[cfg(feature = "net")]
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Arc, Mutex, OnceLock,
-};
-
 use tonic::Status;
 
 #[cfg(feature = "net")]
-use super::pool::{remote_client_for, turbo_pool_generation};
+use super::embed_remote;
 #[cfg(not(feature = "net"))]
 use super::status::sidecar_needs_net;
 #[cfg(feature = "net")]
-use super::status::{client_err_to_status, inspect_remote_client_err, inspect_remote_status};
-#[cfg(feature = "net")]
 use super::DEFAULT_EMBED_MODEL;
 use super::{AnalysisBackend, RemoteCallOptions};
-#[cfg(feature = "net")]
-use crate::turbo_bridge::embed::{unit_rows, EmbedRole};
 use crate::turbo_bridge::embed::{BatchEmbedder, EmbedOptions, RemoteBatchEmbedder};
 use crate::turbo_bridge::tensor::OwnedMatrix;
 
@@ -46,6 +34,16 @@ pub async fn embed_text_with_options(
     text: &str,
     options: &RemoteCallOptions,
 ) -> Result<Vec<f32>, Status> {
+    let (vector, _) = embed_text_with_model(addr, text, options).await?;
+    Ok(vector)
+}
+
+/// [`embed_text_with_options`], and the model that made this very vector.
+pub async fn embed_text_with_model(
+    addr: &str,
+    text: &str,
+    options: &RemoteCallOptions,
+) -> Result<(Vec<f32>, EmbedderIdentity), Status> {
     if text.is_empty() {
         require_provider(addr)?;
         return Err(Status::invalid_argument("empty text"));
@@ -54,11 +52,11 @@ pub async fn embed_text_with_options(
         call: options.clone(),
         ..Default::default()
     };
-    let matrix = embed_texts_with_options(addr, &[text], &options).await?;
+    let (matrix, model) = embed_texts(addr, &[text], &options).await?;
     if !matrix.empty_rows().is_empty() {
         return Err(Status::failed_precondition("embedding pooled to zero"));
     }
-    Ok(matrix.data().to_vec())
+    Ok((matrix.data().to_vec(), model))
 }
 
 /// Embed a batch with the configured local bundle or in one remote `ModelInfer` call:
@@ -69,6 +67,15 @@ pub async fn embed_texts_with_options(
     texts: &[&str],
     options: &EmbedOptions,
 ) -> Result<OwnedMatrix, Status> {
+    let (matrix, _) = embed_texts(addr, texts, options).await?;
+    Ok(matrix)
+}
+
+async fn embed_texts(
+    addr: &str,
+    texts: &[&str],
+    options: &EmbedOptions,
+) -> Result<(OwnedMatrix, EmbedderIdentity), Status> {
     let backend = require_provider(addr)?;
     if texts.is_empty() {
         return Err(Status::invalid_argument("embed batch is empty"));
@@ -76,15 +83,16 @@ pub async fn embed_texts_with_options(
     match backend {
         #[cfg(feature = "local-core")]
         AnalysisBackend::Turbo => {
-            local::configured(options)
-                .await?
-                .embed_batch(texts, options)
-                .await
+            let engine = local::configured(options).await?;
+            let matrix = engine.embed_batch(texts, options).await?;
+            Ok((matrix, local_identity(addr, &engine)?))
         }
-        AnalysisBackend::Sidecar(endpoint) => {
-            RemoteBatchEmbedder::new(endpoint)
-                .embed_batch(texts, options)
-                .await
+        #[cfg(feature = "net")]
+        AnalysisBackend::Sidecar(endpoint) => embed_remote::embed(&endpoint, texts, options).await,
+        #[cfg(not(feature = "net"))]
+        AnalysisBackend::Sidecar(_) => {
+            let _ = options;
+            Err(sidecar_needs_net(addr))
         }
         _ => Err(missing_bundle()),
     }
@@ -121,16 +129,10 @@ pub async fn embedder_identity(
                 ..Default::default()
             })
             .await?;
-            reported(
-                addr,
-                EmbedderIdentity {
-                    model: engine.model_id(),
-                    dims: u32::try_from(engine.dim()).unwrap_or(0),
-                },
-            )
+            local_identity(addr, &engine)
         }
         #[cfg(feature = "net")]
-        AnalysisBackend::Sidecar(_) => reported(addr, remote_identity(addr, options).await?),
+        AnalysisBackend::Sidecar(_) => embed_remote::identity(addr, options).await,
         #[cfg(not(feature = "net"))]
         AnalysisBackend::Sidecar(_) => {
             let _ = options;
@@ -140,10 +142,22 @@ pub async fn embedder_identity(
     }
 }
 
+#[cfg(feature = "local-core")]
+fn local_identity(
+    addr: &str,
+    engine: &crate::turbo_bridge::embed::LocalBatchEmbedder,
+) -> Result<EmbedderIdentity, Status> {
+    let identity = EmbedderIdentity {
+        model: engine.model_id(),
+        dims: u32::try_from(engine.dim()).unwrap_or(0),
+    };
+    reported(addr, identity)
+}
+
 /// A provider identity with both a model id and a width, or the error
 /// naming what it reported.
 #[cfg_attr(not(any(feature = "net", feature = "local-core")), allow(dead_code))]
-fn reported(addr: &str, identity: EmbedderIdentity) -> Result<EmbedderIdentity, Status> {
+pub(super) fn reported(addr: &str, identity: EmbedderIdentity) -> Result<EmbedderIdentity, Status> {
     if identity.model.trim().is_empty() || identity.dims == 0 {
         return Err(Status::failed_precondition(format!(
             "the embedding provider at {addr} reports model {:?} at {} dimensions; \
@@ -152,27 +166,6 @@ fn reported(addr: &str, identity: EmbedderIdentity) -> Result<EmbedderIdentity, 
         )));
     }
     Ok(identity)
-}
-
-#[cfg(feature = "net")]
-async fn remote_identity(
-    addr: &str,
-    options: &RemoteCallOptions,
-) -> Result<EmbedderIdentity, Status> {
-    let (clean_addr, model_name, _) = parse_embed_endpoint(addr);
-    let remote = remote_client_for(&clean_addr, options)?;
-    let any_bundle = turbo_client::IndexGenerationHandshake {
-        analysis: None,
-        bundle: None,
-    };
-    let (spec, _) = remote
-        .verify_model_handshake(&model_name, &any_bundle)
-        .await
-        .map_err(|e| inspect_remote_client_err(&clean_addr, e))?;
-    Ok(EmbedderIdentity {
-        model: spec.model_id,
-        dims: spec.dim,
-    })
 }
 
 impl BatchEmbedder for RemoteBatchEmbedder {
@@ -195,7 +188,8 @@ impl BatchEmbedder for RemoteBatchEmbedder {
         }
         #[cfg(feature = "net")]
         {
-            embed_remote(addr, texts, options.role, &options.call).await
+            let (matrix, _) = embed_remote::embed(addr, texts, options).await?;
+            Ok(matrix)
         }
     }
 }
@@ -212,191 +206,6 @@ fn require_provider(addr: &str) -> Result<AnalysisBackend, Status> {
         AnalysisBackend::Sidecar(_) => Ok(backend),
         _ => Err(missing_bundle()),
     }
-}
-
-#[cfg(feature = "net")]
-async fn embed_remote(
-    addr: &str,
-    texts: &[&str],
-    role: EmbedRole,
-    options: &RemoteCallOptions,
-) -> Result<OwnedMatrix, Status> {
-    let (clean_addr, model_name, uri_handshake) = parse_embed_endpoint(addr);
-    let (remote, generation) = remote_for_generation(&clean_addr, options)?;
-    let expected_dim = if let Some(hs) = options
-        .expected_handshake
-        .as_ref()
-        .or(uri_handshake.as_ref())
-    {
-        if hs.bundle.is_some() {
-            let result = remote.verify_model_handshake(&model_name, hs).await;
-            invalidate_cached_model(&clean_addr, &model_name);
-            result
-                .map_err(|e| inspect_remote_client_err(&clean_addr, e))?
-                .0
-                .dim
-        } else {
-            0
-        }
-    } else {
-        enforce_tofu_remote_model_handshake(
-            &clean_addr,
-            &model_name,
-            &remote,
-            generation,
-            options.timeout,
-        )
-        .await?
-    };
-    let prio = if options.interactive {
-        turbo_client::RemotePriority::Interactive
-    } else {
-        turbo_client::RemotePriority::Bulk
-    };
-    let (flat, dim) = remote
-        .embed_texts(&model_name, texts, role, prio, options.timeout)
-        .await
-        .map_err(|e| inspect_remote_client_err(&clean_addr, e))?;
-    if expected_dim != 0 && dim != expected_dim as usize {
-        return Err(Status::failed_precondition(format!(
-            "embedding response dimension {dim} differs from model metadata {expected_dim}"
-        )));
-    }
-    unit_rows(flat, texts.len(), dim)
-}
-
-#[cfg(feature = "net")]
-fn remote_for_generation(
-    addr: &str,
-    options: &RemoteCallOptions,
-) -> Result<(super::RemoteClient, u64), Status> {
-    loop {
-        let generation = turbo_pool_generation();
-        let remote = remote_client_for(addr, options)?;
-        if generation == turbo_pool_generation() {
-            return Ok((remote, generation));
-        }
-    }
-}
-
-#[cfg(feature = "net")]
-#[derive(Default)]
-struct VerifiedModel {
-    dim: u32,
-    fingerprint: Option<turbo_client::BundleScoringFingerprint>,
-    verified: Option<(u64, tokio::runtime::Id, u64)>,
-    endpoint: Option<turbo_client::RemoteEndpointConfig>,
-}
-
-#[cfg(feature = "net")]
-#[derive(Default)]
-struct ModelEntry {
-    state: tokio::sync::Mutex<VerifiedModel>,
-    recheck: AtomicU64,
-}
-
-#[cfg(feature = "net")]
-type ModelCache = Mutex<HashMap<(String, String), Arc<ModelEntry>>>;
-
-#[cfg(feature = "net")]
-static PINNED_REMOTE_MODELS: OnceLock<ModelCache> = OnceLock::new();
-
-#[cfg(feature = "net")]
-fn invalidate_cached_model(addr: &str, model: &str) {
-    if let Some(cache) = PINNED_REMOTE_MODELS.get() {
-        if let Some(entry) = cache
-            .lock()
-            .expect("pinned remote models poisoned")
-            .get(&(addr.to_owned(), model.to_owned()))
-        {
-            entry.recheck.fetch_add(1, Ordering::AcqRel);
-        }
-    }
-}
-
-#[cfg(feature = "net")]
-async fn enforce_tofu_remote_model_handshake(
-    clean_addr: &str,
-    model_name: &str,
-    remote: &super::RemoteClient,
-    generation: u64,
-    timeout: Option<std::time::Duration>,
-) -> Result<u32, Status> {
-    let entry = PINNED_REMOTE_MODELS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("pinned remote models poisoned")
-        .entry((clean_addr.to_owned(), model_name.to_owned()))
-        .or_default()
-        .clone();
-    let verify = verify_cached_model(&entry, model_name, remote, generation);
-    let result = match timeout {
-        Some(timeout) => tokio::time::timeout(timeout, verify)
-            .await
-            .unwrap_or_else(|_| Err(Status::deadline_exceeded("model handshake timed out"))),
-        None => verify.await,
-    };
-    result.map_err(|status| inspect_remote_status(clean_addr, status))
-}
-
-#[cfg(feature = "net")]
-async fn verify_cached_model(
-    entry: &ModelEntry,
-    model_name: &str,
-    remote: &super::RemoteClient,
-    generation: u64,
-) -> Result<u32, Status> {
-    let runtime = tokio::runtime::Handle::try_current()
-        .map_err(|_| Status::failed_precondition("remote embedding requires a Tokio runtime"))?
-        .id();
-    let mut cached = entry.state.lock().await;
-    let recheck = entry.recheck.load(Ordering::Acquire);
-    if cached.verified == Some((generation, runtime, recheck))
-        && cached
-            .endpoint
-            .as_ref()
-            .is_some_and(|cfg| same_endpoint_identity(cfg, remote.config()))
-    {
-        return Ok(cached.dim);
-    }
-    let expected = turbo_client::IndexGenerationHandshake {
-        analysis: None,
-        bundle: cached.fingerprint,
-    };
-    match remote.verify_model_handshake(model_name, &expected).await {
-        Ok((spec, fingerprint)) => {
-            if fingerprint.sha256 != [0; 32] {
-                cached.dim = spec.dim;
-                cached.fingerprint = Some(fingerprint);
-                cached.verified = Some((generation, runtime, recheck));
-                cached.endpoint = Some(remote.config().clone());
-            }
-            Ok(spec.dim)
-        }
-        Err(error) => {
-            let status = client_err_to_status(error);
-            if status.code() == tonic::Code::Unimplemented && cached.fingerprint.is_none() {
-                Ok(0)
-            } else {
-                Err(status)
-            }
-        }
-    }
-}
-
-#[cfg(feature = "net")]
-fn same_endpoint_identity(
-    a: &turbo_client::RemoteEndpointConfig,
-    b: &turbo_client::RemoteEndpointConfig,
-) -> bool {
-    if a.endpoint != b.endpoint || a.bearer_token != b.bearer_token {
-        return false;
-    }
-    #[cfg(feature = "tls")]
-    if a.tls != b.tls {
-        return false;
-    }
-    true
 }
 
 #[cfg(feature = "net")]

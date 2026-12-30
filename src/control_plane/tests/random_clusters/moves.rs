@@ -148,6 +148,7 @@ impl Cluster {
                 log_id: std::mem::take(&mut position.log_id),
                 end_clock: Some(position.clock),
                 clock: Some(0),
+                earlier: Vec::new(),
             }));
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
