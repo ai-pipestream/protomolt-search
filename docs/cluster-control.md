@@ -593,12 +593,14 @@ So a node takes the rows of clients only for the shards that its lease names
 A shard with one copy does not stop. Nobody can take it over, and the right to it
 outlasts the lease (`WriteGrant.outlasts_lease`). As soon as another copy exists or
 is to be made, the next lease no longer says so. The node names the last lease that
-it has heard with each renewal (`grants_revision`). Until the plane has heard that
+it has heard with each renewal (`grants_revision`), and one that takes this back it
+names at once, in another renewal. Until the plane has heard that
 one named, no other copy takes over, also when the node's lease has ended: the plan
 says that it has to come back first. That can be a node that died in the moment
 between the plan for the second copy and its next lease. When it is gone for good, a
 node with its id and an empty disk says so: it no longer goes by that lease from its
-first renewal on, and `give-up-copy` lets the other copy take over.
+first renewal on, and `give-up-copy` lets the other copy take over. Without such a
+node, stop the old one for certain and force the copy in with `ForcePromoteReplica`.
 
 The plane keeps what it has granted in its state. After a start it counts each lease
 from then on anew, because it cannot know how long it was away. So a takeover can

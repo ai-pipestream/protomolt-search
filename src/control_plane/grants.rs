@@ -96,7 +96,8 @@ impl DurableControlPlane {
              more writes"
         } else if grant.outlasting.is_some() {
             "it had the only copy when the plane last heard of it, so it goes on without a lease. \
-             It has to come back first"
+             It has to come back first. If it is gone for good, force a copy in its place with \
+             ForcePromoteReplica"
         } else {
             return None;
         };
