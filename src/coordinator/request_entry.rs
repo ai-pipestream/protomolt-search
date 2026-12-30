@@ -115,6 +115,11 @@ impl CoordinatorServiceImpl {
         RequestPolicy::resolve(asks, self.limits, self.allow_partial_results, grpc_budget)
     }
 
+    fn new_scope(&self, policy: RequestPolicy) -> RequestScope {
+        let (primaries, ledger) = (self.node_addrs.clone(), Arc::clone(&self.health));
+        RequestScope::new(policy, primaries, ledger).beside(&self.replica_addrs)
+    }
+
     /// The clone a public request runs on, carrying its scope. `None` when
     /// this clone already serves a request: a route called from inside a
     /// request reports to that request's scope.
@@ -128,11 +133,7 @@ impl CoordinatorServiceImpl {
         }
         let policy = self.request_policy(asks, grpc_budget)?;
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         Ok(Some(scoped))
     }
 
@@ -143,11 +144,7 @@ impl CoordinatorServiceImpl {
         let shard_timeout = self.limits.shard_timeout;
         let policy = RequestPolicy::relayed(allow_partial, shard_timeout, parent_waits);
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         scoped
     }
 

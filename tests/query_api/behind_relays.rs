@@ -77,7 +77,7 @@ fn ways(fleet: &FaultyFleet, stream: bool) -> [(&'static str, CoordinatorService
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Search {
+pub(super) enum Search {
     Vector,
     Dense,
     Filtered,
@@ -90,7 +90,7 @@ enum Search {
     Bm25,
 }
 
-const SEARCHES: [Search; 10] = [
+pub(super) const SEARCHES: [Search; 10] = [
     Search::Vector,
     Search::Dense,
     Search::Filtered,
@@ -109,11 +109,11 @@ const WORDS: &str = "document 6";
 
 /// What an answer has to say whichever way it came.
 #[derive(Debug, PartialEq)]
-struct Answer {
-    rows: Vec<(u64, u32)>,
+pub(super) struct Answer {
+    pub(super) rows: Vec<(u64, u32)>,
     status: i32,
     /// The shards that answered, and those that did not.
-    shards: (u32, u32),
+    pub(super) shards: (u32, u32),
     /// The nodes it names as lost.
     lost: Vec<String>,
 }
@@ -129,11 +129,11 @@ impl Search {
     }
 
     /// How many rows an answer of so many shards has.
-    fn rows_of(self, shards: usize) -> usize {
+    pub(super) fn rows_of(self, shards: usize) -> usize {
         (shards * SHARD_DOCS).min(self.k() as usize)
     }
 
-    async fn ask(
+    pub(super) async fn ask(
         self,
         over: &CoordinatorServiceImpl,
         vector: &[f32],

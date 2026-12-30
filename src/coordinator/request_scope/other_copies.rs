@@ -203,11 +203,16 @@ impl RequestScope {
         for other in others {
             state.copies.read[other.shard] = other.address.clone();
         }
+        let mut copied = self.copied.clone();
+        for other in others {
+            copied[other.shard] = false;
+        }
         let scope = Self {
             policy: self.policy,
             fanout_deadline: self.fanout_deadline,
             query_deadline: self.query_deadline,
             primaries: self.primaries.clone(),
+            copied,
             ledger: std::sync::Arc::clone(&self.ledger),
             state: std::sync::Mutex::new(state),
             results: std::sync::Mutex::default(),
