@@ -4,8 +4,10 @@ mod fold;
 mod percentiles;
 
 use self::fold::AggregateFold;
-use super::shard_asks::known_without;
 use super::*;
+use crate::pb::AggregateShardResponse;
+
+type AggregateTask = tokio::task::JoinHandle<Result<AggregateShardResponse, Status>>;
 
 impl CoordinatorServiceImpl {
     /// Fan out an aggregation across shards and merge exact partials in shard
@@ -61,7 +63,7 @@ impl CoordinatorServiceImpl {
                 restrict_doc_ids: doc_ids.is_some(),
             };
             let client = self.node_client(node);
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
@@ -71,6 +73,26 @@ impl CoordinatorServiceImpl {
                 }),
             ));
         }
+        let (responses, away) = self.aggregate_answers(tasks).await?;
+        let folded = self.merge_aggregate_responses(
+            filters,
+            compiled,
+            mask.as_ref(),
+            responses,
+            PercentileScope::Ids(doc_ids),
+        );
+        self.known_without(folded.await, away, |reader| async move {
+            reader.fanout_aggregate(filters, compiled, doc_ids).await
+        })
+        .await
+    }
+
+    /// The shards' answers to `tasks`, beside the error of one this request goes
+    /// on without.
+    async fn aggregate_answers(
+        &self,
+        tasks: Vec<(usize, AggregateTask)>,
+    ) -> Result<(Vec<(usize, AggregateShardResponse)>, Option<Status>), Status> {
         let mut responses = Vec::with_capacity(tasks.len());
         let mut away = None;
         for (shard, task) in tasks {
@@ -81,14 +103,7 @@ impl CoordinatorServiceImpl {
                 responses.push((shard, answer));
             }
         }
-        let folded = self.merge_aggregate_responses(
-            filters,
-            compiled,
-            mask.as_ref(),
-            responses,
-            PercentileScope::Ids(doc_ids),
-        );
-        known_without(folded.await, away)
+        Ok((responses, away))
     }
 
     /// The merge of the shards' folds (`AggregateShard` answers, or the

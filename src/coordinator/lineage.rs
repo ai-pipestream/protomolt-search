@@ -129,7 +129,7 @@ impl CoordinatorServiceImpl {
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard,
                 requested,

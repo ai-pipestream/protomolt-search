@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
-use crate::pb::{CommitReplacementsRequest, DeleteDocumentsRequest, Replacement};
+use crate::compaction::{CommitFault, FAIL_COMMIT};
+use crate::pb::{
+    CommitReplacementsRequest, CompactShardRequest, DeleteDocumentsRequest, Replacement,
+};
 use crate::replication::LiveChild;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
@@ -324,6 +327,102 @@ async fn a_source_with_a_deleted_row_is_not_fenced() {
     let fence = split.source.node.ingest_fence();
     assert_eq!((fence, split.state.fenced), (None, false));
     add_document(&mut client, ROWS).await.unwrap();
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Leave a compaction of `node` with its last step undone.
+async fn compact_halfway(node: &NodeServiceImpl) {
+    let node = node.clone();
+    let compacting = tokio::task::spawn_blocking(move || {
+        FAIL_COMMIT.with(|fail| fail.set(Some(CommitFault::Removal)));
+        let failed = node.compact_shard(&CompactShardRequest::default());
+        assert_eq!(FAIL_COMMIT.with(std::cell::Cell::take), None);
+        failed.unwrap_err();
+    });
+    compacting.await.unwrap();
+}
+
+/// The split finishes the compaction, or it would follow a log that the next start of
+/// its source removes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_finishes_a_compaction_before_it_reads_the_log() {
+    let dir = directory("halfway-compaction");
+    let source = source(&dir).await;
+    let node = source.node.clone();
+    let agent = agent_over(&dir, source);
+    compact_halfway(&node).await;
+    let planned = planned("a", 1);
+    let mut split = opened(&agent, &planned).await.unwrap();
+    agent.build_split_children(&mut split).await.unwrap();
+    assert!(crate::node::read_shard(&node.state)
+        .pending_compaction
+        .is_none());
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A newer generation than the live one is on disk, as a compaction that failed
+/// can leave: a copy of the log with a delete the live log does not have. The
+/// split reads the generation the settle step named, so its children have every
+/// row, not the copy's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_reads_the_generation_the_settle_step_names() {
+    let dir = directory("newer-generation-on-disk");
+    let source = source(&dir).await;
+    let node = source.node.clone();
+    let agent = agent_over(&dir, source);
+    let live = crate::node::read_shard(&node.state)
+        .wal
+        .as_ref()
+        .unwrap()
+        .dir()
+        .to_path_buf();
+    let name = live.file_name().unwrap().to_str().unwrap();
+    let number: u64 = name.strip_prefix("gen-").unwrap().parse().unwrap();
+    let newer = live.with_file_name(format!("gen-{:06}", number + 1));
+    std::fs::create_dir_all(&newer).unwrap();
+    for entry in std::fs::read_dir(&live).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), newer.join(entry.file_name())).unwrap();
+    }
+    let manifest = crate::wal::read_manifest(&newer).unwrap();
+    let mut copy = crate::wal::WalWriter::resume(&newer, manifest).unwrap();
+    let delete = crate::pb::wal::LoggedDeleteDocument { doc_id: 0 };
+    copy.append(crate::pb::wal::wal_record::Op::DeleteDocument(delete))
+        .unwrap();
+    copy.flush().unwrap();
+    drop(copy);
+    let planned = planned("a", 1);
+    let mut split = opened(&agent, &planned).await.unwrap();
+    agent.build_split_children(&mut split).await.unwrap();
+    let live = split.state.live.as_ref().unwrap();
+    assert_eq!(live.source_wal_generation, number);
+    agent.tail_children(&mut split).await.unwrap();
+    assert_drains(&agent, &mut split, ROWS).await;
+    agent.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A client that has sent a document and not its vector yet can still send the vector
+/// after a split has finished a compaction of the shard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_that_finishes_a_compaction_leaves_an_open_row_open() {
+    let dir = directory("open-row-compacted");
+    let source = source(&dir).await;
+    let (node, addr) = (source.node.clone(), source.addr.clone());
+    let agent = agent_over(&dir, source);
+    compact_halfway(&node).await;
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    add_document(&mut client, ROWS).await.unwrap();
+    let waits = tick(&agent).await;
+    add_vector(&mut client, ROWS).await.unwrap();
+    let waits = waits.unwrap_err();
+    assert!(waits.contains("has no vector yet"), "{waits}");
+    let planned = planned("a", 1);
+    let mut split = opened(&agent, &planned).await.unwrap();
+    agent.tail_children(&mut split).await.unwrap();
+    assert_drains(&agent, &mut split, ROWS + 1).await;
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

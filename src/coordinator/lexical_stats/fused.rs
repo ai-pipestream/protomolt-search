@@ -174,7 +174,10 @@ impl CoordinatorServiceImpl {
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
                 if self.stats_are_shared(i) {
-                    let cached = self.stats_cache.lookup_fused_scoped(i, stats_fields, scope);
+                    let kept = self.kept_counts(i);
+                    let kept = kept.and_then(|kept| kept.fused(stats_fields, scope));
+                    let cached = kept
+                        .or_else(|| self.stats_cache.lookup_fused_scoped(i, stats_fields, scope));
                     *share = cached.and_then(|share| {
                         let epoch = self.claim_at_pin(i, share.epoch)?;
                         Some(crate::stats_cache::FusedShare { epoch, ..share })

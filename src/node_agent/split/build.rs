@@ -181,7 +181,11 @@ impl NodeAgent {
             .iter()
             .map(|child| child.slot_offset)
             .collect();
-        let generation = crate::reshard::resolve_gen(&crate::wal::wal_dir(&source.index))?;
+        let node = source.node.clone();
+        let generation = tokio::task::spawn_blocking(move || node.settle_log_for_copy())
+            .await
+            .map_err(|e| format!("settle the source log: {e}"))?
+            .map_err(|status| format!("settle the source log: {}", status.message()))?;
         let template = &self.inner.config.template;
         let analysis_addr = template.analysis_addr.clone().ok_or_else(|| {
             "the node has no analysis backend; a split rebuilds the children's postings".to_string()
