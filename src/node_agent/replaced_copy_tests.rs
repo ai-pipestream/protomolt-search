@@ -327,12 +327,13 @@ async fn a_plane_without_the_note_or_the_shard_does_not_open_a_replaced_copy() {
     on_record_as_primary(&mut it.control(), "s0", "a").await;
     it.a.run_once().await.unwrap();
     let _ = it.a.report_all().await;
-    it.clock.restore(&with_a_split(&it.clock.backup(), "a"));
+    it.record_of_the_plane
+        .restore(&with_a_split(&it.record_of_the_plane.backup(), "a"));
     rounds(&[&it.a], 3).await;
     it.c.register().await.unwrap();
     it.c.run_once().await.unwrap();
     assert!(it.c.placed("s0").unwrap().replaced, "c is not closed");
-    let mut state: Value = serde_json::from_str(&it.clock.backup()).unwrap();
+    let mut state: Value = serde_json::from_str(&it.record_of_the_plane.backup()).unwrap();
     state["replicas"]
         .as_object_mut()
         .unwrap()
@@ -342,7 +343,7 @@ async fn a_plane_without_the_note_or_the_shard_does_not_open_a_replaced_copy() {
         .unwrap()
         .retain(|it| it["shard_id"] != "s0");
     state["replaced"] = json!([]);
-    it.clock.restore(&state.to_string());
+    it.record_of_the_plane.restore(&state.to_string());
     for _ in 0..40 {
         it.c.register().await.unwrap();
     }

@@ -252,7 +252,7 @@ async fn a_node_replaced_under_the_same_name_starts_a_log_no_copy_stands_in() {
     let plan = reconcile(&c.control).await;
     assert_ne!(role(&plan, "s0", "b"), "primary");
     assert!(
-        refusals(&plan).contains("not comparable"),
+        refusals(&plan).contains("does not place"),
         "{}",
         refusals(&plan)
     );

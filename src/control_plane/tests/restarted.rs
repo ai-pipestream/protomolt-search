@@ -18,6 +18,7 @@ fn at(log_id: &str, clock: u64, earlier: &[(&str, u64)]) -> LogPosition {
                 end_clock: *end_clock,
             })
             .collect(),
+        took_in: Vec::new(),
     }
 }
 
@@ -116,6 +117,7 @@ fn compacted(lineage: bool) -> LogPosition {
             earlier,
         }),
         earlier: Vec::new(),
+        took_in: Vec::new(),
     }
 }
 

@@ -72,15 +72,7 @@ impl NodeAgent {
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
             // after this, no client has written to it before the image is there.
-            let refused = match self.plan().await {
-                Ok(now) if self.is_primary_of(shard_id, &now) => Some(format!(
-                    "the copy of shard {shard_id:?} here has become the primary; it keeps what it \
-                     has"
-                )),
-                Ok(now) => is_taken_back(action, &now),
-                Err(error) => Some(error),
-            };
-            if let Some(refused) = refused {
+            if let Some(refused) = self.no_longer_wanted(action).await {
                 image.discard().await;
                 return Err(refused);
             }
@@ -129,6 +121,19 @@ impl NodeAgent {
             }
         })?;
         Ok(())
+    }
+
+    /// Why the image for `action` is no longer wanted, asked of the plane now:
+    /// the copy here has become the primary, or the plane took the action back.
+    async fn no_longer_wanted(&self, action: &PlacementAction) -> Option<String> {
+        let shard_id = &action.shard_id;
+        match self.plan().await {
+            Ok(now) if self.is_primary_of(shard_id, &now) => Some(format!(
+                "the copy of shard {shard_id:?} here has become the primary; it keeps what it has"
+            )),
+            Ok(now) => is_taken_back(action, &now),
+            Err(error) => Some(error),
+        }
     }
 
     /// Let the copy follow before an image goes over it, when `plan` may still

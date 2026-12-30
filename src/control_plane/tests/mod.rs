@@ -93,6 +93,7 @@ fn replica_state(
             log_id: "log-a".into(),
             made_from: None,
             earlier: Vec::new(),
+            took_in: Vec::new(),
         }),
         ..Default::default()
     }
@@ -228,6 +229,7 @@ fn action_output(
             log_id: format!("log-{shard_id}"),
             made_from: None,
             earlier: Vec::new(),
+            took_in: Vec::new(),
         }),
         ..Default::default()
     }

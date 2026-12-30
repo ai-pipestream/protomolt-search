@@ -23,6 +23,7 @@ fn before(clock: u64) -> LogPosition {
         log_id: "before".into(),
         made_from: None,
         earlier: Vec::new(),
+        took_in: Vec::new(),
     }
 }
 
@@ -33,6 +34,7 @@ fn after(clock: u64, made_from: Option<LogOrigin>) -> LogPosition {
         log_id: "after".into(),
         made_from,
         earlier: Vec::new(),
+        took_in: Vec::new(),
     }
 }
 
@@ -261,6 +263,7 @@ fn copies_in_logs_that_do_not_compare_are_named_and_not_chosen() {
             earlier: Vec::new(),
         }),
         earlier: Vec::new(),
+        took_in: Vec::new(),
     };
     let plan = lost_primary(after(8, Some(ORIGIN())), [("c", before(15)), ("d", d)], &[]);
     let wanted = PlacementActionKind::PromoteReplica as i32;

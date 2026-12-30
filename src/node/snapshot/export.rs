@@ -191,8 +191,6 @@ impl NodeServiceImpl {
         })
     }
 
-    /// Sealed immutable segments of the shard: the catalog's parts, zero
-    /// for a heap store or an empty shard.
     /// Write down that the shard has every record of `logs`, each up to its end
     /// (`WalManifest::took_in`).
     #[cfg(feature = "net")]
@@ -207,6 +205,8 @@ impl NodeServiceImpl {
             .map_err(|error| format!("name the logs that the shard has taken in: {error}"))
     }
 
+    /// Sealed immutable segments of the shard: the catalog's parts, zero
+    /// for a heap store or an empty shard.
     pub fn immutable_segments(&self) -> u32 {
         let guard = read_shard(&self.state);
         match guard.bm25.as_ref() {

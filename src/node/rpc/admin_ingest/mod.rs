@@ -67,25 +67,7 @@ impl NodeServiceImpl {
         let guard = read_shard(&self.state);
         let (num_vectors, document_slots) = guard.vector_and_document_slots();
         let (dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
-            match guard.index.as_ref() {
-                Some(index) => {
-                    let descriptor = index.descriptor();
-                    (
-                        index.dim_opt().unwrap_or(0) as u32,
-                        index.bits_per_dimension().unwrap_or(self.config.bit_width) as u32,
-                        descriptor.backend_kind,
-                        descriptor.scoring_fingerprint,
-                        format!("{:?}", descriptor.quality_contract).to_ascii_lowercase(),
-                    )
-                }
-                None => (
-                    0,
-                    self.config.bit_width as u32,
-                    self.config.vector_backend.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+            self.vector_shape(&guard);
         let bm25_docs = guard.bm25.as_ref().map_or(0, Bm25Shard::doc_count);
         let exact_vector_rows = guard.exact_vectors.as_ref().map_or(0, |s| s.len() as u64);
         let exact_vectors_available = exact_vectors_available(&guard);
@@ -141,6 +123,31 @@ impl NodeServiceImpl {
             plan_refused: self.plan_refused().unwrap_or_default(),
             follow_turn: self.follow_turn().unwrap_or(0),
         }))
+    }
+
+    /// The vector shape health states: dimension, bits per dimension, backend
+    /// kind, scoring fingerprint and quality contract, or the configured
+    /// backend and bit width while the shard has no index.
+    fn vector_shape(&self, guard: &ShardState) -> (u32, u32, String, String, String) {
+        match guard.index.as_ref() {
+            Some(index) => {
+                let descriptor = index.descriptor();
+                (
+                    index.dim_opt().unwrap_or(0) as u32,
+                    index.bits_per_dimension().unwrap_or(self.config.bit_width) as u32,
+                    descriptor.backend_kind,
+                    descriptor.scoring_fingerprint,
+                    format!("{:?}", descriptor.quality_contract).to_ascii_lowercase(),
+                )
+            }
+            None => (
+                0,
+                self.config.bit_width as u32,
+                self.config.vector_backend.clone(),
+                String::new(),
+                String::new(),
+            ),
+        }
     }
 
     pub(super) async fn handle_get_vector_backend(
