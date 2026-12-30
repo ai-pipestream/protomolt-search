@@ -6,7 +6,7 @@ use super::closed_tests::over;
 use super::host::node_health;
 use super::lead_tests::{started_again, two_copies};
 use super::lifecycle_tests::channel_to;
-use super::moves_tests::{on_record_as_primary, Move, Writes};
+use super::moves_tests::{lose, on_record_as_primary, Move, Writes};
 use super::split::retry_tests::{add_rows, agent_with, directory};
 use super::takeover_tests::texts_at;
 use super::NodeAgent;
@@ -217,11 +217,26 @@ async fn a_copy_past_a_restart_states_the_identity_before_it() {
     it.ended();
 }
 
+/// How `a` is lost after `copier` has its row.
+#[derive(Clone, Copy, PartialEq)]
+enum Loss {
+    /// `c` and `d` renew their leases.
+    PrimaryOnly,
+    /// Only `c` renews: `d` is lost with `a`.
+    PrimaryAndD,
+}
+
 /// `a` leads, `c` and `d` have level copies. With `restart`, `a` starts again
 /// and leads. It takes a row that its client is told of, `copier` copies that
-/// row and reports, and `a` is lost before its next report. The copy with the
-/// row takes over, not the other one.
-async fn the_copy_with_a_row_of_a_lost_primary_takes_over(tag: &str, restart: bool, copier: &str) {
+/// row and reports, and `a` is lost before its next report, with `d` as `loss`
+/// says. The copy with the row takes over, not the other one: at once when its
+/// node is there, and once it is back when it was lost with `a`.
+async fn the_copy_with_a_row_of_a_lost_primary_takes_over(
+    tag: &str,
+    restart: bool,
+    copier: &str,
+    loss: Loss,
+) {
     let it = Move::to_come(tag, Writes::AsRouted, 3).await;
     it.c.set_before_complete(None);
     let dir = directory(&format!("{tag}-d"));
@@ -257,8 +272,16 @@ async fn the_copy_with_a_row_of_a_lost_primary_takes_over(tag: &str, restart: bo
         has(&copier, &row).await,
         "{tag}: the copy did not get the row"
     );
-    it.lose(&a).await;
-    let now = it.primary().await;
+    let now = match loss {
+        Loss::PrimaryOnly => {
+            lose(&it.record_of_the_plane, &a, &[&it.c, &d]).await;
+            it.primary().await
+        }
+        Loss::PrimaryAndD => {
+            it.lose(&a).await;
+            d_comes_back(&it, &d, tag, copier.node_id() == "d").await
+        }
+    };
     if restart {
         a.stop();
     }
@@ -274,11 +297,32 @@ async fn the_copy_with_a_row_of_a_lost_primary_takes_over(tag: &str, restart: bo
     );
 }
 
+/// `d` was lost with the primary. With the row (`has_row`), it holds the
+/// takeover back until it is back and reports; without, `c` takes over at
+/// once. The primary after that.
+async fn d_comes_back(it: &Move, d: &NodeAgent, tag: &str, has_row: bool) -> String {
+    let plan = it.plan().await;
+    let refused = plan.refused_actions.iter().find(|it| {
+        it.kind == crate::pb::PlacementActionKind::PromoteReplica as i32
+            && it.reason.contains("the copy on node \"d\", expired at")
+    });
+    assert_eq!(refused.is_some(), has_row, "{tag}: {plan:?}");
+    if !has_row {
+        return it.primary().await;
+    }
+    assert_eq!(it.primary().await, "a", "{tag}");
+    d.register().await.unwrap();
+    d.report_all().await.unwrap();
+    it.reconcile().await;
+    it.primary().await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn after_a_restart_the_copy_with_the_row_takes_over() {
     for copier in ["c", "d"] {
         let tag = format!("restart-row-{copier}");
-        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, true, copier).await;
+        let loss = Loss::PrimaryOnly;
+        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, true, copier, loss).await;
     }
 }
 
@@ -286,7 +330,20 @@ async fn after_a_restart_the_copy_with_the_row_takes_over() {
 async fn without_a_restart_the_copy_with_the_row_takes_over() {
     for copier in ["c", "d"] {
         let tag = format!("steady-row-{copier}");
-        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, false, copier).await;
+        let loss = Loss::PrimaryOnly;
+        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, false, copier, loss).await;
+    }
+}
+
+/// The copy with the row is lost with the primary: no copy takes over until
+/// it is back, and then it does. When the lost one lacks the row, the other
+/// takes over at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_lost_with_the_row_takes_over_once_it_is_back() {
+    for (restart, copier) in [(false, "d"), (true, "d"), (false, "c")] {
+        let tag = format!("lost-row-{restart}-{copier}");
+        let loss = Loss::PrimaryAndD;
+        the_copy_with_a_row_of_a_lost_primary_takes_over(&tag, restart, copier, loss).await;
     }
 }
 

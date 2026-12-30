@@ -1,0 +1,134 @@
+//! A copy on an expired node that reported further than every candidate holds
+//! the takeover back until its node comes back, unless an operator forces one.
+
+use crate::pb::ClusterPlan;
+
+use super::*;
+
+/// Every lease here ends at 10_000; a node that renews at 5_000 keeps its own.
+const AFTER_THE_LEASES: u64 = 10_101;
+
+fn plane() -> DurableControlPlane {
+    DurableControlPlane::in_memory(ControlPolicy {
+        lease_ms: 10_000,
+        replication_factor: 3,
+        ..Default::default()
+    })
+}
+
+/// s0 as `role` at clock `clock` of WAL generation 1 of `log`, with as many rows.
+fn copy(role: ShardReplicaRole, clock: u64, log: &str) -> ShardReplicaState {
+    let mut copy = replica_state("s0", role, clock, 1, 0..=u64::MAX);
+    if let Some(position) = copy.log_position.as_mut() {
+        position.log_id = log.into();
+    }
+    copy
+}
+
+fn renew(plane: &DurableControlPlane, lease: &NodeLease, now: u64) {
+    super::promotion::renew(plane, lease, now);
+}
+
+/// a leads at clock 15 of log-a, c reports `c`, d reports `d`. Only c renews,
+/// so a and d are lost together.
+fn lost_with(c: ShardReplicaState, d: ShardReplicaState) -> (DurableControlPlane, ClusterPlan) {
+    let plane = plane();
+    let [a, nc, nd] =
+        ["a", "c", "d"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+    report_replica(&plane, &nc, c, 0);
+    report_replica(&plane, &nd, d, 0);
+    plane.reconcile(false, 0).unwrap();
+    renew(&plane, &nc, 5_000);
+    let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+    (plane, plan)
+}
+
+fn primary_of(plan: &ClusterPlan) -> &str {
+    let mut copies = plan.replicas.iter();
+    let primary = copies.find(|copy| copy.role() == ShardReplicaRole::Primary);
+    &primary.unwrap().node_id
+}
+
+fn promote_refusal(plan: &ClusterPlan) -> Option<&str> {
+    let mut refused = plan.refused_actions.iter();
+    let refusal = refused.find(|it| it.kind == PlacementActionKind::PromoteReplica as i32);
+    refusal.map(|it| it.reason.as_str())
+}
+
+/// d reported five records past the primary's last report and past c, then
+/// its node expired with a's: the plane promotes no one, and says why. Once d
+/// is back and reports, it takes over without an operator.
+#[test]
+fn a_lost_copy_with_more_holds_the_takeover_back_until_it_is_back() {
+    let replica = ShardReplicaRole::Replica;
+    let (plane, plan) = lost_with(copy(replica, 15, "log-a"), copy(replica, 20, "log-a"));
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    for part in [
+        "the copy on node \"c\" has every record",
+        "the copy on node \"d\", expired at unix ms 10000",
+        "reported 5 records and 5 rows past it (20 rows against 15)",
+        "ForcePromoteReplica",
+    ] {
+        assert!(reason.contains(part), "{part:?} in {reason}");
+    }
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    report_replica(&plane, &d, copy(replica, 20, "log-a"), 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "d");
+    assert_eq!(promote_refusal(&plan), None);
+}
+
+/// Only the primary is lost and the copies are level: one takes over at once.
+#[test]
+fn level_copies_take_over_as_soon_as_the_primary_is_lost() {
+    let plane = plane();
+    let [a, nc, nd] =
+        ["a", "c", "d"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+    report_replica(&plane, &nc, copy(ShardReplicaRole::Replica, 15, "log-a"), 0);
+    report_replica(&plane, &nd, copy(ShardReplicaRole::Replica, 15, "log-a"), 0);
+    plane.reconcile(false, 0).unwrap();
+    renew(&plane, &nc, 5_000);
+    renew(&plane, &nd, 5_000);
+    let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+    assert_ne!(primary_of(&plan), "a");
+    assert_eq!(promote_refusal(&plan), None);
+}
+
+/// A lost copy that has only as much as c holds nothing back.
+#[test]
+fn a_lost_copy_with_no_more_holds_nothing_back() {
+    let replica = ShardReplicaRole::Replica;
+    let (_, plan) = lost_with(copy(replica, 15, "log-a"), copy(replica, 15, "log-a"));
+    assert_eq!(primary_of(&plan), "c");
+    assert_eq!(promote_refusal(&plan), None);
+}
+
+/// A lost copy that its node removed, or gave up, holds nothing back.
+#[test]
+fn a_removed_or_given_up_copy_holds_nothing_back() {
+    let replica = ShardReplicaRole::Replica;
+    for given_up in [false, true] {
+        let gone = ShardReplicaState {
+            ready: false,
+            removed: true,
+            given_up,
+            ..copy(replica, 20, "log-a")
+        };
+        let (_, plan) = lost_with(copy(replica, 15, "log-a"), gone);
+        assert_eq!(primary_of(&plan), "c", "given up: {given_up}");
+        assert_eq!(promote_refusal(&plan), None);
+    }
+}
+
+/// A lost copy in a log that the primary's last report does not place
+/// through it holds nothing back.
+#[test]
+fn a_lost_copy_in_another_log_holds_nothing_back() {
+    let replica = ShardReplicaRole::Replica;
+    let (_, plan) = lost_with(copy(replica, 15, "log-a"), copy(replica, 90, "log-x"));
+    assert_eq!(primary_of(&plan), "c");
+    assert_eq!(promote_refusal(&plan), None);
+}

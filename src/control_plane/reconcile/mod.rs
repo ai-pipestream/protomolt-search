@@ -1,5 +1,6 @@
 //! Reconciliation: derive the desired routes and queue the actions toward them.
 
+mod absent;
 mod given_up;
 mod placement;
 mod rebalance;

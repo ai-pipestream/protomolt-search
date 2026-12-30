@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use tonic::Status;
 
+use super::absent::has_all_of;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredLogPosition, StoredNodeState, StoredRefusal,
@@ -224,7 +225,9 @@ impl DurableControlPlane {
         }
         let candidates: Vec<&StoredReplica> = Self::candidates(state, shard_id).collect();
         let stays = |copy: &StoredReplica| crate::control_plane::replaced::stays(state, copy);
-        (!candidates.is_empty()).then(|| caught_up_replica(primary, &candidates, stays))
+        let chosen =
+            (!candidates.is_empty()).then(|| caught_up_replica(primary, &candidates, stays));
+        chosen.map(|chosen| super::absent::unless_held_back(state, primary, chosen))
     }
 
     fn primary_on_record<'a>(state: &'a StoredState, shard_id: &str) -> Option<&'a StoredReplica> {
@@ -461,18 +464,6 @@ fn reserve_split_ranges(
             primary.shard_id
         )
     })
-}
-
-/// Whether the copy `one` has every record that `other` has. A copy in the
-/// log of the primary's last report `target` has that log's earlier
-/// identities, so one that stands in such an identity compares with it.
-fn has_all_of(one: &StoredReplica, other: &StoredReplica, target: &StoredLogPosition) -> bool {
-    match (&one.log_position, &other.log_position) {
-        (Some(one), Some(other)) => {
-            (one.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
-        }
-        _ => false,
-    }
 }
 
 /// The replica to promote in place of `primary`: of the `candidates` whose
