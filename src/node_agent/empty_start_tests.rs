@@ -258,6 +258,18 @@ async fn a_new_shard_that_gets_a_backup_goes_on() {
     }
 }
 
+/// It is the shard of its image, and has none yet.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_waits_for_its_first_image_names_no_first_log() {
+    let it = Pair::new("waits", 2).await;
+    assert!(!it.record_of("c").await.first_log_id.is_empty());
+    it.c.update_placed("s0", |placed| placed.installed = false)
+        .unwrap();
+    it.c.report_all().await.unwrap();
+    assert_eq!(it.record_of("c").await.first_log_id, "");
+    it.end();
+}
+
 /// An operator gives the copy a backup, and it goes on as the copy that it was.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_without_rows_keeps_its_name_when_it_gets_a_backup() {
@@ -380,6 +392,53 @@ async fn only_a_copy_with_other_rows_closes_a_shard() {
         let case = format!("{own:?} beside {known:?}, removed: {removed}");
         assert_eq!(lacks.is_some(), is_closed, "{case}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// `c` has rows of another shard with the same name, as when the plane lost its records.
+/// The one here is closed then, unless `b` has rows of it: nobody could say which of the
+/// two is wrong, and `c` takes no image of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_with_a_good_copy_is_not_closed_for_a_third_one() {
+    let dir = directory("third-copy");
+    let a = agent_with(&dir, "a", "http://plane", Vec::new());
+    let copy = |node_id: &str, first_log_id: &str, rows| ShardReplicaState {
+        shard_id: "s0".into(),
+        node_id: node_id.into(),
+        first_log_id: first_log_id.into(),
+        rows,
+        ..Default::default()
+    };
+    for (rows_of_b, rows_of_c, is_closed) in [(1, 1, false), (0, 1, true), (0, 0, false)] {
+        for is_on_record in [true, false] {
+            let mut replicas = vec![copy("b", "one", rows_of_b), copy("c", "other", rows_of_c)];
+            replicas.extend(is_on_record.then(|| copy("a", "one", 1)));
+            let plan = ClusterPlan {
+                replicas,
+                ..Default::default()
+            };
+            let lacks = a.begun_anew("s0", &plan, "one").unwrap();
+            let case = format!("{rows_of_b} and {rows_of_c} rows, on record: {is_on_record}");
+            assert_eq!(lacks.is_some(), is_closed, "{case}");
+        }
+    }
+    let lacks = |replicas| {
+        let plan = ClusterPlan {
+            replicas,
+            ..Default::default()
+        };
+        a.begun_anew("s0", &plan, "one").unwrap()
+    };
+    // `c` had rows before its first log, so it can be a copy of the one on record.
+    assert_eq!(lacks(vec![copy("a", "one", 1), copy("c", "", 1)]), None);
+    // It waits for its first image.
+    assert_eq!(lacks(vec![copy("c", "", 0)]), None);
+    // That the shard here is lost for good is over once it can go on.
+    super::give_up_copy(&a.inner.config.data_dir, "", "s0").unwrap();
+    assert!(lacks(vec![copy("a", "one", 1), copy("c", "other", 1)]).is_some());
+    assert!(a.is_given_up("s0"));
+    assert_eq!(lacks(vec![copy("a", "one", 1)]), None);
+    assert!(!a.is_given_up("s0"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

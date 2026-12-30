@@ -71,13 +71,7 @@ impl NodeAgent {
     ) -> Result<bool, String> {
         let first_log_id = &health.wal_first_log_id;
         if shard.placed.is_some() {
-            // A copy that still waits for its first image is not the shard yet.
-            let is_named = |copy: &ShardReplicaState| {
-                copy.shard_id == shard.shard_id && &copy.first_log_id == first_log_id
-            };
-            if plan.replicas.iter().any(is_named) {
-                goes_on_as(shard, first_log_id)?;
-            }
+            // Its rows came with an image, so it is the one that this is from.
             return Ok(false);
         }
         let Some(lacks) = self.begun_anew(&shard.shard_id, plan, first_log_id)? else {
@@ -134,12 +128,14 @@ impl NodeAgent {
         };
         let copies = plan.replicas.iter().filter(|it| it.shard_id == shard_id);
         let is_known_here = copies.clone().any(|it| is_here(&it) && is_same(&it));
-        let is_known_elsewhere = copies.clone().any(|it| !is_here(&it) && is_same(&it));
-        let has_other_rows = |copy: &&ShardReplicaState| {
-            !is_here(copy) && copy.rows > 0 && !copy.first_log_id.is_empty()
-        };
+        let is_known = copies.clone().any(|it| is_same(&it));
+        let has_rows_elsewhere = |copy: &ShardReplicaState| !is_here(&copy) && copy.rows > 0;
+        // Another node has rows of this very shard, so a third one can't close it.
+        let is_copied = (copies.clone()).any(|it| is_same(&it) && has_rows_elsewhere(it));
+        let has_other_rows =
+            |copy: &&ShardReplicaState| has_rows_elsewhere(copy) && !copy.first_log_id.is_empty();
         let others = copies.filter(|it| !is_same(it)).filter(counts);
-        let others: Vec<_> = match (is_known_elsewhere, is_known_here) {
+        let others: Vec<_> = match (is_copied, is_known) {
             (true, _) => Vec::new(),
             (false, true) => others.filter(has_other_rows).cloned().collect(),
             (false, false) => others.cloned().collect(),

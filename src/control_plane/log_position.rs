@@ -8,6 +8,7 @@ use crate::wal::MadeFrom;
 
 /// Whether a copy at `position` has every record that one at `other` has, as far as
 /// the two positions tell.
+#[cfg(feature = "net")]
 pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }

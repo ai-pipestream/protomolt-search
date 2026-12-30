@@ -348,7 +348,9 @@ over with the image.
   `ForcePromoteReplica`. A copy whose node is slow to report leaves a time in which
   the new shard is open, because nothing tells it from the first one of a new
   cluster. Rows that it takes until then stay on its disk, and the operator decides
-  which of the two copies counts.
+  which of the two copies counts. A shard of which another node has rows by then
+  stays open, because nothing says which of the two shards is the wrong one. The
+  copy with other rows keeps them.
 - A copy refuses the image of a shard that began with another log than its own.
 
 If the disk was not mounted, mount it and start the node again. If the files are

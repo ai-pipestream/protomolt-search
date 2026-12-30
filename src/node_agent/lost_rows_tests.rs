@@ -231,6 +231,11 @@ async fn an_empty_shard_gives_way_to_a_copy_that_a_new_plane_hears_of_later() {
             said.any(|it| it.contains("ForcePromoteReplica")),
             "{plan:?}"
         );
+        if row.is_some() {
+            // No image goes over what a client has written, not even a whole one.
+            let whole = Source::PeerAddr(it.c.shard_addr("s0").unwrap());
+            assert_refused(&again, whole, true, "this copy is the primary").await;
+        }
         // The operator says which one counts.
         force(&plane, "c").await;
         rounds(&it, &again).await;

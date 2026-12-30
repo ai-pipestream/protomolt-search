@@ -12,6 +12,7 @@ mod balance;
 mod clock;
 mod grants;
 mod log_position;
+#[cfg(feature = "net")]
 pub(crate) use self::log_position::has_all_of;
 mod membership;
 mod moves;

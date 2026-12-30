@@ -255,4 +255,4 @@ pub fn validate_artifact_path(file: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

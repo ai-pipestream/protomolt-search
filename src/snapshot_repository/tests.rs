@@ -1,6 +1,6 @@
 use super::*;
 
-fn manifest() -> RepositoryManifest {
+pub(crate) fn manifest() -> RepositoryManifest {
     RepositoryManifest {
         format_version: FORMAT_VERSION,
         layout: LAYOUT_SEGMENTS.into(),

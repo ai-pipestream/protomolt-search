@@ -113,7 +113,7 @@ fn lacks_of(image: &RepositoryManifest, copy: &ShardReplicaState) -> Option<Stri
         {
             None
         }
-        Some(known) if image.wal_clocked && known.log_id == image.wal_log_id => Some(format!(
+        Some(known) if known.log_id == image.wal_log_id => Some(format!(
             "it ends at record {} of the log, and the copy on node {:?} had read up to record {}",
             image.wal_high_watermark, copy.node_id, known.clock
         )),
@@ -123,3 +123,7 @@ fn lacks_of(image: &RepositoryManifest, copy: &ShardReplicaState) -> Option<Stri
         )),
     }
 }
+
+#[cfg(test)]
+#[path = "lacks_tests.rs"]
+mod tests;

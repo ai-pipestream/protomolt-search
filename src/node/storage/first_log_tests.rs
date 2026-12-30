@@ -51,6 +51,33 @@ fn a_new_shard_that_is_the_right_one_keeps_its_first_log() {
     remove_shard(&own);
 }
 
+/// What the shard lacked while it was closed says nothing about a later image.
+#[test]
+fn a_shard_that_is_open_again_lacks_nothing() {
+    let config = shard_config("first-log-lacks-nothing", 0);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let own = node.first_log_id();
+    let image = crate::snapshot_repository::tests::manifest();
+    let name = || node.first_log_with(&read_shard(&node.state), &image, &GivenBy::default());
+    let copy = crate::pb::ShardReplicaState {
+        node_id: "a".into(),
+        rows: 3,
+        ..Default::default()
+    };
+    let lacks = Lacks {
+        node_id: "a".into(),
+        first_log_id: "first".into(),
+        copies: vec![copy],
+    };
+    node.close_without_rows("it has no files".into(), lacks);
+    assert!(name().is_err());
+    node.close_for(None);
+    assert!(node.is_the_one(&own));
+    assert_eq!(name().unwrap(), own);
+    drop(node);
+    remove_shard(&config);
+}
+
 /// A copy is the shard whose rows it has. Rows that somebody gives a shard do not make
 /// it another one, or its good copies would refuse them. But a shard without rows,
 /// like one whose disk was lost, is that of the image.
