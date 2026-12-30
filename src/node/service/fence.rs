@@ -500,8 +500,7 @@ impl NodeServiceImpl {
     }
 
     /// Answer the stream that this handle is for ([`Self::for_stream`]): with
-    /// what `served` makes of it, or with the refusal of a fence that ends it, or of a
-    /// writer that says it is over.
+    /// what `served` makes of it, or with the refusal of a fence that ends it.
     /// The refusal does not wait for the next row, because the shard has one
     /// place for streams, and another one may be let in. A stream that comes when
     /// the fence is up gets the refusal of a call that brought nothing yet.
@@ -522,6 +521,7 @@ impl NodeServiceImpl {
         self.confirmed(self.stream_brings, answer)
     }
 
+    /// The refusal of a fence, once there is one that ends the stream of this handle.
     async fn end_of_stream(&self) -> Status {
         let mut fences = self.ingest_fence.subscribe();
         loop {
