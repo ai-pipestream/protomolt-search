@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::pb::LogPosition;
-use crate::wal::MadeFrom;
+use crate::wal::{EarlierLog, MadeFrom};
 
 /// Whether a copy at `position` has every record that one at `other` has, as far as
 /// the two positions tell.
@@ -13,8 +13,14 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
-/// Whether the logs of the two positions are one, or a compaction made one from the other,
-/// or both from a third. The rows in them are then of one shard.
+/// Whether the rows of the two positions are of one shard: their logs are one, also over a
+/// restart up to where the identity before it ended, a compaction made one from the
+/// other, both are from a third, or one has every record of the other (as a log that
+/// took the other in up to its end).
+///
+/// A position past the end of an identity that the other log names is not related: that
+/// log went on from a restored copy of the identity at its end, and the records past it
+/// are of a log that went another way.
 #[cfg(feature = "net")]
 pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
@@ -24,14 +30,17 @@ pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     };
     !one.log_id.is_empty()
         && !other.log_id.is_empty()
-        && (one.same_log(&other)
+        && (one.same_clocks(&other)
+            || one.has_all_of(&other)
+            || other.has_all_of(&one)
             || one.compaction_of(&other).is_some()
             || other.compaction_of(&one).is_some()
             || origin(&one).is_some_and(|from| Some(from) == origin(&other)))
 }
 
 /// A WAL position: comparable only within one log, named by its random
-/// identity, and with the log that a compaction made that one from.
+/// identity, with the log that a compaction made that one from, and the other
+/// logs it has taken in.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredLogPosition {
@@ -41,6 +50,16 @@ pub(super) struct StoredLogPosition {
     /// The log that a compaction made this one from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) made_from: Option<MadeFrom>,
+    /// The identities the log wrote under before its restarts, with the last
+    /// clock of each: up to there a position in one is the same place in this
+    /// log.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) earlier: Vec<EarlierLog>,
+    /// The other logs that a copy in a log of its own has every record of, each
+    /// up to its end: the one it followed before it took over, and those an
+    /// image or a compaction named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) took_in: Vec<EarlierLog>,
 }
 
 impl StoredLogPosition {
@@ -51,9 +70,14 @@ impl StoredLogPosition {
 
     /// The compaction that made the log of this position from the one of
     /// `other`, if one did.
+    ///
+    /// The log before can be named by an identity it wrote under before a
+    /// restart, at or before the end of that one.
     pub(super) fn compaction_of(&self, other: &Self) -> Option<&MadeFrom> {
         let from = self.made_from.as_ref()?;
-        (from.log_id == other.log_id && from.wal_generation == other.wal_generation).then_some(from)
+        let before = |it: &EarlierLog| it.log_id == other.log_id && other.clock <= it.end_clock;
+        let named = from.log_id == other.log_id || from.earlier.iter().any(before);
+        (named && from.wal_generation == other.wal_generation).then_some(from)
     }
 
     /// Whether compactions made the logs of both positions from one, and this
@@ -62,7 +86,13 @@ impl StoredLogPosition {
         let (Some(from), Some(others)) = (&self.made_from, &other.made_from) else {
             return false;
         };
-        (&from.log_id, from.wal_generation) == (&others.log_id, others.wal_generation)
+        let names = |one: &MadeFrom, other: &MadeFrom| {
+            let before =
+                |it: &EarlierLog| it.log_id == other.log_id && other.end_clock <= it.end_clock;
+            one.log_id == other.log_id || one.earlier.iter().any(before)
+        };
+        from.wal_generation == others.wal_generation
+            && (names(from, others) || names(others, from))
             && from.end_clock >= others.end_clock
     }
 
@@ -70,15 +100,91 @@ impl StoredLogPosition {
     /// compaction drops the rows deleted before it. In one log the two have the
     /// same rows up to the lower clock, however that log was made.
     pub(super) fn can_have_fewer_rows(&self, other: &Self) -> bool {
-        !self.same_log(other)
-            && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
+        !self.same_clocks(other)
+            && (self.compaction_of(other).is_some()
+                || self.made_from_as_much_as(other)
+                || self.took_in_all_of(other))
+    }
+
+    /// Each log that a copy here has every record of, up to where: the one it is
+    /// in, that one under an identity before a restart, and while nothing came
+    /// since, the one a compaction made it from.
+    fn stands(&self) -> Vec<EarlierLog> {
+        let at = |log_id: &str, end_clock| EarlierLog {
+            log_id: log_id.to_string(),
+            end_clock,
+        };
+        let mut logs = vec![at(&self.log_id, self.clock)];
+        let before = self.earlier.iter().filter(|it| self.clock <= it.end_clock);
+        logs.extend(before.map(|it| at(&it.log_id, self.clock)));
+        if let Some(from) = self
+            .made_from
+            .as_ref()
+            .filter(|from| self.clock <= from.clock)
+        {
+            logs.push(at(&from.log_id, from.end_clock));
+            let before = from
+                .earlier
+                .iter()
+                .filter(|it| from.end_clock <= it.end_clock);
+            logs.extend(before.map(|it| at(&it.log_id, from.end_clock)));
+        }
+        logs
+    }
+
+    /// Whether the log of this position has taken in every record that a copy at
+    /// `other` has: `other` stands in a log that this one names, not past where
+    /// it took that one in.
+    pub(super) fn took_in_all_of(&self, other: &Self) -> bool {
+        let has = |log: &EarlierLog| {
+            let mut logs = self.took_in.iter();
+            logs.any(|it| it.log_id == log.log_id && log.end_clock <= it.end_clock)
+        };
+        other.stands().iter().any(has)
+    }
+
+    /// Forget the logs this one has taken in that none of `others` stands in. A
+    /// primary names them all again with each report.
+    pub(super) fn keep_logs_of<'a>(&mut self, others: impl Iterator<Item = &'a Self>) {
+        let logs: std::collections::BTreeSet<String> = others
+            .flat_map(Self::stands)
+            .map(|log| log.log_id)
+            .collect();
+        self.took_in.retain(|log| logs.contains(&log.log_id));
+    }
+
+    /// Whether the two positions number one log: the same identity, or one of
+    /// them in an identity that the other's log wrote under before a restart,
+    /// at or before the end of it.
+    pub(super) fn same_clocks(&self, other: &Self) -> bool {
+        let goes_on = |new: &Self, old: &Self| {
+            let mut names = new.earlier.iter();
+            new.wal_generation == old.wal_generation
+                && names.any(|it| it.log_id == old.log_id && old.clock <= it.end_clock)
+        };
+        self.same_log(other) || goes_on(self, other) || goes_on(other, self)
+    }
+
+    /// The same position, with the earlier identities of `log`, which is in
+    /// the same log: a copy that follows a primary stands in its log, and has
+    /// its lineage.
+    pub(super) fn with_lineage_of(&self, log: &Self) -> Self {
+        let lineage = self.same_log(log) && self.earlier.is_empty();
+        Self {
+            earlier: if lineage {
+                log.earlier.clone()
+            } else {
+                self.earlier.clone()
+            },
+            ..self.clone()
+        }
     }
 
     /// Whether a copy here has every record that one at `other` has. Two logs
-    /// compare only over a compaction that made the one from the other, or over
-    /// two that made them from one log.
+    /// compare only over a restart of one of them, a compaction that made the
+    /// one from the other, or two that made them from one log.
     pub(super) fn has_all_of(&self, other: &Self) -> bool {
-        if self.same_log(other) {
+        if self.same_clocks(other) {
             return self.clock >= other.clock;
         }
         // This copy has read the log before to its end, and the compacted one
@@ -97,6 +203,7 @@ impl StoredLogPosition {
             || (self.made_from_as_much_as(other)
                 && self.made_from.as_ref().is_some_and(is_past)
                 && other.made_from.as_ref().is_some_and(is_unchanged))
+            || self.took_in_all_of(other)
     }
 }
 
@@ -107,6 +214,13 @@ impl From<LogPosition> for StoredLogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.and_then(MadeFrom::stated),
+            earlier: (position.earlier.into_iter())
+                .map(|it| EarlierLog {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            took_in: position.took_in.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -118,6 +232,13 @@ impl From<StoredLogPosition> for LogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.map(Into::into),
+            earlier: (position.earlier.into_iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            took_in: position.took_in.into_iter().map(Into::into).collect(),
         }
     }
 }

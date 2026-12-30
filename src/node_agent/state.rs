@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
 use crate::pb::LogPosition;
-use crate::wal::MadeFrom;
+use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -79,6 +79,12 @@ pub struct PlacedShard {
     /// The log that a compaction made that one from, as the source says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_log_made_from: Option<MadeFrom>,
+    /// The identities that log wrote under before its restarts, as the
+    /// source sent them with the records (`ReadWalResponse.earlier`): the
+    /// copy states them with its position, so the plane sees it in the same
+    /// log as a copy that is still in one of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cursor_log_earlier: Vec<EarlierLog>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
     /// The action for which the copy asks its source to take no more writes; 0 for
@@ -120,13 +126,37 @@ pub struct OpenedWith {
 }
 
 impl PlacedShard {
-    /// The place in its source's log up to which the copy has read.
+    /// The logs that the copy has every record of, each up to its end, by where it
+    /// has read them: the one its cursor is in, and that one's identities before
+    /// restarts. None while no image of it is installed.
+    pub(super) fn has_read(&self) -> Vec<EarlierLog> {
+        if !self.installed || self.cursor_log.is_empty() {
+            return Vec::new();
+        }
+        let mut logs = self.cursor_log_earlier.clone();
+        logs.push(EarlierLog {
+            log_id: self.cursor_log.clone(),
+            end_clock: self.cursor_clock,
+        });
+        logs
+    }
+
+    /// The place in its source's log up to which the copy has read, with the
+    /// identities that log wrote under before its restarts. A copy that follows
+    /// names no other log: it goes on in its primary's.
     pub(super) fn cursor(&self) -> LogPosition {
         LogPosition {
             wal_generation: self.cursor_generation,
             clock: self.cursor_clock,
             log_id: self.cursor_log.clone(),
             made_from: self.cursor_log_made_from.clone().map(Into::into),
+            earlier: (self.cursor_log_earlier.iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            took_in: Vec::new(),
         }
     }
 

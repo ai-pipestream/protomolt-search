@@ -151,11 +151,11 @@ fn clear(root: &Path, id: &str, directory: &Path, is_directory: bool) -> Result<
         return Err(kept("it is not a directory".into()));
     }
     let claim = StageClaim::take(directory)
-        .map_err(&kept)?
+        .map_err(kept)?
         .ok_or_else(|| kept("another write is staging it".into()))?;
     // Read under the claim: a write that published the directory held it
     // until the manifest was in place.
-    if let Some(manifest) = manifest_naming(root, id).map_err(&kept)? {
+    if let Some(manifest) = manifest_naming(root, id).map_err(kept)? {
         return Err(kept(format!("{} names it", manifest.display())));
     }
     eprintln!(

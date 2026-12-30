@@ -151,14 +151,9 @@ fn a_replica_that_lacks_only_deletes_is_not_promoted() {
 
 #[test]
 fn the_caught_up_replica_furthest_along_is_promoted() {
-    let (_, plan) = primary_lost(&[
-        ("b", 10, (1, 10)),
-        ("c", 15, (1, 15)),
-        ("d", 16, (1, 16)),
-        ("e", 40, (2, 40)),
-    ]);
+    let (_, plan) = primary_lost(&[("b", 10, (1, 10)), ("c", 15, (1, 15)), ("d", 16, (1, 16))]);
     assert_eq!(role_of(&plan, "d"), ShardReplicaRole::Primary as i32);
-    for node in ["a", "b", "c", "e"] {
+    for node in ["a", "b", "c"] {
         assert_eq!(
             role_of(&plan, node),
             ShardReplicaRole::Replica as i32,
@@ -166,6 +161,24 @@ fn the_caught_up_replica_furthest_along_is_promoted() {
         );
     }
     assert!(plan.refused_actions.is_empty());
+}
+
+/// `e` is in a later generation of the log than the primary last reported: the
+/// primary may have compacted after that report, and confirmed records that
+/// only `e` has read. No copy is chosen over it, however far `d` has caught up.
+#[test]
+fn a_copy_in_a_later_generation_holds_back_the_one_caught_up() {
+    let (_, plan) = primary_lost(&[("d", 16, (1, 16)), ("e", 40, (2, 40))]);
+    for node in ["d", "e"] {
+        assert_eq!(
+            role_of(&plan, node),
+            ShardReplicaRole::Replica as i32,
+            "{node}"
+        );
+    }
+    let reason = promote_refusal(&plan);
+    assert!(reason.contains("nodes [\"e\"]"), "{reason}");
+    assert!(reason.contains("does not place"), "{reason}");
 }
 
 #[test]

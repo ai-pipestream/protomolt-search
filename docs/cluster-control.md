@@ -652,7 +652,12 @@ last one that decided the role of the shard. The revisions are kept in memory. S
   up the rows that the new primary took since: the restored plan names the
   old primary again. To keep them, force the copy that took them to be the
   primary (`ForcePromoteReplica`) before the agents take the restored plans.
-  Issue #355 tracks keeping the revisions across starts, so that a restore
+  When the disks were restored together with the state, rows can also be
+  lost after it: a copy newer than the backup, of a shard that was split
+  since, can go on taking rows that no search reads. The plan names the
+  shard as replaced at the generation of the backup, and the plane, which
+  refuses the copy's reports, does not learn the newer one. The node's log
+  says each round why its removal is refused. Issue #355 tracks keeping the revisions across starts, so that a restore
   cannot do that.
 
 ### When a node takes writes
@@ -1133,8 +1138,9 @@ in place, and a position states it with its log. A manifest with a part of
 it missing is refused like any other torn manifest, and a report with a
 part missing counts as one without.
 
-The first record after a restart goes under a new identity, and the
-log's manifest keeps the earlier ones, each with the clock it ended at.
+The first record after a restart goes under a new identity, and the log's
+manifest keeps the earlier ones, each with the clock it ended at
+(`HealthResponse.wal_earlier_logs`), the last 32 of them.
 A replica whose position is within an earlier identity goes on from
 there and takes over the new one. A replica that stands past its end has
 records this log does not hold: the primary's folder was restored from a
@@ -1148,7 +1154,92 @@ compaction of its primary. It qualifies there when it has read that log to
 its end and the primary has reported nothing written since. A replica that
 has its image from the compacted log already qualifies when the primary
 last reported a position in the log before. A position in any other log is
-not comparable, neither ahead nor behind. After a promotion the other copies still stand in the old
+not comparable, neither ahead nor behind.
+
+A copy that comes to lead reports itself as the primary, at the tip of its own
+log, before it takes a row from a client: after a promotion, a forced
+promotion, the completion of a move's copy, and as a child of a split. While
+the plane does not hear that report, the copy takes no row and tries again on
+the next pass. A completion states where the copy stood in its source's log,
+and without the report a copy that only followed the source would look as far
+along as the new primary.
+
+A primary that restarts lets clients in by its record, before it has reached
+the plane, as it did before; it owes no report first, so a node whose control
+service is down starts as it did, and so does a shard with one copy. Its log
+goes on under a new identity from its first record after the restart. The
+identities before it, each with the last clock it held, travel with the log:
+in the primary's health and report (`LogPosition.earlier`), and with the
+records a copy reads (`ReadWalResponse.earlier`), which the copy states with
+its own position. So a copy that read past the restart names the new identity
+and the old one with its end, and the plane sees that it has all of a copy
+still in the old identity up to that end. A copy that stands in an old
+identity past its end has records the live log does not hold (a backup was
+restored, or the folder is a copy of one that went on): the plane compares it
+with no other, and promotes it over none. A copy that states no earlier
+identity takes them from the primary's last report when it is in that log. An
+image names them with its cutoff (`SnapshotRepositoryManifest.wal_earlier_logs`),
+so a copy made from one states them before its first sync, and a compaction
+names them in its note of the log before (`LogOrigin.earlier`), so a copy of
+the compacted log is placed against a report in an identity before a restart.
+
+A ready copy that the primary's last report does not place, neither behind
+it nor through it, may hold records the primary confirmed that the others
+lack. The plane then promotes none of them and names that copy, until a
+report places it or an operator forces one. A copy that states no position is
+left out, as before.
+
+A ready copy that the plane cannot choose now still counts when it last
+reported every record of the primary's last report and more than the copy
+the plane would promote: its node expired, signed on again and has not
+reported since, or is being emptied. The plane keeps that last report, so
+the copy can hold records the primary confirmed that the chosen copy lacks.
+When each such copy is on a node being emptied that has reported it since
+signing on, the furthest of them takes over: it is there, and the emptying
+moves the shard on afterwards. Otherwise the plane promotes none and names
+each copy, the records and rows at stake as far as its reports tell, and
+why it cannot be chosen now (when its node expired, for one). Once its
+node reports it as a candidate, the furthest copy takes over with no
+operator. ForcePromoteReplica is the way out when the node is gone for
+good, and gives up those records. A copy that was removed or given up, one
+in a log that the primary's last report does not place, and one that has
+no more than the chosen copy hold nothing back. When only the primary is
+lost and the copies are level, one takes over at once, as before.
+
+A compaction names, in the log it writes, the live log up to its end and
+each log that one had passed through (its own earlier identities and the
+logs it had taken in), next to `made_from`. So after two or more
+compactions in a row, a copy still in a log from before the first one is
+placed behind the primary's report, and a copy that stands where the
+primary last reported takes over.
+
+A log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
+followed by a record adds one, and a new generation starts with none.
+
+A copy that takes over names, in its own log, the log it followed, up to the
+clock where it stood there (`WalManifest::took_in`, health `wal_took_in`,
+`LogPosition.took_in`). It writes that down before its first report as the
+primary and before any row of a client (`NodeAgent::report_before_leading`);
+the clock is its own place in the old log, never what the old primary last
+reported. The note goes on with the log: a compaction carries it to the new
+log, and an image names it together with the identities before restarts
+(`SnapshotRepositoryManifest.wal_took_in`), so a copy made from the image
+names those logs and the image's own up to its cutoff. A recovery that cuts
+the log back before the place where it took a log in drops that note. A log
+names the latest 128.
+
+With it the plane places a copy still in the old log against the new
+primary's report: at or before that clock it has nothing the new primary
+lacks. So when the new primary is lost while one copy has its new image and
+another still waits for one, the copy with the image takes over. A copy past
+that clock is not placed, and the plane promotes none. After a forced
+promotion the note names only what the forced copy had, so a copy that had
+more stays unplaced. Until the new primary has reported, the plane's record
+of it is its place in the old log, and it took no row of a client before that
+report, so that place still says what it has. The plane keeps of a report's
+names only those that another copy stands in.
+
+After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be
 promoted until it is copied from the new primary again. Of the

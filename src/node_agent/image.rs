@@ -73,7 +73,7 @@ impl NodeAgent {
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
             // after this, no client has written to it before the image is there.
-            if let Err(refused) = self.check_is_still_wanted(action).await {
+            if let Some(refused) = self.no_longer_wanted(action).await {
                 image.discard().await;
                 return Err(refused);
             }
@@ -85,6 +85,7 @@ impl NodeAgent {
             image.manifest.wal_high_watermark,
             image.manifest.wal_log_id.clone(),
         );
+        let earlier = image.manifest.wal_earlier_logs.clone();
         #[cfg(test)]
         self.before_install().await;
         // Refused under the shard's lock when the copy has been opened since.
@@ -115,6 +116,9 @@ impl NodeAgent {
                     placed.cursor_log,
                 ) = cutoff.clone();
                 placed.cursor_log_made_from = None;
+                // With the cutoff, so a ready copy states where it stands
+                // before its next sync.
+                placed.cursor_log_earlier.clone_from(&earlier);
             }
         })?;
         Ok(())
@@ -139,16 +143,17 @@ impl NodeAgent {
         Ok(image)
     }
 
-    /// Ask the plane whether the image of `action` still has to go over the copy here.
-    async fn check_is_still_wanted(&self, action: &PlacementAction) -> Result<(), String> {
+    /// Why the image for `action` is no longer wanted, asked of the plane now:
+    /// the copy here has become the primary, or the plane took the action back.
+    async fn no_longer_wanted(&self, action: &PlacementAction) -> Option<String> {
         let shard_id = &action.shard_id;
-        let now = self.plan().await?;
-        if self.is_primary_of(shard_id, &now) {
-            return Err(format!(
+        match self.plan().await {
+            Ok(now) if self.is_primary_of(shard_id, &now) => Some(format!(
                 "the copy of shard {shard_id:?} here has become the primary; it keeps what it has"
-            ));
+            )),
+            Ok(now) => is_taken_back(action, &now),
+            Err(error) => Some(error),
         }
-        is_taken_back(action, &now).map_or(Ok(()), Err)
     }
 
     /// Let the copy follow before an image goes over it, when `plan` may still
