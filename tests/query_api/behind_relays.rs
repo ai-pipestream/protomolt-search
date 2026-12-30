@@ -377,7 +377,7 @@ const LATE: Fails = ("lost after its rows", |faults| {
 async fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let mut cells = tokio::task::JoinSet::new();
     // All at once they would keep each other from answering in time.
-    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(40));
+    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(20));
     let in_turn = |cell: Fails, stream, search| {
         let room = std::sync::Arc::clone(&room);
         async move {
@@ -473,5 +473,32 @@ async fn over_an_older_relay(search: Search, (how, fails): Fails) {
         let answer = answer.expect(&case);
         assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
         assert_eq!(answer.shards, (1, 1), "{case}");
+    }
+}
+
+/// The read of the backends runs beside the scan on a coordinator that knows its shards.
+/// When it loses a node only after the scan had its rows, those rows leave the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_of_a_node_that_a_later_read_lost_leave_the_answer() {
+    let fleet = FaultyFleet::start().await;
+    for stream in [false, true] {
+        for (way, over) in ways(&fleet, stream) {
+            let case = format!("stream {stream}, {way}");
+            let ask = || Search::Vector.ask(&over, &fleet.qvec, true);
+            ask().await.expect(&case);
+            let late = Duration::from_millis(300);
+            fleet
+                .faults
+                .refuse_late("GetVectorBackend", late, Code::Unavailable);
+            let answer = ask().await;
+            fleet.faults.heal();
+            let answer = answer.expect(&case);
+            if answer.shards == (1, 1) {
+                let of_the_first = answer.rows.iter().all(|(id, _)| *id < 4);
+                assert!(of_the_first && answer.rows.len() == 4, "{case}: {answer:?}");
+            } else {
+                assert_eq!((answer.shards, answer.rows.len()), ((2, 0), 8), "{case}");
+            }
+        }
     }
 }
