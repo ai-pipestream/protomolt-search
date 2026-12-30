@@ -45,6 +45,17 @@ async fn a_copy_that_is_still_worked_on_goes_in_a_later_round() {
     let plan = it.plan().await;
     let removal = |it: &PlacementAction| it.kind() == PlacementActionKind::DropReplica;
     assert!(plan.actions.iter().any(removal), "{plan:?}");
+    // The same if the plane has taken the removal back.
+    let mut counts_on_it = plan.clone();
+    counts_on_it.actions.clear();
+    counts_on_it
+        .replicas
+        .iter_mut()
+        .for_each(|copy| copy.ready = true);
+    let failed = it.a.report_closed(&[], &counts_on_it).await;
+    assert!(failed.is_empty(), "{failed:?}");
+    let plan = it.plan().await;
+    assert!(plan.replicas.iter().any(|copy| copy.node_id == "a"));
     assert!(plan.replicas.iter().all(|copy| copy.closed.is_empty()));
     assert!(it.a.is_leaving("s0") && place.exists());
     let refused = it.a.serve_placed(placed).await.unwrap_err();
