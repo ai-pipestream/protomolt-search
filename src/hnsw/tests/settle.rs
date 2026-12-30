@@ -76,7 +76,10 @@ fn a_query_unlike_the_rows_widens_its_beam_and_finds_more() {
         let mut named = options;
         named.beam = Some(K);
         let fixed_parts = index.search(query, K, named).unwrap().parts;
-        assert_eq!((fixed_parts.beam_doublings, fixed_parts.widest_beam), (0, BEAM));
+        assert_eq!(
+            (fixed_parts.beam_doublings, fixed_parts.widest_beam),
+            (0, BEAM)
+        );
 
         let streamed = stream(&index, query, options.with_top_rows(K), None);
         assert_eq!(streamed.summary.parts, parts);

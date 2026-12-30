@@ -202,7 +202,14 @@ async fn widening_query(addr: &str, from: u64) -> u64 {
 fn work(summary: &StreamSearchSummary) -> (i32, u64, u64, u32, u32, u32) {
     let s = summary;
     let beam = (s.beam_doublings, s.widest_beam);
-    (s.status, s.emitted, s.blocks_scanned, beam.0, beam.1, s.entry_restarts)
+    (
+        s.status,
+        s.emitted,
+        s.blocks_scanned,
+        beam.0,
+        beam.1,
+        s.entry_restarts,
+    )
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -235,7 +242,10 @@ async fn a_paused_scan_goes_on_to_the_answer_of_a_shard_alone() {
         restarted_later += u32::from(summary.entry_restarts > paused.entry_restarts);
     }
     // The restarts of the walk that went on count too.
-    assert!(went_on > 0 && restarted_later > 0, "{went_on} {restarted_later}");
+    assert!(
+        went_on > 0 && restarted_later > 0,
+        "{went_on} {restarted_later}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

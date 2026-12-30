@@ -200,7 +200,11 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
     assert_eq!(installed.policy_id(), "graph-optimized");
     for k in [10, 100] {
         let out = run_auto(&coordinator, k).await;
-        assert_auto_follows(&installed, route_key(k, DenseExecutionShape::Streaming), &out);
+        assert_auto_follows(
+            &installed,
+            route_key(k, DenseExecutionShape::Streaming),
+            &out,
+        );
     }
     auto_routes_unary(&addrs, &dir).await;
 

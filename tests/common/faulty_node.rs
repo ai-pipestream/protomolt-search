@@ -21,12 +21,12 @@ use tonic::{Code, Status};
 
 mod answers;
 mod paused;
-pub use paused::FAILED_AFTER_PAUSE;
-use paused::{after_pause, AfterPause};
 use answers::{
     broken_answer, failed_after_rows, failed_at_end, opening_start, rows_then_failed, slow_answer,
     stalled_after_rows, Cut,
 };
+pub use paused::FAILED_AFTER_PAUSE;
+use paused::{after_pause, AfterPause};
 
 #[derive(Clone)]
 enum Fault {
