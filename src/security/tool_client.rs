@@ -127,13 +127,14 @@ impl ToolClient {
 
     /// A channel to `addr` whose handshake is deferred to the first call.
     pub fn channel(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
-        Ok(self.endpoint(addr)?.connect_lazy())
+        let limit = crate::http2::Keepalive::default().timeout;
+        Ok(crate::http2::dialing(self.endpoint(addr)?, limit))
     }
 
     /// A connected channel to `addr`.
     pub async fn connect(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
-        self.endpoint(addr)?
-            .connect()
+        let limit = crate::http2::Keepalive::default().timeout;
+        crate::http2::dialed(self.endpoint(addr)?, limit)
             .await
             .map_err(|e| format!("connect {}: {e}", self.url(addr)))
     }

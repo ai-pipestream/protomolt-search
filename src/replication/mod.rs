@@ -257,7 +257,8 @@ fn client(
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
     let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(NodeServiceClient::new(endpoint.connect_lazy())
+    let channel = crate::http2::dialing(endpoint, keepalive.timeout);
+    Ok(NodeServiceClient::new(channel)
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }

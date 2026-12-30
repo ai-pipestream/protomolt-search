@@ -269,9 +269,12 @@ mod imp {
             let endpoint = Endpoint::from_shared(endpoint.to_string()).map_err(|error| {
                 format!("invalid TurboVec coordinator endpoint {endpoint:?}: {error}")
             })?;
-            let client = CoordinatorClient::new(endpoint.connect_lazy())
-                .max_decoding_message_size(max_message_bytes)
-                .max_encoding_message_size(max_message_bytes);
+            let client = CoordinatorClient::new(crate::http2::dialing(
+                endpoint,
+                crate::http2::Keepalive::default().timeout,
+            ))
+            .max_decoding_message_size(max_message_bytes)
+            .max_encoding_message_size(max_message_bytes);
             Ok(Self {
                 transport: ClusteredTurboVecTransport::External(client),
             })

@@ -21,17 +21,15 @@ async fn node_client(addr: &str) -> Result<NodeServiceClient<tonic::transport::C
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
     // The node service holds no keepalive of the process's own; the default
     // is the one a process serves with unless configured.
-    let endpoint = crate::http2::calling(endpoint, crate::http2::Keepalive::default());
+    let keepalive = crate::http2::Keepalive::default();
+    let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint =
         crate::security::secure_endpoint(endpoint).map_err(Status::failed_precondition)?;
-    Ok(NodeServiceClient::new(
-        endpoint
-            .connect()
-            .await
-            .map_err(|e| Status::unavailable(format!("node at {addr}: {e}")))?,
-    )
-    .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
-    .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
+    let channel = crate::http2::dialed(endpoint, keepalive.timeout).await;
+    let channel = channel.map_err(|e| Status::unavailable(format!("node at {addr}: {e}")))?;
+    Ok(NodeServiceClient::new(channel)
+        .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
+        .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }
 
 /// Ask the node at `addr` to export its shard into `directory` (a path

@@ -183,7 +183,7 @@ pub fn shared_channel(addr: &str) -> Result<Channel, Status> {
         .tcp_nodelay(true);
     let endpoint =
         crate::security::apply_client_tls(endpoint, tls).map_err(Status::failed_precondition)?;
-    let channel = endpoint.connect_lazy();
+    let channel = crate::http2::dialing(endpoint, crate::http2::Keepalive::default().timeout);
     channels.insert(addr.to_string(), channel.clone());
     Ok(channel)
 }

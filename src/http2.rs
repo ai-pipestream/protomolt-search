@@ -64,15 +64,30 @@ pub fn calling(endpoint: Endpoint, keepalive: Keepalive) -> Endpoint {
 /// nothing would keep every call of the channel waiting for good, although it is back.
 #[cfg(feature = "net")]
 pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
+    endpoint
+        .connect_timeout(limit)
+        .connect_with_connector_lazy(tcp_within(limit))
+}
+
+/// As [`dialing`], but connected when this returns, or an error.
+#[cfg(feature = "net")]
+pub async fn dialed(
+    endpoint: Endpoint,
+    limit: Duration,
+) -> Result<Channel, tonic::transport::Error> {
+    let endpoint = endpoint.connect_timeout(limit);
+    endpoint.connect_with_connector(tcp_within(limit)).await
+}
+
+#[cfg(feature = "net")]
+fn tcp_within(limit: Duration) -> HttpConnector {
     let mut tcp = HttpConnector::new();
     // The endpoint does the TLS of an `https` address.
     tcp.enforce_http(false);
     tcp.set_nodelay(true);
     // Shared among the addresses of a name, so one that is dead leaves time for the next.
     tcp.set_connect_timeout(Some(limit));
-    endpoint
-        .connect_timeout(limit)
-        .connect_with_connector_lazy(tcp)
+    tcp
 }
 
 /// `call`, failed once it has waited `keepalive.timeout` for its answer: for a

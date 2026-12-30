@@ -54,7 +54,8 @@ pub(super) async fn secure_channel(
         pipestream_search::security::process_secure_url(addr),
     )?;
     let endpoint = pipestream_search::security::secure_endpoint(endpoint)?;
-    Ok(endpoint.connect().await?)
+    let limit = pipestream_search::http2::Keepalive::default().timeout;
+    Ok(pipestream_search::http2::dialed(endpoint, limit).await?)
 }
 
 /// A secured server builder with the process's HTTP/2 settings.
