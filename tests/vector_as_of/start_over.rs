@@ -292,34 +292,32 @@ async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
 /// has no other copy: both end the search at once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_search_and_one_without_another_copy_run_once() {
-    let (fleet, other) = (fleet().await, fleet().await);
     let calls = |fleet: &Fleet| fleet.faults[1].calls("TermStats");
+    let whole = fleet().await;
     for (name, search) in one_of_each() {
         let search = search.under(false, LONG, LONG);
-        let before = calls(&fleet);
-        search
-            .ask(&replicated(&fleet, &other.links[0]))
-            .await
-            .unwrap();
-        let once = calls(&fleet) - before;
+        let before = calls(&whole);
+        search.ask(&cold_over(&whole.links, false)).await.unwrap();
+        let once = calls(&whole) - before;
         assert!(once > 0, "{name}");
         for (code, replica) in [
             (tonic::Code::InvalidArgument, true),
             (tonic::Code::PermissionDenied, true),
             (tonic::Code::Unavailable, false),
         ] {
+            // A search refused before may still have a call on its way, so each
+            // has nodes of its own.
+            let (fleet, other) = (fleet().await, fleet().await);
             let service = match replica {
                 true => replicated(&fleet, &other.links[0]),
                 false => cold_over(&fleet.links, false),
             };
             let faults = fleet.faults[0].clone();
             fleet.faults[0].change_after_any(0, async move { faults.take_down(code) });
-            let before = calls(&fleet);
             let refused = search.ask(&service).await.unwrap_err();
-            fleet.faults[0].heal();
             assert_eq!(refused.code(), code, "{name}: {refused}");
             assert!(!refused.message().contains("started over"), "{name}");
-            assert!(calls(&fleet) - before <= once, "{name}, {code:?}");
+            assert!(calls(&fleet) <= once, "{name}, {code:?}");
         }
     }
 }
