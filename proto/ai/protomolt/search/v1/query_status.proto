@@ -80,6 +80,14 @@ enum QueryIssueReason {
   // backend's settings do not name the shard. The answer leaves the shard's
   // rows out until the backend is rebuilt from it.
   QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE = 15;
+  // A copy of the shard failed in the middle of the search, and the search ran
+  // a second time with the shard's other copy, once and within the request's
+  // own time limit. One issue for each such shard: `target` is the copy that
+  // failed and `detail` its error. The rows are of the second run alone and
+  // complete, unless another issue names a shard the answer lacks: when the
+  // second run failed too, a request that accepts a partial answer gets the
+  // first one's.
+  QUERY_ISSUE_REASON_STARTED_OVER = 17;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;

@@ -28,6 +28,8 @@ mod ruled_out_restart;
 mod scanned_then_down;
 #[path = "vector_as_of/shard_reads.rs"]
 mod shard_reads;
+#[path = "vector_as_of/start_over.rs"]
+mod start_over;
 #[path = "vector_as_of/word_beginnings.rs"]
 mod word_beginnings;
 

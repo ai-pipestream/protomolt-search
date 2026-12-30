@@ -101,6 +101,32 @@ struct ScopeState {
     /// vector backend knows them by.
     #[cfg(feature = "net")]
     behind_backend: Vec<bool>,
+    copies: other_copies::CopiesRead,
+}
+
+impl ScopeState {
+    fn new(primaries: &[String]) -> Self {
+        let shards = primaries.len();
+        Self {
+            shards: vec![Coverage::Unplanned; shards],
+            below: vec![None; shards],
+            relayed: vec![Vec::new(); shards],
+            relay_timed_out: vec![false; shards],
+            lost_targets: HashSet::new(),
+            told_left_out: Vec::new(),
+            issues: Vec::new(),
+            stats: Vec::new(),
+            retained: HashMap::new(),
+            timed_out: false,
+            shards_held: false,
+            every_row_needed: false,
+            coming_back: vec![None; shards],
+            lexical_basis: None,
+            #[cfg(feature = "net")]
+            behind_backend: vec![false; shards],
+            copies: other_copies::CopiesRead::new(primaries),
+        }
+    }
 }
 
 impl ScopeState {
@@ -156,32 +182,14 @@ impl RequestScope {
         ledger: Arc<HealthLedger>,
     ) -> Self {
         let now = Instant::now();
-        let shards = primaries.len();
         Self {
             policy,
             fanout_deadline: now + policy.fanout_budget(),
             query_deadline: now + policy.budget,
-            primaries,
             ledger,
             results: Mutex::default(),
-            state: Mutex::new(ScopeState {
-                shards: vec![Coverage::Unplanned; shards],
-                below: vec![None; shards],
-                relayed: vec![Vec::new(); shards],
-                relay_timed_out: vec![false; shards],
-                lost_targets: HashSet::new(),
-                told_left_out: Vec::new(),
-                issues: Vec::new(),
-                stats: Vec::new(),
-                retained: HashMap::new(),
-                timed_out: false,
-                shards_held: false,
-                every_row_needed: false,
-                coming_back: vec![None; shards],
-                lexical_basis: None,
-                #[cfg(feature = "net")]
-                behind_backend: vec![false; shards],
-            }),
+            state: Mutex::new(ScopeState::new(&primaries)),
+            primaries,
         }
     }
 
@@ -337,6 +345,7 @@ impl RequestScope {
                 elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
             });
         }
+        state.copies.failed(loss.shard, loss.error);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
@@ -344,6 +353,7 @@ impl RequestScope {
     /// Mark the health of a shard whose failure fails the request. Nothing
     /// of the request changes: no answer goes on without the shard.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
+        self.state().copies.failed(shard, error);
         self.ledger
             .issue(&self.primaries[shard], shard_reason(error));
     }
@@ -371,6 +381,7 @@ impl RequestScope {
     pub(crate) fn failover(&self, shard: usize, stage: QueryStage, primary_error: &Status) {
         let primary = &self.primaries[shard];
         let mut state = self.state();
+        state.copies.primary_failed(shard, primary, primary_error);
         let told = state.issues.iter().any(|issue| {
             issue.reason() == QueryIssueReason::ReplicaFailover
                 && issue.stage() == stage
@@ -583,6 +594,7 @@ mod coming_back;
 mod coverage_tests;
 mod left_out;
 mod lexical_basis;
+pub(super) mod other_copies;
 mod stages;
 
 #[cfg(test)]

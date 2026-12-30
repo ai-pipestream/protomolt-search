@@ -30,6 +30,35 @@ impl QueryOutcome {
     }
 }
 
+/// An answer that states how complete it is.
+pub(crate) trait StatesOutcome {
+    fn issues(&mut self) -> &mut Vec<QueryIssue>;
+
+    /// How many shards the answer lacks, wholly or in part.
+    fn shards_short(&self) -> u32;
+}
+
+impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.get_mut().issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.get_ref().shards_short()
+    }
+}
+
+/// An answer beside something the caller learns of its search.
+impl<T: StatesOutcome, B> StatesOutcome for (T, B) {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.0.issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.0.shards_short()
+    }
+}
+
 macro_rules! carries_outcome {
     ($($response:ty),* $(,)?) => {$(
         impl $response {
@@ -39,6 +68,19 @@ macro_rules! carries_outcome {
                 self.coverage = Some(outcome.coverage);
                 self.issues = outcome.issues;
                 self.shard_stats = outcome.shard_stats;
+            }
+        }
+
+        impl StatesOutcome for $response {
+            fn issues(&mut self) -> &mut Vec<QueryIssue> {
+                &mut self.issues
+            }
+
+            fn shards_short(&self) -> u32 {
+                let short = |coverage: &QueryCoverage| {
+                    coverage.shards_missing.saturating_add(coverage.shards_partial)
+                };
+                self.coverage.as_ref().map_or(0, short)
             }
         }
     )*};
@@ -164,6 +206,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
             | QueryIssueReason::PrunedByDroppedRows
             | QueryIssueReason::RowsComingBack
             | QueryIssueReason::BackendOutOfDate
+            | QueryIssueReason::StartedOver
     )
 }
 
@@ -347,11 +390,12 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
 }
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose
-/// replica answered for it is not one, nor is one that answers without rows
-/// it is still bringing back.
+/// replica answered for it is not one, nor is one whose failure started the
+/// search over, nor one that answers without rows it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
     issue.shard.is_some()
         && issue.reason != QueryIssueReason::ReplicaFailover as i32
+        && issue.reason != QueryIssueReason::StartedOver as i32
         && !lacks_rows(issue)
 }
 

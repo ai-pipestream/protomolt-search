@@ -1,0 +1,325 @@
+//! A shard's primary dies or stands still in the middle of a search, and its
+//! replica holds the same rows: the search starts over there, once.
+
+use std::time::{Duration, Instant};
+
+use QueryIssueReason::{ReplicaFailover, ShardTimeout, ShardUnavailable, StartedOver};
+
+use super::boolean::{of_beginnings, of_clauses};
+use super::documents::{of_groups, of_whole_documents};
+use super::hybrid::{cold_over, hybrid};
+use super::queries::of_text;
+use super::*;
+
+const PRIMARY: &str = "in-process://a";
+const REPLICA: &str = "in-process://replica";
+
+/// One request of the three routes that start over.
+#[derive(Clone)]
+enum Search {
+    Text(Bm25SearchRequest),
+    Hybrid(Box<HybridSearchRequest>),
+    Query(Box<QueryRequest>),
+}
+
+/// What of an answer has to be the same whichever copies it was read from.
+#[derive(Debug)]
+struct Found {
+    rows: String,
+    issues: Vec<QueryIssue>,
+    coverage: QueryCoverage,
+}
+
+impl Found {
+    fn reasons(&self) -> Vec<QueryIssueReason> {
+        self.issues.iter().map(QueryIssue::reason).collect()
+    }
+
+    fn started_over(&self) -> bool {
+        self.reasons().contains(&StartedOver)
+    }
+
+    fn lacks_a_shard(&self) -> bool {
+        self.coverage.shards_complete < self.coverage.shards_planned
+    }
+}
+
+impl Search {
+    /// The request with these terms: whether a partial answer will do, and how
+    /// long one shard and the whole search may take.
+    fn under(mut self, partial: bool, shard: Duration, whole: Duration) -> Self {
+        macro_rules! set {
+            ($request:expr) => {{
+                $request.allow_partial_results = Some(partial);
+                $request.shard_timeout_ms = Some(shard.as_millis() as u32);
+                $request.query_timeout_ms = Some(whole.as_millis() as u32);
+            }};
+        }
+        match &mut self {
+            Self::Text(request) => set!(request),
+            Self::Hybrid(request) => set!(request),
+            Self::Query(request) => set!(request),
+        }
+        self
+    }
+
+    async fn ask(&self, over: &CoordinatorServiceImpl) -> Result<Found, Status> {
+        macro_rules! found {
+            ($answer:expr, $($rows:ident),+) => {{
+                let answer = $answer.await?.into_inner();
+                Found {
+                    rows: format!("{:?}", ($(&answer.$rows),+)),
+                    coverage: answer.coverage.expect("every answer states it"),
+                    issues: answer.issues,
+                }
+            }};
+        }
+        Ok(match self.clone() {
+            Self::Text(request) => {
+                let answer = over.bm25_search(Request::new(request));
+                found!(answer, hits, prefix_expansions)
+            }
+            Self::Hybrid(request) => {
+                let answer = over.hybrid_search(Request::new(*request));
+                found!(answer, hits, cascade_hits)
+            }
+            Self::Query(request) => {
+                let answer = over.query(Request::new(*request));
+                found!(answer, hits, groups, aggregate)
+            }
+        })
+    }
+}
+
+fn text(beginnings: bool) -> Search {
+    let prefix = TermPrefix {
+        prefix: "7".into(),
+        max_expansions: 50,
+    };
+    Search::Text(Bm25SearchRequest {
+        text: "row 5".into(),
+        k: K,
+        analysis: Some(body_spec()),
+        prefixes: beginnings.then_some(prefix).into_iter().collect(),
+        ..Default::default()
+    })
+}
+
+fn searches() -> Vec<(String, Search)> {
+    let modes = [
+        FusionMode::GlobalRank,
+        FusionMode::ScoreBlend,
+        FusionMode::TwoLevel,
+        FusionMode::Decomposed,
+        FusionMode::Cascade,
+    ];
+    let hybrids = modes.map(|mode| {
+        let search = Search::Hybrid(Box::new(hybrid(mode)));
+        (format!("hybrid, {mode:?}"), search)
+    });
+    let queries = queries().into_iter().chain(of_text()).chain(of_clauses());
+    let queries = queries.chain(of_beginnings()).chain(of_groups());
+    let queries = queries.chain(of_whole_documents());
+    let queries = queries.map(|(name, query)| (name.to_string(), Search::Query(Box::new(query))));
+    [("text", false), ("beginnings", true)]
+        .map(|(name, beginnings)| (name.to_string(), text(beginnings)))
+        .into_iter()
+        .chain(hybrids)
+        .chain(queries)
+        .collect()
+}
+
+/// `fleet`, with `replica` holding a second copy of its first shard.
+fn replicated(fleet: &Fleet, replica: &NodeLink) -> CoordinatorServiceImpl {
+    cold_over(&fleet.links, false)
+        .with_link(REPLICA, replica.clone())
+        .with_replicas(vec![Some(REPLICA.into()), None])
+}
+
+const SOON: Duration = Duration::from_millis(150);
+const LONG: Duration = Duration::from_secs(60);
+
+/// The primary fails after each call of each search in turn. Every answer
+/// is the whole one, whether or not a partial one would have done, and it says
+/// from where on another copy was read.
+async fn whole_wherever_it_fails(fails: fn(&Faults), shard_timeout: Duration, partial: bool) {
+    let (fleet, other) = (fleet().await, fleet().await);
+    for (name, search) in searches() {
+        let search = search.under(partial, shard_timeout, LONG);
+        let whole = search.ask(&replicated(&fleet, &other.links[0])).await;
+        let whole = whole.expect(&name);
+        assert!(whole.issues.is_empty(), "{name}: {:?}", whole.issues);
+        let (mut started_over, mut last) = (0, false);
+        for passed in 0.. {
+            let case = format!("{name}, partial {partial}, after call {passed}");
+            let service = replicated(&fleet, &other.links[0]);
+            let faults = fleet.faults[0].clone();
+            let work = async move { fails(&faults) };
+            fleet.faults[0].change_after_any(passed, work);
+            let found = search.ask(&service).await;
+            let failed = fleet.faults[0].changed();
+            fleet.faults[0].heal();
+            if !failed {
+                fleet.faults[0].change_after_any(0, async {});
+                break;
+            }
+            let found = found.expect(&case);
+            assert_eq!(found.rows, whole.rows, "{case}");
+            assert!(!found.lacks_a_shard(), "{case}: {:?}", found.coverage);
+            // The call before which the shard fails still gets through, so
+            // nothing is lost when it is the last.
+            last |= found.issues.is_empty();
+            if last {
+                assert!(found.issues.is_empty(), "{case}");
+                continue;
+            }
+            let told = found.reasons();
+            assert!(told.contains(&ReplicaFailover), "{case}: {told:?}");
+            for issue in &found.issues {
+                assert_eq!((issue.shard, &issue.target[..]), (Some(0), PRIMARY));
+            }
+            started_over += usize::from(found.started_over());
+        }
+        assert!(started_over > 0, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_whose_primary_goes_down_is_answered_whole_by_the_replica() {
+    let down = |faults: &Faults| faults.take_down(tonic::Code::Unavailable);
+    tokio::join!(
+        whole_wherever_it_fails(down, LONG, false),
+        whole_wherever_it_fails(down, LONG, true),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_whose_primary_stands_still_is_answered_whole_by_the_replica() {
+    tokio::join!(
+        whole_wherever_it_fails(Faults::freeze, SOON, false),
+        whole_wherever_it_fails(Faults::freeze, SOON, true),
+    );
+}
+
+fn one_of_each() -> [(&'static str, Search); 3] {
+    let query = queries().remove(0).1;
+    [
+        ("text", text(false)),
+        (
+            "hybrid",
+            Search::Hybrid(Box::new(hybrid(FusionMode::GlobalRank))),
+        ),
+        ("query", Search::Query(Box::new(query))),
+    ]
+}
+
+/// The primary fails for every call after its first, and the replica from the
+/// start. Whoever accepts a partial answer gets the first run's, in time also
+/// when both stand still, and is told that a second run was tried.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
+    let (fleet, other) = (fleet().await, fleet().await);
+    let down: fn(&Faults) = |faults| faults.take_down(tonic::Code::Unavailable);
+    let whole = Duration::from_secs(2);
+    for (name, search) in one_of_each() {
+        for (fails, partial) in [
+            (down, false),
+            (down, true),
+            (Faults::freeze, false),
+            (Faults::freeze, true),
+        ] {
+            let service = replicated(&fleet, &other.links[0]);
+            let search = search.clone().under(partial, whole * 2, whole);
+            let faults = fleet.faults[0].clone();
+            fleet.faults[0].change_after_any(0, async move { fails(&faults) });
+            fails(&other.faults[0]);
+            let asked = Instant::now();
+            let found = search.ask(&service).await;
+            assert!(asked.elapsed() < whole * 11 / 10, "{name}");
+            fleet.faults[0].heal();
+            other.faults[0].heal();
+            match found {
+                Ok(found) => {
+                    assert!(partial && found.lacks_a_shard(), "{name}: {found:?}");
+                    let told = found.reasons();
+                    assert!(found.started_over(), "{name}: {told:?}");
+                    let lost = [ShardUnavailable, ShardTimeout];
+                    assert!(lost.iter().any(|it| told.contains(it)), "{name}: {told:?}");
+                }
+                Err(error) => {
+                    assert!(!partial, "{name}: {error}");
+                    let codes = [tonic::Code::Unavailable, tonic::Code::DeadlineExceeded];
+                    assert!(codes.contains(&error.code()), "{name}: {error}");
+                    assert!(error.message().contains("started over"), "{name}: {error}");
+                }
+            }
+        }
+    }
+}
+
+/// A shard that refuses the request has not failed, and one without a replica
+/// has no other copy: both end the search at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_search_and_one_without_another_copy_run_once() {
+    let (fleet, other) = (fleet().await, fleet().await);
+    let calls = |fleet: &Fleet| fleet.faults[1].calls("TermStats");
+    for (name, search) in one_of_each() {
+        let search = search.under(false, LONG, LONG);
+        let before = calls(&fleet);
+        search
+            .ask(&replicated(&fleet, &other.links[0]))
+            .await
+            .unwrap();
+        let once = calls(&fleet) - before;
+        assert!(once > 0, "{name}");
+        for (code, replica) in [
+            (tonic::Code::InvalidArgument, true),
+            (tonic::Code::PermissionDenied, true),
+            (tonic::Code::Unavailable, false),
+        ] {
+            let service = match replica {
+                true => replicated(&fleet, &other.links[0]),
+                false => cold_over(&fleet.links, false),
+            };
+            let faults = fleet.faults[0].clone();
+            fleet.faults[0].change_after_any(0, async move { faults.take_down(code) });
+            let before = calls(&fleet);
+            let refused = search.ask(&service).await.unwrap_err();
+            fleet.faults[0].heal();
+            assert_eq!(refused.code(), code, "{name}: {refused}");
+            assert!(!refused.message().contains("started over"), "{name}");
+            assert!(calls(&fleet) - before <= once, "{name}, {code:?}");
+        }
+    }
+}
+
+/// A stream that has shown rows is not started over: its rows would change
+/// copies without a word. One that has shown none is.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_starts_over_only_before_it_has_shown_rows() {
+    let (fleet, other) = (fleet().await, fleet().await);
+    let (_, query) = queries().remove(0);
+    let query = QueryRequest {
+        allow_partial_results: Some(false),
+        ..query
+    };
+    let service = || replicated(&fleet, &other.links[0]);
+    let whole = ask(&service(), query.clone(), true).await.unwrap();
+    let mut outcomes = Vec::new();
+    for passed in 0..4 {
+        let faults = fleet.faults[0].clone();
+        let down = async move { faults.take_down(tonic::Code::Unavailable) };
+        fleet.faults[0].change_after_any(passed, down);
+        let answer = ask(&service(), query.clone(), true).await;
+        fleet.faults[0].heal();
+        if let Ok(rows) = &answer {
+            assert_eq!(*rows, whole, "after call {passed}");
+        }
+        outcomes.push(answer.map(|_| ()).map_err(|error| error.code()));
+    }
+    assert_eq!(outcomes[0], Ok(()), "it had nothing to show yet");
+    assert!(
+        outcomes.contains(&Err(tonic::Code::Unavailable)),
+        "it had rows out: {outcomes:?}"
+    );
+}

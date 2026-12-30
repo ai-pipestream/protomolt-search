@@ -389,6 +389,9 @@ impl CoordinatorServiceImpl {
         pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
+        if let Some(scope) = &self.request_scope {
+            scope.reads_copies(&pinned.node_addrs);
+        }
         pinned.query_read_versions =
             Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
         (pinned, reads)
