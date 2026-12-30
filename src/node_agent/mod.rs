@@ -9,6 +9,7 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+mod began_anew;
 mod closed;
 #[cfg(test)]
 mod closed_report_tests;
@@ -21,6 +22,8 @@ mod control;
 mod copy;
 #[cfg(test)]
 mod cut_off_tests;
+#[cfg(test)]
+mod empty_start_tests;
 mod files;
 #[cfg(test)]
 mod given_up_tests;
@@ -41,6 +44,8 @@ mod log_position_tests;
 mod merged_name_tests;
 #[cfg(test)]
 mod old_log_tests;
+#[cfg(test)]
+mod other_rows_tests;
 #[cfg(test)]
 mod plane_restart_tests;
 #[cfg(test)]
@@ -70,6 +75,8 @@ mod lease;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod lost_rows_tests;
 pub(crate) mod moves;
 #[cfg(test)]
 mod moves_given_up_tests;
@@ -120,6 +127,7 @@ use crate::node::{NodeConfig, NodeServiceImpl, WriteGrants};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
+pub use self::began_anew::wait_for_the_plan;
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};

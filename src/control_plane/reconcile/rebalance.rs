@@ -24,6 +24,7 @@ impl DurableControlPlane {
             .replicas
             .values()
             .filter(|replica| replica.role == StoredRole::Primary && replica.ready)
+            .filter(|replica| !Self::shares_its_name(state, replica))
             .cloned()
             .collect();
         primaries.sort_by_key(|replica| replica.hash_lo);
