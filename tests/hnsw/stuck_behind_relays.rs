@@ -8,6 +8,7 @@ use super::seeded_changes::relay;
 use super::widen_together::{ask, rows_of, shard};
 use super::*;
 use pipestream_search::pb::{FloorPruneMode, SearchRequest};
+use std::time::Duration;
 
 /// The same question asked unpruned, pruned by the default mode, and pruned
 /// with hops.
