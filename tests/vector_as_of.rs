@@ -57,12 +57,21 @@ fn target() -> Vec<f32> {
 
 /// A shard of `ROWS` rows, each a document and its vector.
 async fn node(offset: u64, dir: Option<&std::path::Path>) -> Arc<NodeServiceImpl> {
+    node_with(offset, dir, &["size"]).await
+}
+
+/// The same for a node with these integer columns.
+async fn node_with(
+    offset: u64,
+    dir: Option<&std::path::Path>,
+    integers: &[&str],
+) -> Arc<NodeServiceImpl> {
     let node = NodeServiceImpl::open(
         NodeConfig {
             slot_offset: offset,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["color".into()],
-            integer_fields: vec!["size".into()],
+            integer_fields: integers.iter().map(|field| field.to_string()).collect(),
             position_fields: vec!["body".into()],
             wal: dir.is_some(),
             index_path: dir.map(|dir| dir.join("shard.tv")),

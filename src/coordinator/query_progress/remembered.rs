@@ -9,11 +9,22 @@ impl CoordinatorServiceImpl {
     /// rules the shard out, and the shard was silent or away at the pin. Each
     /// call would wait for it anew.
     pub(in crate::coordinator) fn leaves_alone(&self, shard: usize) -> bool {
-        self.rules_out(shard)
+        !self.asks_the_silent
+            && self.rules_out(shard)
             && self
                 .unheard
                 .as_ref()
                 .is_some_and(|unheard| unheard[shard].is_some())
+    }
+
+    /// This request with the shards it leaves alone asked after all, for what no
+    /// other shard knows. None when it leaves none alone.
+    pub(in crate::coordinator) fn asking_the_silent(&self) -> Option<Self> {
+        let leaves_any = (0..self.node_addrs.len()).any(|shard| self.leaves_alone(shard));
+        leaves_any.then(|| Self {
+            asks_the_silent: true,
+            ..self.clone()
+        })
     }
 
     /// The counts this request keeps of a shard that was silent at the pin. The
@@ -75,5 +86,32 @@ impl CoordinatorServiceImpl {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A read that began before a compaction tells the version from before it,
+    /// after another read told the one since. The later one stays remembered.
+    #[test]
+    fn a_version_told_late_does_not_replace_one_that_was_noted_meanwhile() {
+        let told = |lifetime: u8, stats_epoch| crate::pb::TermStatsResponse {
+            stats_epoch,
+            stats_incarnation: vec![lifetime; 32],
+            ..Default::default()
+        };
+        let claim = |told: &crate::pb::TermStatsResponse| StatsClaim::just_read(told).unwrap();
+        let (asked, before, compacted) = (told(1, 4), told(1, 5), told(2, 1));
+        let coordinator = CoordinatorServiceImpl::new(vec!["http://a".into()]);
+        let cache = &coordinator.stats_cache;
+        cache.note_version(0, claim(&asked));
+        let first = coordinator.late_version(0, claim(&asked));
+        let second = coordinator.late_version(0, claim(&asked));
+        first(Ok(compacted.clone()));
+        assert_eq!(cache.last_version(0), Some(claim(&compacted)));
+        second(Ok(before));
+        assert_eq!(cache.last_version(0), Some(claim(&compacted)));
     }
 }

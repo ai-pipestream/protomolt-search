@@ -193,3 +193,44 @@ async fn a_replica_that_answers_late_leaves_what_is_remembered_of_the_primary() 
         fleets.1.faults[0].heal();
     }
 }
+
+/// The words of the query are remembered of the shard and those of its boost
+/// are not. Both scores of a row are of one state all the same: the boost's
+/// counts, read of the shard as it came back, do not go with the remembered ones.
+/// A relay names no rows, so the shard behind it can't refuse the version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boost_is_scored_in_the_same_state_as_the_text() {
+    let fleet = sorted_fleet().await;
+    let few = node(0, None).await;
+    let gone = (0..ROWS as u64).filter(|row| row % 2 == 1 || *row > 20);
+    delete(&few, gone.collect()).await;
+    let faults = &fleet.faults[0];
+    let shapes = shapes().into_iter();
+    for (name, query) in shapes.filter(|(name, _)| name.contains("boosted by text")) {
+        let links = [relayed(&fleet.links[0]).await, fleet.links[1].clone()];
+        let whole = |service: CoordinatorServiceImpl| {
+            let query = &query;
+            async move { answer(&service, query).await.expect(name) }
+        };
+        let before = whole(placed(&links)).await;
+        let service = placed(&links);
+        let plain = QueryRequest {
+            boosts: Vec::new(),
+            selection_k: 0,
+            ..query.clone()
+        };
+        answer(&service, &plain).await.expect(name);
+        faults.restart_as(few.as_ref().clone());
+        let after = whole(placed(&links)).await;
+        assert_ne!(after, before, "{name}");
+        faults.slow_answer("TermStats", LATE);
+        let refused = answer(&service, &query).await.expect_err(name);
+        assert!(is_stale_stats_epoch(&refused), "{name}: {refused}");
+        for _ in 0..2 {
+            let found = answer(&service, &query).await.expect(name);
+            assert_eq!(found, after, "{name}");
+        }
+        faults.heal();
+        faults.restart_as(fleet.nodes[0].as_ref().clone());
+    }
+}
