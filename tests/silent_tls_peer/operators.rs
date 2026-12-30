@@ -1,9 +1,11 @@
 //! The dials of the tools and commands that an operator runs, and of a cutover.
 
 use pipestream_search::config::{ShardMap, ShardMapShard};
+use pipestream_search::coordinator::FleetReadiness;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::replication::{atomic_live_cutover, LiveChild, LiveReshardState};
 use pipestream_search::security::ToolClient;
+use tokio::io::AsyncReadExt;
 use tonic::Code;
 
 use super::*;
@@ -43,6 +45,30 @@ async fn a_tool_reaches_its_server_again() {
         assert_eq!(health.code(), Code::Unimplemented, "{health}");
     };
     tokio::join!(connects, calls);
+}
+
+/// A server that stops while it is dialed closes the connection halfway. It is not there
+/// yet for a caller that waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dial_that_ends_halfway_is_worth_another() {
+    let tool = ToolClient::from_args(tls_flags()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = format!("https://{}", listener.local_addr().unwrap());
+    let closes = tokio::spawn(async move {
+        loop {
+            let (mut dialed, _) = listener.accept().await.unwrap();
+            // The first bytes of the handshake.
+            dialed.read_exact(&mut [0; 5]).await.unwrap();
+        }
+    });
+    let not_yet = FleetReadiness::coordinator_not_serving_yet;
+    let error = tool.dial(&addr).await.unwrap_err();
+    assert!(not_yet(error.as_ref()), "{error:?}");
+    let mut client = SearchServiceClient::new(tool.channel(&addr).unwrap());
+    let health = client.cluster_health(ClusterHealthRequest::default());
+    let error = health.await.unwrap_err();
+    assert!(not_yet(&error), "{error:?}");
+    closes.abort();
 }
 
 /// A cutover that can't reach the coordinator ends, with the shard map as it was.
