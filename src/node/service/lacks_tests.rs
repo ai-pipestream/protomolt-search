@@ -13,6 +13,8 @@ fn copy(node_id: &str, rows: u64, clock: u64) -> ShardReplicaState {
             clock,
             log_id: "log-1".into(),
             made_from: None,
+            earlier: Vec::new(),
+            took_in: Vec::new(),
         }),
         ..Default::default()
     }

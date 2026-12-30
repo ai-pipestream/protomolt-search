@@ -270,6 +270,7 @@ impl NodeAgent {
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
             log_id: placed.cursor_log,
+            log_earlier: placed.cursor_log_earlier,
         };
         let mut behind = Behind {
             clocks: u64::MAX,
@@ -297,6 +298,9 @@ impl NodeAgent {
                 placed.cursor_generation = cursor.wal_generation;
                 placed.cursor_clock = cursor.clock;
                 placed.cursor_log = cursor.log_id.clone();
+                // With the records: a copy in a log that states no earlier
+                // identity would be compared with none in them.
+                placed.cursor_log_earlier.clone_from(&cursor.log_earlier);
             })?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;

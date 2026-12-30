@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 use tonic::Status;
 
+use super::absent::has_all_of;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
@@ -224,7 +225,9 @@ impl DurableControlPlane {
         }
         let candidates: Vec<&StoredReplica> = Self::candidates(state, shard_id).collect();
         let stays = |copy: &StoredReplica| crate::control_plane::replaced::stays(state, copy);
-        (!candidates.is_empty()).then(|| caught_up_replica(primary, &candidates, stays))
+        let chosen =
+            (!candidates.is_empty()).then(|| caught_up_replica(primary, &candidates, stays));
+        chosen.map(|chosen| super::absent::unless_held_back(state, primary, chosen))
     }
 
     pub(in crate::control_plane) fn primary_on_record<'a>(
@@ -236,7 +239,8 @@ impl DurableControlPlane {
     }
 
     /// The ready copies of the shard on active nodes, each one reported since its node
-    /// registered last ([`StoredReplica::is_sure`]).
+    /// registered last ([`StoredReplica::is_sure`]). A copy with rows of another shard
+    /// of the same name is none ([`Self::is_a_copy`]).
     fn candidates<'a>(
         state: &'a StoredState,
         shard_id: &'a str,
@@ -246,6 +250,7 @@ impl DurableControlPlane {
             .filter(move |copy| copy.shard_id == shard_id)
             .filter(|copy| copy.role == StoredRole::Replica && copy.is_sure())
             .filter(|copy| Self::active_node(state, &copy.node_id))
+            .filter(|copy| Self::is_a_copy(state, copy))
             .filter(move |copy| !Self::moves_to(state, shard_id, &copy.node_id))
     }
 
@@ -474,14 +479,6 @@ fn reserve_split_ranges(
     })
 }
 
-/// Whether the copy `one` has every record that `other` has.
-fn has_all_of(one: &StoredReplica, other: &StoredReplica) -> bool {
-    match (&one.log_position, &other.log_position) {
-        (Some(one), Some(other)) => one.has_all_of(other),
-        _ => false,
-    }
-}
-
 /// The replica to promote in place of `primary`: of the `candidates` whose
 /// log position has every record of the one the primary last reported, with as
 /// many rows, the ones that no other has all of and more ([`has_all_of`]; two
@@ -512,6 +509,9 @@ fn caught_up_replica<'a>(
             primary.node_id, primary.node_id
         ));
     };
+    if let Some(refusal) = super::unplaced::unplaced_copies(shard, primary, target, candidates) {
+        return Err(refusal);
+    }
     let caught_up = |replica: &&&StoredReplica| {
         replica.log_position.as_ref().is_some_and(|position| {
             // A compaction drops the rows deleted before it.
@@ -523,11 +523,13 @@ fn caught_up_replica<'a>(
     // Drop each copy that another one has all of and more. Clocks compare only
     // within one log: a compaction numbers the records anew.
     let dominated = |one: &&StoredReplica| {
-        (caught.iter()).any(|other| has_all_of(other, one) && !has_all_of(one, other))
+        let all_of = |one, other| has_all_of(one, other, target);
+        (caught.iter()).any(|other| all_of(other, one) && !all_of(one, other))
     };
     let furthest: Vec<&StoredReplica> =
         caught.iter().filter(|it| !dominated(it)).copied().collect();
-    let alike = |one: &&StoredReplica| furthest.iter().all(|other| has_all_of(one, other));
+    let alike =
+        |one: &&StoredReplica| (furthest.iter()).all(|other| has_all_of(one, other, target));
     if furthest.iter().all(alike) {
         let best = furthest.into_iter().max_by_key(|replica| {
             let node = std::cmp::Reverse(replica.node_id.clone());

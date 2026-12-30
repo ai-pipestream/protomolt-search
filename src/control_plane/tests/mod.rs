@@ -1,5 +1,6 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
+mod absent_copies;
 mod analysis;
 mod balance;
 mod closed;
@@ -19,8 +20,10 @@ mod promotion;
 mod random_clusters;
 mod reconcile;
 mod replaced;
+mod restarted;
 mod retired_copies;
 mod slot_limits;
+mod took_in;
 mod topology;
 
 use std::ops::RangeInclusive;
@@ -92,6 +95,8 @@ fn replica_state(
             clock: rows,
             log_id: "log-a".into(),
             made_from: None,
+            earlier: Vec::new(),
+            took_in: Vec::new(),
         }),
         ..Default::default()
     }
@@ -226,6 +231,8 @@ fn action_output(
             clock: rows,
             log_id: format!("log-{shard_id}"),
             made_from: None,
+            earlier: Vec::new(),
+            took_in: Vec::new(),
         }),
         ..Default::default()
     }

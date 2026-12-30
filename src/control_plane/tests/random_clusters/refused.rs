@@ -25,7 +25,8 @@ impl Had {
 
 impl Cluster {
     /// A shard waits for someone to choose a copy only while each copy that is
-    /// there lacks a write that the primary had, or could have taken without a lease.
+    /// there lacks a write that the primary had, or could have taken without a
+    /// lease, or a write that a ready copy on a node that is away has.
     pub(super) fn assert_refused_copies_lack_writes(&self) {
         let plan = self.plan();
         let is_active = |copy: &&ShardReplicaState| {
@@ -49,6 +50,9 @@ impl Cluster {
                 .filter(|copy| copy.ready)
                 .filter(is_active)
             {
+                if self.an_away_copy_has_more(copy, &plan, &is_active) {
+                    continue;
+                }
                 assert!(
                     !self.had.of(primaries[0]).is_subset(&self.had.of(copy)),
                     "the copy of {} on {} has every write: {}\n{}",
@@ -59,5 +63,23 @@ impl Cluster {
                 );
             }
         }
+    }
+
+    /// Whether a ready copy of `copy`'s shard, on a node that is not active, has
+    /// a write that `copy` lacks: the plane holds the takeover back for it.
+    fn an_away_copy_has_more(
+        &self,
+        copy: &ShardReplicaState,
+        plan: &ClusterPlan,
+        is_active: &dyn Fn(&&ShardReplicaState) -> bool,
+    ) -> bool {
+        let had = self.had.of(copy);
+        let mut away = plan.replicas.iter().filter(|it| {
+            it.shard_id == copy.shard_id
+                && it.role() == ShardReplicaRole::Replica
+                && it.ready
+                && !is_active(it)
+        });
+        away.any(|it| !self.had.of(it).is_subset(&had))
     }
 }

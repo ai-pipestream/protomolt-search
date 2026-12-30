@@ -197,6 +197,20 @@ impl NodeServiceImpl {
         })
     }
 
+    /// Write down that the shard has every record of `logs`, each up to its end
+    /// (`WalManifest::took_in`).
+    #[cfg(feature = "net")]
+    pub(crate) fn takes_in(&self, logs: Vec<crate::wal::EarlierLog>) -> Result<(), String> {
+        if logs.is_empty() {
+            return Ok(());
+        }
+        let mut guard = crate::node::write_shard(&self.state);
+        let noted = guard.wal.as_mut().map(|wal| wal.takes_in(logs));
+        noted
+            .unwrap_or(Ok(()))
+            .map_err(|error| format!("name the logs that the shard has taken in: {error}"))
+    }
+
     /// Sealed immutable segments of the shard: the catalog's parts, zero
     /// for a heap store or an empty shard.
     pub fn immutable_segments(&self) -> u32 {
@@ -353,6 +367,10 @@ impl NodeServiceImpl {
         };
         let wal_log_id = of_log(WalWriter::log_id);
         let wal_first_log_id = of_log(WalWriter::first_log_id);
+        let wal_earlier_logs =
+            (guard.wal.as_ref()).map_or_else(Vec::new, |wal| wal.earlier().to_vec());
+        let wal_took_in =
+            (guard.wal.as_ref()).map_or_else(Vec::new, |wal| wal.manifest().passed_through());
         Ok((
             RepositoryManifest {
                 format_version: if artifacts.iter().any(|artifact| {
@@ -377,6 +395,8 @@ impl NodeServiceImpl {
                 wal_high_watermark,
                 wal_clocked,
                 wal_log_id,
+                wal_earlier_logs,
+                wal_took_in,
                 wal_first_log_id,
                 artifacts,
             },

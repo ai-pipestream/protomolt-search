@@ -221,6 +221,7 @@ impl NodeServiceImpl {
                 let image = segment_cutover::Image {
                     prepared,
                     first_log_id,
+                    took_in: segment_cutover::took_in(manifest),
                     staged: tmp_dir,
                 };
                 segment_cutover::install(self, &mut guard, image, path)

@@ -50,6 +50,18 @@ fn copy_of(role: ShardReplicaRole, rows: u64, log: Option<&str>) -> ShardReplica
     copy
 }
 
+/// `copy` as `b` reports it once it leads in a log of its own: it has taken in
+/// `log-a` through clock 100, where it took over.
+fn took_in_log_a(mut copy: ShardReplicaState) -> ShardReplicaState {
+    if let Some(position) = copy.log_position.as_mut().filter(|it| it.log_id != "log-a") {
+        position.took_in = vec![crate::pb::LogEnd {
+            log_id: "log-a".into(),
+            end_clock: 100,
+        }];
+    }
+    copy
+}
+
 fn drain(plane: &DurableControlPlane, node: &NodeLease) {
     let request = DrainNodeRequest {
         collection: String::new(),
@@ -99,7 +111,7 @@ impl Cluster {
         renew(&plane, &b, 9_000);
         let taken_over = plane.reconcile(false, BACK).unwrap().0;
         assert_eq!(primary(&taken_over), ("b", 100));
-        report_replica(&plane, &b, copy_of(Primary, 150, log), BACK);
+        report_replica(&plane, &b, took_in_log_a(copy_of(Primary, 150, log)), BACK);
         let first = join(&plane, first, BACK);
         report_replica(&plane, &first, copy_of(Replica, 100, old), BACK);
         let c = join(&plane, "c", BACK);
