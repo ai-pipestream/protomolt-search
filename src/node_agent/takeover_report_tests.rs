@@ -364,7 +364,8 @@ async fn a_copy_takes_no_rows_before_the_plane_hears_it_lead() {
     it.lose(&it.a).await;
     let plan = it.plan().await;
     let plane = it.c.inner.control.lock().unwrap().clone();
-    let nowhere = tonic::transport::Endpoint::from_static("http://127.0.0.1:9").connect_lazy();
+    let nowhere = tonic::transport::Endpoint::from_static("http://127.0.0.1:9");
+    let nowhere = crate::http2::dialing(nowhere, std::time::Duration::from_secs(5));
     *it.c.inner.control.lock().unwrap() = Some(ClusterControlClient::new(nowhere));
     let led = it.c.lead_by(&plan).await;
     assert!(led.is_err(), "c led unheard");

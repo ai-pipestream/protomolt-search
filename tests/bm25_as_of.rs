@@ -14,7 +14,7 @@ use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{embedded_backend_request, embedding, TEST_MODEL};
 use pipestream_search::link::NodeLink;
-use pipestream_search::node::{NodeConfig, NodeServiceImpl};
+use pipestream_search::node::{NodeConfig, NodeServiceImpl, WhileOpen};
 use pipestream_search::pb::node_service_server::NodeServiceServer;
 use pipestream_search::pb::{
     bm25_query_stream_request, bm25_query_stream_response, AddDocumentsRequest, AddVectorsRequest,
@@ -301,7 +301,7 @@ async fn a_version_that_ended_is_refused_by_name() {
 #[derive(Clone)]
 struct Written {
     node: Arc<NodeServiceImpl>,
-    server: NodeServiceServer<NodeServiceImpl>,
+    server: WhileOpen<NodeServiceServer<NodeServiceImpl>>,
     scored: Arc<AtomicUsize>,
 }
 

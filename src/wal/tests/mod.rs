@@ -53,6 +53,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         earlier: Vec::new(),
         made_from: None,
         took_in: Vec::new(),
+        first_log_id: String::new(),
     }
 }
 

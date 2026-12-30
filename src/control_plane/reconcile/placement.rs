@@ -230,7 +230,10 @@ impl DurableControlPlane {
         chosen.map(|chosen| super::absent::unless_held_back(state, primary, chosen))
     }
 
-    fn primary_on_record<'a>(state: &'a StoredState, shard_id: &str) -> Option<&'a StoredReplica> {
+    pub(in crate::control_plane) fn primary_on_record<'a>(
+        state: &'a StoredState,
+        shard_id: &str,
+    ) -> Option<&'a StoredReplica> {
         let mut copies = state.replicas.values();
         copies.find(|it| it.shard_id == shard_id && it.role == StoredRole::Primary)
     }
@@ -250,13 +253,13 @@ impl DurableControlPlane {
     }
 
     /// The other nodes that take no copy of the shard, because theirs is closed or
-    /// in their configuration. One that is still to be made there is called off: the
+    /// in their configuration, or has rows of another shard. One that is still to be made there is called off: the
     /// node leaves what it has alone, and the shard is to have copies elsewhere.
     fn takes_no_copy(state: &mut StoredState, primary: &StoredReplica) -> BTreeSet<String> {
         let shard_id = &primary.shard_id;
         let others = state.replicas.values();
         let others = others.filter(|it| it.shard_id == *shard_id && it.node_id != primary.node_id);
-        let kept = others.filter(|it| it.stays_as_it_is());
+        let kept = others.filter(|it| it.stays_as_it_is() || it.begins_unlike(primary));
         let nodes: BTreeSet<String> = kept.map(|it| it.node_id.clone()).collect();
         state.actions.retain(|action| {
             action.kind != PlacementActionKind::CopyReplica as i32
@@ -267,7 +270,8 @@ impl DurableControlPlane {
     }
 
     /// Queue a replica copy when the shard is under its replication
-    /// factor or its primary's node is draining or expired.
+    /// factor or its primary's node is draining or expired. While the primary may have to
+    /// give way ([`Self::may_give_way`]) it gets none: a copy would settle that.
     fn queue_copy(
         &self,
         state: &mut StoredState,
@@ -281,6 +285,7 @@ impl DurableControlPlane {
             .filter(|replica| {
                 replica.shard_id == primary.shard_id
                     && replica.ready
+                    && !replica.begins_unlike(primary)
                     && replica.generation == primary.generation
                     && replica.scoring_fingerprint == primary.scoring_fingerprint
                     && replica.analyzes_like(primary)
@@ -294,7 +299,8 @@ impl DurableControlPlane {
         // after that. One that is lost can be away for good.
         let takes_over =
             |id: &String| Self::holds_a_lease(state, id) && Self::moves_to(state, shard_id, id);
-        if !need_copy || copy_nodes.iter().any(takes_over) {
+        let waits = Self::may_give_way(state, primary);
+        if !need_copy || waits || copy_nodes.iter().any(takes_over) {
             return Ok(());
         }
         let source_domain = state
@@ -334,6 +340,12 @@ impl DurableControlPlane {
         )
     }
 
+    fn is_to_split(&self, state: &StoredState, primary: &StoredReplica) -> bool {
+        primary.rows > self.policy.split_rows
+            && primary.hash_lo < primary.hash_hi
+            && !Self::shares_its_name(state, primary)
+    }
+
     /// Queue a split or a compaction for a shard whose primary is active
     /// and has no copy under way: a rewrite never competes with a copy.
     fn queue_rewrite(
@@ -350,26 +362,25 @@ impl DurableControlPlane {
         if primary_state != StoredNodeState::Active || copy_pending {
             return Ok(());
         }
-        let (kind, reason) =
-            if primary.rows > self.policy.split_rows && primary.hash_lo < primary.hash_hi {
-                (
-                    PlacementActionKind::SplitShard,
-                    "capacity-aware automatic split",
-                )
-            } else if primary.immutable_segments >= self.policy.compact_segments
-                || (primary.rows > 0
-                    && primary.tombstones.saturating_mul(1_000_000)
-                        >= primary
-                            .rows
-                            .saturating_mul(u64::from(self.policy.compact_tombstone_ppm)))
-            {
-                (
-                    PlacementActionKind::CompactShard,
-                    "segment or tombstone compaction threshold",
-                )
-            } else {
-                return Ok(());
-            };
+        let (kind, reason) = if self.is_to_split(state, primary) {
+            (
+                PlacementActionKind::SplitShard,
+                "capacity-aware automatic split",
+            )
+        } else if primary.immutable_segments >= self.policy.compact_segments
+            || (primary.rows > 0
+                && primary.tombstones.saturating_mul(1_000_000)
+                    >= primary
+                        .rows
+                        .saturating_mul(u64::from(self.policy.compact_tombstone_ppm)))
+        {
+            (
+                PlacementActionKind::CompactShard,
+                "segment or tombstone compaction threshold",
+            )
+        } else {
+            return Ok(());
+        };
         let base = match kind {
             PlacementActionKind::SplitShard => {
                 super::super::replaced::highest_generation(state, &primary.shard_id)

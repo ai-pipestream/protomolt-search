@@ -386,6 +386,8 @@ impl StatsCache {
     }
 }
 
+mod other_copies;
+
 #[cfg(test)]
 mod scope_tests {
     use super::*;

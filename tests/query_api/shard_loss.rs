@@ -471,7 +471,7 @@ async fn the_check_of_a_dense_search_waits_for_a_shard_no_longer_than_the_shard_
         allow_partial_results: Some(partial),
         ..Default::default()
     };
-    for coordinator in [fleet.coordinator(), fleet.replicated()] {
+    for (coordinator, replicated) in [(fleet.coordinator(), false), (fleet.replicated(), true)] {
         fleet.faults.hang("GetVectorBackend");
         let answer = coordinator.search(Request::new(raw(true)));
         let answer = after(SHARD_TIMEOUT_MS, answer).await;
@@ -494,6 +494,13 @@ async fn the_check_of_a_dense_search_waits_for_a_shard_no_longer_than_the_shard_
                 && issue.shard == Some(1)
         }));
         assert_eq!(refused.unwrap_err().code(), tonic::Code::DeadlineExceeded);
-        assert_eq!(asked.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        match asked {
+            // It starts over on the replica, once the shard timeout is over.
+            Ok(answer) => assert!(replicated && answer.coverage == coverage(2, 2, 0)),
+            Err(error) => {
+                assert!(!replicated, "{error}");
+                assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+            }
+        }
     }
 }

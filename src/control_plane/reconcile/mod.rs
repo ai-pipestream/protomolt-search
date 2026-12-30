@@ -44,6 +44,7 @@ impl DurableControlPlane {
         let topology_changed = self.publish_routes(state)?;
         self.settle_leftovers(state)?;
         Self::explain_waiting_removals(state);
+        Self::explain_other_rows(state);
         for refusal in state.refused.iter().filter(|one| !told.contains(one)) {
             eprintln!("warning: control plane: {}", refusal.reason);
         }

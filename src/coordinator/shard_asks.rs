@@ -4,12 +4,14 @@ use std::future::Future;
 
 use super::*;
 use crate::pb::QueryStage;
-use crate::query_status::both_failed;
+use crate::query_status::{both_failed, may_degrade, shard_reason};
 
 /// One shard, and the request in whose health record it is marked when a
 /// call to it fails.
 pub(in crate::coordinator) struct ShardMark {
     shard: usize,
+    /// The request goes on without the answer when the shard is away.
+    dispensable: bool,
     scope: Option<Arc<super::request_scope::RequestScope>>,
     /// The version the request holds the shard to, and where it may have been
     /// remembered from.
@@ -21,7 +23,10 @@ impl ShardMark {
     /// the shard refuses as out of date is not remembered for the next request.
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
         if let (Err(error), Some(scope)) = (&answer, &self.scope) {
-            scope.failed(self.shard, error);
+            match self.dispensable && may_degrade(shard_reason(error)) {
+                true => scope.did_without(self.shard, error),
+                false => scope.failed(self.shard, error),
+            }
         }
         if let (Err(error), Some((cache, claim))) = (&answer, &self.held) {
             if is_stale_stats(error) {
@@ -96,6 +101,13 @@ pub(in crate::coordinator) struct ShardCall {
 }
 
 impl ShardCall {
+    /// This call, for a caller that goes on without the answer of a shard that is
+    /// away: its failure ends no search.
+    pub(in crate::coordinator) fn dispensable(mut self) -> Self {
+        self.mark.dispensable = true;
+        self
+    }
+
     /// Until when the shard's answer is awaited.
     pub(in crate::coordinator) fn deadline(&self) -> tokio::time::Instant {
         self.deadline
@@ -153,10 +165,10 @@ impl CoordinatorServiceImpl {
         shard: usize,
         deadline: tokio::time::Instant,
     ) -> ShardCall {
-        ShardCall {
-            left_alone: self.leaves_alone(shard),
-            ..self.shard_call(shard, self.deadline_of(shard, deadline))
-        }
+        let mut call = self.shard_call(shard, self.deadline_of(shard, deadline));
+        call.left_alone = self.leaves_alone(shard);
+        call.mark.dispensable = self.rules_out(shard);
+        call
     }
 
     /// The health mark of `shard`, for a call that runs on a clock of its
@@ -166,6 +178,7 @@ impl CoordinatorServiceImpl {
         let held = claims.and_then(|claims| claims.get(shard));
         ShardMark {
             shard,
+            dispensable: false,
             scope: self.request_scope.clone(),
             held: held.map(|claim| (Arc::clone(&self.stats_cache), *claim)),
         }

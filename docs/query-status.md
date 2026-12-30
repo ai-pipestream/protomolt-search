@@ -54,6 +54,7 @@ BM25 rounds fail.
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
 | `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
 | `REPLICA_ANSWERED` | yes | A shard's replica answered before its primary, which was slower than the hedge delay. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
+| `STARTED_OVER` | yes | A copy of a shard failed in the middle of the search, which then ran once more with the shard's other copy ([below](#a-search-that-starts-over)). `target` is the copy that failed. `REPLICA_FAILOVER` stands beside it when the replica was that other copy. |
 | `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when this happened in the first pass and again in the one that replaced it, and the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
@@ -173,7 +174,8 @@ of the failover once for both. A cascade has no backend read, and a
 The second is a version read that pins a request. It asks the replica by the
 same rule, and the request then stays with the copy that answered: the
 versions it holds are that copy's. A pinned copy that fails later in the
-request is a lost shard. These pin:
+request is a lost shard, and starts the search over in the three calls named
+[below](#a-search-that-starts-over). These pin:
 
 - every `Query` and `QueryStream`, before anything else;
 - a `Search` that names a vector field, on the unary, the collapsing and
@@ -191,10 +193,7 @@ only, and nothing but a `Query` runs browse or the exact pass.
 
 In no other call does a replica answer for its primary: outside a pinned
 request not in a `Bm25Search`, a statistics round, a BM25 rescore or a
-lexical boost. A `HybridSearch` runs
-the cascade unless it names another fusion. With a primary down its vector
-leg fails over, its statistics round and BM25 rescore then go to that
-primary, and the query fails.
+lexical boost. With a primary down those fail, and the search starts over.
 
 The row-count probe before a vector fan-out reads a count and no rows, and
 reports no failover. It asks both copies of a shard at once in a request
@@ -269,9 +268,9 @@ reranker that did not run does to the query:
 - `true`: the rows of the shards that did answer come back with WARN.
 - `false`: the query fails with the error of the shard or stage.
 
-Two reasons give WARN even to a request that refuses a partial answer,
-because every row is still in the answer: `REPLICA_FAILOVER` and
-`MISSING_CANDIDATE`. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
+Three reasons give WARN even to a request that refuses a partial answer,
+because every row is still in the answer: `REPLICA_FAILOVER`, `STARTED_OVER`
+and `MISSING_CANDIDATE`. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
 missing, so the query fails with the error of the copy that broke.
 
 A request that carries a cursor always refuses a partial answer, whatever it
@@ -279,6 +278,48 @@ asks.
 
 An answer that went on without a shard never claims `parents_colocated`: the
 shard it lacks proved nothing about its parents.
+
+## A search that starts over
+
+The calls of one search read one copy of each shard throughout, since each copy
+numbers its versions on its own. When that copy fails in the middle, the rest
+of the search can't go on with the other one. `Bm25Search`, `HybridSearch` and
+`Query` then run a second time as a whole, with the other copy of each shard
+that failed. Nothing of the first run is kept, so no answer mixes two copies.
+
+- It happens once. A second run that fails too ends the search: with the first
+  run's partial answer if it had one, and otherwise with its error, which names
+  both failures. When the second run hears every shard and refuses the request
+  as invalid, that is the error.
+- It happens only when a copy failed: the errors a replica may answer for,
+  listed above. That includes one that refuses because it is overloaded: the
+  other shards are then asked up to twice. A refused request, a moved version or
+  an error of the coordinator's own ends the search at once.
+- It happens only when another copy may help. A shard that ends the search and
+  has no copy left to try ends it at once, whichever other shard has one,
+  unless a partial answer will do. A shard the search goes on without, such as one
+  its filter rules out, doesn't count here.
+- A column that no shard knows is refused only once the shard that failed was
+  asked too: when a search went on without that shard, it starts over before it
+  calls the column misspelled.
+- A search that accepts a partial answer starts over as well, so it lacks a
+  shard only when both copies failed. A shard that has no replica and was lost
+  stays out of the second run, so it is not waited for again.
+- The query timeout covers both runs. The second one gets what the first left,
+  and ends early enough for a partial answer of the first to be returned.
+- The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,
+  beside `REPLICA_FAILOVER` when that copy was the primary: the replica can lack its
+  newest rows ([above](#answers-of-a-replica)). It mints no cursor.
+  A request that carries a cursor never starts over: its versions are of the
+  copies the page before was read from.
+- A `QueryStream` starts over only while it has no rows to show. Once it has a
+  revision with rows, it ends as its first run did, with the partial answer or
+  the error.
+
+A primary that stands still costs the shard timeout first: until then nobody
+knows that it will not answer. Under the defaults the shard timeout is as long
+as the query timeout, which leaves the second run half a second. Set the shard
+timeout well below the query timeout to give it more.
 
 ## Cursors
 
@@ -310,7 +351,8 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
 - The shard timeout bounds each wait on one shard, primary and replica
   together. A shard it ends is `SHARD_TIMEOUT`, unless one of its copies
   had failed before with an error that fails the query, and a primary that
-  runs it out is not followed by its replica.
+  runs it out is not followed by its replica in the same run
+  ([a second run](#a-search-that-starts-over) is).
 - A vector scan that reads under admission waits twice, each time within
   the shard timeout: for every shard's read receipt, and then for each
   shard's rows. That is every vector scan for a caller under a document

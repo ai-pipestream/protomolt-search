@@ -263,9 +263,10 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     stopped_behind_the_fence(&running).await;
     let agent = &running.agent;
     let node = agent.served("s0").unwrap().node;
-    let primary = source(&dir.join("b")).await;
+    let here = agent.shard_addr("s0").unwrap();
+    let (_b, b_addr, _b_server) = copied(dir.join("b"), &here).await;
     let (_, mut plan) = planned("b", 1);
-    plan.replicas[0].addr.clone_from(&primary.addr);
+    plan.replicas[0].addr = b_addr;
     plan.replicas[0].generation = 1;
     plan.replicas.push(ShardReplicaState {
         node_id: "a".to_string(),

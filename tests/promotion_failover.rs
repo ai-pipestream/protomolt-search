@@ -32,14 +32,19 @@ use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use ingest::ingest;
+use pipestream_search::analyzer::body_spec;
 use pipestream_search::control_plane::{ClusterControlService, DurableControlPlane};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::serve_node;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::node_agent::{NodeAgent, ServedShard};
-use pipestream_search::pb::{ClusterNodeState, CompactShardRequest, ReadWalRequest};
+use pipestream_search::pb::{
+    AddDocumentsRequest, ClusterNodeState, CompactShardRequest, ReadWalRequest,
+};
 use support::*;
 use tokio::task::JoinHandle;
+use tonic::Code;
 
 const LEASE_ENDS: Duration = Duration::from_millis(4_300);
 
@@ -207,14 +212,13 @@ async fn a_restarted_plane_does_not_replace_a_primary_that_stayed_up() {
     assert_eq!(counts(&route).await.1, (DOCS + 30) as u64);
 }
 
-/// Node a's disk is replaced and it comes back under the same name and
-/// address with a fresh shard, the plane's primary of s0. Its new log counts from the
-/// start, like the old one, and it takes acknowledged writes until its
-/// clock passes the one b's copy reached in the old log. When a's lease
-/// ends, b's position names the old log: b is refused, and the writes a
-/// took are not given up to it.
+/// Node a's disk is replaced, and it comes back under the same name and address with a
+/// shard that has taken other rows before the node joined. The new log counts from the
+/// start, like the old one, and its clock has passed the one that b's copy reached. That
+/// says nothing about the old log: a's shard is closed, because it lacks the rows that
+/// the plane knows of, and b, which has them all, takes over when a's lease ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_node_replaced_under_the_same_name_starts_a_log_no_copy_stands_in() {
+async fn a_node_replaced_under_the_same_name_does_not_replace_the_rows_of_its_copy() {
     let c = cluster("replaced", 1, 2, 4_000).await;
     let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
@@ -247,16 +251,26 @@ async fn a_node_replaced_under_the_same_name_starts_a_log_no_copy_stands_in() {
     a.report_disk(DISK.0, DISK.1);
     a.register().await.unwrap();
     a.report_all().await.unwrap();
+    let row = AddDocumentsRequest {
+        text: "one more row".into(),
+        analysis: Some(body_spec()),
+        ..Default::default()
+    };
+    let refused = ingest(&addr, vec![row]).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+    let plan = reconcile(&c.control).await;
+    assert_eq!(role(&plan, "s0", "a"), "primary");
+    let a_record = plan.replicas.iter().find(|r| r.node_id == "a").unwrap();
+    let closed = &a_record.closed;
+    assert!(
+        !a_record.ready && closed.contains("rows, but began anew"),
+        "{closed}"
+    );
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
     let plan = reconcile(&c.control).await;
-    assert_ne!(role(&plan, "s0", "b"), "primary");
-    assert!(
-        refusals(&plan).contains("not comparable"),
-        "{}",
-        refusals(&plan)
-    );
-    assert_eq!(counts(&addr).await.2, written as u64 - deleted);
+    assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
+    assert_eq!(counts(&c.route(0)).await.1, DOCS as u64);
 }
 
 /// A copy whose agent restarts keeps its place in the primary's log: the

@@ -66,6 +66,7 @@ fn manifest() -> WalManifest {
         earlier: Vec::new(),
         took_in: Vec::new(),
         made_from: None,
+        first_log_id: String::new(),
     }
 }
 

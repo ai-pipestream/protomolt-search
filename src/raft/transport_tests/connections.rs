@@ -82,6 +82,18 @@ fn same_pings(on_both: Keepalive) -> Pings {
     }
 }
 
+/// Those of a member that notices a silent peer within some 0.2 s, and lets a chunk of a
+/// snapshot take as long as `chunk_ms`.
+fn short_for_calls(chunk_ms: u64) -> Pings {
+    let config = HostConfig {
+        election_timeout_min_ms: 50,
+        election_timeout_max_ms: 100,
+        install_snapshot_timeout_ms: chunk_ms,
+        ..cluster_config()
+    };
+    config.peer_pings()
+}
+
 /// A chunk of a snapshot of a term that is over, so node 2 answers with its own vote.
 fn old_chunk(bytes: usize) -> InstallSnapshotRequest<ControlRaft> {
     InstallSnapshotRequest {
@@ -186,18 +198,12 @@ async fn a_slow_line_brings_a_whole_chunk_over() {
     let peer = cluster.host(2).listen_addr().unwrap();
     // It takes about two seconds.
     let (at, line) = slow_line(peer, 200_000).await;
-    let config = HostConfig {
-        election_timeout_min_ms: 50,
-        election_timeout_max_ms: 100,
-        install_snapshot_timeout_ms: 60_000,
-        ..cluster_config()
-    };
-    let mut networks = networks(&cluster, config.peer_pings());
+    let mut networks = networks(&cluster, short_for_calls(60_000));
     let peer = BasicNode {
         addr: at.to_string(),
     };
     let mut network = networks.new_client(2, &peer).await;
-    let option = RPCOption::new(Duration::from_millis(config.install_snapshot_timeout_ms));
+    let option = RPCOption::new(Duration::from_secs(60));
     let answer = network.install_snapshot(old_chunk(400_000), option).await;
     assert!(answer.unwrap().vote > Vote::new_committed(0, 1));
     line.abort();
@@ -233,13 +239,40 @@ async fn a_peer_that_hangs_in_the_handshake_is_reached_again() {
 async fn a_dead_connection_to_a_peer_is_replaced() {
     let cluster = three_voters("dead-connection").await;
     let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
-    let mut networks = networks(&cluster, same_pings(Keepalive::from_millis(50, 50)));
+    // The time that a chunk may take is far more than this test waits.
+    let mut networks = networks(&cluster, short_for_calls(600_000));
     assert!(ask(&mut networks, proxy.addr, Duration::from_secs(10)).await);
     proxy.silent.send_replace(1);
     let again =
         async { while !ask(&mut networks, proxy.addr, Duration::from_millis(500)).await {} };
     let again = tokio::time::timeout(Duration::from_secs(60), again).await;
     again.expect("the node goes on asking over the dead connection");
+    assert!(proxy.connections() > 1);
+    proxy.accepts.abort();
+    cluster.shutdown().await;
+}
+
+/// The same for the connection of the snapshots. The leader sends the next chunk over
+/// it again and again, and the member would never get the rest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dead_connection_for_snapshots_is_replaced() {
+    let cluster = three_voters("dead-snapshot-connection").await;
+    let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
+    let mut networks = networks(&cluster, same_pings(Keepalive::from_millis(50, 50)));
+    let peer = BasicNode {
+        addr: proxy.addr.to_string(),
+    };
+    let mut network = networks.new_client(2, &peer).await;
+    let mut arrives = async |limit| {
+        let sent = network.install_snapshot(old_chunk(16), RPCOption::new(limit));
+        let sent = tokio::time::timeout(limit, sent).await;
+        sent.is_ok_and(|answer| answer.is_ok())
+    };
+    assert!(arrives(Duration::from_secs(10)).await);
+    proxy.silent.send_replace(1);
+    let again = async { while !arrives(Duration::from_millis(500)).await {} };
+    let again = tokio::time::timeout(Duration::from_secs(60), again).await;
+    again.expect("the node goes on sending over the dead connection");
     assert!(proxy.connections() > 1);
     proxy.accepts.abort();
     cluster.shutdown().await;

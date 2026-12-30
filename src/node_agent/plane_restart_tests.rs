@@ -36,7 +36,7 @@ async fn many_plans(it: &Move) {
 }
 
 /// `a` and `c` follow a plane with an empty state from now on.
-async fn a_new_plane(it: &Move) -> ClusterControlClient<tonic::transport::Channel> {
+async fn a_new_plane(it: &Move) -> ClusterControlClient<crate::http2::Channel> {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 2,
         split_rows: u64::MAX,

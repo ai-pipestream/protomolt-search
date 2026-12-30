@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::pb::LogPosition;
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// The durable record of a dynamically placed shard
@@ -138,6 +139,25 @@ impl PlacedShard {
             end_clock: self.cursor_clock,
         });
         logs
+    }
+
+    /// The place in its source's log up to which the copy has read, with the
+    /// identities that log wrote under before its restarts. A copy that follows
+    /// names no other log: it goes on in its primary's.
+    pub(super) fn cursor(&self) -> LogPosition {
+        LogPosition {
+            wal_generation: self.cursor_generation,
+            clock: self.cursor_clock,
+            log_id: self.cursor_log.clone(),
+            made_from: self.cursor_log_made_from.clone().map(Into::into),
+            earlier: (self.cursor_log_earlier.iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            took_in: Vec::new(),
+        }
     }
 
     /// The generation to report. That of a primary is the one that it has.

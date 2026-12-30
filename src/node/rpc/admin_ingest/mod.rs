@@ -118,6 +118,7 @@ impl NodeServiceImpl {
             wal_took_in: wal.map_or_else(Vec::new, |wal| {
                 wal.took_in().into_iter().map(Into::into).collect()
             }),
+            wal_first_log_id: wal.map_or_else(String::new, |wal| wal.first_log_id().to_string()),
             document_slots,
             shard: Some(self.shard_identity()),
             open_rows,

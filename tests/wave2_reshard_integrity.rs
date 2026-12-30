@@ -95,6 +95,7 @@ fn generation(dir: &Path, name: &str, id: u64, declaration: &[DerivedColumnConfi
         earlier: Vec::new(),
         made_from: None,
         took_in: Vec::new(),
+        first_log_id: String::new(),
     };
     manifest.set_backend_config(
         pipestream_search::vector::embedded_turbovec_config(BITS, &shift, &scale).unwrap(),

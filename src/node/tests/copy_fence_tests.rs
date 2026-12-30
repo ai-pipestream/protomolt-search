@@ -208,7 +208,7 @@ fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
 /// Who takes the write lock of a shard without asking for the fence on the
 /// way, how often, and what keeps the write of a client out there. Everything
 /// else goes through `write_unfenced` or `write_in_stream`.
-const OTHER_WAYS: [(&str, usize, &str); 16] = [
+const OTHER_WAYS: [(&str, usize, &str); 17] = [
     ("compaction/cutover.rs", 1, "asks right before it installs"),
     (
         "compaction/from_segments.rs",
@@ -243,6 +243,7 @@ const OTHER_WAYS: [(&str, usize, &str); 16] = [
         3,
         "puts to disk what the shard has",
     ),
+    ("node/service/closed.rs", 1, "changes no row"),
     ("node/vectors/mod.rs", 1, "asks on the next line"),
     ("replication/live_fixture.rs", 1, "belongs to tests"),
 ];
@@ -345,5 +346,32 @@ async fn a_stream_that_ends_as_its_shard_is_closed_for_clients_gets_no_yes() {
         let answer = node.for_stream(brings).unless_fenced(served).await;
         assert_eq!(answer.is_ok(), goes_on, "{answer:?}");
         node.lift_ingest_fence(REASON);
+    }
+}
+
+/// Its rows would be in a shard that is not the real one. An image brings that one.
+#[tokio::test(start_paused = true)]
+async fn a_stream_ends_when_its_shard_turns_out_to_lack_its_rows() {
+    let (node, _) = node("lacks-its-rows");
+    for (brings, goes_on) in [
+        (Brings::Part(RowPart::Document), false),
+        (Brings::Replay(None), false),
+        (Brings::Image(None), true),
+    ] {
+        for is_silent in [false, true] {
+            let served = async {
+                node.close_for(Some(REASON.to_string()));
+                if is_silent && !goes_on {
+                    std::future::pending::<()>().await;
+                }
+                Ok(())
+            };
+            let stream = node.for_stream(brings);
+            let answer = stream.unless_fenced(served);
+            let answer = tokio::time::timeout(std::time::Duration::from_secs(1), answer).await;
+            let answer = answer.expect("the stream has ended");
+            assert_eq!(answer.is_ok(), goes_on, "{answer:?}");
+            node.close_for(None);
+        }
     }
 }

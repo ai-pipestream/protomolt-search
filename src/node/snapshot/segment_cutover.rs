@@ -19,18 +19,32 @@ pub(super) fn took_in(
     logs
 }
 
-/// Give the shard the image in `staged`, which `prepared` has open, with the logs
-/// it has taken in ([`took_in`]). Returns its vectors and documents.
+/// An image that a shard gets.
+pub(super) struct Image<'a> {
+    pub(super) prepared: PreparedSegments,
+    /// The first log that the shard names with it.
+    pub(super) first_log_id: String,
+    /// The logs that the shard has taken in with it ([`took_in`]).
+    pub(super) took_in: Vec<wal::EarlierLog>,
+    /// Where the files are that `prepared` has open.
+    pub(super) staged: &'a Path,
+}
+
+/// Give the shard the `image`. Returns its vectors and documents.
 pub(super) fn install(
     service: &NodeServiceImpl,
     guard: &mut ShardState,
-    prepared: PreparedSegments,
-    took_in: Vec<wal::EarlierLog>,
-    staged: &Path,
+    image: Image<'_>,
     path: &Path,
 ) -> Result<(u64, u64), Status> {
-    let mut log = start_log(service, guard, &prepared, staged)
+    let mut log = start_log(service, guard, &image)
         .map_err(|e| Status::internal(format!("wal rotate: {e}")))?;
+    let Image {
+        prepared,
+        staged,
+        took_in,
+        ..
+    } = image;
     if let Some(log) = log.as_mut() {
         log.takes_in(took_in)
             .map_err(|e| Status::internal(format!("name the logs of the image: {e}")))?;
@@ -51,15 +65,18 @@ pub(super) fn install(
 fn start_log(
     service: &NodeServiceImpl,
     guard: &mut ShardState,
-    prepared: &PreparedSegments,
-    staged: &Path,
+    image: &Image<'_>,
 ) -> std::io::Result<Option<WalWriter>> {
     let Some(serving) = guard.wal.as_mut() else {
         return Ok(None);
     };
     serving.flush()?;
-    let logs = swap::staged_log(staged);
-    let log = prepared.start_log(serving.manifest(), &service.config, &logs)?;
+    let logs = swap::staged_log(image.staged);
+    let mut previous = serving.manifest().clone();
+    previous.first_log_id = image.first_log_id.clone();
+    let log = image
+        .prepared
+        .start_log(&previous, &service.config, &logs)?;
     swap::sync_directories(&logs)?;
     crate::postings::fsync_parent(&logs)?;
     Ok(Some(log))

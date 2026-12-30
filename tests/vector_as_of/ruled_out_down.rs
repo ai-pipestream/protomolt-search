@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::harness;
+use pipestream_search::http2::{dialed, Keepalive};
 
 use super::hybrid::{cold_over, hybrid};
 use super::hybrid_shards::{one, placed_over, relayed};
@@ -116,8 +117,9 @@ pub(super) async fn beside_a_relay_of(
     };
     let below = below.with_limits(limits);
     let (relay, _service, _server) = harness::start_relay_over(below).await;
-    let relay = tonic::transport::Channel::from_shared(relay).unwrap();
-    let relay = NodeLink::remote(relay.connect().await.unwrap());
+    let relay = tonic::transport::Endpoint::from_shared(relay).unwrap();
+    let relay = dialed(relay, Keepalive::default().timeout).await;
+    let relay = NodeLink::remote(relay.unwrap());
     cold_over(&[relay, beside], true)
 }
 

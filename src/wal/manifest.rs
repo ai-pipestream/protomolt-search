@@ -88,6 +88,12 @@ pub struct WalManifest {
     /// identities and is refused on read.
     #[serde(default)]
     pub log_id: String,
+    /// The first log of the shard: the identity of the one that it began with
+    /// when it had no row. Each later log of the shard keeps it, and that of a copy
+    /// has the one of the shard whose rows it got. Empty when the shard had rows
+    /// before it had a log, because nobody knows where they come from.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub first_log_id: String,
     /// The identities the log wrote under before `log_id`, oldest first. A
     /// position in one of them is a position in this log up to where that
     /// identity ended ([`WalManifest::holds_position`]).

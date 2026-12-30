@@ -99,6 +99,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
             earlier: Vec::new(),
             took_in: Vec::new(),
         }),
+        first_log_id: Some("log-first".into()),
         confirmed: true,
         closed: String::new(),
         closed_for: 1,
@@ -126,6 +127,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         immutable_segments: 2,
         tombstones: (1u64 << 53) + 3,
         log_position: None,
+        first_log_id: None,
         confirmed: false,
         closed: "the log is damaged".into(),
         closed_for: 0,
@@ -224,6 +226,7 @@ fn complete_state() -> StoredState {
             hash_lo: 1,
             hash_hi: u64::MAX,
             slot_offset: (1u64 << 53) + 7,
+            first_log_id: Some("log-0".into()),
             copies: vec![left_behind],
         }],
     }

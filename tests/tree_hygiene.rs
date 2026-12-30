@@ -14,7 +14,11 @@
 //! embedding model requirement added to listed files raise their allowance.
 //!
 //! Function length is the business of `code_hygiene`.
+//!
+//! `tree_hygiene/lock_files.rs` compares the lock files of the tree.
 
+#[path = "tree_hygiene/lock_files.rs"]
+mod lock_files;
 #[path = "tree_hygiene/model_field_raises.rs"]
 mod model_field_raises;
 #[path = "tree_hygiene/oversized.rs"]
@@ -50,12 +54,17 @@ const EXTENSIONS: &[&str] = &["rs", "ts", "js", "mjs"];
 /// Generated output, by path or path prefix relative to the package root.
 const GENERATED: &[&str] = &["ui/src/gen/", "src/bin/console-ui/bff.js"];
 
-/// Every measured file under `path`, skipping build output.
-fn collect(path: &Path, out: &mut Vec<PathBuf>) {
+/// Whether a file is one of those measured.
+fn is_measured(path: &Path) -> bool {
+    let ext = path.extension().and_then(|ext| ext.to_str());
+    ext.is_some_and(|ext| EXTENSIONS.contains(&ext))
+}
+
+/// Every file under `path` that is `wanted`, skipping build output.
+fn collect(path: &Path, wanted: fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
     let kind = fs::metadata(path).unwrap_or_else(|e| panic!("stat {}: {e}", path.display()));
     if kind.is_file() {
-        let ext = path.extension().and_then(|ext| ext.to_str());
-        if ext.is_some_and(|ext| EXTENSIONS.contains(&ext)) {
+        if wanted(path) {
             out.push(path.to_path_buf());
         }
         return;
@@ -71,7 +80,7 @@ fn collect(path: &Path, out: &mut Vec<PathBuf>) {
             continue;
         }
         if kind.is_dir() || kind.is_file() {
-            collect(&entry.path(), out);
+            collect(&entry.path(), wanted, out);
         }
     }
 }
@@ -105,7 +114,7 @@ fn measured_files() -> Vec<(String, usize)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for dir in ROOTS {
-        collect(&root.join(dir), &mut files);
+        collect(&root.join(dir), is_measured, &mut files);
     }
     let mut measured: Vec<_> = files
         .iter()
@@ -294,7 +303,7 @@ fn the_walk_measures_hand_written_sources_and_skips_the_rest() {
         fs::write(path, "x\n").expect("write the fixture");
     }
     let mut files = Vec::new();
-    collect(&dir, &mut files);
+    collect(&dir, is_measured, &mut files);
     let mut found: Vec<_> = files.iter().map(|path| relative(&dir, path)).collect();
     found.sort();
     let _ = fs::remove_dir_all(&dir);

@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::http2::Channel;
 use tokio::net::TcpListener;
-use tonic::transport::Channel;
 
 use super::lifecycle_tests::{agent_over, channel_to, ScriptedPlane};
 use super::placed_tests::{agent, data_dir, free_port_run, tcp_free};

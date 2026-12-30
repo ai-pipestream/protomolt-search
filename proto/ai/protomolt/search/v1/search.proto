@@ -1559,6 +1559,12 @@ message HealthResponse {
   // before its node took the shard over. A copy that stands in one of them, not
   // past that clock, has no row that this shard lacks.
   repeated LogEnd wal_took_in = 36;
+  // The first log of the shard: the identity of the one that it began with when
+  // it had no row. A compaction and a restart leave it as it is, and a copy
+  // names that of the shard whose rows it has. So a shard that names another
+  // one began anew and has none of those rows. Empty when the shard had rows
+  // before its first log, as one that was built from files has.
+  string wal_first_log_id = 35;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -2664,6 +2670,8 @@ message SnapshotRepositoryManifest {
   // The identity of the log `wal_generation` names (HealthResponse
   // wal_log_id); empty when wal_clocked is false.
   string wal_log_id = 17;
+  // The first log of the shard (HealthResponse wal_first_log_id).
+  string wal_first_log_id = 18;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
   // The identities that log wrote under before its restarts (HealthResponse
@@ -2714,6 +2722,14 @@ message InstallSnapshotFromRequest {
   // Sent as `Authorization: Bearer <token>` on every request of the
   // `url` source; ignored by the other sources.
   string bearer_token = 5;
+  // Only for a shard that is closed because its node lost the files. Such a shard
+  // takes an image that has all that the control plane knows of its rows. Any other
+  // is refused with what it lacks, unless this gives those records up, as in
+  // ForcePromoteReplicaRequest. It is refused all the same while another node has a
+  // copy, for which the node asks the control plane again (UNAVAILABLE without an
+  // answer). The shard is another one from then on: a copy that turns up later with
+  // the missing records does not take its image.
+  bool accept_record_loss = 6;
 }
 
 // Client-facing search request.
@@ -8298,6 +8314,13 @@ message ShardReplicaState {
   // for never sets it. Only a given-up primary lets the furthest replica in its
   // log take over without ForcePromoteReplica.
   bool given_up = 24;
+  // The first log of the shard that the copy is one of (HealthResponse
+  // wal_first_log_id). Stated but empty when the shard has none, because it had
+  // rows before its first log or is older than this field. Two copies that state
+  // different ones are not of one shard: a node lost its disk and began the shard
+  // anew. Unset while the copy waits for its first image, from a node without a
+  // log, and from one that does not know the field: nothing can be said of those.
+  optional string first_log_id = 25;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

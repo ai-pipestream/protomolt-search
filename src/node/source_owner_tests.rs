@@ -128,13 +128,14 @@ fn index_only_snapshot_cannot_import_or_overwrite_source_ownership() {
         wal_log_id: String::new(),
         wal_earlier_logs: Vec::new(),
         wal_took_in: Vec::new(),
+        wal_first_log_id: String::new(),
         artifacts: vec![],
     };
     let fresh = fixture.config("fresh");
     let root = segments_root(fresh.index_path.as_ref().unwrap());
     let node = NodeServiceImpl::open(fresh, None).unwrap();
     let before = std::fs::read(root.join("segments.json")).ok();
-    refused(node.apply_segment_snapshot(&repository, &manifest));
+    refused(node.apply_segment_snapshot(&repository, &manifest, Becomes::ACopy));
     assert_eq!(std::fs::read(root.join("segments.json")).ok(), before);
     assert!(read_shard(&node.state)
         .bm25
@@ -146,7 +147,7 @@ fn index_only_snapshot_cannot_import_or_overwrite_source_ownership() {
     let owned = NodeServiceImpl::open(config, None).unwrap();
     let before = std::fs::read(root.join("segments.json")).unwrap();
     refused(owned.install_staged_repository(&repository, &manifest));
-    refused(owned.apply_segment_snapshot(&repository, &manifest));
+    refused(owned.apply_segment_snapshot(&repository, &manifest, Becomes::ACopy));
     assert_eq!(std::fs::read(root.join("segments.json")).unwrap(), before);
 }
 

@@ -82,6 +82,10 @@ pub struct RepositoryManifest {
     /// to its end (`WalManifest::passed_through`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wal_took_in: Vec<crate::wal::EarlierLog>,
+    /// The first log of the shard (`WalManifest::first_log_id`), or nothing if
+    /// nobody knows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wal_first_log_id: String,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -181,6 +185,7 @@ impl RepositoryManifest {
                 })
                 .collect(),
             wal_took_in: self.wal_took_in.iter().cloned().map(Into::into).collect(),
+            wal_first_log_id: self.wal_first_log_id.clone(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -223,6 +228,7 @@ impl RepositoryManifest {
                 .cloned()
                 .map(Into::into)
                 .collect(),
+            wal_first_log_id: manifest.wal_first_log_id.clone(),
             artifacts: manifest
                 .artifacts
                 .iter()
@@ -275,4 +281,4 @@ pub fn validate_artifact_path(file: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

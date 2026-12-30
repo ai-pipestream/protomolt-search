@@ -17,7 +17,7 @@ type Block = (Vec<AddDocumentsRequest>, Vec<f32>, Vec<OffsetSpan>);
 /// were written in the same order, so that equality IS the join.
 pub(super) async fn send_blocks(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
     done: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -60,7 +60,7 @@ pub(super) async fn send_blocks(
 /// Send one block: its documents, then its vectors with their spans in
 /// batches of 512, each checked for the count the node added.
 async fn send_block(
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
     docs: Vec<AddDocumentsRequest>,
     (vectors, spans): (Vec<f32>, Vec<OffsetSpan>),
