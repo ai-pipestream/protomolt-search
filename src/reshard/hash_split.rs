@@ -10,8 +10,8 @@ use super::parent_routing::{
 };
 use super::replay::{read_gens_binding, replay_buckets, Replay};
 use super::split_inputs::{
-    create_out_dir, distribute, durable_clock, hash_range, replay_clocked, require_stable_keys,
-    SplitInputs,
+    check_children_ids, create_out_dir, distribute, durable_clock, hash_range, replay_clocked,
+    require_stable_keys, SplitInputs,
 };
 use super::{Analyzer, ChildImage, ReshardOutput, StableReshardOutput};
 
@@ -273,12 +273,16 @@ fn build_children(
 /// child images hold the rows each source had sealed when its log was read,
 /// and the clocks returned with them are where the live tail goes on, which
 /// brings every later row before an atomic map publication.
+/// No child may start at the first id of a source.
 pub fn split_stable_logs_with(
     request: &SplitRequest<'_>,
     analyze: &mut Analyzer,
 ) -> Result<StableReshardOutput, String> {
     request.require_power_of_two("stable split")?;
     let mut inputs = SplitInputs::check(request.gens, "stable split", false)?;
+    let n = request.n;
+    let first_ids: Vec<u64> = (0..n).map(|child| request.slot_offset(child)).collect();
+    check_children_ids(request.gens, &first_ids)?;
     let (replay, source_cutoffs) = replay_clocked(
         &mut inputs,
         request.gens,
@@ -287,7 +291,6 @@ pub fn split_stable_logs_with(
     )?;
     require_stable_keys(&replay)?;
     create_out_dir(request.out_dir)?;
-    let n = request.n;
     let shift = 64 - n.trailing_zeros();
     let partitions = distribute(replay, n, |_, key| {
         let key = key.expect("validated above");
@@ -316,7 +319,8 @@ pub fn split_stable_logs_with(
 /// The ranges must tile the source's range without a gap; a live row
 /// whose hash falls outside every range refuses by name, since the
 /// children would not conserve the source. Legacy rows without a stable
-/// key refuse as [`split_stable_logs_with`] does.
+/// key, and a child that starts at the first id of a source, refuse as in
+/// [`split_stable_logs_with`].
 pub fn split_stable_logs_ranged(
     gens: &[PathBuf],
     ranges: &[(u64, u64)],
@@ -328,6 +332,7 @@ pub fn split_stable_logs_ranged(
 ) -> Result<StableReshardOutput, String> {
     check_ranges(ranges, slot_offsets)?;
     let mut inputs = SplitInputs::check(gens, "a ranged split", false)?;
+    check_children_ids(gens, slot_offsets)?;
     let (replay, source_cutoffs) = replay_clocked(&mut inputs, gens, vectors_only, durable_clock)?;
     require_stable_keys(&replay)?;
     create_out_dir(out_dir)?;

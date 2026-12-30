@@ -158,6 +158,7 @@ async fn a_map_move_during_capability_probe_refuses_before_any_child_stream() {
                 replica: None,
                 hash_range: None,
                 placement: None,
+                slot_offset: None,
             }],
             None,
         )
@@ -352,6 +353,7 @@ async fn search_shard_map_movement_interrupts_capability_probe() {
                 replica: None,
                 hash_range: None,
                 placement: None,
+                slot_offset: None,
             }],
             None,
         )

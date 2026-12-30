@@ -22,6 +22,9 @@ pub struct TopologyRoute {
     /// Placement leaf code served by this shard (required when the topology has
     /// a placement tree and refused otherwise).
     pub placement: Option<i64>,
+    /// The first id of this shard, when the map states it. A routed write
+    /// needs it, to name the shard it is meant for.
+    pub slot_offset: Option<u64>,
 }
 
 pub(super) struct CoordinatorTopology {
@@ -105,6 +108,7 @@ impl CoordinatorServiceImpl {
                 replica: self.replica_addrs.get(shard).cloned().flatten(),
                 hash_range: hash_ranges.get(shard).copied().flatten(),
                 placement: codes.get(shard).copied().flatten(),
+                slot_offset: self.slot_offsets.get(shard).copied().flatten(),
             })
             .collect();
         let topology = build_topology(self.topology_generation, routes, tree.as_ref())?;
@@ -204,6 +208,7 @@ impl CoordinatorServiceImpl {
         frozen.replica_addrs = routes.iter().map(|route| route.replica.clone()).collect();
         frozen.hash_ranges = routes.iter().map(|route| route.hash_range).collect();
         frozen.placement_codes = routes.iter().map(|route| route.placement).collect();
+        frozen.slot_offsets = routes.iter().map(|route| route.slot_offset).collect();
         frozen.topology_generation = generation;
         frozen.placement = placement;
         frozen.stats_cache = Arc::new(crate::stats_cache::StatsCache::new(routes.len()));
@@ -236,6 +241,7 @@ impl CoordinatorServiceImpl {
                 replica: self.replica_addrs.get(shard).cloned().flatten(),
                 hash_range: self.hash_ranges.get(shard).copied().flatten(),
                 placement: self.placement_codes.get(shard).copied().flatten(),
+                slot_offset: self.slot_offsets.get(shard).copied().flatten(),
             })
             .collect()
     }
@@ -419,6 +425,11 @@ impl CoordinatorServiceImpl {
             .routes
             .iter()
             .map(|route| route.placement)
+            .collect();
+        frozen.slot_offsets = topology
+            .routes
+            .iter()
+            .map(|route| route.slot_offset)
             .collect();
         frozen.placement = topology.placement.clone();
         frozen.stats_cache = topology.stats_cache.clone();
