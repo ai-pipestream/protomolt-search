@@ -85,6 +85,8 @@ use stopped_agent::stop_agent;
 mod shard;
 use shard::{client, counts, flush, health, ingest_documents, ingest_range, signature};
 
+#[path = "replica_bootstrap/lagging_replica.rs"]
+mod lagging_replica;
 #[path = "replica_bootstrap/steps.rs"]
 mod steps;
 use steps::{node_a, Cluster};

@@ -227,10 +227,11 @@ async fn a_racing_replica_that_wins_ends_the_seed_its_primary_answered() {
     assert_eq!(primary.calls("StreamSearch"), 1);
     assert!(told.seeded_cap_dropped);
     copies.assert_one_copy("the replica won", &told, true);
-    assert_eq!(
-        (told.status, issues(&told)),
-        (QueryStatus::Success as i32, Vec::new())
-    );
+    // The seed was the primary's, and the scan is not.
+    let answered = QueryIssueReason::ReplicaAnswered as i32;
+    let scan = QueryStage::Dense as i32;
+    assert_eq!(issues(&told), vec![(answered, scan, Some(1))]);
+    assert_eq!(told.status, QueryStatus::Warn as i32);
 }
 
 /// A racing replica that loses changes nothing: the primary's version is the

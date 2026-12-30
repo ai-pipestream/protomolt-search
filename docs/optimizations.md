@@ -152,8 +152,9 @@ HTTP/2 channel per node serves every concurrent query (per-query
 connection setup was pure overhead on the fan-out path). The shard
 safety timeout (`shard_timeout_ms`) turns a stalled shard into a named
 `SHARD_TIMEOUT` issue or a failed query, and shards with a configured replica get a hedged second
-search after `hedge_delay_ms` — first success wins, and exactness makes
-the two answers interchangeable, so a hedge can never cost correctness.
+search after `hedge_delay_ms` — first success wins. A replica that
+has caught up answers the same; one that has not lacks the newest rows, and the answer
+says so with `REPLICA_ANSWERED` (`docs/query-status.md`).
 It can cost throughput: a latency-triggered hedge selects for the
 bottleneck shard by construction, so on a healthy bandwidth-bound fleet
 it duplicates work exactly where the query is already waiting (Round 5,
