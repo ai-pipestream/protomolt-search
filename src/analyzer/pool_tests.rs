@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use super::pool::{channel, runtime_channel_pool};
+use super::pool::{channel, model_connection, runtime_channel_pool};
 
 fn nobody() -> turbo_client::RemoteEndpointConfig {
     turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12345")
@@ -17,7 +17,7 @@ fn runtime_shutdown_releases_even_an_unpolled_pool_owner() {
         let second = runtime_channel_pool().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
         let _channel = channel(&nobody()).unwrap();
-        assert_eq!(first.lock().unwrap().len(), 1);
+        assert_eq!(first.lock().unwrap().analysis.len(), 1);
         Arc::downgrade(&first)
     });
     assert!(weak.upgrade().is_some(), "the runtime owns the idle pool");
@@ -39,7 +39,11 @@ fn channels_outside_a_runtime_refuse_instead_of_panicking() {
 #[tokio::test]
 async fn only_the_channels_of_an_unhealthy_server_are_dropped() {
     let other = turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12346");
-    let left = || runtime_channel_pool().unwrap().lock().unwrap().len();
+    let left = || {
+        let pool = runtime_channel_pool().unwrap();
+        let channels = pool.lock().unwrap();
+        (channels.analysis.len(), channels.models.len())
+    };
     // TLS or the caller can name the same server in other ways.
     for named in [
         "http://127.0.0.1:12345",
@@ -48,10 +52,12 @@ async fn only_the_channels_of_an_unhealthy_server_are_dropped() {
     ] {
         channel(&nobody()).unwrap();
         channel(&other).unwrap();
-        assert_eq!(left(), 2);
+        model_connection(&nobody()).unwrap();
+        model_connection(&other).unwrap();
+        assert_eq!(left(), (2, 2));
         let before = super::turbo_pool_generation();
         super::evict_unhealthy_turbo_channel(named);
-        assert_eq!(left(), 1, "{named}");
+        assert_eq!(left(), (1, 1), "{named}");
         assert!(super::turbo_pool_generation() > before);
     }
 }

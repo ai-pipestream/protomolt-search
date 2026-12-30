@@ -11,6 +11,8 @@ pub(crate) mod wire;
 
 mod batch;
 mod embed;
+#[cfg(feature = "net")]
+mod embed_remote;
 mod lattice;
 pub(crate) mod native;
 #[cfg(feature = "net")]
@@ -46,8 +48,8 @@ use tonic::Status;
 pub(crate) use batch::join_all;
 pub use batch::{analyze_batch, analyze_batch_streams};
 pub use embed::{
-    embed_text, embed_text_with_options, embed_texts_with_options, embedder_identity,
-    EmbedderIdentity,
+    embed_text, embed_text_with_model, embed_text_with_options, embed_texts_with_options,
+    embedder_identity, EmbedderIdentity,
 };
 pub use native::{analyze_document_native, analyze_document_native_dual};
 #[cfg(feature = "net")]
