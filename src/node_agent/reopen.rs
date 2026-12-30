@@ -13,7 +13,7 @@ use super::{NodeAgent, PlacedShard};
 impl NodeAgent {
     /// Open and serve every shard placed here before, each where it was.
     /// Returns those that opened; [`Self::closed_shards`] has the others. Fails
-    /// only on what concerns them all ([`Self::placed_names`]).
+    /// only on what concerns them all (`placed_names`).
     pub async fn open_placed(&self) -> Result<Vec<String>, String> {
         let names = self.placed_names()?;
         Ok(self.open_each(names).await)
