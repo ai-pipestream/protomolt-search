@@ -79,7 +79,7 @@ fn a_shard_that_is_closed_for_clients_is_not_held_up_again() {
 #[test]
 fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
     let (node, path) = node("follows");
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     let turn = node.follow_turn();
     let let_in = [
         ("a replay", Brings::Replay(turn)),
@@ -104,7 +104,11 @@ fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
     assert!(refused.message().contains("another node has the primary"));
     // The searches that come later would wait each time that the agent asks.
     install_at(Point::ShardAwaited, path, |_| panic!("it waits again"));
-    node.follow_a_primary();
+    for known in [Some("http://c"), None] {
+        node.follow_a_primary(known);
+        let refused = node.check_fence_for(Brings::Other).unwrap_err();
+        assert!(refused.message().contains("\"http://c\""), "{refused}");
+    }
 }
 
 /// A copy that is the primary takes rows from clients, and nothing from the log
@@ -112,7 +116,7 @@ fn a_copy_that_follows_a_primary_takes_nothing_from_clients() {
 #[test]
 fn a_copy_that_leads_takes_rows_from_clients_and_none_from_another_log() {
     let (node, path) = node("leads");
-    node.follow_a_primary();
+    node.follow_a_primary(Some("http://c"));
     let turn = node.follow_turn();
     assert!(node.lead());
     let let_in = [
@@ -149,10 +153,10 @@ fn a_copy_that_leads_takes_rows_from_clients_and_none_from_another_log() {
 #[test]
 fn a_copy_takes_only_the_replays_of_its_present_turn() {
     let (node, _) = node("turns");
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     let first = node.follow_turn();
     node.lead();
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     let now = node.follow_turn();
     assert_ne!(first, now);
     node.check_fence_for(Brings::Replay(now)).unwrap();
@@ -181,7 +185,7 @@ fn an_unplaced_shard_takes_replays_and_images_of_no_turn() {
 #[test]
 fn a_copy_that_is_closed_for_a_move_is_not_compacted() {
     let (node, _) = node("closed-as-a-copy");
-    node.follow_a_primary();
+    node.follow_a_primary(None);
     node.check_ingest_fence().unwrap();
     node.fence_clients(REASON.to_string());
     let refused = node.check_ingest_fence().unwrap_err();

@@ -53,7 +53,9 @@ async fn three_with_s0_on_b(dir: &Path) -> Three {
         open: true,
         ..Default::default()
     };
-    fill(&b.serve_placed(placed).await.unwrap()).await;
+    let addr = b.serve_placed(placed).await.unwrap();
+    b.takes_writes_for(&["s0"]);
+    fill(&addr).await;
     b.register().await.unwrap();
     b.report_all().await.unwrap();
     on_record_as_primary(&mut control, "s0", "b").await;
@@ -124,7 +126,7 @@ async fn a_shard_goes_round_nodes_that_are_emptied_in_turn() {
     ];
     for (nth, (emptied, to, others, is_b_lost)) in steps.into_iter().enumerate() {
         if is_b_lost {
-            lose(&clock, b).await;
+            lose(&clock, b, &[a, c]).await;
         }
         for row in 0..2 {
             let addr = primary().await.addr;

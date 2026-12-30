@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::pb::{NodeCapacity, RegisterNodeRequest};
 
-use super::state::now_ms;
+use super::clock::time_of_day_ms;
 
 use super::*;
 use crate::test_support::ForkGuarded;
@@ -14,7 +14,7 @@ impl Directory {
         let path = std::env::temp_dir().join(format!(
             "control-ownership-{name}-{}-{}",
             std::process::id(),
-            now_ms()
+            time_of_day_ms()
         ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
@@ -46,6 +46,7 @@ fn registration(id: &str) -> RegisterNodeRequest {
             ..Default::default()
         }),
         lease_ms: 10_000,
+        grants_revision: 0,
     }
 }
 
@@ -93,7 +94,10 @@ fn independent_opens_are_refused_until_the_last_clone_releases_ownership() {
 
     let reopened =
         DurableControlPlane::open_existing(dir.state(), ControlPolicy::default()).unwrap();
-    assert_eq!(reopened.plan().unwrap(), winner);
+    let mut read = reopened.plan().unwrap();
+    // The lease counts anew.
+    read.nodes[0].expires_unix_ms = winner.nodes[0].expires_unix_ms;
+    assert_eq!(read, winner);
 }
 
 /// Whoever else has the lock file open, the plane is free for the next owner
