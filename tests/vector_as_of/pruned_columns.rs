@@ -5,8 +5,9 @@ use super::hybrid::{cold_over, hybrid};
 use super::hybrid_shards::{placed_over, relayed};
 use super::queries::{answer, of, vectors};
 use super::query_ruled_out::shapes;
-use super::ruled_out_down::below_a_relay_of;
+use super::ruled_out_down::{below_a_relay_of, beside_a_relay_of};
 use super::*;
+use pipestream_search::coordinator::FanoutLimits;
 
 /// Shard 0 holds the red rows and has the column `only`; shard 1 holds the blue ones.
 /// Their rows follow on each other, as a relay wants them to.
@@ -295,4 +296,61 @@ async fn a_search_may_name_a_column_of_a_ruled_out_shard() {
         }
     }
     assert_eq!(not_served, ["TwoLevel, above", "TwoLevel, below"]);
+}
+
+/// The relay's own shards don't know the column, but one beside the relay does. The
+/// child that the filter rules out is away, and nothing needs it: whatever is found
+/// without it by a column that every shard has is found by this one too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relay_needs_no_skipped_child_for_a_column_that_another_shard_has() {
+    let faults = Faults::default();
+    let red = node(0, None).await.as_ref().clone();
+    let (red, _served) = serve_faulty_in_process(red, faults.clone());
+    let blue = NodeLink::local(node(ROWS as u64, None).await);
+    let beside = NodeLink::local(node_with(2000, None, &["size", "only"]).await);
+    let wait = std::time::Duration::from_millis(100);
+    let service = beside_a_relay_of(placed_over(&[red, blue]), wait, beside).await;
+    // The modes that need the child wait for it that long, and are lost.
+    let service = service.with_limits(FanoutLimits {
+        shard_timeout: 10 * wait,
+        ..Default::default()
+    });
+    let rows = |found: Vec<Found>| -> Vec<_> {
+        let found = found.into_iter();
+        found.map(|(name, rows)| (name, rows.ok())).collect()
+    };
+    let scanned = || {
+        let scans = [
+            "ShardLegs",
+            "SearchShard",
+            "StreamSearch",
+            "ResolveFilterBitmap",
+        ];
+        scans.map(|rpc| faults.calls(rpc)).iter().sum::<usize>()
+    };
+    let known = rows(hybrids(&service, "size").await);
+    let once = scanned();
+    let whole = rows(hybrids(&service, "only").await);
+    assert_eq!(
+        scanned(),
+        2 * once,
+        "the well child is asked no more either"
+    );
+    for frozen in [false, true] {
+        match frozen {
+            true => faults.freeze(),
+            false => faults.take_down(tonic::Code::Unavailable),
+        }
+        let without = rows(hybrids(&service, "size").await);
+        let found = rows(hybrids(&service, "only").await);
+        faults.heal();
+        let mut spared = Vec::new();
+        for (at, (name, found)) in found.into_iter().enumerate() {
+            if known[at].1.is_some() && without[at] == known[at] {
+                assert_eq!(found, whole[at].1, "{name}, frozen {frozen}");
+                spared.push(name);
+            }
+        }
+        assert_eq!(spared, ["GlobalRank", "ScoreBlend"], "frozen {frozen}");
+    }
 }

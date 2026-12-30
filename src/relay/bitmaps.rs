@@ -169,6 +169,7 @@ fn filter_bitmap_requests(
                 geo_filters: filters.geo.clone(),
                 filter: CoordinatorServiceImpl::shard_filter_tree(filters, mask, shard),
                 built_from: req.built_from.clone(),
+                ask_every_child: req.ask_every_child,
             })
         })
         .collect()
@@ -249,6 +250,7 @@ impl RelayService {
             }
             let filters = bitmap_filters(&req);
             let (pinned, frozen, children) = self.pin_children()?;
+            let frozen = frozen.asking_every_shard(req.ask_every_child);
             let ranges = self.ranges_of(&frozen, &children, timeout).await?;
             let mask = req
                 .visibility
@@ -292,9 +294,6 @@ impl RelayService {
                     bits: share.bits,
                 }));
             }
-            let mask = mask.as_ref();
-            let asked = known.ask_the_ruled_out(&frozen, &children, &filters, mask, timeout);
-            asked.await?;
             let (base_label, label_count, bits) = concat_bitmaps(&children, &ranges, &shares)?;
             self.still_current(&pinned, "ResolveFilterBitmap")?;
             let receipt =

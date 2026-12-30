@@ -186,8 +186,10 @@ where it had pinned them, with every shard asked. Only a column that no
 shard has is refused as misspelled. The second run counts the shards it
 asked, so its coverage and `shards_skipped` name them, and it needs the
 answer of a shard the first run could do without: when that one is away,
-the search fails with its error. A relay asks the children it skipped for
-the filter columns that no other child knows, before it answers.
+the search fails with its error, or counts the column as unknown where
+partial results are allowed. A relay rules children out as well and can't
+tell whether a shard beside it has the column. So it asks them only in the
+second run, which then says so (`ask_every_child`).
 
 `--shard-pruning` (`PIPESTREAM_SEARCH_SHARD_PRUNING`, default on) is the
 A/B switch, live afterwards as the coordinator's `shard_pruning` knob

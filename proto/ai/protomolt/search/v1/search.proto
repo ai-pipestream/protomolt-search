@@ -1107,6 +1107,8 @@ message FilterBitmapRequest {
   // the bitmap is resolved under, and admits no row past the recorded ones.
   // Unset for a filter of any other read.
   BackendRows built_from = 4;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 5;
 }
 
 // The first `rows` rows a shard sealed, by what they are: the same rows
@@ -1793,6 +1795,11 @@ message StartShardSearch {
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
   RowsAsOf as_of = 29;
+  // Set when the search ran before and no shard it asked knew some column. A
+  // relay then also asks the children that its placement rules out by the
+  // filter, since one of those may have the column. A node has no children and
+  // ignores it.
+  bool ask_every_child = 30;
 }
 
 // A score floor: a lower bound on the global k-th best score. Flows both
@@ -2090,6 +2097,8 @@ message StartStreamSearch {
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
   RowsAsOf as_of = 34;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 35;
 }
 
 // Bounds for the post-scan identity exchange. All fields must be positive.
@@ -5742,6 +5751,8 @@ message ShardLegsRequest {
   // at most half of it for a child that the filter rules out, so that it still
   // answers in time without that child. Unset: the caller did not say.
   optional uint32 caller_timeout_ms = 32;
+  // As `StartShardSearch.ask_every_child`.
+  bool ask_every_child = 33;
 }
 
 // One raw leg hit.

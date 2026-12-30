@@ -40,12 +40,13 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
-            let opened = self.open_children(
+            let mut opened = self.open_children(
                 "ShardLegs",
                 None,
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation,
             )?;
+            opened.frozen = opened.frozen.asking_every_shard(req.ask_every_child);
             let read_claims = req
                 .read_context
                 .as_ref()
@@ -77,15 +78,6 @@ impl RelayService {
             let (shares, ()) = tokio::try_join!(shares, unasked)?;
             let (mut merged, receipts, binding) =
                 merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
-            let mut known = KnownFlags {
-                geo: std::mem::take(&mut merged.geo_columns_known),
-                tree: std::mem::take(&mut merged.filter_columns_known),
-            };
-            let (children, filters) = (&opened.children, &scope.filters);
-            let mask = scope.mask.as_ref();
-            let asked = known.ask_the_ruled_out(&opened.frozen, children, filters, mask, timeout);
-            asked.await?;
-            (merged.geo_columns_known, merged.filter_columns_known) = (known.geo, known.tree);
             let cut = LegCut::raw(req.k as usize, req.tie_complete);
             bound_legs(&mut merged, cut, LegBudget::MESSAGE)?;
             if let Some(context) = &req.read_context {

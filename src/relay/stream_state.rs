@@ -117,7 +117,7 @@ pub(super) struct ForwardState {
     pub(super) stride: usize,
     child_nonempty: Vec<bool>,
     exact_fp32: bool,
-    pub(super) known: super::merge_util::KnownFlags,
+    known: super::merge_util::KnownFlags,
     /// The mask the children were opened under: a child whose placement
     /// leaf implied clauses was sent a shorter tree and answers its flags
     /// in that tree's order.

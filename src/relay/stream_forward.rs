@@ -17,7 +17,6 @@ use crate::coordinator::{
 use crate::pb::{stream_search_response, QueryStatus, StreamSearchResponse, StreamSearchSummary};
 use crate::placement::ShardMask;
 
-use super::ruled_out_columns::time_left;
 use super::stream_search::{await_vector_rows, sync_map_changes};
 use super::stream_state::{send_summary, ForwardState, StreamArgs};
 
@@ -113,7 +112,6 @@ pub(super) async fn relay_stream(
             Step::Stop => return Ok(()),
         }
     }
-    ask_for_columns(&args, &mut state, mask.as_ref()).await?;
     let summary = state.finished(&args.coordinator)?;
     match args.start.identity_limits {
         Some(limits) => {
@@ -130,20 +128,6 @@ pub(super) async fn relay_stream(
             Ok(())
         }
     }
-}
-
-/// Learn from the children that `mask` rules out what the scan did not of the
-/// filter's columns.
-async fn ask_for_columns(
-    args: &StreamArgs,
-    state: &mut ForwardState,
-    mask: Option<&ShardMask>,
-) -> Result<(), Status> {
-    let (relay, timeout) = (&args.coordinator, args.deadline.map(time_left));
-    let known = &mut state.known;
-    let asked =
-        known.ask_the_ruled_out(relay, relay.node_addresses(), &args.filters, mask, timeout);
-    asked.await
 }
 
 /// The summary a stream answers when capability discovery ended it
