@@ -161,6 +161,11 @@ fn placed(fleet: &Fleet) -> CoordinatorServiceImpl {
 }
 
 pub(super) fn placed_over(links: &[NodeLink]) -> CoordinatorServiceImpl {
+    placing(cold_over(links, true))
+}
+
+/// `coordinator`, with the red rows on its first shard and the rest on the other.
+pub(super) fn placing(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
     let node = |name: &str, cel: Option<&str>| PlacementNodeConfig {
         name: name.into(),
         cel: cel.map(str::to_string),
@@ -174,7 +179,7 @@ pub(super) fn placed_over(links: &[NodeLink]) -> CoordinatorServiceImpl {
     };
     let placement = Placement::validate(&tree).unwrap();
     let codes = ["red", "rest"].map(|name| Some(placement.leaf_by_name(name).unwrap().code));
-    cold_over(links, true)
+    coordinator
         .with_topology_generation(1)
         .with_shard_pruning(true)
         .with_hot_topology_placed(vec![Some((0, u64::MAX)); 2], Some((tree, codes.to_vec())))

@@ -2,7 +2,8 @@
 //! to how it stands is always too late for the version check. Its other answers
 //! are not, and refuse the version that is remembered of it.
 
-use super::hybrid_shards::{placed_over, relayed};
+use super::hybrid::cold_over;
+use super::hybrid_shards::{placed_over, placing, relayed};
 use super::queries::answer;
 use super::query_ruled_out::shapes;
 use super::ruled_out_down::{ask, sorted_fleet, Search, DIRECT};
@@ -15,10 +16,14 @@ const LATE: Duration = Duration::from_millis(250);
 
 /// A coordinator that remembers nothing yet.
 fn placed(links: &[NodeLink]) -> CoordinatorServiceImpl {
-    placed_over(links).with_limits(FanoutLimits {
+    placed_over(links).with_limits(check_limits())
+}
+
+fn check_limits() -> FanoutLimits {
+    FanoutLimits {
         version_check_timeout: Duration::from_millis(50),
         ..Default::default()
-    })
+    }
 }
 
 /// Two fleets of the same rows. The node of shard 0 in the second one is what
@@ -136,4 +141,36 @@ async fn a_version_that_comes_late_serves_the_next_query() {
     fleets.0.faults[0].heal();
     fleets.0.faults[0].take_down(tonic::Code::Unavailable);
     assert_eq!(answer(&service, &vectors).await.unwrap(), whole);
+}
+
+/// Each copy numbers its versions on its own. What a replica says late, for a
+/// primary that is slow, says nothing of the version remembered of that one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replica_that_answers_late_leaves_what_is_remembered_of_the_primary() {
+    const REPLICA: &str = "in-process://replica";
+    let fleets = Restarts::new().await;
+    // One reads the counts that are remembered, one the version alone.
+    let read = ["text", "vectors, filtered"];
+    let shapes = shapes().into_iter();
+    for (name, query) in shapes.filter(|(name, _)| read.contains(name)) {
+        let service = cold_over(&fleets.0.links, true)
+            .with_link(REPLICA, fleets.1.links[0].clone())
+            .with_replicas(vec![Some(REPLICA.into()), None]);
+        let service = placing(service).with_limits(check_limits());
+        let whole = answer(&service, &query).await.expect(name);
+        // The primary fails after the check has ended, and the replica answers.
+        fleets.0.faults[0].refuse_late("TermStats", LATE, tonic::Code::Unavailable);
+        for _ in 0..2 {
+            let found = answer(&service, &query).await.expect(name);
+            assert_eq!(found, whole, "{name}");
+            tokio::time::sleep(LATE * 2).await;
+        }
+        // It is gone now, and what was remembered of it still serves.
+        fleets.0.faults[0].take_down(tonic::Code::Unavailable);
+        fleets.1.faults[0].take_down(tonic::Code::Unavailable);
+        let found = answer(&service, &query).await.expect(name);
+        assert_eq!(found, whole, "{name}");
+        fleets.0.faults[0].heal();
+        fleets.1.faults[0].heal();
+    }
 }
