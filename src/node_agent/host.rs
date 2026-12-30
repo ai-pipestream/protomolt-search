@@ -16,19 +16,24 @@ pub fn fingerprint_string(analyzers: &[Option<u64>]) -> String {
     analyzers.iter().map(field).collect::<Vec<_>>().join(",")
 }
 
-/// The health of the node listening at `addr`.
-pub(super) async fn node_health(addr: &str) -> Result<HealthResponse, String> {
+/// The health of the node listening at `addr`, or an error once `keepalive`
+/// says the node does not answer.
+pub(super) async fn node_health(
+    addr: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<HealthResponse, String> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|e| format!("node address {addr}: {e}"))?;
+    let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(
-        crate::pb::node_service_client::NodeServiceClient::new(endpoint.connect_lazy())
-            .health(HealthRequest {})
-            .await
-            .map_err(|e| format!("health of {addr}: {e}"))?
-            .into_inner(),
-    )
+    let mut client =
+        crate::pb::node_service_client::NodeServiceClient::new(endpoint.connect_lazy());
+    let health = client.health(HealthRequest {});
+    let what = format!("health of {addr}");
+    Ok(crate::http2::within(keepalive, &what, health)
+        .await?
+        .into_inner())
 }
 
 /// Bytes on disk of a shard's file family: the index path and every

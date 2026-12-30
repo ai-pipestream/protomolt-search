@@ -3,11 +3,31 @@
 //! in, and every score is the one the shard gave before. A version that ended
 //! is refused by name, never answered from other rows.
 
+#[path = "vector_as_of/boolean.rs"]
+mod boolean;
 mod common;
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "vector_as_of/documents.rs"]
+mod documents;
+#[path = "vector_as_of/hybrid.rs"]
+mod hybrid;
+#[path = "vector_as_of/hybrid_shards.rs"]
+mod hybrid_shards;
 #[path = "vector_as_of/named_versions.rs"]
 mod named_versions;
+#[path = "vector_as_of/queries.rs"]
+mod queries;
+#[path = "vector_as_of/query_ruled_out.rs"]
+mod query_ruled_out;
+#[path = "vector_as_of/ruled_out_down.rs"]
+mod ruled_out_down;
+#[path = "vector_as_of/ruled_out_restart.rs"]
+mod ruled_out_restart;
+#[path = "vector_as_of/scanned_then_down.rs"]
+mod scanned_then_down;
+#[path = "vector_as_of/shard_reads.rs"]
+mod shard_reads;
 
 use std::sync::Arc;
 
@@ -40,6 +60,8 @@ async fn node(offset: u64, dir: Option<&std::path::Path>) -> Arc<NodeServiceImpl
             slot_offset: offset,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             facet_fields: vec!["color".into()],
+            integer_fields: vec!["size".into()],
+            position_fields: vec!["body".into()],
             wal: dir.is_some(),
             index_path: dir.map(|dir| dir.join("shard.tv")),
             ..stated_embedding(TEST_MODEL, DIM)
@@ -57,13 +79,22 @@ async fn node(offset: u64, dir: Option<&std::path::Path>) -> Arc<NodeServiceImpl
 }
 
 async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
-    let rows: Vec<_> = (0..vectors.len() / DIM)
+    add_documents(node, 0..vectors.len() / DIM, key).await;
+    add_vectors(node, vectors).await;
+}
+
+async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>, key: u64) {
+    let rows: Vec<_> = rows
         .map(|row| AddDocumentsRequest {
             text: format!("row {row}"),
             analysis: Some(body_spec()),
             facets: vec![FacetValue {
                 field: "color".into(),
                 value: ["red", "blue"][row % 2].into(),
+            }],
+            integers: vec![IntegerValue {
+                field: "size".into(),
+                value: (key as i64 + 7 * row as i64) % 50,
             }],
             lineage: Some(DocLineage {
                 parent_id: key + row as u64 / 3,
@@ -74,6 +105,10 @@ async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
         .collect();
     let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter(rows)).await.unwrap();
+}
+
+async fn add_vectors(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>) {
+    let mut link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     link.add_vectors(tokio_stream::iter([vectors]))
         .await
@@ -100,6 +135,7 @@ async fn overtake(node: Arc<NodeServiceImpl>, gone: u64) {
 struct Fleet {
     nodes: Vec<Arc<NodeServiceImpl>>,
     faults: Vec<Faults>,
+    links: Vec<NodeLink>,
     coordinator: CoordinatorServiceImpl,
     _served: Vec<tokio::task::JoinHandle<Result<(), tonic::transport::Error>>>,
 }
@@ -109,6 +145,7 @@ async fn fleet() -> Fleet {
     let mut fleet = Fleet {
         nodes: Vec::new(),
         faults: Vec::new(),
+        links: Vec::new(),
         coordinator: CoordinatorServiceImpl::new(names.clone()),
         _served: Vec::new(),
     };
@@ -116,7 +153,8 @@ async fn fleet() -> Fleet {
         let node = node(shard as u64 * 1000, None).await;
         let faults = Faults::default();
         let (link, served) = serve_faulty_in_process(node.as_ref().clone(), faults.clone());
-        fleet.coordinator = fleet.coordinator.with_link(name, link);
+        fleet.coordinator = fleet.coordinator.with_link(name, link.clone());
+        fleet.links.push(link);
         fleet.nodes.push(node);
         fleet.faults.push(faults);
         fleet._served.push(served);
@@ -243,28 +281,6 @@ async fn writes_do_not_refuse_or_change_a_vector_query() {
             }
         }
     }
-}
-
-/// A query that also reads what does not name its version yet is refused, as
-/// before, when a write lands under it.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_query_that_reads_more_than_its_scan_is_still_checked_at_its_end() {
-    let fleet = fleet().await;
-    let query = QueryRequest {
-        collapse: Some(CollapseSpec {
-            column: "color".into(),
-            ..Default::default()
-        }),
-        ..queries().remove(0).1
-    };
-    let coordinator = &fleet.coordinator;
-    let quiet = ask(coordinator, query.clone(), false).await.unwrap();
-    assert_eq!(quiet.len(), 2, "one row of each color");
-    let write = overtake(fleet.nodes[0].clone(), 0);
-    fleet.faults[0].change_after("StreamSearch", 0, write);
-    let refused = ask(coordinator, query, false).await.unwrap_err();
-    assert!(fleet.faults[0].changed());
-    assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{refused}");
 }
 
 type Rows = Vec<(u64, u32, u64)>;

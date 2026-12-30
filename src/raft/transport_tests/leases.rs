@@ -31,7 +31,42 @@ async fn a_grant_paused_after_the_barrier_is_given_within_its_interval() {
     cluster.shutdown().await;
 }
 
-/// The same pause, held while the survivors elect a successor and commit a
+/// The interval of a lease begins before its read barrier, on the leader and on a member
+/// that asks the leader. What a member has acknowledged by then says nothing about the time
+/// after it, so a barrier that takes the whole interval grants nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_interval_that_ends_during_the_barrier_grants_nothing() {
+    let cluster = three_voters("barrier-takes-the-interval").await;
+    let ttl = Duration::from_millis(config().admission_lease_ms);
+    for leads in [true, false] {
+        let leader = cluster.leader().await;
+        let of_role = [1, 2, 3].into_iter().find(|n| (*n == leader) == leads);
+        let host = cluster.host(of_role.unwrap());
+        // Nothing is left to apply inside the interval, which would be refused by
+        // another name.
+        let applied = cluster.host(leader).applied_position().unwrap();
+        cluster
+            .wait_applied(host.node_id(), applied.unwrap().index)
+            .await;
+        let clock = host.arm_lease_clock();
+        let gate = host.arm_barrier_gate();
+        let refused = {
+            let mut grant = pin!(host.with_admission("alice", |_| Ok(())));
+            until_gate(grant.as_mut(), gate.reached(), "grant").await;
+            clock.advance(ttl);
+            gate.release();
+            grant.await.expect_err("the interval has ended")
+        };
+        assert_reason(
+            &refused,
+            Code::FailedPrecondition,
+            super::super::reasons::LEASE_INTERVAL_ELAPSED,
+        );
+    }
+    cluster.shutdown().await;
+}
+
+/// A pause after the barrier, held while the survivors elect a successor and commit a
 /// revocation: resuming grants nothing, because the interval that began
 /// before the barrier has elapsed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

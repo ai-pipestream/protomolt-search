@@ -74,6 +74,7 @@ impl Gathered {
 /// What a row walk needs from the held shard state.
 struct ExpandWalk<'a> {
     guard: &'a ShardState,
+    read: &'a RowsRead,
     /// Rows the view, the filters and the live set admit, over the
     /// document store's slots; `None` admits every such slot.
     allow: Option<crate::boolean_bits::Bits>,
@@ -86,15 +87,10 @@ struct ExpandWalk<'a> {
 
 impl ExpandWalk<'_> {
     fn admits(&self, local: u64) -> bool {
-        if local >= self.rows || self.guard.live_docs.is_deleted(local as usize) {
+        if local >= self.rows || self.read.is_deleted(local as usize) {
             return false;
         }
-        let stored = self
-            .guard
-            .bm25
-            .as_ref()
-            .map_or(0, |store| u64::from(store.next_doc_id()));
-        if local >= stored {
+        if local >= self.read.documents(self.guard) as u64 {
             return self.unrestricted;
         }
         self.allow
@@ -109,13 +105,16 @@ impl ExpandWalk<'_> {
         let mut gathered = Gathered::new(order.len());
         let store = self.guard.bm25.as_ref();
         let index = store.map(Bm25Shard::as_index);
+        // A row whose document came after the read had no lineage in it, and
+        // was its own parent.
+        let documents = self.read.documents(self.guard) as u64;
         for (&parent, &position) in order {
             let Some(store) = store.filter(|_| parent & SELF_PARENT_TAG == 0) else {
                 continue;
             };
             let mut rows = Vec::new();
             store.visit_parent_rows(parent, &mut |local| rows.push(local));
-            for local in rows {
+            for local in rows.into_iter().filter(|&row| u64::from(row) < documents) {
                 let lineage = index
                     .and_then(|index| index.lineage(local))
                     .filter(|lineage| lineage.parent_id == parent)
@@ -140,6 +139,7 @@ impl ExpandWalk<'_> {
             };
             let has_lineage = u32::try_from(local)
                 .ok()
+                .filter(|&row| u64::from(row) < documents)
                 .and_then(|local| index.and_then(|index| index.lineage(local)))
                 .is_some();
             if !has_lineage && self.admits(local) {
@@ -169,7 +169,11 @@ impl NodeServiceImpl {
             crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
         let regions = validate_geo_filters(&req.geo_filters)?;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
         let (_, visibility_columns_known) = filter_known_flags(
@@ -179,14 +183,10 @@ impl NodeServiceImpl {
                 .as_ref()
                 .and_then(|view| view.filter.as_ref()),
         );
-        let stored = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |store| store.next_doc_id() as usize);
         let (_, allow, _) = resolve_shard_filters(
             guard.bm25.as_ref(),
-            guard.live_docs.words(),
-            stored,
+            read.deleted.clone(),
+            read.documents(&guard),
             ShardFilterInputs {
                 geo: &req.geo_filters,
                 regions: &regions,
@@ -199,17 +199,18 @@ impl NodeServiceImpl {
         let document_slots = physical_span(&guard);
         let walk = ExpandWalk {
             guard: &guard,
+            read: &read,
             allow,
             unrestricted: tree.is_none() && req.geo_filters.is_empty(),
             offset: slot_offset,
-            rows: document_slots,
+            rows: read.rows(&guard),
         };
         let parents = walk
             .gather(&order)?
             .finish(&req.parent_ids, req.max_rows_per_parent)?;
         Ok(Response::new(ExpandParentsResponse {
             parents,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,

@@ -27,7 +27,7 @@ fn drops(action: &StoredAction, copy: &StoredReplica) -> bool {
 }
 
 /// Whether no removal of `copy` is queued.
-fn stays(state: &StoredState, copy: &StoredReplica) -> bool {
+pub(super) fn stays(state: &StoredState, copy: &StoredReplica) -> bool {
     !state.actions.iter().any(|action| drops(action, copy))
 }
 
@@ -63,6 +63,28 @@ impl<'a> OutputCopies<'a> {
     fn are_each(&self, holds: impl Fn(&BTreeSet<&str>) -> bool) -> bool {
         !self.0.is_empty() && self.0.values().all(holds)
     }
+}
+
+impl StoredReplaced {
+    /// The highest generation of the source and of the copies it left behind,
+    /// as plans state it: a node matches a copy of a replaced shard at it or
+    /// below. Outputs start above it ([`highest_generation`]).
+    pub(super) fn highest_generation(&self) -> u64 {
+        let copies = self.copies.iter().map(|copy| copy.generation);
+        copies
+            .chain([self.generation])
+            .max()
+            .unwrap_or(self.generation)
+    }
+}
+
+/// The highest generation of any copy of `shard_id` on record. A split or a
+/// merge gives its outputs one above it, so that a plan that names the shard
+/// as replaced, which states that generation, never matches an output or a
+/// shard made from them under the old name.
+pub(super) fn highest_generation(state: &StoredState, shard_id: &str) -> u64 {
+    let copies = state.replicas.values().filter(|it| it.shard_id == shard_id);
+    copies.map(|copy| copy.generation).max().unwrap_or(0)
 }
 
 impl DurableControlPlane {

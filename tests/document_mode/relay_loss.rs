@@ -118,9 +118,10 @@ async fn a_node_that_dies_below_a_relay_costs_the_answer_that_node_alone() {
 }
 
 /// The nodes still asked are held to the version the query pinned, whatever
-/// the relay left out.
+/// the relay left out: a node reads the rows of that version, and one below a
+/// relay, which names none, refuses.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_change_on_a_node_still_asked_fails_the_partial_query() {
+async fn a_change_on_a_node_still_asked_never_mixes_two_states() {
     let fleet = shard_loss::fleet().await;
     let (_, collapse) = asks(&fleet.qvec).remove(2);
     let trees = relay::trees(&fleet.addrs).await;
@@ -129,14 +130,19 @@ async fn a_change_on_a_node_still_asked_fails_the_partial_query() {
     let mut writer = NodeServiceClient::connect(fleet.addrs[asked].clone())
         .await
         .unwrap();
-    let mut codes = Vec::new();
-    for (row, root) in [
-        (2, fleet.coordinator.clone()),
-        (3, root_over(&fleet, two_levels)),
-    ] {
+    let mut answers = [Ok(false), Ok(false)];
+    let roots = [
+        (5, fleet.coordinator.clone()),
+        (10, root_over(&fleet, two_levels)),
+    ];
+    for (answer, (row, root)) in answers.iter_mut().zip(roots) {
+        let ask = collapse.clone();
+        fleet.faults[dead].go_down_at("StreamSearch", Code::Unavailable);
+        let quiet = query(&root, ask.clone()).await.unwrap();
+        fleet.faults[dead].heal();
+        assert!(quiet.hits.iter().any(|hit| hit.doc_id == row), "{quiet:?}");
         let seen = fleet.faults[asked].calls("ResolveParents");
         fleet.faults[asked].hold("ResolveParents");
-        let ask = collapse.clone();
         fleet.faults[dead].go_down_at("StreamSearch", Code::Unavailable);
         let running = tokio::spawn(async move { query(&root, ask).await });
         fleet.faults[asked]
@@ -148,11 +154,12 @@ async fn a_change_on_a_node_still_asked_fails_the_partial_query() {
         };
         writer.delete_documents(gone).await.unwrap();
         fleet.faults[asked].heal();
-        let status = running.await.unwrap().unwrap_err();
+        let read = running.await.unwrap();
         fleet.faults[dead].heal();
-        codes.push(status.code());
+        *answer = read.map(|read| read.hits == quiet.hits);
     }
-    assert_eq!(codes, [Code::FailedPrecondition; 2]);
+    let answers = answers.map(|answer| answer.map_err(|status| status.code()));
+    assert_eq!(answers, [Ok(true), Err(Code::FailedPrecondition)]);
 }
 
 /// Refused: a list without a version to stand for the child or a version

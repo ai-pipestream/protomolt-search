@@ -18,11 +18,11 @@ use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::wal::wal_record;
 use pipestream_search::pb::{
     AddDocumentsRequest, ApplyWalBindingRequest, Bm25SearchRequest, Bm25SearchResponse,
-    ClusterHealthRequest, GetClusterPlanRequest, HealthRequest, NodeCapacity, RegisterNodeRequest,
-    ReportShardRequest, ShardReplicaState,
+    ClusterHealthRequest, ClusterPlan, GetClusterPlanRequest, HealthRequest, NodeCapacity,
+    RegisterNodeRequest, ReportShardRequest, ShardReplicaState,
 };
 use pipestream_search::wal::{self, WalManifest};
-use tonic::{Code, Request};
+use tonic::{Code, Request, Response, Status};
 
 #[path = "common/dir.rs"]
 mod dir;
@@ -383,7 +383,14 @@ fn register(collection: &str) -> RegisterNodeRequest {
         }),
         lease_ms: 60_000,
         collection: collection.to_string(),
+        ..Default::default()
     }
+}
+
+async fn plan_of(control: &impl ClusterControl, collection: &str) -> Result<ClusterPlan, Status> {
+    let collection = collection.to_string();
+    let answer = control.get_cluster_plan(Request::new(GetClusterPlanRequest { collection }));
+    answer.await.map(Response::into_inner)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -397,12 +404,10 @@ async fn the_control_plane_governs_one_collection() {
         .await
         .unwrap_err();
     assert_eq!(error.code(), Code::InvalidArgument);
+    let message = error.message();
     assert!(
-        error
-            .message()
-            .contains("governs collection \"a\", not \"b\""),
-        "{}",
-        error.message()
+        message.contains("governs collection \"a\", not \"b\""),
+        "{message}"
     );
     let lease = ClusterControl::register_node(&control, Request::new(register("a")))
         .await
@@ -412,6 +417,7 @@ async fn the_control_plane_governs_one_collection() {
     let report = |collection: &str| ReportShardRequest {
         node_id: "n1".into(),
         lease_token: lease.lease_token,
+        number: 1,
         replica: Some(ShardReplicaState {
             shard_id: "s0".into(),
             node_id: "n1".into(),
@@ -433,21 +439,15 @@ async fn the_control_plane_governs_one_collection() {
         .await
         .unwrap();
     // Every record of the plan carries the collection.
-    let plan = ClusterControl::get_cluster_plan(
-        &control,
-        Request::new(GetClusterPlanRequest {
-            collection: String::new(),
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let plan = plan_of(&control, "").await.unwrap();
     assert_eq!(plan.collection, "a");
     assert!(plan.nodes.iter().all(|n| n.collection == "a") && !plan.nodes.is_empty());
     assert!(plan.replicas.iter().all(|r| r.collection == "a") && !plan.replicas.is_empty());
     assert!(plan.actions.iter().all(|x| x.collection == "a"));
+}
 
-    // Durable state remembers its collection and refuses another name.
+#[test]
+fn a_saved_control_plane_keeps_its_collection() {
     let dir = tempdir("control");
     let path = dir.join("control.json");
     drop(
@@ -464,8 +464,10 @@ async fn the_control_plane_governs_one_collection() {
         "{error}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
 
-    // The control set applies the naming rules of the search set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_control_set_goes_by_the_naming_rules_of_the_search_set() {
     let a = ClusterControlService::new(
         DurableControlPlane::in_memory(policy())
             .with_collection("a")
@@ -477,28 +479,13 @@ async fn the_control_plane_governs_one_collection() {
             .unwrap(),
     );
     let set = ClusterControlSet::named(vec![("a".into(), a), ("b".into(), b)], None).unwrap();
-    let error = ClusterControl::get_cluster_plan(
-        &set,
-        Request::new(GetClusterPlanRequest {
-            collection: String::new(),
-        }),
-    )
-    .await
-    .unwrap_err();
+    let error = plan_of(&set, "").await.unwrap_err();
     assert!(
         error.message().contains("no default"),
         "{}",
         error.message()
     );
-    let plan = ClusterControl::get_cluster_plan(
-        &set,
-        Request::new(GetClusterPlanRequest {
-            collection: "b".into(),
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
+    let plan = plan_of(&set, "b").await.unwrap();
     assert_eq!(plan.collection, "b");
 }
 

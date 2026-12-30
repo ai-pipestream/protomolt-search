@@ -181,6 +181,9 @@ impl WalWriter {
     }
 
     fn write(&mut self, op: wal_record::Op, forced: Option<u32>) -> io::Result<()> {
+        if self.reopened {
+            self.renew_log_id()?;
+        }
         let hashed = hashed_bucket(&op, self.manifest.bucket_count);
         // A forced bucket applies to record ops; markers keep their file.
         let bucket = match (forced, hashed) {
@@ -198,6 +201,9 @@ impl WalWriter {
         };
         self.last_crc = result?;
         self.fence.record(clock, &op);
+        if !matches!(op, wal_record::Op::Flush(_)) {
+            self.last_change = clock;
+        }
         self.next_clock = self.next_clock.saturating_add(1);
         self.dirty = true;
         Ok(())

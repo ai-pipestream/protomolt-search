@@ -157,22 +157,26 @@ async fn browse_checks_fields_before_io_and_uses_the_authority_view() {
         .ids
         .is_empty());
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
+    let public = FacetValue {
+        field: "audience".into(),
+        value: "public".into(),
+    };
     link.add_documents(tokio_stream::iter([AddDocumentsRequest {
         text: "changed".into(),
         analysis: Some(crate::analyzer::body_spec()),
+        facets: vec![public],
         ..Default::default()
     }]))
     .await
     .unwrap();
-    assert_eq!(
-        pinned
+    // The rows of the pinned version, and those now.
+    for (at, rows) in [(&pinned, vec![0]), (&reader, vec![0, 2])] {
+        let page = at
             .fanout_browse(10, None, &[], &[], 0, &RequestFilters::default())
             .await
-            .err()
-            .unwrap()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+            .unwrap();
+        assert_eq!(page.ids, rows);
+    }
     assert_forbidden_inputs_skip_io(reader).await;
 }
 

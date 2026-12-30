@@ -26,6 +26,7 @@ use crate::slot_range::rows_of;
 pub(super) struct Plane {
     pub(super) addr: String,
     pub(super) client: ClusterControlClient<Channel>,
+    pub(super) clock: DurableControlPlane,
 }
 
 impl Plane {
@@ -40,14 +41,31 @@ impl Plane {
             history_limit: 8,
         };
         let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
-        let service = ClusterControlService::new(plane.with_a_still_clock())
-            .into_server(crate::MAX_MESSAGE_BYTES);
+        let clock = plane.with_a_still_clock();
+        let service =
+            ClusterControlService::new(clock.clone()).into_server(crate::MAX_MESSAGE_BYTES);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let server = tonic::transport::Server::builder().add_service(service);
         tokio::spawn(server.serve_with_incoming(nodelay_incoming(listener)));
         let client = ClusterControlClient::connect(addr.clone()).await.unwrap();
-        Self { addr, client }
+        Self {
+            addr,
+            client,
+            clock,
+        }
+    }
+
+    /// Make `node`'s copy of `shard` the primary, as an operator does for a
+    /// copy that a plane with no primary on record took for a replica.
+    pub(super) async fn force_primary(&mut self, shard: &str, node: &str) {
+        let request = crate::pb::ForcePromoteReplicaRequest {
+            collection: String::new(),
+            shard_id: shard.to_string(),
+            node_id: node.to_string(),
+            accept_record_loss: true,
+        };
+        self.client.force_promote_replica(request).await.unwrap();
     }
 
     pub(super) async fn reconcile(&mut self) -> ClusterPlan {
@@ -165,6 +183,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: b.turn().await.next_number(),
         replica: Some(primary.clone()),
         ..Default::default()
     };
@@ -177,7 +196,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     assert_eq!(copy.target_node_id, "a");
 
     a.run_once().await.unwrap();
-    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap()).await;
+    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap(), Default::default()).await;
     let copied = copied.unwrap();
     assert_eq!(copied.slot_offset, 5 * MEBI, "the ids of the primary");
     assert_eq!(rows_of(&copied), primary.rows);

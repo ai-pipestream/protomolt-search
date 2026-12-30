@@ -210,7 +210,7 @@ async fn a_shard_holds_what_the_identity_exchange_needs_to_the_query_deadline() 
     // The exchange asks a shard that finished first only once the others
     // have finished or run out the shard timeout, and has a clock of its
     // own: what the shard holds must outlast both.
-    assert_eq!(request.identity_timeout_ms(), 300);
+    assert_eq!(request.fanout_timeout_ms(), 300);
     assert_eq!(request.identity_window_ms(), 10_000);
     tokio::time::advance(Duration::from_millis(4_000)).await;
     assert_eq!(request.identity_window_ms(), 6_000);

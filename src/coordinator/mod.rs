@@ -278,6 +278,11 @@ pub struct FanoutLimits {
     /// The safety timeout on a whole request. Its fan-outs stop a little
     /// before it, so the response can still be assembled.
     pub query_timeout: Duration,
+    /// How long a search under remembered statistics waits to hear that a
+    /// shard it takes no row from has not changed. One that says nothing in
+    /// this time is treated as one that cannot be reached: its remembered
+    /// counts stay in use and it is not lost to the search.
+    pub version_check_timeout: Duration,
     /// How long to wait on the primary before opening the identical
     /// search on the shard's replica and racing the two. Only acts on
     /// shards that have a replica configured.
@@ -289,6 +294,7 @@ impl Default for FanoutLimits {
         Self {
             shard_timeout: DEFAULT_SAFETY_TIMEOUT,
             query_timeout: DEFAULT_SAFETY_TIMEOUT,
+            version_check_timeout: crate::version_check::DEFAULT_VERSION_CHECK_TIMEOUT,
             hedge_delay: None,
         }
     }
@@ -371,6 +377,11 @@ pub struct CoordinatorServiceImpl {
     /// `stats_epoch` (src/stats_cache.rs). Sound because the nodes
     /// enforce the epoch claim on every scoring request built from it.
     stats_cache: Arc<crate::stats_cache::StatsCache>,
+    /// The shards this request's filter rules out, on the reader that scores
+    /// its candidates. Only these may stay silent about their counts.
+    ruled_out: Option<Arc<crate::placement::ShardMask>>,
+    /// The version checks that go on after their search gave them up.
+    late_versions: crate::version_check::LateVersions,
     document_visibility: Option<crate::pb::DocumentVisibility>,
     field_permissions: Option<crate::field_permissions::FieldScope>,
     /// Versions captured before a public query starts, shared with every
@@ -380,6 +391,9 @@ pub struct CoordinatorServiceImpl {
     /// Every read of the request names the rows of its pinned versions, or
     /// is refused when they moved: nothing is left to validate at the end.
     reads_at_pin: bool,
+    /// Each shard refuses a vector scan of this request unless it stands at
+    /// its version in `query_read_versions`.
+    scans_under_claims: bool,
     /// What the shards said of their vector backends at those versions, for
     /// a query that asked beside the version reads.
     backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,

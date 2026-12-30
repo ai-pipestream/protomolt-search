@@ -179,6 +179,33 @@ async fn a_write_through_a_follower_is_admitted_under_a_lease_forwarded_from_the
     cluster.shutdown().await;
 }
 
+/// The leader and the member that hears it commit the revocation of alice. The answer is
+/// its place in the log.
+async fn revoke_alice_on(cluster: &mut Voters, leader: u64) -> u64 {
+    let revoke = revoke_alice_action();
+    cluster
+        .propose(leader, "bob", "revoke-alice", &kit::key(), revoke)
+        .await;
+    let applied = cluster.host(leader).applied_position().unwrap();
+    applied.unwrap().index
+}
+
+/// The member says which position it lacks, after what was left of the `lease` and no
+/// longer.
+fn assert_is_behind(error: &tonic::Status, position: u64, lease: Duration) {
+    assert_eq!(error.code(), Code::Unavailable, "{error}");
+    let lacks = format!("had not applied the leader's read position {position} inside");
+    let waited = format!("timeout after {lease:?} when");
+    for said in [lacks, waited] {
+        assert!(error.message().contains(&said), "{said:?}: {error}");
+    }
+    assert_eq!(
+        reasons::reason_of(error),
+        Some(reasons::LEASE_READ_POSITION_BEHIND),
+        "{error}"
+    );
+}
+
 // A forwarded lease grants only once the member has applied the position
 // the leader's barrier read: a member that has fallen behind rejects
 // inside its interval, and once it catches up it sees the revocation.
@@ -218,52 +245,24 @@ async fn a_forwarded_lease_grants_only_once_the_member_applied_the_leaders_read_
         .unwrap()
         .into_inner();
 
+    // The lease's clock stands still, so that all of its interval is left when the
+    // member begins to wait.
+    host.arm_lease_clock();
+
     // The follower stops hearing the leader but can still ask it. The
     // leader and the third voter commit the revocation of alice; the
     // follower has not applied it.
     host.isolate_inbound([leader]);
     let behind = host.applied_position().unwrap().unwrap().index;
-    cluster
-        .propose(
-            leader,
-            "bob",
-            "revoke-alice",
-            &kit::key(),
-            revoke_alice_action(),
-        )
-        .await;
-    let revoked_at = cluster
-        .host(leader)
-        .applied_position()
-        .unwrap()
-        .unwrap()
-        .index;
+    let revoked_at = revoke_alice_on(&mut cluster, leader).await;
     assert!(revoked_at > behind);
-    let started = Instant::now();
-    let error = client
-        .accept_document(auth(
-            network_write(target.history_id.clone(), b"hosted-behind", b"behind-op", 0),
-            "alice",
-        ))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), Code::Unavailable, "{error}");
-    assert!(
-        error.message().contains(&format!(
-            "had not applied the leader's read position {revoked_at}"
-        )),
-        "the rejection must name the position the member is behind: {error}"
-    );
-    assert_eq!(
-        reasons::reason_of(&error),
-        Some(reasons::LEASE_READ_POSITION_BEHIND),
-        "{error}"
-    );
-    assert!(
-        started.elapsed() <= lease + Duration::from_millis(200),
-        "the wait is bounded by the interval: {:?}",
-        started.elapsed()
-    );
+    let write = || {
+        let history = target.history_id.clone();
+        let write = network_write(history, b"hosted-behind", b"behind-op", 0);
+        auth(write, "alice")
+    };
+    let error = client.accept_document(write()).await.unwrap_err();
+    assert_is_behind(&error, revoked_at, lease);
     assert_eq!(
         host.applied_position().unwrap().unwrap().index,
         behind,
@@ -277,13 +276,7 @@ async fn a_forwarded_lease_grants_only_once_the_member_applied_the_leaders_read_
         .applied_index_at_least(Some(revoked_at), "applied")
         .await
         .unwrap();
-    let error = client
-        .accept_document(auth(
-            network_write(target.history_id, b"hosted-behind", b"behind-op", 0),
-            "alice",
-        ))
-        .await
-        .unwrap_err();
+    let error = client.accept_document(write()).await.unwrap_err();
     assert_eq!(error.code(), Code::PermissionDenied, "{error}");
 
     drop(client);

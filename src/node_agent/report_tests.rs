@@ -9,7 +9,11 @@ use crate::analyzer::{analysis_fingerprint, body_spec, TURBO_ANALYSIS_BACKEND};
 use crate::harness::serve_node;
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{AddDocumentsRequest, AnalysisSpec, ClusterPlan, DocumentField, FlushRequest};
+use crate::pb::node_service_server::NodeService;
+use crate::pb::{
+    AddDocumentsRequest, AnalysisSpec, ClusterPlan, DeleteDocumentsRequest, DocumentField,
+    FlushRequest, PublishedTopologyShard,
+};
 
 use super::{NodeAgent, NodeAgentConfig, ServedShard};
 
@@ -106,4 +110,48 @@ async fn text_without_a_named_analyzer_is_not_reported_as_an_unused_field() {
             assert_eq!(reported(row, body, title).await, expected, "{row:?}");
         }
     }
+}
+
+/// Whether a client may write to the shard.
+async fn takes_writes(node: &NodeServiceImpl) -> bool {
+    let nothing = Request::new(DeleteDocumentsRequest::default());
+    match NodeService::delete_documents(node, nothing).await {
+        Ok(_) => true,
+        Err(refused) => {
+            let why = refused.message();
+            assert!(why.contains("has no lease from its control plane"), "{why}");
+            false
+        }
+    }
+}
+
+/// The plane can give a shard away that it knows, so its node needs a right to the
+/// writes. It knows one with a range of its own from the start, and another once it
+/// was reported.
+#[tokio::test]
+async fn a_configured_shard_that_the_plane_knows_waits_for_a_lease() {
+    let addr = "http://127.0.0.1:2";
+    let range = (0, u64::MAX);
+    let agent_of = |range| {
+        let node = NodeServiceImpl::new(None, NodeConfig::default());
+        let shard = ServedShard::configured("s0", node.clone(), addr, range);
+        (agent_over(&std::env::temp_dir(), shard), node)
+    };
+    let (_agent, node) = agent_of(Some(range));
+    assert!(!takes_writes(&node).await);
+
+    let (agent, node) = agent_of(None);
+    let shard = agent.served("s0").unwrap();
+    let mut plan = ClusterPlan::default();
+    let unknown = agent.replica_state(&shard, &plan).await.unwrap();
+    assert!(unknown.is_none());
+    assert!(takes_writes(&node).await);
+    plan.topology.push(PublishedTopologyShard {
+        addr: addr.into(),
+        hash_lo: range.0,
+        hash_hi: range.1,
+        ..Default::default()
+    });
+    agent.replica_state(&shard, &plan).await.unwrap().unwrap();
+    assert!(!takes_writes(&node).await);
 }

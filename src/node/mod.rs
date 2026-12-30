@@ -48,7 +48,8 @@ pub use self::scan::{
     observe_scan, scan_batch_counters, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES,
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
-pub use self::service::NodeServiceImpl;
+pub use self::service::{Closing, NodeServiceImpl};
+pub use self::service::{HostTime, WriteGrants};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
@@ -125,11 +126,10 @@ pub(in crate::node) use self::scan::{
 };
 pub(in crate::node) use self::service::Brings;
 pub(in crate::node) use self::shard::{
-    active_artifact_rows, filter_known_flags, int_min_max_as_f64, live_document_count,
-    live_field_stats, projected_value, prune_segments, resolve_shard_filters,
-    score_exact_slots_checked, uint_min_max_as_f64, unknown_range_counts, validate_lat_lon,
-    AdmittedDocPass, AsOf, DocPassSpec, EmptyColumns, IngestGuard, ResolvedShardFilters, RowsRead,
-    SegmentPrune, ShardFilterInputs, ShardNumericRead, VectorRead,
+    active_artifact_rows, filter_known_flags, int_min_max_as_f64, projected_value, prune_segments,
+    resolve_shard_filters, score_exact_slots_checked, uint_min_max_as_f64, unknown_range_counts,
+    validate_lat_lon, AdmittedDocPass, AsOf, DocPassSpec, EmptyColumns, IngestGuard,
+    ResolvedShardFilters, RowsRead, SegmentPrune, ShardFilterInputs, ShardNumericRead, VectorRead,
 };
 pub(in crate::node) use self::snapshot::{end_interrupted_install, stream_file};
 pub(in crate::node) use self::storage::{

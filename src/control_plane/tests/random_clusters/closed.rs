@@ -14,8 +14,8 @@ const MISSING: &str = "its files are not here";
 #[derive(PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(super) struct ClosedPrimary {
     node_id: String,
-    /// The node gets another one when the plane has taken it for lost.
-    lease_token: u64,
+    /// The plane does not wait for the copy any more once it takes the node for lost.
+    losses: usize,
     shard_id: String,
 }
 
@@ -27,6 +27,12 @@ impl Node {
     pub(super) fn is_closed(&self, shard_id: &str) -> bool {
         let held = self.disk.get(shard_id);
         held.is_some_and(|held| !held.closed.is_empty())
+    }
+
+    /// Its configuration names the shard, so it neither replaces nor removes that.
+    pub(super) fn is_configured(&self, shard_id: &str) -> bool {
+        let held = self.disk.get(shard_id);
+        held.is_some_and(|held| held.configured)
     }
 
     /// The reports of the copies in `plan` that this node does not serve and has
@@ -51,6 +57,7 @@ impl Node {
             Some(ShardReplicaState {
                 ready: false,
                 closed,
+                removed: false,
                 ..copy.clone()
             })
         });
@@ -70,7 +77,7 @@ impl Cluster {
         let held = &mut open[nth];
         (held.ready, held.closed) = (false, DAMAGED.into());
         let told = format!("{} of {} is closed,", held.shard_id, node.lease.node_id);
-        node.round.clear();
+        self.start(at);
         self.tell(told);
         self.report(at);
         self.tally.closed += 1;
@@ -86,8 +93,8 @@ impl Cluster {
             opened.push(held.shard_id.clone());
         }
         if !opened.is_empty() {
-            node.round.clear();
             let told = format!("{} opens {opened:?},", node.lease.node_id);
+            self.start(at);
             self.tell(told);
         }
     }
@@ -96,11 +103,12 @@ impl Cluster {
     pub(super) fn start_without_the_disk(&mut self, at: usize) {
         let node = &mut self.nodes[at];
         let (disk, removed) = (take(&mut node.disk), take(&mut node.removed));
+        self.start(at);
         self.report(at);
         self.assert_closed_primaries_stay();
         let node = &mut self.nodes[at];
         (node.disk, node.removed) = (disk, removed);
-        node.round.clear();
+        self.start(at);
     }
 
     /// Another copy can lack writes that a closed primary has. So it stays the
@@ -113,7 +121,7 @@ impl Cluster {
             for copy in node.closed(&plan) {
                 closed.insert(ClosedPrimary {
                     node_id: node.lease.node_id.clone(),
-                    lease_token: node.lease.lease_token,
+                    losses: node.losses,
                     shard_id: copy.shard_id,
                 });
             }
@@ -140,6 +148,13 @@ impl Cluster {
         };
         closed.retain(|it| is_known(it) && !is_lost(it));
         self.closed_primaries = closed;
+    }
+
+    /// The shard has moved away from the node, and the new primary has every write
+    /// that was there. So it does not matter that the old copy does not open.
+    pub(super) fn is_not_missed(&mut self, node_id: &str, shard_id: &str) {
+        let copies = &mut self.closed_primaries;
+        copies.retain(|it| it.node_id != node_id || it.shard_id != shard_id);
     }
 
     /// The plane has heard of each copy that is open again. It hears nothing

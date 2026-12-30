@@ -38,9 +38,16 @@ impl Fixture {
     /// What a reader of the log gets after `after_clock`: the records, and
     /// the frame that describes the shard at their end.
     async fn read_log(&self, after_clock: u64) -> Result<(Vec<Op>, ReadWalResponse), Status> {
+        let log_id = read_shard(&self.node.state)
+            .wal
+            .as_ref()
+            .expect("a WAL shard")
+            .log_id()
+            .to_string();
         let request = ReadWalRequest {
             generation: 0,
             after_clock,
+            log_id,
         };
         let mut feed = self
             .node

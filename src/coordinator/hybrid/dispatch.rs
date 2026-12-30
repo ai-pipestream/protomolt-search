@@ -84,7 +84,7 @@ impl CoordinatorServiceImpl {
             if mask.is_some_and(|mask| mask.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
-            let request = round.shard_request(
+            let mut request = round.shard_request(
                 self.bm25_params,
                 shard,
                 ShardVectorRead {
@@ -99,6 +99,7 @@ impl CoordinatorServiceImpl {
                 lexical_only,
                 false,
             );
+            request.caller_timeout_ms = Some(self.fanout_timeout_ms());
             let mut client = self.node_client(node)?;
             let asked = self.shard_call(shard, deadline);
             let task = tokio::spawn(async move {
@@ -127,7 +128,7 @@ impl CoordinatorServiceImpl {
             if mask.is_some_and(|mask| mask.skipped[shard]) || self.shard_lost(shard) {
                 continue;
             }
-            let request = round.shard_request(
+            let mut request = round.shard_request(
                 self.bm25_params,
                 shard,
                 ShardVectorRead {
@@ -142,6 +143,7 @@ impl CoordinatorServiceImpl {
                 clustered,
                 true,
             );
+            request.caller_timeout_ms = Some(self.fanout_timeout_ms());
             let mut client = self.node_client(node)?;
             let local_vectors = clustered.then(|| vector_legs[shard].clone());
             let legs = query.legs();

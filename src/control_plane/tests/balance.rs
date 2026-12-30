@@ -329,6 +329,7 @@ fn balance_moves_stay_inside_the_pool_and_off_the_replicas_domain() {
                 collection: String::new(),
                 node_id: "c".into(),
                 lease_token: c.lease_token,
+                number: next_number(),
                 replica: Some(ShardReplicaState {
                     shard_id: "s0".into(),
                     addr: "10.0.0.3:100".into(),

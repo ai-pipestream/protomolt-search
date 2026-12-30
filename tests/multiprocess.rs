@@ -20,11 +20,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use pipestream_search::node_agent::PlacedShard;
+use pipestream_search::pb::cluster_control_client::ClusterControlClient;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, CompactShardRequest, FlushRequest, GetDocumentsRequest,
-    HealthRequest, SearchRequest,
+    HealthRequest, RegisterNodeRequest, ReportShardRequest, SearchRequest, ShardReplicaRole,
+    ShardReplicaState,
 };
 use pipestream_search::vector::VectorIndex;
 use tokio::sync::mpsc;
@@ -36,6 +38,8 @@ use common::{held_port, monolithic_topk, unit_vectors, BIT_WIDTH, DIM};
 mod rows_coming_back;
 #[path = "multiprocess/split_fence.rs"]
 mod split_fence;
+#[path = "multiprocess/takeover.rs"]
+mod takeover;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;
@@ -308,6 +312,29 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The answer to a write, which is sent again until the shard takes writes. Under
+/// a control plane that begins with the first lease that names the shard.
+async fn once_it_takes_writes<T, F>(write: impl Fn() -> F) -> T
+where
+    F: std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let refused = match write().await {
+            Ok(answer) => return answer.into_inner(),
+            Err(refused) => refused,
+        };
+        let early = [
+            "has no lease from its control plane yet",
+            "does not name this node",
+        ];
+        let is_early = early.iter().any(|why| refused.message().contains(why));
+        assert!(is_early, "{refused}");
+        assert!(Instant::now() < deadline, "{refused}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Write a document to the shard at `addr`, which is served by the process
 /// that `args` start, and its vector after a stop and a start of it. The next
 /// process has the document back on its own, and the one after that has no
@@ -325,7 +352,11 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
         &[0.0; DIM],
         &[1.0; DIM],
     );
-    client.configure_vector_backend(calibration).await.unwrap();
+    once_it_takes_writes(|| {
+        let (mut client, calibration) = (client.clone(), calibration.clone());
+        async move { client.configure_vector_backend(calibration).await }
+    })
+    .await;
     let document = AddDocumentsRequest {
         text: "one row in two calls".into(),
         analysis: Some(pipestream_search::analyzer::body_spec()),
@@ -353,7 +384,16 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
         assert!(Instant::now() < deadline, "no write asked for it");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let row = add_vectors_in_one_call(&mut client, unit_vectors(1, DIM, 0x9C33_2000)).await;
+    let added = once_it_takes_writes(|| {
+        let mut client = client.clone();
+        let vectors = AddVectorsRequest::vectors_only(
+            unit_vectors(1, DIM, 0x9C33_2000),
+            0,
+            "multiprocess-unit-vectors",
+        );
+        async move { client.add_vectors(tokio_stream::iter([vectors])).await }
+    });
+    let row = added.await.first_id;
     assert_eq!(row, 0);
     let request = GetDocumentsRequest {
         doc_ids: vec![row],
@@ -432,6 +472,40 @@ async fn a_stop_beside_a_compaction_ends() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Node `a` has the primary copy of the shard `placed` at `port`. The plane has
+/// that from an earlier process of the node.
+async fn report_as_primary(control: u16, configured: u16, port: u16) {
+    let control = format!("127.0.0.1:{control}");
+    wait_ready(&control).await;
+    let plane = ClusterControlClient::connect(format!("http://{control}"));
+    let mut plane = plane.await.unwrap();
+    let node = RegisterNodeRequest {
+        node_id: "a".into(),
+        // That of its first shard, as the node says it. No other gets the id
+        // while the lease lasts.
+        addr: format!("http://127.0.0.1:{configured}"),
+        ..Default::default()
+    };
+    let lease = plane.register_node(node).await.unwrap().into_inner();
+    let copy = ShardReplicaState {
+        shard_id: "placed".into(),
+        node_id: lease.node_id.clone(),
+        addr: format!("http://127.0.0.1:{port}"),
+        role: ShardReplicaRole::Primary as i32,
+        hash_hi: u64::MAX,
+        ready: true,
+        ..Default::default()
+    };
+    let report = ReportShardRequest {
+        node_id: lease.node_id,
+        lease_token: lease.lease_token,
+        replica: Some(copy),
+        number: 1,
+        ..Default::default()
+    };
+    plane.report_shard(report).await.unwrap();
+}
+
 /// A row of a shard that the node agent placed, over a restart.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
@@ -453,8 +527,13 @@ async fn a_row_of_a_placed_shard_finds_its_vector_in_the_next_process() {
     let placed = PlacedShard {
         shard_id: "placed".into(),
         port,
+        hash_hi: u64::MAX,
+        ready: true,
+        leads: true,
+        open: true,
         ..Default::default()
     };
+    report_as_primary(control, configured, port).await;
     let data = dir.join("data");
     let place = data.join("unnamed/shards/placed");
     std::fs::create_dir_all(&place).unwrap();
