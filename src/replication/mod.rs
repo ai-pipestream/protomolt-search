@@ -265,6 +265,7 @@ fn channel(addr: &str, keepalive: crate::http2::Keepalive) -> Result<Channel, St
     Ok(crate::security::secure_endpoint(endpoint)?.connect_lazy())
 }
 
+/// A node client on [`channel`], with the message size limits of the cluster.
 fn client(
     addr: &str,
     keepalive: crate::http2::Keepalive,
