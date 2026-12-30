@@ -32,7 +32,8 @@ dimension is then always the embedding's. Nothing is defaulted:
 
 The same rules hold on every write path. A routed bind is checked by the
 coordinator before any document is routed. Catalog staging checks every
-projected row. `AddVectors` into a bound shard sends the embedding's dimension
+projected row. `AddVectors` into a bound shard names the embedding's model
+(`embedding_model`, checked on every batch), sends the embedding's dimension
 and, under `normalize`, unit vectors. On a node that stores a Matryoshka active
 prefix it may instead send that prefix width, which is how the node's own
 replicated rows travel; a prefix carries no length to check.

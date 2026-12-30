@@ -71,7 +71,7 @@ impl NodeServiceImpl {
         doc_ids: &[u64],
         expected_wal_generation: Option<u64>,
     ) -> Result<DeleteDocumentsResponse, Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let wal_generation = Self::check_wal_generation(guard, expected_wal_generation)?;
         let offset = self.config.slot_offset;
         let rows = physical_rows(guard);
@@ -102,7 +102,7 @@ impl NodeServiceImpl {
         }
         let deleted = retired.len() as u64;
         if deleted > 0 {
-            guard.advance_stats_epoch_retiring(retired);
+            guard.advance_stats_epoch_retiring(&retired);
             guard.parents = None;
         }
         Ok(DeleteDocumentsResponse {
@@ -119,7 +119,7 @@ impl NodeServiceImpl {
         replacements: &[Replacement],
         expected_wal_generation: Option<u64>,
     ) -> Result<CommitReplacementsResponse, Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let wal_generation = Self::check_wal_generation(guard, expected_wal_generation)?;
         let offset = self.config.slot_offset;
         let artifact_rows = active_artifact_rows(guard);
@@ -182,7 +182,7 @@ impl NodeServiceImpl {
         }
         let committed = retired.len() as u64;
         if committed > 0 {
-            guard.advance_stats_epoch_retiring(retired);
+            guard.advance_stats_epoch_retiring(&retired);
             guard.parents = None;
         }
         Ok(CommitReplacementsResponse {

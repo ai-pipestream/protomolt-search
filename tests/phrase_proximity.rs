@@ -9,18 +9,16 @@ use std::path::{Path, PathBuf};
 
 use common::{mock::start_mock_analysis, start_empty_node};
 use pipestream_search::analyzer::{self, body_spec, NATIVE_ANALYSIS_BACKEND};
-use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, selection_query, AddDocumentsRequest, AnalysisSpec, Bm25Hit, Bm25SearchRequest,
     Bm25SearchResponse, DocumentField, FlushRequest, LexicalQuery, PhraseMatch, QueryField,
-    QueryRequest, ScoreStage, SearchQuery, SelectionQuery,
+    QueryRequest, SearchQuery, SelectionQuery,
 };
 use pipestream_search::postings::{AnalyzedDoc, Bm25Index, Bm25Reader, Bm25Store};
-use pipestream_search::proximity;
-use pipestream_search::reshard;
+use pipestream_search::{coordinator::CoordinatorServiceImpl, proximity, reshard};
 use tonic::{Code, Request};
 
 #[path = "common/dir.rs"]
@@ -33,6 +31,8 @@ use ingest::ingest;
 
 #[path = "phrase_proximity/boolean_clauses.rs"]
 mod boolean_clauses;
+#[path = "phrase_proximity/boosts_and_expansions.rs"]
+mod boosts_and_expansions;
 #[path = "phrase_proximity/hybrid_legs.rs"]
 mod hybrid_legs;
 
@@ -264,12 +264,8 @@ async fn fields_without_a_payload_refuse_by_name() {
                 field: "title".into(),
                 analysis: Some(body_spec()),
                 weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
                 phrase: Some(PhraseMatch { slop: 0 }),
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
+                ..Default::default()
             }],
             ..Default::default()
         }),
@@ -298,12 +294,7 @@ async fn fields_without_a_payload_refuse_by_name() {
                 field: "title".into(),
                 analysis: Some(body_spec()),
                 weight: 1.0,
-                k1: 0.0,
-                b: 0.0,
-                phrase: None,
-                prefixes: Vec::new(),
-                synonyms: Vec::new(),
-                synonyms_off: false,
+                ..Default::default()
             }],
             ..Default::default()
         },
@@ -311,18 +302,6 @@ async fn fields_without_a_payload_refuse_by_name() {
     .await;
     assert_eq!(ids(&plain), vec![0, 1, 3]);
 
-    // A phrase with score stages / projections / stats is refused until
-    // certified, never silently run without one of them.
-    let mut staged = phrase_request("new york", 0);
-    staged.score_stages = vec![ScoreStage::default()];
-    let error = SearchService::bm25_search(&fleet.coordinator, Request::new(staged))
-        .await
-        .unwrap_err();
-    assert!(
-        error.message().contains("phrase constraint"),
-        "{}",
-        error.message()
-    );
     // The flat constraint does not silently apply to a fused request.
     let mut fused = phrase_request("new york", 0);
     fused.analysis = None;
@@ -330,12 +309,7 @@ async fn fields_without_a_payload_refuse_by_name() {
         field: "body".into(),
         analysis: Some(body_spec()),
         weight: 1.0,
-        k1: 0.0,
-        b: 0.0,
-        phrase: None,
-        prefixes: Vec::new(),
-        synonyms: Vec::new(),
-        synonyms_off: false,
+        ..Default::default()
     }];
     let error = SearchService::bm25_search(&fleet.coordinator, Request::new(fused))
         .await

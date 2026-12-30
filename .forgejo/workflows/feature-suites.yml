@@ -178,6 +178,17 @@ jobs:
         if: success() || failure()
         run: cargo test --locked --no-fail-fast --features "$FEATURES" --lib -- --test-threads=4
 
+      # The library tests play the first of these clusters. More take minutes, so
+      # a push does not wait for them.
+      - name: Many more random clusters
+        if: (success() || failure()) && github.event_name != 'push'
+        run: |
+          set -euo pipefail
+          cargo test --locked --features "$FEATURES" --lib -- --ignored random_clusters::nightly \
+            | tee "$TMPDIR/random-clusters.txt"
+          # A name that fits no test runs none and passes.
+          grep -q '^test result: ok. 1 passed' "$TMPDIR/random-clusters.txt"
+
       # The control-plane harnesses document a serial run (one Raft group,
       # crash children and fixed ports per test): docs/control-authority-test-harness.md.
       - name: Raft and crash-fault suites

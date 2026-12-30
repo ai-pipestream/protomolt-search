@@ -2,8 +2,10 @@
 
 use crate::node::*;
 
+mod as_of;
 mod reads;
 mod rows_history;
+pub(in crate::node) use self::as_of::RowsRead;
 pub(in crate::node) use self::reads::VectorRead;
 pub(crate) use self::rows_history::RowsHistory;
 
@@ -133,7 +135,7 @@ pub(crate) struct ShardState {
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,
     /// The changes that removed rows or numbered them anew; see
-    /// [`ShardState::rows_read`].
+    /// [`ShardState::rows_version`] and [`ShardState::rows_read`].
     pub(crate) rows_history: RowsHistory,
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
@@ -162,7 +164,7 @@ pub(crate) struct ParentMap {
 /// random, with the changes to its rows other than appends, and as
 /// `rows_retired`, the rows gone since a version the start named.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct RowsRead {
+pub(crate) struct RowsSeen {
     pub(crate) version: Vec<u8>,
     pub(crate) retired: Option<crate::pb::RowsRetired>,
 }
@@ -229,14 +231,14 @@ impl ShardState {
 
     /// As [`Self::advance_stats_epoch`], for a change that took the rows
     /// `ids` out and left every other row live and under its id.
-    pub(crate) fn advance_stats_epoch_retiring(&mut self, ids: impl IntoIterator<Item = u64>) {
+    pub(crate) fn advance_stats_epoch_retiring(&mut self, ids: &[u64]) {
         self.advance_stats_epoch_keeping_rows();
         self.advance_rows_revision_retiring(ids);
     }
 
     /// As [`Self::advance_rows_revision`], for a change that took the rows
     /// `ids` out and left every other row live and under its id.
-    pub(crate) fn advance_rows_revision_retiring(&mut self, ids: impl IntoIterator<Item = u64>) {
+    pub(crate) fn advance_rows_revision_retiring(&mut self, ids: &[u64]) {
         if !self.rows_history.retire(ids) {
             self.start_rows_history_anew();
         }
@@ -248,18 +250,29 @@ impl ShardState {
         self.rows_history = RowsHistory::default();
     }
 
+    /// What a scan under this guard reads, as `SearchShardDone.rows_version`
+    /// states it: this copy's lifetime, whose identity is random, and the
+    /// changes to its rows other than appends.
+    pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
+        let mut version = self.stats_incarnation.bytes()?;
+        version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
+        Ok(version)
+    }
+
     /// The rows a scan under this guard reads, and which of the rows a scan
     /// read at `since`, an earlier answer's version, have gone.
-    pub(crate) fn rows_read(&self, since: &[u8]) -> Result<RowsRead, Status> {
+    pub(crate) fn rows_read(&self, since: &[u8]) -> Result<RowsSeen, Status> {
         let lifetime = self.stats_incarnation.bytes()?;
         let retired = since
             .strip_prefix(lifetime.as_slice())
             .and_then(|revision| Some(u64::from_le_bytes(revision.try_into().ok()?)))
             .and_then(|revision| self.rows_history.retired_since(revision))
-            .map(|vector_ids| crate::pb::RowsRetired { vector_ids });
+            .map(|ids| crate::pb::RowsRetired {
+                vector_ids: ids.collect(),
+            });
         let mut version = lifetime;
         version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
-        Ok(RowsRead { version, retired })
+        Ok(RowsSeen { version, retired })
     }
 
     /// As [`Self::advance_stats_epoch`], for a change that leaves every row
@@ -278,10 +291,12 @@ impl ShardState {
     /// names no lineage parent or arrived with a routing key): a persisted
     /// shard whose sealed segments, frozen part and tail all carry it. A
     /// shard without a segment catalog proves nothing. A scan reads it under
-    /// its own guard, so the answer covers every row it could score.
+    /// its own guard, so the answer covers every row it could score. Nor does
+    /// one that lacks rows it is bringing back: their parents are unknown.
     pub(crate) fn parents_colocated(&self) -> bool {
-        matches!(self.bm25.as_ref(),
-            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
+        self.rows_in_the_log().is_none()
+            && matches!(self.bm25.as_ref(),
+                Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
     }
 
     pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {

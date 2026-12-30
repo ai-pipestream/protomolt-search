@@ -30,7 +30,7 @@ fn document(first_id: u64) -> wal_record::Op {
 fn vector(first_id: u64) -> wal_record::Op {
     wal_record::Op::AddVectors(LoggedAddVectors {
         first_id,
-        batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8)),
+        batch: Some(AddVectorsRequest::vectors_only(vec![0.5; 8], 8, "")),
         ..Default::default()
     })
 }

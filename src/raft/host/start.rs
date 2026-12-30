@@ -196,6 +196,7 @@ impl RaftHost {
     fn listener_host(&self) -> ListenerHost {
         ListenerHost {
             raft: self.raft.clone(),
+            store: Arc::clone(&self.store),
             hold: self.hold.clone(),
             staging: Arc::clone(&self.staging),
             rejections: Arc::clone(&self.snapshot_rejections),

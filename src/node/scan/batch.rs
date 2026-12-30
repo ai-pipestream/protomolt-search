@@ -14,7 +14,7 @@ struct QueuedQuerySpec {
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     prune_floor: Option<f32>,
     /// What the answer says of the rows it was read from.
-    rows: crate::node::RowsRead,
+    rows: crate::node::RowsSeen,
     opportunistic_hops: Option<usize>,
 }
 
@@ -32,7 +32,7 @@ struct AdmittedJob {
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     allow: Option<crate::boolean_bits::Bits>,
     prune: crate::segment_prune::PruneStats,
-    rows: crate::node::RowsRead,
+    rows: crate::node::RowsSeen,
 }
 
 impl BatchContext<'_> {

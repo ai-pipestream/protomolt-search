@@ -12,6 +12,7 @@ pub(crate) use vector_search::{check_kept, check_widen_offer, collapse_conflict,
 pub(in crate::node) use vector_search::{PausedWalks, WalkBytes};
 
 use crate::node::*;
+use crate::rows_coming_back::beside;
 use tokio_stream::Stream;
 
 /// The request leg of one bidirectional stream; in service it is tonic's
@@ -20,6 +21,9 @@ trait RequestLeg<M>: Stream<Item = Result<M, Status>> + Unpin {}
 
 impl<M, S: Stream<Item = Result<M, Status>> + Unpin> RequestLeg<M> for S {}
 
+/// A call that changes the shard first waits until the rows are back that the
+/// last stop kept in the log. A call that selects or counts rows is served
+/// without them, and says so beside its answer.
 #[tonic::async_trait]
 impl NodeService for NodeServiceImpl {
     type SearchShardStream =
@@ -34,7 +38,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<SearchShardRequest>>,
     ) -> Result<Response<Self::SearchShardStream>, Status> {
-        self.handle_search_shard(request).await
+        beside(self.rows_coming_back(), self.handle_search_shard(request)).await
     }
 
     /// Filter-only browse: admitted ids above the floor, ascending, at
@@ -45,49 +49,73 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::BrowseShardRequest>,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
-        self.handle_browse_shard(request).await
+        beside(self.rows_coming_back(), self.handle_browse_shard(request)).await
     }
 
     async fn resolve_filter_bitmap(
         &self,
         request: Request<crate::pb::FilterBitmapRequest>,
     ) -> Result<Response<crate::pb::FilterBitmapResponse>, Status> {
-        self.handle_resolve_filter_bitmap(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_filter_bitmap(request),
+        )
+        .await
     }
 
     async fn resolve_lexical_bitmap(
         &self,
         request: Request<LexicalBitmapRequest>,
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
-        self.handle_resolve_lexical_bitmap(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_lexical_bitmap(request),
+        )
+        .await
     }
 
     async fn resolve_vector_bitmap(
         &self,
         request: Request<VectorBitmapRequest>,
     ) -> Result<Response<MembershipBitmapResponse>, Status> {
-        self.handle_resolve_vector_bitmap(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_vector_bitmap(request),
+        )
+        .await
     }
 
     async fn evaluate_boolean(
         &self,
         request: Request<crate::pb::BooleanShardRequest>,
     ) -> Result<Response<crate::pb::BooleanShardResponse>, Status> {
-        self.handle_evaluate_boolean(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_evaluate_boolean(request),
+        )
+        .await
     }
 
     async fn aggregate_shard(
         &self,
         request: Request<crate::pb::AggregateShardRequest>,
     ) -> Result<Response<crate::pb::AggregateShardResponse>, Status> {
-        self.handle_aggregate_shard(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_aggregate_shard(request),
+        )
+        .await
     }
 
     async fn quantile_counts(
         &self,
         request: Request<crate::pb::QuantileCountsRequest>,
     ) -> Result<Response<crate::pb::QuantileCountsResponse>, Status> {
-        self.handle_quantile_counts(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_quantile_counts(request),
+        )
+        .await
     }
 
     async fn read_wal(
@@ -101,6 +129,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::ApplyWalBindingRequest>,
     ) -> Result<Response<crate::pb::ApplyWalBindingResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_apply_wal_binding(request).await
     }
 
@@ -108,6 +137,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<crate::pb::CompactShardRequest>,
     ) -> Result<Response<crate::pb::CompactShardResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_compact_shard(request).await
     }
 
@@ -115,14 +145,14 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
-        self.handle_health(request).await
+        beside(self.rows_coming_back(), self.handle_health(request)).await
     }
 
     async fn stream_search(
         &self,
         request: Request<Streaming<StreamSearchRequest>>,
     ) -> Result<Response<Self::StreamSearchStream>, Status> {
-        self.handle_stream_search(request).await
+        beside(self.rows_coming_back(), self.handle_stream_search(request)).await
     }
 
     async fn get_vector_backend(
@@ -136,6 +166,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ConfigureVectorBackendRequest>,
     ) -> Result<Response<ConfigureVectorBackendResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_configure_vector_backend(request).await
     }
 
@@ -143,6 +174,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
+        self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
         let node = self.for_stream(brings);
         crate::metrics::timed(Route::AddVectors, request, |request| {
@@ -155,6 +187,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<FlushRequest>,
     ) -> Result<Response<FlushResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_flush(request).await
     }
 
@@ -183,6 +216,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<InstallSnapshotFromRequest>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_install_snapshot_from(request).await
     }
 
@@ -190,6 +224,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<AddDocumentsRequest>>,
     ) -> Result<Response<AddDocumentsResponse>, Status> {
+        self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
         let node = self.for_stream(brings);
         crate::metrics::timed(Route::AddDocuments, request, |request| {
@@ -202,6 +237,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<DeleteDocumentsRequest>,
     ) -> Result<Response<DeleteDocumentsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_delete_documents(request).await
     }
 
@@ -209,6 +245,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<CommitReplacementsRequest>,
     ) -> Result<Response<CommitReplacementsResponse>, Status> {
+        self.rows_restored().await?;
         self.handle_commit_replacements(request).await
     }
 
@@ -216,6 +253,7 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
+        self.rows_restored().await?;
         crate::metrics::timed(Route::IngestMapped, request, |request| {
             self.unless_fenced(self.handle_ingest_mapped(crate::metrics::nested(request)))
         })
@@ -226,42 +264,54 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<TermStatsRequest>,
     ) -> Result<Response<TermStatsResponse>, Status> {
-        self.handle_term_stats(request).await
+        beside(self.rows_coming_back(), self.handle_term_stats(request)).await
     }
 
     async fn expand_term_prefix(
         &self,
         request: Request<crate::pb::ExpandTermPrefixRequest>,
     ) -> Result<Response<crate::pb::ExpandTermPrefixResponse>, Status> {
-        self.handle_expand_term_prefix(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_expand_term_prefix(request),
+        )
+        .await
     }
 
     async fn suggest_terms(
         &self,
         request: Request<crate::pb::SuggestTermsRequest>,
     ) -> Result<Response<crate::pb::SuggestTermsResponse>, Status> {
-        self.handle_suggest_terms(request).await
+        beside(self.rows_coming_back(), self.handle_suggest_terms(request)).await
     }
 
     async fn bm25_query(
         &self,
         request: Request<Bm25QueryRequest>,
     ) -> Result<Response<Bm25QueryResponse>, Status> {
-        self.handle_bm25_query(request).await
+        beside(self.rows_coming_back(), self.handle_bm25_query(request)).await
     }
 
     async fn bm25_phrase_query(
         &self,
         request: Request<crate::pb::Bm25PhraseQueryRequest>,
     ) -> Result<Response<Bm25QueryResponse>, Status> {
-        self.handle_bm25_phrase_query(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_bm25_phrase_query(request),
+        )
+        .await
     }
 
     async fn bm25_query_stream(
         &self,
         request: Request<Streaming<Bm25QueryStreamRequest>>,
     ) -> Result<Response<Self::Bm25QueryStreamStream>, Status> {
-        self.handle_bm25_query_stream(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_bm25_query_stream(request),
+        )
+        .await
     }
 
     async fn bm25_rescore(
@@ -303,28 +353,32 @@ impl NodeService for NodeServiceImpl {
         &self,
         request: Request<ResolveParentsRequest>,
     ) -> Result<Response<ResolveParentsResponse>, Status> {
-        self.handle_resolve_parents(request).await
+        beside(
+            self.rows_coming_back(),
+            self.handle_resolve_parents(request),
+        )
+        .await
     }
 
     async fn expand_parents(
         &self,
         request: Request<crate::pb::ExpandParentsRequest>,
     ) -> Result<Response<crate::pb::ExpandParentsResponse>, Status> {
-        self.handle_expand_parents(request).await
+        beside(self.rows_coming_back(), self.handle_expand_parents(request)).await
     }
 
     async fn hybrid_shard(
         &self,
         request: Request<HybridShardRequest>,
     ) -> Result<Response<HybridShardResponse>, Status> {
-        self.handle_hybrid_shard(request).await
+        beside(self.rows_coming_back(), self.handle_hybrid_shard(request)).await
     }
 
     async fn shard_legs(
         &self,
         request: Request<ShardLegsRequest>,
     ) -> Result<Response<ShardLegsResponse>, Status> {
-        self.handle_shard_legs(request).await
+        beside(self.rows_coming_back(), self.handle_shard_legs(request)).await
     }
 
     async fn score_splade(

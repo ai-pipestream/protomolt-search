@@ -151,6 +151,7 @@ impl NodeServiceImpl {
         let n = u64::from(store.next_doc_id());
         let lexical = LexicalMembership::build(store, &req.lexical_terms, n)?;
         let doc_filter = crate::filter::DocFilter {
+            end: None,
             deleted: guard.live_docs.words(),
             geo: store.resolve_geo_filters(&req.geo_filters, geo_regions),
             pred: filter.map(|f| store.resolve_filter(f)).transpose()?,

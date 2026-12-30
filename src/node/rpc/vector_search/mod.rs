@@ -69,7 +69,7 @@ pub(super) struct DonePayload {
     /// a scan that tags no parents.
     pub parents_colocated: bool,
     /// The scan's own guard's `ShardState::rows_read`.
-    pub rows: crate::node::RowsRead,
+    pub rows: crate::node::RowsSeen,
 }
 
 /// A plain scan's terminal payload: no parent tags, and no colocation

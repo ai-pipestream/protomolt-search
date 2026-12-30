@@ -80,7 +80,7 @@ pub(super) async fn loaded_node(slot_offset: u64, vectors: &[f32]) -> NodeServic
         doc
     });
     link.add_documents(tokio_stream::iter(docs)).await.unwrap();
-    let vectors_request = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32);
+    let vectors_request = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32, TEST_MODEL);
     link.add_vectors(tokio_stream::iter(vec![vectors_request]))
         .await
         .unwrap();

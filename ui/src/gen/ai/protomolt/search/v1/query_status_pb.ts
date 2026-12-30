@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file ai/protomolt/search/v1/query_status.proto.
  */
 export const file_ai_protomolt_search_v1_query_status: GenFile = /*@__PURE__*/
-  fileDesc("CilhaS9wcm90b21vbHQvc2VhcmNoL3YxL3F1ZXJ5X3N0YXR1cy5wcm90bxIWYWkucHJvdG9tb2x0LnNlYXJjaC52MSLOAQoKUXVlcnlJc3N1ZRI4CgZyZWFzb24YASABKA4yKC5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5SXNzdWVSZWFzb24SMQoFc3RhZ2UYAiABKA4yIi5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhZ2USEgoFc2hhcmQYAyABKA1IAIgBARIOCgZ0YXJnZXQYBCABKAkSDgoGZGV0YWlsGAUgASgJEhUKDXJvd3NfcmV0YWluZWQYBiABKARCCAoGX3NoYXJkIoMBCg1RdWVyeUNvdmVyYWdlEhYKDnNoYXJkc19wbGFubmVkGAEgASgNEhcKD3NoYXJkc19jb21wbGV0ZRgCIAEoDRIWCg5zaGFyZHNfcGFydGlhbBgDIAEoDRIWCg5zaGFyZHNfbWlzc2luZxgEIAEoDRIRCgl0aW1lZF9vdXQYBSABKAgi3gEKD1NoYXJkUXVlcnlTdGF0cxINCgVzaGFyZBgBIAEoDRIxCgVzdGFnZRgCIAEoDjIiLmFpLnByb3RvbW9sdC5zZWFyY2gudjEuUXVlcnlTdGFnZRIzCgZzdGF0dXMYAyABKA4yIy5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhdHVzEg4KBnRhcmdldBgEIAEoCRIZChFzZXJ2ZWRfYnlfcmVwbGljYRgFIAEoCBIVCg1yb3dzX3JlY2VpdmVkGAYgASgEEhIKCmVsYXBzZWRfbXMYByABKAIqdQoLUXVlcnlTdGF0dXMSHAoYUVVFUllfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUUVVFUllfU1RBVFVTX1NVQ0NFU1MQARIVChFRVUVSWV9TVEFUVVNfV0FSThACEhcKE1FVRVJZX1NUQVRVU19GQUlMRUQQAyp3CgxIZWFsdGhTdGF0dXMSHQoZSEVBTFRIX1NUQVRVU19VTlNQRUNJRklFRBAAEhQKEEhFQUxUSF9TVEFUVVNfT0sQARIWChJIRUFMVEhfU1RBVFVTX1dBUk4QAhIaChZIRUFMVEhfU1RBVFVTX0NSSVRJQ0FMEAMqwgQKEFF1ZXJ5SXNzdWVSZWFzb24SIgoeUVVFUllfSVNTVUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASJAogUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX1RJTUVPVVQQARIoCiRRVUVSWV9JU1NVRV9SRUFTT05fU0hBUkRfVU5BVkFJTEFCTEUQAhInCiNRVUVSWV9JU1NVRV9SRUFTT05fUkVQTElDQV9GQUlMT1ZFUhADEiQKIFFVRVJZX0lTU1VFX1JFQVNPTl9TVEFHRV9USU1FT1VUEAQSKAokUVVFUllfSVNTVUVfUkVBU09OX1NUQUdFX1VOQVZBSUxBQkxFEAUSKAokUVVFUllfSVNTVUVfUkVBU09OX01JU1NJTkdfQ0FORElEQVRFEAYSKQolUVVFUllfSVNTVUVfUkVBU09OX1JFU09VUkNFX0VYSEFVU1RFRBAHEi0KKVFVRVJZX0lTU1VFX1JFQVNPTl9QUlVORURfQllfRFJPUFBFRF9ST1dTEAwSJgoiUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX0JFQU1fRlVMTBANEiAKHFFVRVJZX0lTU1VFX1JFQVNPTl9DQU5DRUxMRUQQCBImCiJRVUVSWV9JU1NVRV9SRUFTT05fSU5WQUxJRF9SRVFVRVNUEAkSIwofUVVFUllfSVNTVUVfUkVBU09OX1VOQVVUSE9SSVpFRBAKEiYKIlFVRVJZX0lTU1VFX1JFQVNPTl9JTlRFR1JJVFlfRVJST1IQCyr8AQoKUXVlcnlTdGFnZRIbChdRVUVSWV9TVEFHRV9VTlNQRUNJRklFRBAAEhkKFVFVRVJZX1NUQUdFX0FETUlTU0lPThABEhUKEVFVRVJZX1NUQUdFX0RFTlNFEAISFwoTUVVFUllfU1RBR0VfTEVYSUNBTBADEhYKElFVRVJZX1NUQUdFX1JFUkFOSxAEEhYKElFVRVJZX1NUQUdFX0hZQlJJRBAFEhoKFlFVRVJZX1NUQUdFX0RFTlNFX1NFRUQQBhIiCh5RVUVSWV9TVEFHRV9ET0NVTUVOVF9FWFBBTlNJT04QBxIWChJRVUVSWV9TVEFHRV9CUk9XU0UQCGIGcHJvdG8z");
+  fileDesc("CilhaS9wcm90b21vbHQvc2VhcmNoL3YxL3F1ZXJ5X3N0YXR1cy5wcm90bxIWYWkucHJvdG9tb2x0LnNlYXJjaC52MSLOAQoKUXVlcnlJc3N1ZRI4CgZyZWFzb24YASABKA4yKC5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5SXNzdWVSZWFzb24SMQoFc3RhZ2UYAiABKA4yIi5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhZ2USEgoFc2hhcmQYAyABKA1IAIgBARIOCgZ0YXJnZXQYBCABKAkSDgoGZGV0YWlsGAUgASgJEhUKDXJvd3NfcmV0YWluZWQYBiABKARCCAoGX3NoYXJkIi4KDlJvd3NDb21pbmdCYWNrEgwKBHJvd3MYASABKAQSDgoGc2hhcmRzGAIgASgNIoMBCg1RdWVyeUNvdmVyYWdlEhYKDnNoYXJkc19wbGFubmVkGAEgASgNEhcKD3NoYXJkc19jb21wbGV0ZRgCIAEoDRIWCg5zaGFyZHNfcGFydGlhbBgDIAEoDRIWCg5zaGFyZHNfbWlzc2luZxgEIAEoDRIRCgl0aW1lZF9vdXQYBSABKAgi3gEKD1NoYXJkUXVlcnlTdGF0cxINCgVzaGFyZBgBIAEoDRIxCgVzdGFnZRgCIAEoDjIiLmFpLnByb3RvbW9sdC5zZWFyY2gudjEuUXVlcnlTdGFnZRIzCgZzdGF0dXMYAyABKA4yIy5haS5wcm90b21vbHQuc2VhcmNoLnYxLlF1ZXJ5U3RhdHVzEg4KBnRhcmdldBgEIAEoCRIZChFzZXJ2ZWRfYnlfcmVwbGljYRgFIAEoCBIVCg1yb3dzX3JlY2VpdmVkGAYgASgEEhIKCmVsYXBzZWRfbXMYByABKAIqdQoLUXVlcnlTdGF0dXMSHAoYUVVFUllfU1RBVFVTX1VOU1BFQ0lGSUVEEAASGAoUUVVFUllfU1RBVFVTX1NVQ0NFU1MQARIVChFRVUVSWV9TVEFUVVNfV0FSThACEhcKE1FVRVJZX1NUQVRVU19GQUlMRUQQAyp3CgxIZWFsdGhTdGF0dXMSHQoZSEVBTFRIX1NUQVRVU19VTlNQRUNJRklFRBAAEhQKEEhFQUxUSF9TVEFUVVNfT0sQARIWChJIRUFMVEhfU1RBVFVTX1dBUk4QAhIaChZIRUFMVEhfU1RBVFVTX0NSSVRJQ0FMEAMq6wQKEFF1ZXJ5SXNzdWVSZWFzb24SIgoeUVVFUllfSVNTVUVfUkVBU09OX1VOU1BFQ0lGSUVEEAASJAogUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX1RJTUVPVVQQARIoCiRRVUVSWV9JU1NVRV9SRUFTT05fU0hBUkRfVU5BVkFJTEFCTEUQAhInCiNRVUVSWV9JU1NVRV9SRUFTT05fUkVQTElDQV9GQUlMT1ZFUhADEiQKIFFVRVJZX0lTU1VFX1JFQVNPTl9TVEFHRV9USU1FT1VUEAQSKAokUVVFUllfSVNTVUVfUkVBU09OX1NUQUdFX1VOQVZBSUxBQkxFEAUSKAokUVVFUllfSVNTVUVfUkVBU09OX01JU1NJTkdfQ0FORElEQVRFEAYSKQolUVVFUllfSVNTVUVfUkVBU09OX1JFU09VUkNFX0VYSEFVU1RFRBAHEi0KKVFVRVJZX0lTU1VFX1JFQVNPTl9QUlVORURfQllfRFJPUFBFRF9ST1dTEAwSJgoiUVVFUllfSVNTVUVfUkVBU09OX1NIQVJEX0JFQU1fRlVMTBANEicKI1FVRVJZX0lTU1VFX1JFQVNPTl9ST1dTX0NPTUlOR19CQUNLEA4SIAocUVVFUllfSVNTVUVfUkVBU09OX0NBTkNFTExFRBAIEiYKIlFVRVJZX0lTU1VFX1JFQVNPTl9JTlZBTElEX1JFUVVFU1QQCRIjCh9RVUVSWV9JU1NVRV9SRUFTT05fVU5BVVRIT1JJWkVEEAoSJgoiUVVFUllfSVNTVUVfUkVBU09OX0lOVEVHUklUWV9FUlJPUhALKvwBCgpRdWVyeVN0YWdlEhsKF1FVRVJZX1NUQUdFX1VOU1BFQ0lGSUVEEAASGQoVUVVFUllfU1RBR0VfQURNSVNTSU9OEAESFQoRUVVFUllfU1RBR0VfREVOU0UQAhIXChNRVUVSWV9TVEFHRV9MRVhJQ0FMEAMSFgoSUVVFUllfU1RBR0VfUkVSQU5LEAQSFgoSUVVFUllfU1RBR0VfSFlCUklEEAUSGgoWUVVFUllfU1RBR0VfREVOU0VfU0VFRBAGEiIKHlFVRVJZX1NUQUdFX0RPQ1VNRU5UX0VYUEFOU0lPThAHEhYKElFVRVJZX1NUQUdFX0JST1dTRRAIYgZwcm90bzM");
 
 /**
  * One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.
@@ -70,6 +70,40 @@ export const QueryIssueSchema: GenMessage<QueryIssue> = /*@__PURE__*/
   messageDesc(file_ai_protomolt_search_v1_query_status, 0);
 
 /**
+ * What a shard says while it brings back rows that its last stop kept in the
+ * log. A node sends it beside every answer that selects or counts rows, in
+ * the response metadata `psearch-rows-coming-back-bin`, until it holds all of
+ * them; an answer without it lacks none. A relay sends the sum of what its
+ * children said during the call. Its `Bm25QueryStream` answers before its
+ * children do, so there the sum is in the completion.
+ *
+ * @generated from message ai.protomolt.search.v1.RowsComingBack
+ */
+export type RowsComingBack = Message<"ai.protomolt.search.v1.RowsComingBack"> & {
+  /**
+   * Rows the shard has to bring back. Some may be there already.
+   *
+   * @generated from field: uint64 rows = 1;
+   */
+  rows: bigint;
+
+  /**
+   * How many shards the rows are of: 1 from a node, and from a relay the
+   * shards below it that said so.
+   *
+   * @generated from field: uint32 shards = 2;
+   */
+  shards: number;
+};
+
+/**
+ * Describes the message ai.protomolt.search.v1.RowsComingBack.
+ * Use `create(RowsComingBackSchema)` to create a new message.
+ */
+export const RowsComingBackSchema: GenMessage<RowsComingBack> = /*@__PURE__*/
+  messageDesc(file_ai_protomolt_search_v1_query_status, 1);
+
+/**
  * How many shards stand behind an answer. A shard the request's filter ruled
  * out before the search is not planned. A relay counts as the shards its
  * coverage reports. One that sends none, on a route whose answer carries no
@@ -94,7 +128,8 @@ export type QueryCoverage = Message<"ai.protomolt.search.v1.QueryCoverage"> & {
   shardsComplete: number;
 
   /**
-   * Planned shards whose rows are in the answer but whose scan did not finish.
+   * Planned shards whose rows are in the answer but whose scan did not finish,
+   * or that answered without rows they are still bringing back.
    *
    * @generated from field: uint32 shards_partial = 3;
    */
@@ -120,7 +155,7 @@ export type QueryCoverage = Message<"ai.protomolt.search.v1.QueryCoverage"> & {
  * Use `create(QueryCoverageSchema)` to create a new message.
  */
 export const QueryCoverageSchema: GenMessage<QueryCoverage> = /*@__PURE__*/
-  messageDesc(file_ai_protomolt_search_v1_query_status, 1);
+  messageDesc(file_ai_protomolt_search_v1_query_status, 2);
 
 /**
  * What one shard did in one stage, returned when the request sets
@@ -181,7 +216,7 @@ export type ShardQueryStats = Message<"ai.protomolt.search.v1.ShardQueryStats"> 
  * Use `create(ShardQueryStatsSchema)` to create a new message.
  */
 export const ShardQueryStatsSchema: GenMessage<ShardQueryStats> = /*@__PURE__*/
-  messageDesc(file_ai_protomolt_search_v1_query_status, 2);
+  messageDesc(file_ai_protomolt_search_v1_query_status, 3);
 
 /**
  * How complete an answer is. A response always states one of these; a
@@ -368,6 +403,17 @@ export enum QueryIssueReason {
    * @generated from enum value: QUERY_ISSUE_REASON_SHARD_BEAM_FULL = 13;
    */
   SHARD_BEAM_FULL = 13,
+
+  /**
+   * A shard has started again and is still bringing back rows its last stop
+   * kept in the log: it answers without them. One issue for each such shard,
+   * whatever part of the query met it, so its stage is unspecified. A request
+   * that refuses a partial answer fails instead, and so does a route that
+   * needs every shard.
+   *
+   * @generated from enum value: QUERY_ISSUE_REASON_ROWS_COMING_BACK = 14;
+   */
+  ROWS_COMING_BACK = 14,
 
   /**
    * The four reasons below never produce `QUERY_STATUS_WARN`: a query that

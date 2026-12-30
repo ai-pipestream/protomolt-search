@@ -32,6 +32,8 @@ use prost::Message;
 
 #[path = "common/cluster.rs"]
 mod cluster;
+#[path = "common/dir.rs"]
+mod dir;
 use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
 #[path = "query_api/fixtures.rs"]
@@ -79,6 +81,8 @@ mod query_streaming;
 mod replica_failover;
 #[path = "query_api/round_trips.rs"]
 mod round_trips;
+#[path = "query_api/rows_coming_back.rs"]
+mod rows_coming_back;
 #[path = "query_api/scan_beside_read.rs"]
 mod scan_beside_read;
 #[path = "query_api/shard_faults.rs"]

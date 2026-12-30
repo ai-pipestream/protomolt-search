@@ -68,7 +68,7 @@ impl NodeServiceImpl {
         guard: &mut ShardState,
         req: DocumentCommit<'_>,
     ) -> Result<(), Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         validate_source_and_identity(&req.doc)?;
         let vector_tip = guard.index.as_ref().map_or(0, |i| i.len() as u32);
         if req.vector.is_some() {

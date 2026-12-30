@@ -304,6 +304,20 @@ impl CoordinatorServiceImpl {
             .is_some_and(|scope| scope.any_lost())
     }
 
+    /// Whether `shard` said, in this request, that it is still bringing back
+    /// rows.
+    pub(in crate::coordinator) fn shard_lacks_rows(&self, shard: usize) -> bool {
+        self.request_scope
+            .as_ref()
+            .is_some_and(|scope| scope.lacks_rows(shard))
+    }
+
+    /// Whether any shard said so.
+    #[cfg(feature = "net")]
+    pub(in crate::coordinator) fn any_shard_lacks_rows(&self) -> bool {
+        (0..self.node_addrs.len()).any(|shard| self.shard_lacks_rows(shard))
+    }
+
     /// Leave a failed shard out of the request when the request allows it:
     /// only inside a request that accepts a partial answer, and only for an
     /// error that says the shard is slow, away or overloaded. Returns

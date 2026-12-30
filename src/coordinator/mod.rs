@@ -28,6 +28,7 @@ mod hybrid_reduce;
 #[cfg(test)]
 mod hybrid_tests;
 mod ingest;
+mod leaf_clause;
 mod lexical;
 mod lexical_context;
 mod lexical_fused;
@@ -46,7 +47,6 @@ mod membership;
 mod membership_bitmaps;
 mod opportunistic;
 mod phrase;
-mod phrase_clause;
 mod placement;
 mod query_progress;
 #[cfg(test)]
@@ -54,6 +54,7 @@ mod query_stream_identity_tests;
 mod request_entry;
 mod request_policy;
 mod request_scope;
+pub(crate) use request_scope::RequestScope;
 mod rerank_candidates;
 mod rescore;
 mod results;
@@ -92,9 +93,9 @@ mod vector_rows;
 
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
+pub(crate) use leaf_clause::{Expansions, LeafClause};
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
-pub(crate) use phrase_clause::PhraseClause;
 pub(crate) use request_entry::{KeptRows, ShardReport};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
@@ -324,6 +325,8 @@ pub struct CoordinatorServiceImpl {
     /// The scope of the public request this clone serves; absent outside
     /// one, where every fan-out is strict.
     request_scope: Option<Arc<request_scope::RequestScope>>,
+    /// What becomes of a shard's word that it lacks rows, outside a request.
+    outside_a_request: crate::rows_coming_back::OutsideARequest,
     /// Shards a query found unhealthy, shared across clones.
     health: Arc<health_ledger::HealthLedger>,
     /// Serve `SearchService.Search` over the streaming protocol

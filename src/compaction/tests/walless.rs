@@ -3,6 +3,7 @@ use super::walless_fixture::{
     walless_fixture,
 };
 use super::*;
+use crate::harness::TEST_MODEL;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn walless_compaction_catches_up_writes_and_deletes_made_after_the_build() {
@@ -170,6 +171,7 @@ async fn a_half_written_row_at(point: segment_staging_hook::Point, name: &str) {
     let vector = crate::pb::AddVectorsRequest::vectors_only(
         crate::harness::unit_vectors(1, super::walless_fixture::BINDING_DIM, 99),
         super::walless_fixture::BINDING_DIM as u32,
+        TEST_MODEL,
     );
     node.apply_batch_locked(&mut crate::node::write_shard(&node.state), vector, None)
         .unwrap();

@@ -80,6 +80,9 @@ fn empty_term_stats(request: &TermStatsRequest) -> TermStatsResponse {
         stats_incarnation: Vec::new(),
         visibility_fingerprint: Vec::new(),
         visibility_columns_known: Vec::new(),
+        // A relay's rows are its children's, which hold versions of their
+        // own: its callers score under the statistics claim.
+        rows: None,
     }
 }
 
@@ -195,15 +198,19 @@ fn add_field_share(
     Ok(())
 }
 
-/// The two request shapes this level does not merge: column statistics
-/// fold floating-point partials in an order the root pins, and an exact
-/// cardinality is a union of values, not a sum. Both are refused by name
-/// rather than answered with a different reduction.
-pub(super) fn refuse_bm25_aggregates(
-    route: &str,
-    stats_fields: &[String],
-    cardinality_fields: &[String],
-) -> Result<(), Status> {
+/// The request shapes this level does not merge: column statistics fold
+/// floating-point partials in an order the root pins, an exact cardinality
+/// is a union of values, not a sum, and a version of the rows is one
+/// child's. Each is refused by name rather than answered with a different
+/// reduction.
+pub(super) fn refuse_unmerged_bm25(route: &str, req: &Bm25QueryRequest) -> Result<(), Status> {
+    let (stats_fields, cardinality_fields) = (&req.stats_fields, &req.cardinality_fields);
+    if req.as_of.is_some() {
+        return Err(Status::unimplemented(format!(
+            "relay: {route} with as_of is not served through a relay; each child holds a \
+             version of its own rows, and this level names none"
+        )));
+    }
     if !stats_fields.is_empty() {
         return Err(Status::unimplemented(format!(
             "relay: {route} with stats_fields {stats_fields:?} is not served through a relay; \

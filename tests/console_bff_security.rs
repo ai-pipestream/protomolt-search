@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -39,6 +40,7 @@ type Handle = tokio::task::JoinHandle<Result<(), tonic::transport::Error>>;
 async fn seed_shard(analysis: &str, corpus: &[f32], shard: usize) -> (String, Handle) {
     let (shift, scale) = fit_calibration(DIM, 4, corpus);
     let (addr, handle) = start_empty_node(NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: (shard * SHARD_DOCS) as u64,
         analysis_addr: Some(analysis.to_string()),
         ..Default::default()
@@ -67,7 +69,7 @@ async fn seed_shard(analysis: &str, corpus: &[f32], shard: usize) -> (String, Ha
     let start = shard * SHARD_DOCS * DIM;
     let (vtx, vrx) = mpsc::channel(1);
     let vectors = corpus[start..start + SHARD_DOCS * DIM].to_vec();
-    let rows = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+    let rows = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     vtx.send(rows).await.unwrap();
     drop(vtx);
     client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();

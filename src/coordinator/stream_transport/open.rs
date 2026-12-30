@@ -122,6 +122,7 @@ impl<'a> StreamOpen<'a> {
         let filters = self.filters;
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                left_out: asked.left_out,
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
@@ -164,6 +165,8 @@ impl<'a> StreamOpen<'a> {
 
 /// The parts of a Start that differ from shard to shard.
 struct ShardAsk {
+    /// The nodes below the shard the request already goes on without.
+    left_out: Vec<String>,
     filter: Option<crate::pb::FilterExpr>,
     floor_share_ppm: Option<u32>,
     rows_since: Vec<u8>,
@@ -300,6 +303,7 @@ impl CoordinatorServiceImpl {
                 read_context.clone(),
                 token,
                 ShardAsk {
+                    left_out: self.left_out(shard),
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
                     rows_since: query.filters.rows_since_of(shard),

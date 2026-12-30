@@ -141,6 +141,7 @@ impl NodeServiceImpl {
         let (_, visibility_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &[], visibility);
         let doc_filter = crate::filter::DocFilter {
+            end: None,
             deleted: None,
             geo: Default::default(),
             pred: guard
@@ -188,6 +189,7 @@ impl NodeServiceImpl {
         let walk = ParentWalk {
             guard: &guard,
             doc_filter: crate::filter::DocFilter {
+                end: None,
                 deleted: None,
                 geo: Default::default(),
                 pred: guard

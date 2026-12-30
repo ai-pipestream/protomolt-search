@@ -24,10 +24,10 @@ pub(in crate::node) use self::filters::{
     ShardFilterInputs,
 };
 pub(in crate::node) use self::state::{
-    active_artifact_rows, live_document_count, live_field_stats, IngestGuard, VectorRead,
+    active_artifact_rows, live_document_count, live_field_stats, IngestGuard, RowsRead, VectorRead,
 };
 pub(crate) use self::state::{
-    physical_rows, read_shard, write_shard, ParentMap, RowsRead, ShardState,
+    physical_rows, read_shard, write_shard, ParentMap, RowsSeen, ShardState,
 };
 
 pub(in crate::node) struct DocPassSpec<'a> {
@@ -73,6 +73,7 @@ impl super::NodeServiceImpl {
         spec: DocPassSpec<'a>,
     ) -> Result<AdmittedDocPass<'a>, tonic::Status> {
         let doc_filter = crate::filter::DocFilter {
+            end: None,
             deleted: guard.live_docs.words(),
             geo: store.resolve_geo_filters(spec.geo_filters, spec.geo_regions),
             pred: spec
