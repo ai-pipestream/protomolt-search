@@ -159,15 +159,17 @@ fn a_copy_the_plane_cannot_place_is_chosen_over_by_none() {
     }
 }
 
-/// `c` stands at clock 12 of "old", past the end of "old" that the compacted
-/// log of `d` names: the compaction does not have every record of `c`, so `d`
-/// does not lead over it, whichever node reports which.
+/// `c` is at clock 11 of "old", one past the end of "old" that the compacted
+/// log of `d` names, though not past the clock the compaction ended at in
+/// "new": the record at 11 of "old" is not the one at 11 of "new", so the
+/// compaction does not have it, and `d` does not lead over `c`, whichever
+/// node reports which.
 #[test]
 fn a_copy_past_the_end_that_a_compaction_names_is_not_led_over() {
     let old = |clock| at("old", clock, &[]);
     for copies in [
-        [("c", old(12)), ("d", compacted(true))],
-        [("c", compacted(true)), ("d", old(12))],
+        [("c", old(11)), ("d", compacted(true))],
+        [("c", compacted(true)), ("d", old(11))],
     ] {
         let short = if copies[0].1.log_id == "old" {
             "d"
