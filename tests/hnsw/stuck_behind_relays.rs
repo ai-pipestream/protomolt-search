@@ -110,7 +110,9 @@ async fn a_copy_opened_late_is_told_the_time_left() {
     let coordinator = shards.both().with_stream_search(true);
     let late = Duration::from_millis(600);
     let refused = tonic::Code::Unavailable;
-    shards.primary_faults.refuse_late("StreamSearch", late, refused);
+    shards
+        .primary_faults
+        .refuse_late("StreamSearch", late, refused);
     let request = SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -121,8 +123,16 @@ async fn a_copy_opened_late_is_told_the_time_left() {
     };
     let answer = coordinator.search(Request::new(request)).await.unwrap();
     assert_eq!(answer.into_inner().hits.len(), 10);
-    let told: Vec<_> = shards.replica_faults.starts().iter().map(|it| it.caller_timeout_ms).collect();
+    let told: Vec<_> = shards
+        .replica_faults
+        .starts()
+        .iter()
+        .map(|it| it.caller_timeout_ms)
+        .collect();
     assert_eq!(told.len(), 1, "{told:?}");
     let told = told[0].expect("the replica is told how long it is waited for");
-    assert!(told <= 2_000 - 500, "told {told} ms after waiting 600 of 2,000");
+    assert!(
+        told <= 2_000 - 500,
+        "told {told} ms after waiting 600 of 2,000"
+    );
 }

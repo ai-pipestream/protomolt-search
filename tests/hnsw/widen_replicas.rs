@@ -117,9 +117,16 @@ fn assert_same_rows(got: &SearchResponse, want: &SearchResponse, case: &str) {
 /// A whole answer: SUCCESS when the primary gave it, WARN naming shard 0
 /// when its replica did, and nothing else named.
 fn assert_answered_by(got: &SearchResponse, replica: bool, case: &str) {
-    let named: Vec<_> = got.issues.iter().map(|it| (it.reason(), it.shard)).collect();
+    let named: Vec<_> = got
+        .issues
+        .iter()
+        .map(|it| (it.reason(), it.shard))
+        .collect();
     let (status, want) = match replica {
-        true => (QueryStatus::Warn, vec![(QueryIssueReason::ReplicaAnswered, Some(0))]),
+        true => (
+            QueryStatus::Warn,
+            vec![(QueryIssueReason::ReplicaAnswered, Some(0))],
+        ),
         false => (QueryStatus::Success, Vec::new()),
     };
     assert_eq!(got.status, status as i32, "{case}");
