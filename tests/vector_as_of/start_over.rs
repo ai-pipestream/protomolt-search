@@ -17,7 +17,7 @@ const REPLICA: &str = "in-process://replica";
 /// One request of the three routes that start over.
 #[derive(Clone)]
 enum Search {
-    Text(Bm25SearchRequest),
+    Text(Box<Bm25SearchRequest>),
     Hybrid(Box<HybridSearchRequest>),
     Query(Box<QueryRequest>),
 }
@@ -76,7 +76,7 @@ impl Search {
         }
         Ok(match self.clone() {
             Self::Text(request) => {
-                let answer = over.bm25_search(Request::new(request));
+                let answer = over.bm25_search(Request::new(*request));
                 found!(answer, hits, prefix_expansions)
             }
             Self::Hybrid(request) => {
@@ -96,13 +96,13 @@ fn text(beginnings: bool) -> Search {
         prefix: "7".into(),
         max_expansions: 50,
     };
-    Search::Text(Bm25SearchRequest {
+    Search::Text(Box::new(Bm25SearchRequest {
         text: "row 5".into(),
         k: K,
         analysis: Some(body_spec()),
         prefixes: beginnings.then_some(prefix).into_iter().collect(),
         ..Default::default()
-    })
+    }))
 }
 
 fn searches() -> Vec<(String, Search)> {
