@@ -11,6 +11,8 @@ use super::state::{StoredState, StoredTopology};
 use super::*;
 use std::time::Duration;
 
+mod leases;
+
 pub(super) struct Directory(PathBuf);
 impl Directory {
     pub(super) fn new(name: &str) -> Self {
