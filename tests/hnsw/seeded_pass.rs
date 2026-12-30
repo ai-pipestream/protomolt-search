@@ -313,6 +313,32 @@ async fn the_pass_without_the_cap_ends_with_the_requests_time() {
     assert_eq!(shards.replica_faults.calls("SearchShard"), 2);
 }
 
+/// The same on the streamed route: the primary answers the seed and
+/// refuses the stream, and the replica needs half a second before each
+/// stream it serves. The streams after the seed share what is left of the
+/// request's nine tenths of a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_pass_without_the_cap_ends_with_the_requests_time() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let slow = Duration::from_millis(500);
+    shards.replica_faults.slow_start("StreamSearch", slow);
+    shards.primary_faults.refuse("StreamSearch", Code::Unavailable);
+    let ask = SearchRequest {
+        query_timeout_ms: Some(900),
+        ..seeded_request(&query_vector(3), Some(true))
+    };
+    let both = shards.both().with_stream_hnsw(true);
+    let answer = search(&both, ask).await;
+    check_whole("late", &answer);
+    check_cap("late", &answer, true);
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert!(answer.coverage.as_ref().unwrap().timed_out);
+    let timed_out = QueryIssueReason::ShardTimeout;
+    let late = answer.issues.iter().find(|i| i.reason() == timed_out);
+    assert_eq!(late.expect("the timeout is said").shard, Some(1));
+    assert_eq!(shards.replica_faults.calls("StreamSearch"), 2);
+}
+
 /// The gate's own controls tune the main pass; the seed pass, which prunes
 /// nothing, must not hand its shards controls they refuse without pruning.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

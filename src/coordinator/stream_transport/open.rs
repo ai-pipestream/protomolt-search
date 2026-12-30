@@ -23,7 +23,6 @@ pub(crate) struct StreamOpen<'a> {
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
     inline_identities: bool,
     replica_failover: bool,
-    /// How many rows the consumer keeps; `None` when it wants every row.
     /// Shards scanned on their replica from the start.
     on_replica: &'a [u32],
 }
