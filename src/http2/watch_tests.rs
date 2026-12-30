@@ -87,6 +87,56 @@ async fn an_end_that_takes_nothing_still_answers() {
     assert!(queued(&tcp).1 > 0);
 }
 
+/// No packet reaches `tcp` from now on, as when its host has lost the network.
+#[cfg(target_os = "linux")]
+fn cut_off(tcp: &TcpStream) {
+    use std::os::fd::AsRawFd;
+
+    let mut keep_nothing = libc::sock_filter {
+        code: u16::try_from(libc::BPF_RET | libc::BPF_K).unwrap(),
+        jt: 0,
+        jf: 0,
+        k: 0,
+    };
+    let program = libc::sock_fprog {
+        len: 1,
+        filter: &mut keep_nothing,
+    };
+    let (level, option) = (libc::SOL_SOCKET, libc::SO_ATTACH_FILTER);
+    let (value, size) = (std::ptr::from_ref(&program).cast(), size_of_val(&program));
+    let size = libc::socklen_t::try_from(size).unwrap();
+    // SAFETY: the kernel copies the program of one step, which lives until the call returns,
+    // and the socket is open.
+    let set = unsafe { libc::setsockopt(tcp.as_raw_fd(), level, option, value, size) };
+    assert_eq!(set, 0);
+}
+
+/// It had no room left and had confirmed all that it got, so nothing is on its way to it but
+/// the question whether it has room again.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_full_peer_that_is_gone_does_not_answer() {
+    let (tcp, far, _watching) = watched().await;
+    tcp.writable().await.unwrap();
+    while tcp.try_write(&[0; 64 << 10]).is_ok() {}
+    let is_full = async {
+        let mut left = 0;
+        while is_unanswered(&tcp) || std::mem::replace(&mut left, queued(&tcp).1) != left {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let is_full = tokio::time::timeout(Duration::from_secs(10), is_full).await;
+    is_full.expect("the peer goes on taking");
+    cut_off(&far);
+    let gone = async {
+        while !is_unanswered(&tcp) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let gone = tokio::time::timeout(Duration::from_secs(10), gone).await;
+    gone.expect("it is taken for a slow line");
+}
+
 /// It is counted as if the line was the slowest, and no peer takes more than its window.
 #[tokio::test(start_paused = true)]
 async fn what_is_on_its_way_arrives_in_time() {

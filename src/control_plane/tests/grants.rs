@@ -389,25 +389,61 @@ fn a_lease_that_was_found_ended_is_not_renewed() {
 /// again. `b` is the first to reach the plane.
 #[test]
 fn a_lease_goes_on_when_the_plane_starts_again() {
-    let dir = std::env::temp_dir().join(format!(
-        "protomolt-control-leases-{}-{}",
-        std::process::id(),
-        time_of_day_ms()
-    ));
-    let path = dir.join("state.json");
+    let plane = StoredPlane::new("leases");
     // Its leases ended long ago by the time of day.
-    let pair = Pair::of(DurableControlPlane::open(&path, policy()).unwrap());
+    let pair = Pair::of(plane.opened());
     pair.b_has_a_copy(NOW);
     let held = pair.renewed(&pair.a, NOW);
     assert_eq!(granted(&held), [("s0", false)]);
-    let Pair { plane, a, b } = pair;
-    drop(plane);
-    let plane = DurableControlPlane::open(&path, policy()).unwrap();
-    let pair = Pair { plane, a, b };
+    let pair = plane.starts_again(pair);
     let now = pair.plane.now_ms();
     pair.renewed(&pair.b, now);
     assert_eq!(pair.primary(now), "a");
     pair.renewed(&pair.b, now + LEASE / 2);
     assert_eq!(pair.primary(now + LEASE), "b");
-    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// `a` had the only copy when the plane stopped, so it takes writes without a lease. The
+/// plane has to know that when it is back, or it gives the shard to a copy without them.
+#[test]
+fn a_right_to_an_only_copy_is_known_when_the_plane_starts_again() {
+    let plane = StoredPlane::new("only-copy");
+    let pair = Pair::of(plane.opened());
+    assert_eq!(granted(&pair.renewed(&pair.a, NOW)), [("s0", true)]);
+    let pair = plane.starts_again(pair);
+    let now = pair.plane.now_ms();
+    pair.renewed(&pair.b, now);
+    pair.b_has_a_copy(now);
+    pair.renewed(&pair.b, now + LEASE / 2);
+    assert_eq!(pair.primary(now + LEASE), "a");
+    let why = pair.refusal();
+    assert!(why.contains("has to come back first"), "{why}");
+}
+
+/// A plane with its state in a file, which goes with this.
+struct StoredPlane(std::path::PathBuf);
+
+impl StoredPlane {
+    fn new(tag: &str) -> Self {
+        let (process, now) = (std::process::id(), time_of_day_ms());
+        let dir = format!("protomolt-control-{tag}-{process}-{now}");
+        Self(std::env::temp_dir().join(dir))
+    }
+
+    fn opened(&self) -> DurableControlPlane {
+        DurableControlPlane::open(self.0.join("state.json"), policy()).unwrap()
+    }
+
+    fn starts_again(&self, pair: Pair) -> Pair {
+        let Pair { plane, a, b } = pair;
+        drop(plane);
+        let plane = self.opened();
+        Pair { plane, a, b }
+    }
+}
+
+impl Drop for StoredPlane {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
