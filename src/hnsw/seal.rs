@@ -49,6 +49,7 @@ impl HnswIndex {
         let links = store.links().expect("linked above");
         let permuted = reorder::permute_store_with_links(store, links, &new_to_old, false);
         *store = permuted;
+        self.largest_norm = Default::default();
         Ok(Some(new_to_old))
     }
 
@@ -64,6 +65,8 @@ impl HnswIndex {
                 let new_to_old = reorder::compute_locality_order(&store.view(), order);
                 let links = store.links().expect("linked");
                 *store = reorder::permute_store_with_links(store, links, &new_to_old, true);
+                // The rows it knew may now sit anywhere among the rest.
+                self.largest_norm = Default::default();
             }
         }
     }

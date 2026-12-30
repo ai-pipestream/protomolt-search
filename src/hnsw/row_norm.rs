@@ -25,13 +25,18 @@ impl HnswIndex {
 }
 
 impl LargestNorm {
+    /// Goes on from the rows it already knows: only the rows added since
+    /// the last call are read.
     fn of<L: graph::LinkCells + ?Sized>(&self, view: &graph::View<'_, L>) -> f64 {
         let mut known = self.0.lock().expect("no holder of this lock panics");
         let rows = view.inv_norm.len();
-        if let Some((_, norm)) = known.filter(|(of, _)| *of == rows) {
-            return norm;
-        }
-        let norms = view.inv_norm.iter().zip(0u32..).map(|(&inv, node)| {
+        let (from, largest) = match *known {
+            Some((of, norm)) if of == rows => return norm,
+            Some((of, norm)) if of < rows => (of, norm),
+            _ => (0, 0.0),
+        };
+        let added = view.inv_norm[from..].iter().zip(from as u32..);
+        let norms = added.map(|(&inv, node)| {
             if inv > 0.0 && inv.is_finite() {
                 f64::from(inv).recip()
             } else {
@@ -40,7 +45,7 @@ impl LargestNorm {
                 squares.sum::<f64>().sqrt()
             }
         });
-        let norm = norms.fold(0.0, f64::max);
+        let norm = norms.fold(largest, f64::max);
         *known = Some((rows, norm));
         norm
     }

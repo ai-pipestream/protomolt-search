@@ -176,7 +176,8 @@ pub(crate) fn relayed_scores(each: u32) -> usize {
 }
 
 impl StreamFanout {
-    /// Tell every paused shard the bar. Returns the shards that could not be
+    /// Tell every paused shard the bar, all at once, so that a shard whose
+    /// lane is full holds up no other. Returns the shards that could not be
     /// told by `deadline`.
     pub(crate) async fn widen(
         &self,
@@ -185,23 +186,28 @@ impl StreamFanout {
         deadline: tokio::time::Instant,
     ) -> Vec<usize> {
         together.told();
-        let mut unreached = Vec::new();
-        for shard in together.shards() {
-            let bar = StreamSearchRequest {
-                payload: Some(stream_search_request::Payload::WidenBar(bar)),
-            };
-            let told = match &self.floor_txs[shard] {
-                Some(lane) => tokio::time::timeout_at(deadline, lane.send(bar)).await,
-                None => {
-                    unreached.push(shard);
-                    continue;
-                }
-            };
-            if !matches!(told, Ok(Ok(()))) {
-                unreached.push(shard);
-            }
-        }
-        unreached
+        let mut sends: Vec<_> = together
+            .shards()
+            .into_iter()
+            .map(|shard| {
+                let lane = self.floor_txs[shard].as_ref();
+                Box::pin(async move {
+                    let request = StreamSearchRequest {
+                        payload: Some(stream_search_request::Payload::WidenBar(bar)),
+                    };
+                    let told = match lane {
+                        Some(lane) => tokio::time::timeout_at(deadline, lane.send(request)).await,
+                        None => return Some(shard),
+                    };
+                    (!matches!(told, Ok(Ok(())))).then_some(shard)
+                })
+            })
+            .collect();
+        crate::analyzer::join_all(&mut sends)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
 }
 

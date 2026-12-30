@@ -34,6 +34,27 @@ fn a_longer_row_that_comes_later_widens_the_slack() {
     assert_eq!(index.kernel_slack(query), after, "linked and put in order");
 }
 
+/// Rows added after a search and then put in order before the next one may
+/// land among the rows the bound already knew: the bound is read anew.
+#[test]
+fn a_longer_row_put_in_order_before_the_next_search_widens_the_slack() {
+    let (vectors, queries) = corpus_with_queries(400, 4, DIM, 0x5643);
+    let longer: Vec<f32> = vectors[..40 * DIM].iter().map(|x| x * 1e4).collect();
+    let ordered = HnswConfig {
+        locality_order: crate::hnsw::config::LocalityOrder::Rcm,
+        ..config(BuildMode::FixedOrder)
+    };
+    let mut index = HnswIndex::new(DIM, ordered).unwrap();
+    index.add(&vectors, DIM).unwrap();
+    let query = &queries[..DIM];
+    let before = index.kernel_slack(query);
+    index.add(&longer, DIM).unwrap();
+    index.prepare().unwrap();
+    let after = index.kernel_slack(query);
+    assert!(after > 1e3 * before, "{before} grew to {after}");
+    slack_covers_every_row(&index, &longer, query);
+}
+
 #[test]
 fn rows_too_short_for_the_kernels_norm_count_with_their_true_one() {
     let query = corpus(1, DIM, 0x5641);

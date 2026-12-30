@@ -235,7 +235,7 @@ impl RelayService {
             // sent them. A child that lacks rows has its part in it for the
             // others.
             let coordinator = frozen
-                .relaying(start.allow_partial_results)
+                .relaying_within(start.allow_partial_results, caller_wait(&start))
                 .leaving_out(&start.left_out)
                 .for_vector_field(&start.vector_field, &start.embedding_model)?;
             if start.identity_limits.is_some() {
@@ -292,4 +292,10 @@ async fn run_stream(args: StreamArgs, registry: SignalRegistry, token: Option<u6
         // the wait, and no clock drops the error first.
         let _ = tx.send(Err(status)).await;
     }
+}
+
+/// How long the parent waits for this stream, when it said.
+fn caller_wait(start: &crate::pb::StartStreamSearch) -> Option<std::time::Duration> {
+    let ms = start.caller_timeout_ms?;
+    Some(std::time::Duration::from_millis(ms.into()))
 }

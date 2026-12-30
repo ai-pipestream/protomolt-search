@@ -125,7 +125,18 @@ impl CoordinatorServiceImpl {
     /// shard timeout bounds each child; the parent says whether the relay
     /// may answer without one.
     pub(crate) fn relaying(&self, allow_partial: bool) -> Self {
-        let policy = RequestPolicy::relayed(allow_partial, self.limits.shard_timeout);
+        self.relaying_within(allow_partial, None)
+    }
+
+    /// [`Self::relaying`] for a parent that waits `caller` for the answer.
+    /// The children get an eighth less than that, at most the relay's own
+    /// shard timeout: a relay whose child is stuck then still answers in
+    /// time with what its other children found, and a relay below it ends
+    /// its own wait earlier still.
+    pub(crate) fn relaying_within(&self, allow_partial: bool, caller: Option<Duration>) -> Self {
+        let own = self.limits.shard_timeout;
+        let shard_timeout = caller.map_or(own, |caller| own.min(caller - caller / 8));
+        let policy = RequestPolicy::relayed(allow_partial, shard_timeout);
         let mut scoped = self.clone();
         scoped.request_scope = Some(Arc::new(RequestScope::new(
             policy,

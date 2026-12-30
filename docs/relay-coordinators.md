@@ -65,6 +65,15 @@ shards below it, and one issue per child it went on without, with that
 child's address. The batches the child had already sent stay with the
 parent. Any other child error still fails the attempt.
 
+The relay's shard timeout is its own, or less when the parent says how long
+it waits: a parent's Start carries `caller_timeout_ms`, and the relay gives
+its children seven eighths of that at most, and tells each of them the time
+it gives. A relay whose child is stuck so ends that child's wait while its
+parent still listens, and hands up what its other children finished. That
+matters most to a search that shares its cutoff, whose parent cannot keep a
+child's rows without that child's summary. A relay below another ends its
+wait earlier still.
+
 When `identity_limits` is present, the relay also forwards the
 [snapshot-bound identity exchange](dense-identity.md). Child readiness includes
 captured ID ranges; these route only the parent's selected winners back to the

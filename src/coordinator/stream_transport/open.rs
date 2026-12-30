@@ -149,6 +149,7 @@ impl<'a> StreamOpen<'a> {
                 inline_identities: self.inline_identities,
                 allow_partial_results,
                 exact_fp32_scan: filters.exact_fp32_scan,
+                caller_timeout_ms: Some(asked.caller_timeout_ms),
             })),
         }
     }
@@ -161,6 +162,8 @@ struct ShardAsk {
     filter: Option<crate::pb::FilterExpr>,
     floor_share_ppm: Option<u32>,
     rows_since: Vec<u8>,
+    /// How long the fan-out waits for the shard, from its open.
+    caller_timeout_ms: u32,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -300,6 +303,7 @@ impl CoordinatorServiceImpl {
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
                     rows_since: query.filters.rows_since_of(shard),
+                    caller_timeout_ms: millis_until(open.receipt_by),
                 },
                 open.terms.allows_partial(),
             ))
@@ -377,4 +381,11 @@ pub(in crate::coordinator) fn check_open_mask(
         )));
     }
     Ok(())
+}
+
+/// The whole milliseconds from now until `at`, at least 1.
+fn millis_until(at: tokio::time::Instant) -> u32 {
+    let left = at.saturating_duration_since(tokio::time::Instant::now());
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    left.as_millis().clamp(1, max) as u32
 }

@@ -43,6 +43,8 @@ mod bounded_shared_changes;
 mod filtered_and_policy;
 #[path = "hnsw/hedge_floor_cost.rs"]
 mod hedge_floor_cost;
+#[path = "hnsw/hybrid_pruning.rs"]
+mod hybrid_pruning;
 #[path = "hnsw/multi_shard_floor_pruning.rs"]
 mod multi_shard_floor_pruning;
 #[path = "hnsw/opportunistic_cost.rs"]
@@ -89,6 +91,8 @@ mod stream_top_rows;
 mod stream_walk_cost;
 #[path = "hnsw/stream_walks.rs"]
 mod stream_walks;
+#[path = "hnsw/stuck_behind_relays.rs"]
+mod stuck_behind_relays;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
 #[path = "hnsw/walks_remembered.rs"]
