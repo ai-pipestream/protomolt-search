@@ -124,6 +124,8 @@ impl NodeServiceImpl {
     /// a compaction that cuts over after this step is not followed. A later
     /// compaction makes a new generation number, and the split's cursor on
     /// this one is then refused, never answered from another log.
+    /// Only the node agent's split, and tests, call it.
+    #[cfg(any(feature = "net", test))]
     pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
         let pending = read_shard(&self.state).pending_compaction.is_some();
         if pending {
