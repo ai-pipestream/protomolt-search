@@ -260,7 +260,7 @@ fn a_publication_names_the_rows_it_retired() {
 /// rows leaves the rows' version as it was.
 #[test]
 fn an_earlier_version_is_read_whole_after_a_publication() {
-    let (root, mut config, old) = fixture("rows-version");
+    let (root, mut config, old) = fixture("rows-read-whole");
     config.slot_offset = 100;
     let node = NodeServiceImpl::open(config, None).unwrap();
     let version = || read_shard(&node.state).rows_read(&[]).unwrap().version;
@@ -329,7 +329,7 @@ fn a_rewrite_accounts_for_no_earlier_row() {
 /// A maintenance rewrite numbers rows anew: nothing read before it holds.
 #[test]
 fn a_rewrite_ends_every_earlier_version() {
-    let (root, config, old) = fixture("rows-renumbered");
+    let (root, config, old) = fixture("rows-rewritten");
     let node = NodeServiceImpl::open(config, None).unwrap();
     let before = read_shard(&node.state).rows_as_of().unwrap();
     let (catalog, set, live, backend, _, next) = node
