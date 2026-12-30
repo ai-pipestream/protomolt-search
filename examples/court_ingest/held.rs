@@ -19,7 +19,7 @@ const BATCH: usize = 256;
 /// row before or after that chunk is another one.
 pub(super) async fn check_held(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
     docs: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {

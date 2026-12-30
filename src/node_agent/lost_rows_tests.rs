@@ -171,18 +171,18 @@ async fn a_backup_that_turns_up_after_the_shard_was_given_up_still_helps() {
 }
 
 /// A plane of its own for the nodes of `it`, without any records.
-async fn new_plane(it: &Pair) -> (tonic::transport::Channel, DurableControlPlane) {
+async fn new_plane(it: &Pair) -> (crate::http2::Channel, DurableControlPlane) {
     let (plane, clock) = empty_plane(u64::MAX);
     connect(&it.c, &plane);
     (plane, clock)
 }
 
-pub(super) fn connect(agent: &NodeAgent, plane: &tonic::transport::Channel) {
+pub(super) fn connect(agent: &NodeAgent, plane: &crate::http2::Channel) {
     *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane.clone()));
 }
 
 /// A plane without any records, which splits a shard that has more than `split_rows`.
-pub(super) fn empty_plane(split_rows: u64) -> (tonic::transport::Channel, DurableControlPlane) {
+pub(super) fn empty_plane(split_rows: u64) -> (crate::http2::Channel, DurableControlPlane) {
     let clock = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 2,
         split_rows,
@@ -195,7 +195,7 @@ pub(super) fn empty_plane(split_rows: u64) -> (tonic::transport::Channel, Durabl
     (plane, clock)
 }
 
-pub(super) async fn plan_of(plane: &tonic::transport::Channel) -> ClusterPlan {
+pub(super) async fn plan_of(plane: &crate::http2::Channel) -> ClusterPlan {
     let mut control = ClusterControlClient::new(plane.clone());
     let request = ReconcileClusterRequest::default();
     control
@@ -205,7 +205,7 @@ pub(super) async fn plan_of(plane: &tonic::transport::Channel) -> ClusterPlan {
         .into_inner()
 }
 
-pub(super) async fn force(plane: &tonic::transport::Channel, node_id: &str) {
+pub(super) async fn force(plane: &crate::http2::Channel, node_id: &str) {
     let request = ForcePromoteReplicaRequest {
         shard_id: "s0".into(),
         node_id: node_id.into(),

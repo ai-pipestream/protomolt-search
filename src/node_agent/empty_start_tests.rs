@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Code;
 
 use super::lifecycle_tests::channel_to;

@@ -171,7 +171,7 @@ async fn a_copy_left_out_of_a_split_takes_no_rows_and_goes_after_a_start() {
 /// for any plane without a record of the shard.
 async fn keeps_its_rows_and_is_promoted(
     it: &super::moves_tests::Move,
-    mut control: ClusterControlClient<tonic::transport::Channel>,
+    mut control: ClusterControlClient<crate::http2::Channel>,
 ) {
     // A crash keeps only what a flush has sealed, and the
     // start below stops the shard as a crash would.

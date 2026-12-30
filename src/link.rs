@@ -40,7 +40,7 @@ pub struct NodeLink {
 pub enum NodeWay {
     /// A node across the network, through tonic's channel.
     #[cfg(feature = "net")]
-    Remote(NodeServiceClient<tonic::transport::Channel>),
+    Remote(NodeServiceClient<crate::http2::Channel>),
     /// A node in this process, called directly.
     Local(Arc<NodeServiceImpl>),
 }
@@ -258,7 +258,7 @@ impl NodeLink {
 
     /// A node across the network, with the engine's message size caps.
     #[cfg(feature = "net")]
-    pub fn remote(channel: tonic::transport::Channel) -> Self {
+    pub fn remote(channel: crate::http2::Channel) -> Self {
         NodeWay::Remote(
             NodeServiceClient::new(channel)
                 .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)

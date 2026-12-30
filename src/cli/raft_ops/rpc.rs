@@ -12,7 +12,7 @@ async fn operator_client(
     addr: &str,
 ) -> Result<
     pipestream_search::pb::raft_operator_service_client::RaftOperatorServiceClient<
-        tonic::transport::Channel,
+        pipestream_search::http2::Channel,
     >,
     Box<dyn std::error::Error>,
 > {

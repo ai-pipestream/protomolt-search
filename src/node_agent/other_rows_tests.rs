@@ -129,7 +129,8 @@ async fn no_rows_are_given_up_while_the_plane_is_away() {
     let again = it.starts_again("empty").await;
     again.report_all().await.unwrap();
     assert_closed(&again).await;
-    let away = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
+    let away = tonic::transport::Endpoint::from_static("http://127.0.0.1:1");
+    let away = crate::http2::dialing(away, crate::http2::Keepalive::default().timeout);
     connect(&again, &away);
     let refused = install(&again, backup.clone(), true).await.unwrap_err();
     assert_eq!(refused.code(), Code::Unavailable, "{refused}");

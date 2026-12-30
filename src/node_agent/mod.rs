@@ -120,8 +120,8 @@ use std::pin::Pin;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+use crate::http2::Channel;
 use tokio::sync::Notify;
-use tonic::transport::Channel;
 
 use crate::node::{NodeConfig, NodeServiceImpl, WriteGrants};
 use crate::pb::cluster_control_client::ClusterControlClient;

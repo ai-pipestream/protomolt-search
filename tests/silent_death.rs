@@ -5,13 +5,13 @@ use std::time::{Duration, Instant};
 
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::start_empty_node;
-use pipestream_search::http2::watching;
+use pipestream_search::http2::{watching, Channel};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{ClusterHealthRequest, HealthRequest, RescoreMatryoshkaRequest};
 use tokio::sync::watch;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tonic::Code;
 
 #[path = "common/line.rs"]

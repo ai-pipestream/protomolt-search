@@ -49,7 +49,7 @@ pub(super) fn secured_server(
 /// material when installed.
 pub(super) async fn secure_channel(
     addr: &str,
-) -> Result<tonic::transport::Channel, Box<dyn std::error::Error>> {
+) -> Result<pipestream_search::http2::Channel, Box<dyn std::error::Error>> {
     let endpoint = tonic::transport::Endpoint::from_shared(
         pipestream_search::security::process_secure_url(addr),
     )?;
