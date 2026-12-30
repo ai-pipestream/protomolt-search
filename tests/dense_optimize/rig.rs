@@ -107,7 +107,8 @@ where
     fn call(&mut self, request: http::Request<B>) -> Self::Future {
         let node = self.node.clone();
         let path = request.uri().path().to_string();
-        if path.ends_with("/SearchShard") && self.fail_search.load(Ordering::SeqCst) {
+        let searches = path.ends_with("/SearchShard") || path.ends_with("/StreamSearch");
+        if searches && self.fail_search.load(Ordering::SeqCst) {
             let mut host = local_host_profile();
             host.logical_cores += 16;
             *self.host_override.lock().unwrap() = Some(host);
@@ -120,7 +121,7 @@ where
         if path.ends_with("/GetVectorBackend") && (host_override.is_some() || withdrawn.is_some()) {
             return Box::pin(override_backend(node, host_override, withdrawn, request));
         }
-        let parked = if path.ends_with("/SearchShard") || path.ends_with("/StreamSearch") {
+        let parked = if searches {
             self.search_gate.take_if_matching()
         } else if path.ends_with("/TermStats") {
             self.term_gate.take_if_matching()

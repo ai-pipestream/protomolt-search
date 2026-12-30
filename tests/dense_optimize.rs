@@ -110,13 +110,13 @@ pub(crate) fn auto_query(k: u32, dim: usize, precision: DensePrecisionRequest) -
     }
 }
 
-fn unary_key(k: u32) -> RequestKey {
+fn route_key(k: u32, shape: DenseExecutionShape) -> RequestKey {
     RequestKey {
         k,
         candidate_depth: 0,
         filter_selectivity_ppm: 1_000_000,
         output_precision: DenseScorePrecision::Fp32,
-        shape: DenseExecutionShape::Unary,
+        shape,
     }
 }
 
@@ -132,6 +132,26 @@ async fn run_auto(
         .into_inner()
         .dense_execution
         .unwrap()
+}
+
+/// A coordinator pinned to unary graph searches installs its own policy and
+/// routes auto queries by the unary key.
+async fn auto_routes_unary(addrs: &[String], dir: &std::path::Path) {
+    let path = dir.join("policy-unary.binpb");
+    let coordinator = CoordinatorServiceImpl::new(addrs.to_vec())
+        .with_stream_hnsw(false)
+        .with_dense_execution_policy_at(path.clone(), None);
+    let response =
+        SearchService::optimize_dense_policy(&coordinator, Request::new(optimize_request(true)))
+            .await
+            .unwrap()
+            .into_inner();
+    assert!(response.installed);
+    let installed = DenseExecutionPolicy::load(&path).unwrap();
+    for k in [10, 100] {
+        let out = run_auto(&coordinator, k).await;
+        assert_auto_follows(&installed, route_key(k, DenseExecutionShape::Unary), &out);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -180,8 +200,9 @@ async fn optimize_measures_installs_and_auto_routes_on_unary_and_streaming() {
     assert_eq!(installed.policy_id(), "graph-optimized");
     for k in [10, 100] {
         let out = run_auto(&coordinator, k).await;
-        assert_auto_follows(&installed, unary_key(k), &out);
+        assert_auto_follows(&installed, route_key(k, DenseExecutionShape::Streaming), &out);
     }
+    auto_routes_unary(&addrs, &dir).await;
 
     let streaming = CoordinatorServiceImpl::new(addrs).with_stream_search(true);
     for (stream_hnsw, shape) in [
