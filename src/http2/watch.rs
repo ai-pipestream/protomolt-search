@@ -59,6 +59,7 @@ impl Watch {
             unconfirmed: 0,
             silent: Duration::ZERO,
             asked: None,
+            dead_at: None,
         }
     }
 
@@ -95,6 +96,9 @@ pub(super) struct Watching {
     /// a silence.
     silent: Duration,
     asked: Option<Pin<Box<dyn Future<Output = bool> + Send>>>,
+    /// The peer has answered another connection, and this one is dead if it is silent for
+    /// so long.
+    dead_at: Option<Duration>,
 }
 
 impl Watching {
@@ -104,9 +108,7 @@ impl Watching {
             if let Some(Poll::Ready(answered)) = self.asked.as_mut().map(|it| it.as_mut().poll(cx))
             {
                 self.asked = None;
-                if answered && !self.has_moved(tcp) {
-                    return Poll::Ready(());
-                }
+                self.dead_at = answered.then(|| self.at_the_next_attempt());
             }
             std::task::ready!(self.look.as_mut().poll(cx));
             self.look.as_mut().reset(Instant::now() + LOOK);
@@ -114,13 +116,22 @@ impl Watching {
                 continue;
             }
             self.silent += LOOK;
-            if self.silent >= PING + self.watch.limit {
+            let limit = PING + self.watch.limit;
+            if self.silent >= self.dead_at.map_or(limit, |dead_at| dead_at.min(limit)) {
                 return Poll::Ready(());
             }
-            if self.silent >= SUSPICIOUS && self.asked.is_none() {
+            let is_told = self.asked.is_some() || self.dead_at.is_some();
+            if self.silent >= SUSPICIOUS && !is_told {
                 self.asked = Some(Box::pin(self.watch.clone().answers_another()));
             }
         }
+    }
+
+    /// When a ping that was lost has been sent again. The peer is there, but the line may
+    /// have been cut off until now. TCP doubles its wait with each attempt, so the next one
+    /// comes before the ping has been on its way for twice as long as now.
+    fn at_the_next_attempt(&self) -> Duration {
+        self.silent + self.silent.saturating_sub(PING) + LOOK
     }
 
     /// Whether the connection has shown that it is alive since the last look: a byte has
@@ -137,6 +148,7 @@ impl Watching {
         if has_moved {
             self.silent = Duration::ZERO;
             self.asked = None;
+            self.dead_at = None;
         }
         has_moved
     }

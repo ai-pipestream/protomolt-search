@@ -47,6 +47,14 @@ async fn is_healthy(client: &mut NodeServiceClient<Channel>) -> Result<(), tonic
     client.health(HealthRequest {}).await.map(|_| ())
 }
 
+/// The next call is answered. One that is made while the dead connection is taken down can
+/// still be handed to it, and comes back unsent.
+async fn the_next_is_answered(client: &mut NodeServiceClient<Channel>) {
+    while let Err(status) = is_healthy(client).await {
+        assert_eq!(status.code(), Code::Cancelled, "{status:?}");
+    }
+}
+
 /// A call that is on its way ends, and the next one is answered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_dead_connection_is_replaced() {
@@ -63,7 +71,7 @@ async fn a_dead_connection_is_replaced() {
         matches!(error.code(), Code::Unavailable | Code::Unknown),
         "{error:?}"
     );
-    is_healthy(&mut client).await.unwrap();
+    the_next_is_answered(&mut client).await;
     assert!(died.elapsed() < SOON);
 }
 
@@ -98,7 +106,7 @@ async fn a_coordinator_reaches_its_node_again() {
 }
 
 /// Nothing passes, on new connections either: the other end can be well, and the call is
-/// answered as soon as the line is.
+/// answered as soon as the line is. New connections get through first then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_line_that_is_cut_off_for_a_while_is_kept() {
     let (state, line) = line(None).await;
@@ -107,7 +115,9 @@ async fn a_line_that_is_cut_off_for_a_while_is_kept() {
     state.send_modify(|state| state.cut = true);
     let restored = async {
         tokio::time::sleep(Duration::from_secs(12)).await;
-        state.send_modify(|state| state.cut = false);
+        state.send_modify(|state| (state.cut, state.late) = (false, 1));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        state.send_modify(|state| state.late = 0);
     };
     let (answer, ()) = tokio::join!(is_healthy(&mut client), restored);
     answer.unwrap();

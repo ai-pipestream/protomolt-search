@@ -83,11 +83,11 @@ Useful settings:
   The other way round, a coordinator, a node or a tool finds out within about ten
   seconds that a connection it has open is dead: the machine at the other end lost its
   power, or a firewall forgot the connection. When nothing has come for four seconds,
-  it asks the same peer over a second connection. If that one gets an answer, the
-  silent one is given up, its calls fail, and the next call dials again. If neither
-  gets one, the line can just be cut off for a while, and the connection is kept until
-  a ping has been without an answer for 20 seconds (a node:
-  `--http2-keepalive-timeout-ms`). A slow line is never given up
+  it asks the same peer over a second connection. If that one gets an answer and the
+  first stays silent for some seconds more, it is given up, its calls fail, and the
+  next call dials again. If neither gets one, the line can just be cut off for a while,
+  and the connection is kept until a ping has been without an answer for 20 seconds (a
+  node: `--http2-keepalive-timeout-ms`). A slow line is never given up
   for being slow.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success

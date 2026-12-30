@@ -22,7 +22,7 @@ use dir::{tempdir, TestDir};
 async fn begins_dead(server: &str) -> (watch::Sender<State>, Line) {
     let (state, seen) = watch::channel(State {
         dead: 1,
-        cut: false,
+        ..State::default()
     });
     (state, Line::to(server, None, seen).await)
 }
@@ -77,7 +77,7 @@ async fn a_tool_and_an_analysis_end() {
         let tool = ToolClient::from_args([]).unwrap();
         let mut client = NodeServiceClient::new(tool.channel(&line.addr).unwrap());
         ends(is_healthy(&mut client)).await;
-        is_healthy(&mut client).await.unwrap();
+        the_next_is_answered(&mut client).await;
     };
     let analysis = async {
         let (_state, line) = begins_dead(&server).await;
@@ -124,6 +124,8 @@ async fn a_node_reaches_its_control_plane_again() {
     agent.plan().await.unwrap();
     dies(&state, &line);
     ends(agent.plan()).await;
-    agent.plan().await.unwrap();
+    while let Err(error) = agent.plan().await {
+        assert!(error.contains("operation was canceled"), "{error}");
+    }
     agent.stop();
 }

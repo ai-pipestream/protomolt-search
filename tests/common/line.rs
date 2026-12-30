@@ -16,6 +16,9 @@ pub struct State {
     pub dead: usize,
     /// All of its connections hold everything back.
     pub cut: bool,
+    /// So many of its connections, the first ones, still hold everything back. TCP waits
+    /// before it sends again what was lost, for longer the longer the line was cut off.
+    pub late: usize,
 }
 
 /// A line to a server.
@@ -69,7 +72,8 @@ async fn pass(
     let mut buffer = vec![0; rate.map_or(64 << 10, |rate| rate / 20)];
     loop {
         let read = from.read(&mut buffer).await.unwrap_or(0);
-        state.wait_for(|state| !state.cut).await.unwrap();
+        let passes = |state: &State| !state.cut && number >= state.late;
+        state.wait_for(passes).await.unwrap();
         if number < state.borrow().dead {
             // Neither end hears that the other one has closed it.
             let mut void = tokio::io::sink();

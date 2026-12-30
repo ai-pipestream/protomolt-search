@@ -22,7 +22,7 @@ impl Behind {
     /// The connections that are open now die. New ones are well.
     fn loses_its_connections(&self) {
         let dead = self.line.connections();
-        self.state.send_replace(State { dead, cut: false });
+        self.state.send_modify(|state| state.dead = dead);
     }
 }
 
@@ -59,8 +59,10 @@ async fn a_search_ends_and_the_next_one_is_whole() {
         Ok(answer) => assert!(answer.hits.len() == 2 && !answer.issues.is_empty()),
         Err(status) => assert_eq!(status.code(), tonic::Code::Unavailable, "{status}"),
     }
-    let next = found(coordinator).await.unwrap();
-    assert_eq!((next.hits.len(), next.issues.len()), (3, 0));
+    // A call that is made while the dead connection is taken down can still be handed to it.
+    let whole = async { while found(coordinator).await.unwrap().hits.len() < 3 {} };
+    let next = tokio::time::timeout(Duration::from_secs(1), whole).await;
+    next.expect("later searches lose the shard as well");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -72,6 +74,8 @@ async fn a_write_ends_and_the_next_one_is_taken() {
     first
         .expect("the write waits for a dead connection")
         .unwrap_err();
-    routed(coordinator, &[7]).await.unwrap();
+    while let Err(status) = routed(coordinator, &[7]).await {
+        assert_eq!(status.code(), tonic::Code::Cancelled, "{status}");
+    }
     assert_eq!(found(coordinator).await.unwrap().hits.len(), 4);
 }
