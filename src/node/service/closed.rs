@@ -89,20 +89,15 @@ impl NodeServiceImpl {
         lacks: super::Lacks,
         agent: Arc<dyn super::KnowsTheRows>,
     ) {
-        let is_new = self.closed.reason().as_ref() != Some(&reason);
-        if is_new {
+        if self.closed.reason().as_ref() != Some(&reason) {
+            // It takes the place of the one that was up for another reason.
             self.fence_all_but_images(reason.clone());
         }
         // Both at once, or an image in between would go unchecked.
-        let before = {
-            let mut state = self.closed.0.write().expect("closed lock");
-            state.lacks = Some((lacks, agent));
-            state.is_asked_for = false;
-            state.reason.replace(reason)
-        };
-        if let Some(before) = before.filter(|_| is_new) {
-            self.lift_ingest_fence(&before);
-        }
+        let mut state = self.closed.0.write().expect("closed lock");
+        state.lacks = Some((lacks, agent));
+        state.is_asked_for = false;
+        state.reason = Some(reason);
     }
 
     /// `given`, with what the shard lacks by now if the operator gives that up: a copy
