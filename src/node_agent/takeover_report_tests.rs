@@ -470,3 +470,87 @@ async fn a_copy_that_takes_over_names_the_log_it_followed() {
     assert_eq!(named.map(|log| log.end_clock), Some(stood.cursor_clock));
     it.ended();
 }
+
+/// `c` or `d` leads, `e` and `f` follow. The primary starts again, reports, and
+/// takes a row under its new log identity. `e` reads that row before the next
+/// report; when `forgets`, its node ran a version before the names until now, so
+/// its copy has none, and its cursor is in the new identity while the plane has
+/// the old one. The primary is lost before its next report, with `e` and `f`
+/// there: `f`, which lacks the row, does not take over.
+async fn a_copy_with_the_row_of_a_restarted_primary_is_not_passed_over(forgets: bool) {
+    let it = Move::to_come(&format!("unnamed-{forgets}"), Writes::AsRouted, 5).await;
+    it.c.set_before_complete(None);
+    let dir = directory(&format!("unnamed-def-{forgets}"));
+    let [d, e, f] = ["d", "e", "f"].map(|id| {
+        let config = agent_with(&dir.join(id), id, "http://plane", Vec::new());
+        over(it.plane.clone(), config.inner.config.clone())
+    });
+    d.register().await.unwrap();
+    for _ in 0..3 {
+        for node in [&it.a, &it.c, &d] {
+            let _ = node.report_all().await;
+            let _ = node.run_once().await;
+        }
+    }
+    it.lose(&it.a).await;
+    let lead = match it.primary().await.as_str() {
+        "c" => it.c.clone(),
+        _ => d.clone(),
+    };
+    lead.lead_once().await.unwrap();
+    let early = "an early row".to_string();
+    add_rows(
+        &lead.shard_addr("s0").unwrap(),
+        std::slice::from_ref(&early),
+    )
+    .await
+    .unwrap();
+    lead.report_all().await.unwrap();
+    e.register().await.unwrap();
+    f.register().await.unwrap();
+    for _ in 0..6 {
+        let reconcile = ReconcileClusterRequest::default();
+        it.control().reconcile_cluster(reconcile).await.unwrap();
+        for node in [&lead, &f, &e] {
+            let _ = node.run_once().await;
+            let _ = node.report_all().await;
+        }
+    }
+    let lead = started_again(&it, &lead).await;
+    lead.register().await.unwrap();
+    lead.report_all().await.unwrap();
+    for node in [&f, &e] {
+        let _ = node.run_once().await;
+        let _ = node.report_all().await;
+    }
+    let row = "the confirmed one".to_string();
+    add_rows(&lead.shard_addr("s0").unwrap(), std::slice::from_ref(&row))
+        .await
+        .unwrap();
+    if forgets {
+        e.served("s0").unwrap().node.forget_name();
+    }
+    e.run_once().await.unwrap();
+    e.report_all().await.unwrap();
+    assert!(has(&e, &row).await && !has(&f, &row).await);
+    lose(&it.record_of_the_plane, &lead, &[&f, &e]).await;
+    let now = it.primary().await;
+    for node in [&lead, &d, &e, &f] {
+        node.stop();
+    }
+    it.ended();
+    assert_ne!(
+        now, "f",
+        "f leads without the row that the ready copy on e has"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_made_before_the_names_with_the_row_is_not_passed_over() {
+    a_copy_with_the_row_of_a_restarted_primary_is_not_passed_over(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_named_copy_with_the_row_of_a_restarted_primary_is_not_passed_over() {
+    a_copy_with_the_row_of_a_restarted_primary_is_not_passed_over(false).await;
+}

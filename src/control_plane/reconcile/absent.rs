@@ -4,7 +4,6 @@
 use crate::control_plane::state::{
     StoredLogPosition, StoredNodeState, StoredReplica, StoredRole, StoredState,
 };
-use crate::control_plane::DurableControlPlane;
 
 /// Whether `copy` of `shard_id` can hold the shard back: a ready replica,
 /// neither removed nor given up, whatever its node's state. The plane keeps
@@ -52,9 +51,10 @@ pub(super) fn unless_held_back<'a>(
         })
     };
     let copies = state.replicas.values();
+    // A copy of another shard of the same name is never placed in the log of the
+    // primary, so `further` leaves it out. One without a name may be a real copy
+    // (made by a node of a version before the names) and holds the takeover back.
     let copies = copies.filter(|it| can_hold_back(it, shard));
-    // A copy with rows of another shard of the same name holds nothing of this one.
-    let copies = copies.filter(|it| DurableControlPlane::is_a_copy(state, it));
     let held: Vec<&'a StoredReplica> = copies.filter(further).collect();
     if held.is_empty() {
         return Ok(chosen);

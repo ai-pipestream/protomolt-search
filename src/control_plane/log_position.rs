@@ -13,8 +13,14 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
-/// Whether the logs of the two positions are one, or a compaction made one from the other,
-/// or both from a third. The rows in them are then of one shard.
+/// Whether the logs of the two positions are one, under the same identity or one that
+/// it wrote under before a restart, or a compaction made one from the other, or both
+/// from a third. The rows in them are then of one shard.
+///
+/// An identity is random and only the log that took it names it later, across its own
+/// restarts: a log that begins anew names none from before (`WalManifest::begins`).
+/// So a name in `earlier` relates two positions of one shard, wherever each clock is:
+/// one past the end that the other names has records that log lost, still of the shard.
 #[cfg(feature = "net")]
 pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
@@ -25,6 +31,8 @@ pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     !one.log_id.is_empty()
         && !other.log_id.is_empty()
         && (one.same_log(&other)
+            || one.wrote_as(&other)
+            || other.wrote_as(&one)
             || one.compaction_of(&other).is_some()
             || other.compaction_of(&one).is_some()
             || origin(&one).is_some_and(|from| Some(from) == origin(&other)))
@@ -143,6 +151,14 @@ impl StoredLogPosition {
             .map(|log| log.log_id)
             .collect();
         self.took_in.retain(|log| logs.contains(&log.log_id));
+    }
+
+    /// Whether this log wrote under the identity of `other` before a restart, in the
+    /// same generation, whatever the clocks.
+    #[cfg(feature = "net")]
+    fn wrote_as(&self, other: &Self) -> bool {
+        let mut names = self.earlier.iter();
+        self.wal_generation == other.wal_generation && names.any(|it| it.log_id == other.log_id)
     }
 
     /// Whether the two positions number one log: the same identity, or one of

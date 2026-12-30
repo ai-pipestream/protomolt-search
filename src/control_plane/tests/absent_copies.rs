@@ -213,3 +213,50 @@ fn a_report_of_another_shard_does_not_stand_for_the_copy() {
     let (plan, _) = plane.reconcile(false, 11_002).unwrap();
     assert_eq!(primary_of(&plan), "d");
 }
+
+/// `d` is further along than `c` and states that its copy has no name: its node
+/// made it with a version before the names. Such a copy may be a real one, so it
+/// holds the takeover back like any other, whether its node is there or lost. A
+/// copy with the name of the shard, or one whose node says nothing of names,
+/// takes over.
+#[test]
+fn a_further_copy_without_a_name_holds_the_takeover_back() {
+    let replica = ShardReplicaRole::Replica;
+    let cases = [
+        (Some("first"), false, Some("d")),
+        (None, false, Some("d")),
+        (Some(""), false, None),
+        (Some(""), true, None),
+    ];
+    for (name, lost, leads) in cases {
+        let plane = plane();
+        let [a, c, d] =
+            ["a", "c", "d"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+        let named = |role, at, name: Option<&str>| ShardReplicaState {
+            first_log_id: name.map(Into::into),
+            ..copy(role, at, "log-a")
+        };
+        report_replica(
+            &plane,
+            &a,
+            named(ShardReplicaRole::Primary, 15, Some("first")),
+            0,
+        );
+        report_replica(&plane, &c, named(replica, 15, Some("first")), 0);
+        report_replica(&plane, &d, named(replica, 20, name), 0);
+        plane.reconcile(false, 0).unwrap();
+        renew(&plane, &c, 5_000);
+        if !lost {
+            renew(&plane, &d, 5_000);
+        }
+        let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+        let why = promote_refusal(&plan);
+        match leads {
+            Some(node) => assert_eq!(primary_of(&plan), node, "{name:?} lost {lost}: {why:?}"),
+            None => {
+                assert_eq!(primary_of(&plan), "a", "{name:?} lost {lost}");
+                assert!(why.is_some_and(|it| it.contains("node \"d\"")), "{why:?}");
+            }
+        }
+    }
+}
