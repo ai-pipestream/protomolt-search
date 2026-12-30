@@ -5,6 +5,7 @@
 use super::lead_tests::{started_again, two_copies};
 use super::moves_tests::{Move, Writes};
 use super::split::retry_tests::add_rows;
+use super::takeover_tests::texts_at;
 use crate::pb::PlacementActionKind;
 
 /// `s0` moves from `a` to `c`, and the plane is backed up while it lists the
@@ -24,7 +25,7 @@ async fn a_restored_plane_does_not_remove_the_only_copy(restarts: bool) {
             .iter()
             .any(|x| removes_a(x.kind(), &x.target_node_id))
         {
-            backup = Some(it.clock.backup());
+            backup = Some(it.record_of_the_plane.backup());
             break;
         }
         let _ = it.a.run_once().await;
@@ -44,7 +45,7 @@ async fn a_restored_plane_does_not_remove_the_only_copy(restarts: bool) {
     assert!(it.c.shard_ids().is_empty(), "c removed its copy");
     let addr = it.a.shard_addr("s0").unwrap();
     add_rows(&addr, &["the last row".into()]).await.unwrap();
-    it.clock.restore(&backup);
+    it.record_of_the_plane.restore(&backup);
     let a = match restarts {
         true => started_again(&it, &it.a).await,
         false => it.a.clone(),
@@ -104,7 +105,7 @@ fn with_a_split(backup: &str, node_id: &str) -> String {
 async fn a_restored_plane_does_not_split_a_copy_that_was_the_primary() {
     let it = two_copies("restored-split").await;
     it.a.run_once().await.unwrap();
-    let backup = with_a_split(&it.clock.backup(), "a");
+    let backup = with_a_split(&it.record_of_the_plane.backup(), "a");
     it.lose(&it.a).await;
     it.c.run_once().await.unwrap();
     let addr = it.c.shard_addr("s0").unwrap();
@@ -118,7 +119,7 @@ async fn a_restored_plane_does_not_split_a_copy_that_was_the_primary() {
     for node in [&it.a, &it.c] {
         node.run_once().await.unwrap();
     }
-    it.clock.restore(&backup);
+    it.record_of_the_plane.restore(&backup);
     for round in 0..3 {
         for node in [&it.a, &it.c] {
             let _ = node.register().await;
@@ -129,8 +130,15 @@ async fn a_restored_plane_does_not_split_a_copy_that_was_the_primary() {
         let has = it.a.shard_ids();
         assert_eq!(has, ["s0"], "round {round}: a split its old copy");
     }
-    let late = add_rows(&addr, &["later".into()]).await;
-    late.expect("c is the primary still");
+    // The restored plane names `a`, which follows `c`. So neither takes a row that
+    // the other would miss, and `c` keeps the ones it has.
+    for (node, reason) in [(&it.a, "another node"), (&it.c, "does not name this node")] {
+        let addr = node.shard_addr("s0").unwrap();
+        let late = add_rows(&addr, &["later".into()]).await.unwrap_err();
+        assert!(late.message().contains(reason), "{late}");
+    }
+    let kept = texts_at(&addr).await;
+    assert!(kept.iter().any(|it| it.contains("only in c")), "{kept:?}");
     it.a.stop();
     it.ended();
 }

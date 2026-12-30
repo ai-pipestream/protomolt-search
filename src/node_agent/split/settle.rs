@@ -40,7 +40,7 @@ pub(in crate::node_agent) fn restore_placed_fences(
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
     match placed.open {
         true => node.lead(),
-        false => node.follow_a_primary(),
+        false => node.follow_a_primary(None),
     };
     if placed.replaced {
         node.fence_clients(super::super::replaced::REPLACED.to_string());

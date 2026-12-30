@@ -53,6 +53,11 @@ impl Cluster {
         }
     }
 
+    /// Whether the answer to a node gets lost.
+    pub(super) fn is_unheard(&mut self) -> bool {
+        !self.wire.is_good && self.wire.fates.one_in(20)
+    }
+
     /// Something that was long on its way comes to the plane.
     pub(super) fn a_late_one_arrives(&mut self) {
         if self.wire.late.is_empty() || !self.wire.fates.one_in(4) {

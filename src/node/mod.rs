@@ -49,6 +49,7 @@ pub use self::scan::{
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
 pub use self::service::{Closing, NodeServiceImpl};
+pub use self::service::{HostTime, WriteGrants};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{

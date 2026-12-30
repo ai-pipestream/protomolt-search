@@ -123,12 +123,10 @@ impl ChildTail {
         })
     }
 
-    /// A write to the child: one of the source's log in the child's turn when
-    /// it has one, fresh ingest for a configured child.
+    /// A write to the child, which is one of the source's log, in the child's turn
+    /// when it has one. The child of a split that is not done takes nothing else.
     fn to_child<T>(&self, mut write: tonic::Request<T>) -> tonic::Request<T> {
-        if self.turn.is_some() {
-            super::mark_replica(&mut write, self.turn);
-        }
+        super::mark_replica(&mut write, self.turn);
         write
     }
 
