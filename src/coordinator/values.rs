@@ -153,12 +153,7 @@ impl CoordinatorServiceImpl {
         self.require_an_answer()?;
         self.check_visibility_columns(&fold.visibility_known)?;
         let found = fold.finish();
-        self.known_without(found, away, |reader| async move {
-            let fetch =
-                reader.fetch_values_impl(ids, projections, stages, epochs, include_identities);
-            fetch.await
-        })
-        .await
+        self.known_without(found, away)
     }
 
     /// One fetch per shard the request still asks. A shard that fails here

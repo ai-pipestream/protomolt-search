@@ -9,22 +9,12 @@ impl CoordinatorServiceImpl {
     /// rules the shard out, and the shard was silent or away at the pin. Each
     /// call would wait for it anew.
     pub(in crate::coordinator) fn leaves_alone(&self, shard: usize) -> bool {
-        !self.asks_the_silent
+        !self.asks_every_shard
             && self.rules_out(shard)
             && self
                 .unheard
                 .as_ref()
                 .is_some_and(|unheard| unheard[shard].is_some())
-    }
-
-    /// This request with the shards it leaves alone asked after all, for what no
-    /// other shard knows. None when it leaves none alone.
-    pub(in crate::coordinator) fn asking_the_silent(&self) -> Option<Self> {
-        let leaves_any = (0..self.node_addrs.len()).any(|shard| self.leaves_alone(shard));
-        leaves_any.then(|| Self {
-            asks_the_silent: true,
-            ..self.clone()
-        })
     }
 
     /// The counts this request keeps of a shard that was silent at the pin. The

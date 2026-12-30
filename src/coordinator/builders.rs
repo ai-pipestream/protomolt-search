@@ -55,7 +55,7 @@ impl CoordinatorServiceImpl {
             ruled_out: None,
             unheard: None,
             prefix_lookups: Default::default(),
-            asks_the_silent: false,
+            asks_every_shard: false,
             late_versions: Default::default(),
             document_visibility: None,
             field_permissions: None,

@@ -219,6 +219,7 @@ impl RelayService {
             let coordinator = frozen
                 .relaying(start.allow_partial_results)
                 .leaving_out(&start.left_out)
+                .asking_every_shard(start.ask_every_child)
                 .for_vector_field(&start.vector_field, &start.embedding_model)?;
             if start.identity_limits.is_some() {
                 coordinator.hold_shards();
