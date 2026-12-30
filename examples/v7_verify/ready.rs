@@ -12,11 +12,11 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pipestream_search::coordinator::FleetReadiness;
+use pipestream_search::http2::Channel;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::ClusterHealthRequest;
 use pipestream_search::security::{Bearer, ToolClient};
 use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
 
 /// The verifier's client: one channel, with the bearer header on each call.
 pub type Client = SearchServiceClient<InterceptedService<Channel, Bearer>>;

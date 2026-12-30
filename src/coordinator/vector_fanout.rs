@@ -156,6 +156,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             max_opportunistic_hops: ctx.filters.max_opportunistic_hops,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
+            caller_timeout_ms: Some(ctx.terms.wait_ms()),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
             shard_beam: shard_beam(shard, ctx),
             ask_every_child: ctx.every_child,

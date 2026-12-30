@@ -107,7 +107,7 @@ impl<'a> StreamOpen<'a> {
         as_of: Option<crate::pb::RowsAsOf>,
         floor_token: u64,
         asked: ShardAsk,
-        allow_partial_results: bool,
+        terms: &FanoutTerms,
     ) -> StreamSearchRequest {
         let filters = self.filters;
         StreamSearchRequest {
@@ -148,9 +148,9 @@ impl<'a> StreamOpen<'a> {
                 max_opportunistic_hops: filters.max_opportunistic_hops,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
-                allow_partial_results,
+                allow_partial_results: terms.allows_partial(),
+                caller_timeout_ms: Some(terms.wait_ms()),
                 exact_fp32_scan: filters.exact_fp32_scan,
-                caller_timeout_ms: Some(asked.caller_timeout_ms),
             })),
         }
     }
@@ -165,8 +165,6 @@ struct ShardAsk {
     filter: Option<crate::pb::FilterExpr>,
     floor_share_ppm: Option<u32>,
     rows_since: Vec<u8>,
-    /// How long the fan-out waits for the shard, from its open.
-    caller_timeout_ms: u32,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -302,14 +300,13 @@ impl CoordinatorServiceImpl {
                 self.pinned_rows(shard),
                 token,
                 ShardAsk {
-                    left_out: self.left_out(shard),
+                    left_out: self.known_left_out(shard),
                     every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
                     rows_since: query.filters.rows_since_of(shard),
-                    caller_timeout_ms: millis_until(open.receipt_by),
                 },
-                open.terms.allows_partial(),
+                open.terms,
             ))
         };
         let primary = self.node_addrs[shard].as_str();
@@ -385,11 +382,4 @@ pub(in crate::coordinator) fn check_open_mask(
         )));
     }
     Ok(())
-}
-
-/// The whole milliseconds from now until `at`, at least 1.
-pub(super) fn millis_until(at: tokio::time::Instant) -> u32 {
-    let left = at.saturating_duration_since(tokio::time::Instant::now());
-    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
-    left.as_millis().clamp(1, max) as u32
 }

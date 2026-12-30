@@ -147,6 +147,10 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// The first log of the shard that this is a copy of, as its node stated it: empty
+    /// when the shard has none, and nothing when the node did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) first_log_id: Option<String>,
     /// Whether the node has reported or made the copy since it registered last,
     /// and since a removal of it was last called off. Before that, the node can
     /// have another disk, or have removed the copy.
@@ -300,7 +304,11 @@ pub(super) struct StoredReplaced {
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
     pub(super) slot_offset: u64,
-    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// The first log of the shard ([`StoredReplica::first_log_id`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) first_log_id: Option<String>,
+    /// The copies on other nodes whose removal is not queued yet, and the ones under
+    /// this name that have rows of another shard, which are not removed. One that was
     /// still on its way has no address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) copies: Vec<StoredReplica>,

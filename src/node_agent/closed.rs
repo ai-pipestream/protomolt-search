@@ -84,7 +84,8 @@ impl NodeAgent {
     /// Report each copy that `plan` has or wants of this node and that is not
     /// served here, with the reason, unless the plan has it already. `served` is
     /// what the node served before it read the plan. A removed copy is among
-    /// them only while no other can take over, see [`Self::report_gone`]. The
+    /// them only while no other can take over and nobody gave it up, see
+    /// [`Self::report_gone`]. The
     /// answer names each report that failed.
     pub(super) async fn report_closed(&self, served: &[String], plan: &ClusterPlan) -> Vec<String> {
         let mut turn = self.turn().await;
@@ -102,7 +103,11 @@ impl NodeAgent {
                 Some(shard) => shard.reason.clone(),
                 // Its files can have left their place a moment ago.
                 None if is_being_removed(&copy, plan) => continue,
-                None if self.is_removed(shard_id) && is_missed(node_id, &copy, plan) => continue,
+                None if self.is_removed(shard_id)
+                    && (self.is_given_up(shard_id) || is_missed(node_id, &copy, plan)) =>
+                {
+                    continue
+                }
                 None if copy.ready || !copy.closed.is_empty() => self.missing(shard_id),
                 // The plane does not count on it: it was given up, or it was
                 // not finished and its placement goes on.
@@ -168,6 +173,7 @@ fn wanted_copies<'a>(
             closed_for: 0,
             asks_to_close_for: 0,
             removed: false,
+            first_log_id: None,
             ..primary.clone()
         })
     };

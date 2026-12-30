@@ -3,9 +3,11 @@
 use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
+use crate::pb::QueryStage;
 use crate::stats_identity::StatsClaim;
 
-use super::fanout::{fan_out, fan_out_claimed};
+use super::fanout::{fan_out, fan_out_claimed, same_requests};
+use super::first_reads::{ask_children, tell_parent, Terms};
 use super::merge_util::{by_score_then_id, merge_known, route_ids};
 use super::{grpc_timeout, RelayService};
 
@@ -71,6 +73,8 @@ pub fn merge_vector_backend(
         // The token is the relay's to give, not the children's.
         read_epoch: 0,
         read_incarnation: Vec::new(),
+        coverage: None,
+        issues: Vec::new(),
     })
 }
 
@@ -259,20 +263,24 @@ impl RelayService {
         request: Request<crate::pb::GetVectorBackendRequest>,
     ) -> Result<Response<crate::pb::GetVectorBackendResponse>, Status> {
         let timeout = grpc_timeout(request.metadata());
-        let (pinned, frozen) = self.pin();
-        let children = frozen.node_addresses().to_vec();
+        let (pinned, frozen, children) = self.pin_children()?;
         let req = request.into_inner();
-        let asked: Vec<bool> = children.iter().map(|c| !req.left_out.contains(c)).collect();
-        let requests = asked
-            .iter()
-            .map(|asked| asked.then(|| req.clone()))
-            .collect();
-        let shares = fan_out(
-            &frozen,
-            &children,
-            requests,
+        let terms = Terms {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
             timeout,
+            left_out: &req.left_out,
+        };
+        let relaying = terms.applied_to(frozen);
+        let request = crate::pb::GetVectorBackendRequest {
+            caller_timeout_ms: Some(relaying.fanout_timeout_ms()),
+            ..req.clone()
+        };
+        let shares = ask_children(
+            &relaying,
+            same_requests(&request, children.len()),
             "vector backend",
+            QueryStage::Admission,
             |mut link, request| async move { link.get_vector_backend(request).await },
         )
         .await?;
@@ -282,12 +290,12 @@ impl RelayService {
             .unzip();
         let mut merged = merge_vector_backend(&named, &reports)?;
         for (child, report) in &shares {
-            frozen.note_leaf_shards(*child, report)?;
+            relaying.note_leaf_shards(*child, report)?;
         }
-        merged.leaf_shards = frozen.leaf_shards_below();
+        merged.leaf_shards = relaying.leaf_shards_below();
         self.still_current(&pinned, "GetVectorBackend")?;
         // What only some of the children answer describes no version of all.
-        if req.left_out.is_empty() {
+        if shares.len() == children.len() && reports.iter().all(|report| report.read_epoch != 0) {
             let reads = reports
                 .iter()
                 .map(|report| StatsClaim::required(report.read_epoch, &report.read_incarnation))
@@ -295,6 +303,7 @@ impl RelayService {
             merged.read_epoch = self.allocate_token(&pinned, children, reads)?;
             merged.read_incarnation = self.stats_incarnation.bytes()?;
         }
+        tell_parent(&relaying, &mut merged, req.allow_partial_results)?;
         Ok(Response::new(merged))
     }
 

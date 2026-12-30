@@ -71,8 +71,9 @@ back an eighth of that, at most one second, and tells each child the time it
 gives. The margin has only to cover handing up what the relay already holds,
 its summary and the rows still queued, one hop up: a second is far more than
 that on any network a fleet runs on, and takes little from a long wait on a
-slow but healthy shard, while an eighth leaves a short wait most of its time. A relay whose child is stuck so ends that child's wait while its
-parent still listens, and hands up what its other children finished. That
+slow but healthy shard, while an eighth leaves a short wait most of its time.
+A relay whose child is stuck so ends that child's wait while its parent still
+listens, and hands up what its other children finished. That
 matters most to a search that shares its cutoff, whose parent cannot keep a
 child's rows without that child's summary. A relay below another ends its
 wait earlier still.
@@ -162,25 +163,28 @@ same set it is over leaves. A child error, a child closing before
 `Done`, the parent's deadline, or a map move fails the attempt by name.
 As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
 other children's lists with a WARN status, the leaf coverage and one issue
-per child left out. No other route leaves a child out by itself, so a
-child that is already down when a query starts takes the whole relay out
-at the parent's admission ([query status](query-status.md#relays)).
+per child left out. `BrowseShard` does the same, and so do the reads a request
+begins with, `TermStats` and `GetVectorBackend`, so a child that is down when a
+query starts is missing alone. The keyword routes and the hybrid legs do not go
+on without a child by themselves ([query status](query-status.md#relays)).
 
-Children left out. Once a scan of a query went on without a child, every
-later request of that query names the child in `left_out`: the Start of a
-search, `GetVectorBackend`, `TermStats`, `ResolveParents`, `ExpandParents`,
-`FetchValues` and the three rescore routes. The relay asks no child named
-there and hands the list on, so a relay below finds its own children in it.
-The unary routes keep one version: the request carries the token the parent
-holds, the relay reads the named child's version out of it, holds the other
-children to theirs, and answers with the same token while none of them
-moved. A list without a token is refused, since nothing would stand for the
-child. Ids are then not routed by slot range, because a relay among the
-children cannot report its range without the node it lost: each child asked
-is sent every id and drops those of another shard. `ExpandParents` allows a
-gap between its children's slots in that case, and still refuses an overlap.
-`GetVectorBackend` sums the rows of the children asked and counts the leaf
-shards of all.
+Children left out. Once a scan or a first read of a query went on without a
+child, every later request of that query names the child in `left_out`: the
+Start of a search, `BrowseShard`, `GetVectorBackend`, `TermStats`,
+`ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
+The relay asks no child named there and hands the list on, so a relay below
+finds its own children in it. The unary routes keep one version: the request
+carries the token the parent holds, the relay reads the named child's version
+out of it, holds the other children to theirs, and answers with the same token
+while none of them moved. A child lost to the first read has no version there
+but a mark, and a request under such a token that does not name the child is
+refused. A list without a token is taken by the first reads and the scans, and
+refused by every other route, since nothing would stand for the child. Ids are
+then not routed by slot range, because a relay among the children cannot report
+its range without the node it lost: each child asked is sent every id and drops
+those of another shard. `ExpandParents` allows a gap between its children's
+slots in that case, and still refuses an overlap. `GetVectorBackend` sums the
+rows of the children asked and counts the leaf shards of all.
 
 `VectorRescore` and `ExactVectorRescore`. Each candidate id is routed to
 the child whose slot range holds it; an id in no child's range is
@@ -394,9 +398,9 @@ counts; the fold-state approach of `AggregateShard` would serve them and
 has not been applied), bitmap routes over children whose slot ranges are
 not contiguous (the contiguity rule stands), recursive ingest, a
 wider statistics contract past `u32`, and leaving out a child the parent
-did not name on the metadata routes (vector backend, statistics, health),
-without which a child that is down when a query starts takes its whole relay
-out of the answer. Each is a separate gate with its own equivalence test.
+did not name on the keyword routes, the hybrid legs, the bitmap routes and
+health, without which a child that is down takes its whole relay out of a
+keyword or hybrid answer. Each is a separate gate with its own equivalence test.
 
 Reference: `tests/relay.rs` (flat, one-level, and two-level execution
 bit for bit, ties across relays, an initial floor, the token and the

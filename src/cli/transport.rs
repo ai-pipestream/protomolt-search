@@ -49,13 +49,13 @@ pub(super) fn secured_server(
 /// material when installed.
 pub(super) async fn secure_channel(
     addr: &str,
-) -> Result<tonic::transport::Channel, Box<dyn std::error::Error>> {
+) -> Result<pipestream_search::http2::Channel, Box<dyn std::error::Error>> {
     let endpoint = tonic::transport::Endpoint::from_shared(
         pipestream_search::security::process_secure_url(addr),
     )?;
     let endpoint = pipestream_search::security::secure_endpoint(endpoint)?;
     let limit = pipestream_search::http2::Keepalive::default().timeout;
-    Ok(pipestream_search::http2::dialed(endpoint, limit).await?)
+    Ok(pipestream_search::http2::watched(endpoint, limit).await?)
 }
 
 /// A secured server builder with the process's HTTP/2 settings.

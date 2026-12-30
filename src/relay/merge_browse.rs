@@ -123,6 +123,8 @@ pub fn merge_browse_pages(
     rows.sort_by(|a, b| cmp_rows(&a.keys, a.id, &b.keys, b.id, &descending));
     rows.truncate(req.k as usize);
     Ok(BrowseShardResponse {
+        coverage: None,
+        issues: Vec::new(),
         doc_ids: rows.iter().map(|r| r.id).collect(),
         geo_columns_known: meta.geo_known.unwrap_or_default(),
         filter_columns_known: meta.filter_known.unwrap_or_default(),

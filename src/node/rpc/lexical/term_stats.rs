@@ -237,6 +237,8 @@ impl NodeServiceImpl {
                 None => guard.rows_as_of()?,
             }),
             prefix_matches: Vec::new(),
+            coverage: None,
+            issues: Vec::new(),
         }))
     }
 

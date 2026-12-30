@@ -86,6 +86,7 @@ impl DurableControlPlane {
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
             log_position: output.log_position.map(Into::into),
+            first_log_id: output.first_log_id,
             confirmed: true,
             closed: String::new(),
             closed_for: 0,

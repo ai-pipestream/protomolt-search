@@ -1000,6 +1000,15 @@ message BrowseShardRequest {
   // deleted since. The claim must then be of the version it was given with; it
   // is what the answer states. A relay refuses it.
   RowsAsOf as_of = 14;
+  // The nodes below a relay that this request already goes on without; see
+  // `ResolveParentsRequest.left_out`.
+  repeated string left_out = 15;
+  // Set by a parent that accepts a partial answer. A relay then answers without
+  // a child that failed, and says so in `coverage` and `issues`; without it a
+  // failed child fails the call. A node has no children and ignores it.
+  bool allow_partial_results = 16;
+  // As `StartStreamSearch.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 17;
 }
 
 // One key of a sorted row on the wire, in the form the merge compares:
@@ -1099,6 +1108,11 @@ message BrowseShardResponse {
   repeated bool visibility_columns_known = 15;
   reserved 16;
   reserved "sort_contract_version";
+  // From a relay: the shards below it that this answer stands for, and with
+  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
+  // does not know the field, and from one that left out only what it was told to.
+  QueryCoverage coverage = 17;
+  repeated QueryIssue issues = 18;
 }
 
 message FilterBitmapRequest {
@@ -1547,6 +1561,12 @@ message HealthResponse {
   // that a catch-up sent before the shard's role changed gets in. Zero while
   // the shard is the primary or was not placed by a control plane.
   uint64 follow_turn = 34;
+  // The first log of the shard: the identity of the one that it began with when
+  // it had no row. A compaction and a restart leave it as it is, and a copy
+  // names that of the shard whose rows it has. So a shard that names another
+  // one began anew and has none of those rows. Empty when the shard had rows
+  // before its first log, as one that was built from files has.
+  string wal_first_log_id = 35;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -1830,6 +1850,8 @@ message StartShardSearch {
   // SearchRequest.shard_beam_multiple. The shard returns at most the rows of
   // its final beam, this many plus the index's spare, and never more than k.
   optional uint32 shard_beam = 40;
+  // As `StartStreamSearch.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 41;
   // Read the rows the shard held when it gave this, whatever was added or
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
@@ -2184,6 +2206,11 @@ message StartStreamSearch {
   // failed child out and reports it in its summary's `issues`; without it
   // a failed child fails the stream. A node has no children and ignores it.
   bool allow_partial_results = 25;
+  // How long the caller waits for this answer, in milliseconds. A relay gives its
+  // children less than that, so that it still answers in time without one that
+  // stands still: it keeps back an eighth, at most a second. Its own shard timeout
+  // applies too. Unset: the caller did not say. A node ignores it.
+  optional uint32 caller_timeout_ms = 43;
   // The most rows the caller keeps of all that the shards send, with the rows
   // that tie the last of them. A shard may then leave out any row that scores
   // below the `keep_rows`-th best it has found itself: as many better rows
@@ -2212,11 +2239,6 @@ message StartStreamSearch {
   // deleted since. A read_context beside it must claim the version it was
   // given with, and the receipt then states that version. A relay refuses it.
   RowsAsOf as_of = 34;
-  // How long the caller waits for this answer, in milliseconds. A relay gives
-  // its own children a little less, so that when one of them is stuck it
-  // still answers in time with what the others found. A shard ignores it.
-  // Unset: the caller did not say, and a relay waits by its own shard timeout.
-  optional uint32 caller_timeout_ms = 43;
   // As `StartShardSearch.ask_every_child`.
   bool ask_every_child = 35;
 }
@@ -2604,6 +2626,12 @@ message GetVectorBackendRequest {
   // `ResolveParentsRequest.left_out`. The relay reports the vector state of
   // the rest, and still counts the leaf shards of all.
   repeated string left_out = 1;
+  // Set by a parent that accepts a partial answer. A relay then answers without
+  // a child that failed, and says so in `coverage` and `issues`; without it a
+  // failed child fails the call. A node has no children and ignores it.
+  bool allow_partial_results = 2;
+  // As `StartStreamSearch.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 3;
 }
 
 message GetVectorBackendResponse {
@@ -2643,9 +2671,14 @@ message GetVectorBackendResponse {
   // that query. A node's is its stats_epoch and stats_incarnation. A relay's
   // is the token it gives for its children's versions, which a restart
   // changes, so no fingerprint a policy keeps may cover it. 0 and empty from
-  // a relay that was told to leave a node out.
+  // a relay that answers without a node, told to or not.
   uint64 read_epoch = 13;
   bytes read_incarnation = 14;
+  // From a relay: the shards below it that this answer stands for, and with
+  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
+  // does not know the field, and from one that left out only what it was told to.
+  QueryCoverage coverage = 16;
+  repeated QueryIssue issues = 17;
 }
 
 message ConfigureVectorBackendRequest {
@@ -2817,6 +2850,8 @@ message SnapshotRepositoryManifest {
   // The identity of the log `wal_generation` names (HealthResponse
   // wal_log_id); empty when wal_clocked is false.
   string wal_log_id = 17;
+  // The first log of the shard (HealthResponse wal_first_log_id).
+  string wal_first_log_id = 18;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
 }
@@ -2860,6 +2895,14 @@ message InstallSnapshotFromRequest {
   // Sent as `Authorization: Bearer <token>` on every request of the
   // `url` source; ignored by the other sources.
   string bearer_token = 5;
+  // Only for a shard that is closed because its node lost the files. Such a shard
+  // takes an image that has all that the control plane knows of its rows. Any other
+  // is refused with what it lacks, unless this gives those records up, as in
+  // ForcePromoteReplicaRequest. It is refused all the same while another node has a
+  // copy, for which the node asks the control plane again (UNAVAILABLE without an
+  // answer). The shard is another one from then on: a copy that turns up later with
+  // the missing records does not take its image.
+  bool accept_record_loss = 6;
 }
 
 // Client-facing search request.
@@ -3683,8 +3726,10 @@ message TermStatsRequest {
   repeated string left_out = 5;
   // The version the caller holds. With `left_out` it is the relay's: the
   // children left out keep their part of it in the answer's version, and the
-  // children asked answer at their current one. With `as_of` it is the version
-  // that was given with those rows. Set exactly when one of the two is.
+  // children asked answer at their current one. Without it they are marked in the
+  // answer's version as left out: a later call under that version has to leave them
+  // out too, or is refused. With `as_of` it is the version that was given with those
+  // rows, and has to be set. Not set without one of the two.
   uint64 expected_stats_epoch = 6;
   bytes expected_stats_incarnation = 7;
   // Count the rows the shard held when it gave this, whatever was added or
@@ -3695,6 +3740,12 @@ message TermStatsRequest {
   // that pins the version needs no further call for them. Only with
   // `version_only`.
   repeated TermPrefixLookup prefixes = 9;
+  // Set by a parent that accepts a partial answer. A relay then answers without
+  // a child that failed, and says so in `coverage` and `issues`; without it a
+  // failed child fails the call. A node has no children and ignores it.
+  bool allow_partial_results = 10;
+  // As `StartStreamSearch.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 11;
 }
 
 // The words of one dictionary that begin with a prefix, as
@@ -3799,6 +3850,11 @@ message TermStatsResponse {
   RowsAsOf rows = 10;
   // One for each of the request's `prefixes`, in its order.
   repeated TermPrefixMatches prefix_matches = 11;
+  // From a relay: the shards below it that this answer stands for, and with
+  // `allow_partial_results` why it lacks any. Absent from a node, from a relay that
+  // does not know the field, and from one that left out only what it was told to.
+  QueryCoverage coverage = 12;
+  repeated QueryIssue issues = 13;
 }
 
 // The rows one copy of a shard held at one moment. The shard keeps nothing
@@ -8546,6 +8602,13 @@ message ShardReplicaState {
   // for never sets it. Only a given-up primary lets the furthest replica in its
   // log take over without ForcePromoteReplica.
   bool given_up = 24;
+  // The first log of the shard that the copy is one of (HealthResponse
+  // wal_first_log_id). Stated but empty when the shard has none, because it had
+  // rows before its first log or is older than this field. Two copies that state
+  // different ones are not of one shard: a node lost its disk and began the shard
+  // anew. Unset while the copy waits for its first image, from a node without a
+  // log, and from one that does not know the field: nothing can be said of those.
+  optional string first_log_id = 25;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

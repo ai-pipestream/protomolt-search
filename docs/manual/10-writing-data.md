@@ -85,6 +85,11 @@ shard stores nothing. A write is refused:
 - with `UNAVAILABLE` when another shard answers at a shard's address. The
   message names the shard, its address, and what the node there is.
 
+A write that ends with an error because its connection was lost can have been
+stored all the same: only the answer is missing. Sending the rows again adds them
+a second time, also under the same stable key. Look for them first, or delete the
+ones that are there twice.
+
 A direct `IngestMapped`, `AddDocuments` or `AddVectors` call to a node names
 no shard and goes to the node that answers.
 

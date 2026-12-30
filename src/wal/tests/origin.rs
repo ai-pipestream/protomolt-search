@@ -128,3 +128,38 @@ fn a_torn_origin_is_not_guessed() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A shard has many logs one after the other, and all of them name the first.
+#[test]
+fn each_log_of_a_shard_names_the_first_one() {
+    let dir = tempdir("origin-first");
+    let begun = |sub: &str, documents: u64| {
+        let mut fresh = manifest(4);
+        (fresh.generation, fresh.preexisting_documents) = (0, documents);
+        fresh.first_log_id = "of somebody else".into();
+        open_or_create(&dir.join(sub), documents, fresh).unwrap()
+    };
+    let mut log = begun("empty", 0);
+    let first = log.log_id().to_string();
+    assert_eq!(log.first_log_id(), first);
+    log.append(add_op(0)).unwrap();
+    log.flush().unwrap();
+    let mut manifest = log.manifest().clone();
+    manifest.generation += 1;
+    drop(log);
+
+    // It goes on under another identity, and a compaction starts another log.
+    let mut log = reopened(&gen_dir(&dir.join("empty"), 0));
+    log.append(add_op(1)).unwrap();
+    let compacted = WalWriter::create(&dir.join("empty"), manifest).unwrap();
+    for log in [log, compacted] {
+        assert_ne!(log.log_id(), first);
+        assert_eq!(log.first_log_id(), first);
+        assert_eq!(read_manifest(log.dir()).unwrap().first_log_id, first);
+    }
+    // Two shards that begin empty are two shards.
+    assert_ne!(begun("another", 0).first_log_id(), first);
+    // Nobody knows where these rows come from.
+    assert_eq!(begun("with rows", 7).first_log_id(), "");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

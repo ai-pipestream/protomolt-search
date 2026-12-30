@@ -391,7 +391,7 @@ async fn ingest_shard(
 /// not.
 async fn resume_shard(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let (start, end) = plan.bounds[shard];
@@ -474,7 +474,7 @@ fn paired_vectors(
 /// embeddings file.
 async fn send_vectors_only(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     start: usize,
     n: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {

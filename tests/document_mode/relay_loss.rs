@@ -183,21 +183,20 @@ async fn refuses_a_list_it_cannot_answer_under(
         let refused = relay.resolve_parents(bad).await.unwrap_err();
         assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
     }
-    let unpaired = [
-        TermStatsRequest {
-            left_out: Vec::new(),
-            ..without.clone()
-        },
-        TermStatsRequest {
-            expected_stats_epoch: 0,
-            expected_stats_incarnation: Vec::new(),
-            ..without.clone()
-        },
-    ];
-    for bad in unpaired {
-        let refused = relay.term_stats(bad).await.unwrap_err();
-        assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
-    }
+    let unnamed = TermStatsRequest {
+        left_out: Vec::new(),
+        ..without.clone()
+    };
+    let refused = relay.term_stats(unnamed).await.unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
+    // A first read may name one before it holds a version.
+    let first = TermStatsRequest {
+        expected_stats_epoch: 0,
+        expected_stats_incarnation: Vec::new(),
+        ..without.clone()
+    };
+    let version = relay.term_stats(first).await.unwrap().into_inner();
+    assert_ne!(version.stats_epoch, without.expected_stats_epoch);
 }
 
 /// A relay's version while it leaves a dead child out: the one it had with
@@ -347,6 +346,7 @@ async fn a_relays_vector_backend_names_no_version_while_a_child_is_left_out() {
     fleet.faults[1].take_down(Code::Unavailable);
     let without = GetVectorBackendRequest {
         left_out: vec![fleet.addrs[1].clone()],
+        ..Default::default()
     };
     let part = relay
         .get_vector_backend(without)

@@ -328,6 +328,82 @@ node again. After a lost plane state the new plane has no record of the copy, so
 the node drops the mark: run `give-up-copy` again once the node has registered
 with the new plane, if the shard still waits.
 
+### A configured shard that begins anew
+
+A node opens a configured shard with what is on its disk. When the disk is new,
+or not mounted, that is nothing, and the shard begins anew. It must not stand
+for the one that the cluster has: searches would find nothing, and the good
+copies would take their rows from it. So every shard names the first log that
+it ever had (`wal_first_log_id` in health, `ShardReplicaState.first_log_id` in a
+report), which a restart and a compaction leave as it is and which a copy takes
+over with the image.
+
+- When no copy on the plane's record names the log that a configured shard began
+  with, its node closes the shard and reports that (`closed`). Every call to it
+  fails with `UNAVAILABLE` and the reason, and a stream of rows that is open ends
+  with `FAILED_PRECONDITION`. The rules above hold: a primary stays the primary,
+  because its files can be on a disk that is not mounted. Searches go to a copy
+  on another node, and writes fail.
+- A new shard is one of which the plane has no copy at all. It opens with the first
+  report, without an operator. Until then it is closed, and takes no image either.
+- The plane can have lost its records together with the disk. That it knows the new
+  shard then proves nothing: as soon as a copy with rows and another first log is
+  reported by another node, the shard closes, and `refused_actions` asks for
+  `ForcePromoteReplica`. A copy whose node is slow to report leaves a time in which
+  the new shard is open, because nothing tells it from the first one of a new
+  cluster. Rows that it takes until then stay on its disk, and the operator decides
+  which of the two copies counts. A shard of which another node has rows by then
+  stays open, because nothing says which of the two shards is the wrong one.
+- The copy with other rows keeps them, and the plane mixes the two shards nowhere:
+  that copy is in no route, does not count towards `replication_factor`, and is
+  removed neither after a split nor for any other reason. `refused_actions` names it
+  until an operator has decided, and the shard is neither split nor merged meanwhile.
+  If its rows are not needed, move its files away and run `give-up-copy` for it on its
+  node. If they are the ones that count, give up the other copies, the primary first,
+  and make it the primary with `ForcePromoteReplica`. A copy that comes back during a split keeps its
+  rows and its place in `refused_actions`, but its name is gone, so it can only be
+  given up.
+- A copy refuses the image of a shard that began with another log than its own, and one
+  that does not say with which log it began.
+- With copies of several shards on record, a closed shard is the one that the plane's
+  primary is a copy of, and an image has to bring the rows of that one. When only the
+  closed shard itself is that primary and no other node has its rows, nothing says which
+  one counts. Then the image does: it has to be of one of them, with all its rows and
+  those of the lost copy, and the shard goes on as that one.
+
+If the disk was not mounted, mount it and start the node again. If the files are
+lost, there are three ways. A copy on another node stands in the way of the last two
+as long as the plane has it on record, also when that node is closed or away. If its
+files are lost as well, run `give-up-copy` for the shard there first. For a machine
+that never comes back, start a node with its node id and an empty disk, and run it on
+that one.
+
+- Call `InstallSnapshotFrom` on the closed shard with another copy or a backup, also
+  while it is the primary. The image must have every record that the plane knows of:
+  it is that of a ready copy which has read as far as every other one, or it is from
+  the log that the primary last reported and reaches that place. The shard opens with
+  the next report. Any other image is refused with what it lacks. With
+  `accept_record_loss` the shard takes that one as well, unless another node has a
+  copy. The node asks the control plane about that just before, and refuses while it
+  can't be reached. Records that are given up make the shard another one, with a first
+  log of its own. If a node that nobody knew of still has them, it keeps them, the
+  shard here is closed again, and the operator decides once more.
+- Make a copy on another node the primary with `ForcePromoteReplica`. The shard here
+  stays closed until it gets the image of that one.
+- Run `give-up-copy` for it on its node. A copy on another node that has every row
+  takes over, and the shard here stays closed until it gets an image. When no other
+  node has a copy, it goes on as an empty shard. That one is open and takes no image.
+  If a backup turns up later, stop the node, move the files of the empty shard away,
+  start it, and install the backup with `accept_record_loss`.
+
+A shard that had rows before its first log, like one that was built from files,
+names none, and neither does one from a version before the names. When such a shard
+comes back without its files it does name one, and is closed as well. A copy that
+states no name is no copy of a shard that has one, so the two are not mixed either.
+Only a new shard that has rows already stays open beside such a copy. A node
+cannot tell when only the log of a shard is lost, or when an older copy of its
+files is in its place.
+
 ### Upgrade order
 
 Upgrade the control plane before its nodes, or together with them. A
@@ -349,6 +425,12 @@ leases stated it sends none. Against such a plane:
   follows is granted and not taken: the node keeps a token the plane
   refuses, so its reports and action completions fail, while the plane
   holds it as active.
+
+Machines can be upgraded one after the other. One that does not know the first log of
+its copy yet says nothing of it, and the plane goes on as if it were the right one: the
+copy stays in the route. After its upgrade the copy takes the name of the shard over
+from the plan, if it is in the same log. An older copy of another shard is told apart
+only once its machine is upgraded, too.
 
 ### Moving from the shared layout
 
@@ -526,7 +608,9 @@ turn (`follow_turn`).
 An image goes over a copy that follows, in its present turn, or by hand. One that
 leads refuses `InstallSnapshotFrom`: its rows can be the only copy of what clients
 wrote. Drain the node, or make another copy the primary with
-`ForcePromoteReplica`, and install the image on this one after it follows.
+`ForcePromoteReplica`, and install the image on this one after it follows. A shard
+that is closed because its node lost the files has no such rows and takes an image
+that brings them back (see "A configured shard that begins anew").
 
 When the opening cuts a catch-up off, the cursor can stay behind what the copy has
 applied. The agent writes down the log the copy followed (its identity and
@@ -1037,6 +1121,9 @@ its records from 1: a compaction or a snapshot install starts a new
 one, a new primary writes its own, and a node replaced under the same
 name and address starts from the beginning again. Equal numbers in two
 logs say nothing about each other, so a position names its log.
+
+Every log also names the first one that its shard ever had (`first_log_id` in
+its manifest, see [A configured shard that begins anew](#a-configured-shard-that-begins-anew)).
 
 A log that a compaction wrote also names the one it took over from
 (`made_from` in its manifest, `wal_made_from` in health): that log's

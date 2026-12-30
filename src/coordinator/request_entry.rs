@@ -51,6 +51,13 @@ impl FanoutTerms {
         }
     }
 
+    /// How long a wait on a shard that starts now may last, in milliseconds, as
+    /// a relay is told of it.
+    pub(in crate::coordinator) fn wait_ms(&self) -> u32 {
+        let now = tokio::time::Instant::now();
+        as_timeout_ms(self.deadline().saturating_duration_since(now))
+    }
+
     /// Whether the request may go on without the shard that returned
     /// `error`.
     pub(in crate::coordinator) fn may_lose(&self, error: &Status) -> bool {
@@ -83,6 +90,13 @@ impl FanoutTerms {
     }
 }
 
+/// `wait` as a request states a time limit: one that is over is stated as the
+/// shortest there is.
+fn as_timeout_ms(wait: Duration) -> u32 {
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    wait.as_millis().clamp(1, max) as u32
+}
+
 impl CoordinatorServiceImpl {
     /// The terms a fan-out of this request hands its workers.
     pub(in crate::coordinator) fn fanout_terms(&self) -> FanoutTerms {
@@ -101,6 +115,11 @@ impl CoordinatorServiceImpl {
         RequestPolicy::resolve(asks, self.limits, self.allow_partial_results, grpc_budget)
     }
 
+    fn new_scope(&self, policy: RequestPolicy) -> RequestScope {
+        let (primaries, ledger) = (self.node_addrs.clone(), Arc::clone(&self.health));
+        RequestScope::new(policy, primaries, ledger).beside(&self.replica_addrs)
+    }
+
     /// The clone a public request runs on, carrying its scope. `None` when
     /// this clone already serves a request: a route called from inside a
     /// request reports to that request's scope.
@@ -114,36 +133,18 @@ impl CoordinatorServiceImpl {
         }
         let policy = self.request_policy(asks, grpc_budget)?;
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         Ok(Some(scoped))
     }
 
     /// The clone a relay serves one call of its parent on. The relay's own
     /// shard timeout bounds each child; the parent says whether the relay
-    /// may answer without one.
-    pub(crate) fn relaying(&self, allow_partial: bool) -> Self {
-        self.relaying_within(allow_partial, None)
-    }
-
-    /// [`Self::relaying`] for a parent that waits `caller` for the answer.
-    /// The children get that less [`RELAY_MARGIN`], at most the relay's own
-    /// shard timeout: a relay whose child is stuck then still answers in
-    /// time with what its other children found, and a relay below it ends
-    /// its own wait earlier still.
-    pub(crate) fn relaying_within(&self, allow_partial: bool, caller: Option<Duration>) -> Self {
-        let own = self.limits.shard_timeout;
-        let shard_timeout = caller.map_or(own, |caller| own.min(caller - relay_margin(caller)));
-        let policy = RequestPolicy::relayed(allow_partial, shard_timeout);
+    /// may answer without one, and perhaps how long it waits itself.
+    pub(crate) fn relaying(&self, allow_partial: bool, parent_waits: Option<Duration>) -> Self {
+        let shard_timeout = self.limits.shard_timeout;
+        let policy = RequestPolicy::relayed(allow_partial, shard_timeout, parent_waits);
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         scoped
     }
 
@@ -264,9 +265,8 @@ impl CoordinatorServiceImpl {
 
     /// [`Self::fanout_timeout`] in milliseconds: the identity exchange's own
     /// time limit, and what a relay is told of its caller's patience.
-    pub(in crate::coordinator) fn fanout_timeout_ms(&self) -> u32 {
-        let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
-        self.fanout_timeout().as_millis().clamp(1, max) as u32
+    pub(crate) fn fanout_timeout_ms(&self) -> u32 {
+        as_timeout_ms(self.fanout_timeout())
     }
 
     /// How long a fan-out that starts now may wait for a shard.
@@ -534,16 +534,3 @@ pub(crate) struct ShardReport {
 #[cfg(test)]
 #[path = "request_entry_tests.rs"]
 mod tests;
-
-/// The most a relay keeps back of its parent's wait. The margin has only to
-/// cover handing up what the relay already holds: its summary and the rows
-/// still queued, one hop up. A second is far more than that on any network
-/// a fleet runs on, and takes little from a long wait on a slow shard.
-pub(crate) const RELAY_MARGIN: Duration = Duration::from_secs(1);
-
-/// What a relay keeps back of a parent's wait of `caller`: an eighth of it,
-/// so that a short wait keeps most of its time for the children, and never
-/// more than [`RELAY_MARGIN`].
-fn relay_margin(caller: Duration) -> Duration {
-    (caller / 8).min(RELAY_MARGIN)
-}

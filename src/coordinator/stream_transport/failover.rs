@@ -125,8 +125,9 @@ impl StreamFanout {
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
             open.floor_token = super::open::lane_token(lane);
-            // The time left now, not the time the first copy was given.
-            open.caller_timeout_ms = Some(super::open::millis_until(failover.receipt_by));
+            // The time left now until the copy's reads end (`receipt_by`),
+            // not the time the first copy was given.
+            open.caller_timeout_ms = Some(millis_until(failover.receipt_by));
         }
         let (requests_tx, requests) = mpsc::channel(64);
         requests_tx
@@ -168,6 +169,13 @@ fn raised_floor(requested: Option<f32>, shared: f32) -> Option<f32> {
         return requested;
     }
     Some(requested.map_or(shared, |requested| requested.max(shared)))
+}
+
+/// The milliseconds from now to `at`, at least 1, as a relay is told them.
+fn millis_until(at: tokio::time::Instant) -> u32 {
+    let left = at.saturating_duration_since(tokio::time::Instant::now());
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    left.as_millis().clamp(1, max) as u32
 }
 
 #[cfg(test)]

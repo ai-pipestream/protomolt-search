@@ -235,7 +235,25 @@ impl RelayService {
         &self,
         route: &str,
         visibility: Option<&crate::pb::DocumentVisibility>,
-        (epoch, incarnation): (u64, &[u8]),
+        claim: (u64, &[u8]),
+        left_out: &[String],
+    ) -> Result<Opened, Status> {
+        if !left_out.is_empty() && claim.0 == 0 {
+            return Err(Status::invalid_argument(format!(
+                "relay: {route} names children to leave out and no expected version, which \
+                 their part of the answer's version is read from"
+            )));
+        }
+        self.open_for_first_read(route, visibility, claim, left_out)
+    }
+
+    /// As [`Self::open_children_without`], for a read whose answer's version marks
+    /// each child without one as left out.
+    pub(super) fn open_for_first_read(
+        &self,
+        route: &str,
+        visibility: Option<&crate::pb::DocumentVisibility>,
+        claim: (u64, &[u8]),
         left_out: &[String],
     ) -> Result<Opened, Status> {
         crate::visibility::VisibilityScope::new(visibility)?;
@@ -247,13 +265,7 @@ impl RelayService {
             )));
         }
         let goes_without = !left_out.is_empty();
-        if goes_without && epoch == 0 {
-            return Err(Status::invalid_argument(format!(
-                "relay: {route} names children to leave out and no expected version, which \
-                 their part of the answer's version is read from"
-            )));
-        }
-        let claims = self.child_claims(epoch, incarnation, children.len())?;
+        let claims = self.child_claims(claim, &children, left_out)?;
         let left_out: Vec<bool> = children.iter().map(|c| left_out.contains(c)).collect();
         if left_out.iter().all(|left_out| *left_out) {
             return Err(Status::invalid_argument(format!(
@@ -384,7 +396,7 @@ impl RelayService {
     }
 
     /// The receipt over one share per child, `None` for a child left out:
-    /// it stands under its expected claim.
+    /// it stands under its expected claim, or its mark that it has none.
     fn receipt_over<R: crate::visibility::ScopedReadResponse>(
         &self,
         pinned: &MapSnapshot,
@@ -400,12 +412,12 @@ impl RelayService {
         for (child, share) in shares.iter().enumerate() {
             let held = expected
                 .map(|claims| claims.get(child).copied().ok_or_else(changed))
-                .transpose()?
-                .filter(|claim| claim.epoch != 0);
+                .transpose()?;
             let Some(share) = share else {
                 epochs.push(held.ok_or_else(changed)?);
                 continue;
             };
+            let held = held.filter(|claim| claim.epoch != 0);
             let view = share.read_view();
             scope.validate_echo(view.fingerprint, view.columns_known)?;
             let claim = StatsClaim::required(view.epoch, view.incarnation)?;

@@ -17,8 +17,8 @@ use crate::pb::{
 use super::super::host::node_health;
 use super::super::{NodeAgent, ServedShard};
 use super::retry_tests::{
-    agent_under, directory, place_without_a_record, planned, shard_config, source, tick_at,
-    CHILDREN, MEBI, ROWS,
+    agent_under, directory, install_from, place_without_a_record, planned, shard_config, source,
+    tick_at, CHILDREN, MEBI, ROWS,
 };
 use crate::slot_range::rows_of;
 
@@ -207,4 +207,51 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
         agent.stop();
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The disk of the source is lost while its split waits, or right before the split is
+/// completed. No empty children take the place of its rows, and a backup brings those
+/// back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_of_a_shard_that_lost_its_rows_does_not_go_on() {
+    for is_built in [false, true] {
+        let dir = directory(&format!("lost-source-{is_built}"));
+        let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+        let agent = agent_under(&dir, "a", &plane.addr, source(&dir).await);
+        agent.register().await.unwrap();
+        agent.report_all().await.unwrap();
+        assert_eq!(plane.reconcile().await.actions.len(), 1);
+        if is_built {
+            let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+            let reach = std::sync::Arc::clone(&reached);
+            agent.set_before_complete(Some(std::sync::Arc::new(move || {
+                reach.notify_one();
+                Box::pin(std::future::pending())
+            })));
+            tokio::select! {
+                done = agent.run_once() => panic!("the split is complete: {done:?}"),
+                () = reached.notified() => {}
+            }
+        }
+        let backup = agent.shard_addr("s0").unwrap();
+        agent.stop();
+        let node = NodeServiceImpl::open(shard_config(Some(dir.join("empty"))), None).unwrap();
+        let (addr, _server) = serve_node(node.clone()).await;
+        let shard = ServedShard::configured("s0", node.clone(), addr, Some((0, u64::MAX)));
+        let again = agent_under(&dir, "a", &plane.addr, shard);
+        again.register().await.unwrap();
+        for _ in 0..4 {
+            let _ = again.report_all().await;
+            let _ = again.run_once().await;
+            let plan = plane.reconcile().await;
+            assert_eq!(recorded(&plan), [("s0", "a")]);
+            assert_eq!(plan.replicas[0].rows, ROWS);
+            assert!(!plan.replicas[0].closed.is_empty() && node.closed_for().is_some());
+        }
+        install_from(&again.shard_addr("s0").unwrap(), &backup).await;
+        again.report_all().await.unwrap();
+        assert_eq!(node.closed_for(), None);
+        again.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

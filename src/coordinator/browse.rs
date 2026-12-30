@@ -102,6 +102,7 @@ impl CoordinatorServiceImpl {
                 }
                 Err(error) => return Err(error),
             };
+            self.first_read_told(shard, response.coverage, response.issues.clone())?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             self.shard_answered(ShardReport {
                 shard,
@@ -168,6 +169,9 @@ impl CoordinatorServiceImpl {
             expected_stats_epoch: claim.epoch,
             expected_stats_incarnation: claim.incarnation(),
             as_of: claim.as_of(),
+            left_out: self.left_out(shard),
+            allow_partial_results: self.may_read_partly(shard),
+            caller_timeout_ms: Some(self.fanout_timeout_ms()),
             analysis_fingerprint,
             k,
             after: after.as_ref().map_or(0, |a| a.id),
