@@ -8,6 +8,8 @@ use tonic::transport::{Channel, Endpoint, Server};
 
 #[cfg(feature = "net")]
 mod tcp;
+#[cfg(feature = "net")]
+mod watch;
 
 /// How a process finds out that the machine at the other end of a connection is
 /// gone. A client that closes its connection is noticed at once; one that lost its power or its
@@ -17,8 +19,8 @@ mod tcp;
 /// The server pings each connection every `interval` and closes it when a
 /// ping is not answered within `timeout`. The client's HTTP/2 stack answers
 /// pings by itself, so a client that is alive and reads slowly, or not at
-/// all, keeps its connection. A node does the same with its connection to the
-/// control plane ([`calling`]).
+/// all, keeps its connection. For the connections that a process dials itself, see
+/// [`watching`]; those between Raft members ping in this way, too ([`calling`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keepalive {
     pub interval: Duration,
@@ -69,6 +71,32 @@ pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
     endpoint
         .connect_timeout(limit)
         .connect_with_connector_lazy(tcp::Within::new(limit))
+}
+
+/// As [`dialing`], and an open connection that has died without a word is noticed after
+/// some seconds and dialed again. Its calls fail with an error then.
+///
+/// Nothing more than silence tells a dead connection from one that is cut off for a
+/// while. A silent one is given up at once if another connection to the same peer gets an
+/// answer, and else after `limit`. A slow one is not silent, however long a ping has to wait
+/// behind a large message on it.
+#[cfg(feature = "net")]
+pub fn watching(endpoint: Endpoint, limit: Duration) -> Channel {
+    let connector = watch::connector(&endpoint, limit);
+    watch::pinging(endpoint)
+        .connect_timeout(limit)
+        .connect_with_connector_lazy(connector)
+}
+
+/// As [`watching`], but connected when this returns, or an error.
+#[cfg(feature = "net")]
+pub async fn watched(
+    endpoint: Endpoint,
+    limit: Duration,
+) -> Result<Channel, tonic::transport::Error> {
+    let connector = watch::connector(&endpoint, limit);
+    let endpoint = watch::pinging(endpoint).connect_timeout(limit);
+    endpoint.connect_with_connector(connector).await
 }
 
 /// As [`dialing`], but connected when this returns, or an error.

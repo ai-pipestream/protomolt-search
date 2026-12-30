@@ -128,7 +128,7 @@ impl ToolClient {
     /// A channel to `addr` whose handshake is deferred to the first call.
     pub fn channel(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
         let limit = crate::http2::Keepalive::default().timeout;
-        Ok(crate::http2::dialing(self.endpoint(addr)?, limit))
+        Ok(crate::http2::watching(self.endpoint(addr)?, limit))
     }
 
     /// A connected channel to `addr`.
@@ -143,7 +143,7 @@ impl ToolClient {
         addr: &str,
     ) -> Result<tonic::transport::Channel, Box<dyn std::error::Error + Send + Sync>> {
         let limit = crate::http2::Keepalive::default().timeout;
-        Ok(crate::http2::dialed(self.endpoint(addr)?, limit).await?)
+        Ok(crate::http2::watched(self.endpoint(addr)?, limit).await?)
     }
 
     /// The interceptor that adds the bearer header to each call (a no-op
