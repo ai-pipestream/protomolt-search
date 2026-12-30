@@ -32,8 +32,9 @@ use crate::pb::{
 };
 use crate::replication::{catch_up_children_once, LiveReshardState};
 
-use super::host::{node_health, rows_of};
+use super::host::node_health;
 use super::{NodeAgent, SplitState, CATCH_UP_ROUNDS};
+use crate::slot_range::rows_of;
 
 pub use self::settle::restore_split_fence;
 pub(super) use self::settle::{end_split, end_split_of_retired, restore_placed_fence};

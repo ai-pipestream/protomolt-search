@@ -7,7 +7,7 @@ use crate::coordinator::RequestFilters;
 use crate::pb::HealthResponse;
 
 use super::health::merge_health;
-use crate::node_agent::host::rows_of;
+use crate::slot_range::rows_of;
 
 /// OR one child's per-column flags into the accumulator, which every
 /// child must size the same way.

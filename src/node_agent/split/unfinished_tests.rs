@@ -14,12 +14,13 @@ use crate::pb::{
     ClusterPlan, PlacementActionKind, ReconcileClusterRequest, ReportShardRequest, ShardReplicaRole,
 };
 
-use super::super::host::{node_health, rows_of};
+use super::super::host::node_health;
 use super::super::{NodeAgent, ServedShard};
 use super::retry_tests::{
     agent_under, directory, place_without_a_record, planned, shard_config, source, tick_at,
     CHILDREN, MEBI, ROWS,
 };
+use crate::slot_range::rows_of;
 
 /// A control plane without a node yet.
 pub(super) struct Plane {
