@@ -1,20 +1,23 @@
 //! Which requests go out again after a connection had them. The peer speaks HTTP/2 by hand.
 
 use std::io;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use h2::server::{self, SendResponse};
 use h2::Reason;
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::sync::Notify;
 use tonic::codegen::http::{HeaderMap, HeaderValue, Response, Uri};
 use tonic::transport::Endpoint;
 use tonic::Status;
 
 use super::dials::Seat;
-use super::Channel;
+use super::{is_taken, Channel, Refusal, Way};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::RegisterNodeRequest;
 
@@ -26,10 +29,12 @@ enum Act {
     RefuseLate,
     /// Ends the connection without a word.
     Cut,
+    /// Sends what HTTP/2 does not allow, and goes on listening.
+    Garble,
     /// Answers once `Peer::answers` says so.
     Answer,
 }
-use Act::{Answer, Cut, Refuse, RefuseLate};
+use Act::{Answer, Cut, Garble, Refuse, RefuseLate};
 
 const LATE: Duration = Duration::from_millis(400);
 
@@ -43,9 +48,40 @@ struct Peer {
 
 type Limits = Arc<Mutex<Vec<HeaderValue>>>;
 
-/// Does what `acts` says with one request after the other. A request sends no more than `window`
-/// bytes of its body before the peer asks for more, which it never does.
-fn peer(window: u32, acts: &'static [Act]) -> Peer {
+/// The peer's end of a connection, which a test can write to as well.
+#[derive(Clone)]
+struct Line(Arc<Mutex<DuplexStream>>);
+
+impl AsyncRead for Line {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for Line {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut *self.0.lock().unwrap()).poll_shutdown(cx)
+    }
+}
+
+/// Does what `acts` says with one request after the other.
+fn peer(acts: &'static [Act]) -> Peer {
     let arrived = Arc::new(AtomicUsize::new(0));
     let answers = Arc::new(Notify::new());
     let (arrives, may_answer) = (Arc::clone(&arrived), Arc::clone(&answers));
@@ -53,12 +89,11 @@ fn peer(window: u32, acts: &'static [Act]) -> Peer {
     let said = Arc::clone(&limits);
     let connector = tower::service_fn(move |_: Uri| {
         let (near, far) = tokio::io::duplex(64 * 1024);
+        let mut line = Line(Arc::new(Mutex::new(far)));
         let (arrives, may_answer) = (Arc::clone(&arrives), Arc::clone(&may_answer));
         let said = Arc::clone(&said);
         tokio::spawn(async move {
-            let mut settings = server::Builder::new();
-            settings.initial_window_size(window);
-            let mut connection = settings.handshake::<_, bytes::Bytes>(far).await.unwrap();
+            let mut connection = server::handshake(line.clone()).await.unwrap();
             while let Some(request) = connection.accept().await {
                 let (request, mut response) = request.unwrap();
                 let limit = request.headers().get("grpc-timeout");
@@ -70,6 +105,14 @@ fn peer(window: u32, acts: &'static [Act]) -> Peer {
                         response.send_reset(Reason::REFUSED_STREAM);
                     }
                     Cut => return,
+                    Garble => {
+                        drop(connection);
+                        // One byte of a body, for no request.
+                        line.write_all(&[0, 0, 1, 0, 0, 0, 0, 0, 0, 0])
+                            .await
+                            .unwrap();
+                        return std::future::pending().await;
+                    }
                     Answer => {
                         let may_answer = Arc::clone(&may_answer);
                         tokio::spawn(async move {
@@ -119,11 +162,9 @@ impl Peer {
     }
 }
 
-const WINDOW: u32 = 64 * 1024 - 1;
-
 #[tokio::test]
 async fn a_request_that_the_peer_has_no_room_for_goes_out_once_more() {
-    let peer = peer(WINDOW, &[Refuse(Reason::REFUSED_STREAM), Answer]);
+    let peer = peer(&[Refuse(Reason::REFUSED_STREAM), Answer]);
     let call = peer.call();
     let arrive = async {
         while peer.arrived() < 2 {
@@ -143,7 +184,7 @@ async fn a_request_that_the_peer_has_no_room_for_goes_out_once_more() {
 /// A peer that stays full gets no endless row of the same request.
 #[tokio::test]
 async fn a_peer_that_has_no_room_twice_fails_the_call() {
-    let peer = peer(WINDOW, &[Refuse(Reason::REFUSED_STREAM); 3]);
+    let peer = peer(&[Refuse(Reason::REFUSED_STREAM); 3]);
     peer.call().await.unwrap().unwrap_err();
     assert_eq!(peer.arrived(), 2);
 }
@@ -155,23 +196,36 @@ async fn a_request_that_ends_in_any_other_way_does_not_go_out_again() {
         &[Answer, Refuse(Reason::INTERNAL_ERROR), Answer],
         &[Answer, Refuse(Reason::NO_ERROR), Answer],
         &[Answer, Cut, Answer],
+        &[Answer, Garble, Answer],
     ] {
-        for window in [WINDOW, 0] {
-            let peer = peer(window, acts);
-            peer.answers.notify_one();
-            // It learns the window. Without one, the next request sends nothing of its body.
-            peer.call().await.unwrap().unwrap();
-            peer.answers.notify_one();
-            let error = peer.call().await.unwrap().unwrap_err();
-            assert_eq!(peer.arrived(), 2, "{error}");
-        }
+        let peer = peer(acts);
+        peer.answers.notify_one();
+        peer.call().await.unwrap().unwrap();
+        peer.answers.notify_one();
+        let error = peer.call().await.unwrap().unwrap_err();
+        assert_eq!(peer.arrived(), 2, "{error}");
     }
+}
+
+/// Only what the peer says itself, or a connection that has asked for nothing of the body.
+#[test]
+fn a_request_is_not_taken_only_if_somebody_can_know_it() {
+    use Refusal::{Dropped, Goodbye, NoRoom};
+    use Way::{Accepted, Out, Waiting};
+
+    let not_taken = |way| {
+        [None, Some(Goodbye), Some(NoRoom), Some(Dropped)]
+            .map(|refusal| !is_taken(way, refusal.as_ref()))
+    };
+    assert_eq!(not_taken(Waiting), [true; 4]);
+    assert_eq!(not_taken(Accepted), [false, true, true, true]);
+    assert_eq!(not_taken(Out), [false, true, true, false]);
 }
 
 /// Each try has what the ones before it have left, and the peer hears that.
 #[tokio::test(start_paused = true)]
 async fn all_tries_together_have_the_time_limit_of_the_call() {
-    let peer = peer(WINDOW, &[RefuseLate, RefuseLate]);
+    let peer = peer(&[RefuseLate, RefuseLate]);
     let mut client = ClusterControlClient::new(peer.channel.clone());
     let mut request = tonic::Request::new(RegisterNodeRequest::default());
     let limit = LATE + LATE / 4;

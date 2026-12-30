@@ -42,6 +42,8 @@ const TIME_LIMIT: &str = "grpc-timeout";
 ///
 /// A peer that closes a connection in good order names the requests that it has not taken.
 /// Those go out once more, on the next connection, and have what is left of their time limit.
+/// Nobody can tell when a peer or a proxy breaks HTTP/2 and names one that it has taken: that
+/// one is done twice.
 ///
 /// A call that fails with `UNAVAILABLE` can have arrived, as with any channel: the next dial
 /// can succeed and take the request in the moment in which the call hears of the failure.
@@ -194,12 +196,7 @@ impl Waiting {
         let Some(Back { dial, way, body }) = back else {
             return Ended::Done(Err(error.into()));
         };
-        let is_taken = match (way, &refusal) {
-            (Way::Waiting, _) => false,
-            (_, None) | (Way::Out, Some(Refusal::Dropped)) => true,
-            (_, Some(_)) => false,
-        };
-        if is_taken {
+        if is_taken(way, refusal.as_ref()) {
             return Ended::Done(Err(error.into()));
         }
         if way != Way::Waiting || dial <= self.past || !comes_from_a_dial(&error) {
@@ -258,6 +255,15 @@ fn leave(head: &mut Parts, left: Duration) {
 /// Whether no connection came up. A connection that takes no more calls fails them too.
 fn comes_from_a_dial(error: &transport::Error) -> bool {
     with_sources(error).any(|error| error.is::<ConnectError>())
+}
+
+/// Whether the peer may have taken a request that came back like this.
+fn is_taken(way: Way, refusal: Option<&Refusal>) -> bool {
+    match (way, refusal) {
+        (Way::Waiting, _) => false,
+        (_, None) | (Way::Out, Some(Refusal::Dropped)) => true,
+        (_, Some(_)) => false,
+    }
 }
 
 /// Why a request was not taken.
