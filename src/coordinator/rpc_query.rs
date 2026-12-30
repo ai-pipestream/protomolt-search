@@ -127,9 +127,17 @@ impl CoordinatorServiceImpl {
         check_floor_mode(&filters, exact_fp32_scan)?;
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
+        let shard_beam = req.shard_beam_multiple.is_some();
+        if shard_beam && planned.is_some_and(DenseTransport::streams) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple runs on the unary route only, and this search was planned to stream",
+            ));
+        }
         let raw_transport = |walks| {
             let walks = walks && !req.enumerate_all && !exact_fp32_scan;
-            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks))
+            planned.unwrap_or_else(|| {
+                self.raw_search_transport(req.staged_selection, shard_beam, walks)
+            })
         };
         let (mut response, exec) = self
             .search_fleet(request_id, &req, k, &filters, raw_transport)

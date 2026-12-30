@@ -215,9 +215,8 @@ impl VectorProvider for HnswIndex {
                 }
             }
         });
-        let mut parts =
-            self.part_summary(query_count, true, (&plan, ef, doublings), enumerated_part);
-        parts.entry_restarts = restarts;
+        let walked = (&plan, ef, doublings, restarts);
+        let parts = self.part_summary(query_count, true, walked, enumerated_part);
         Ok(VectorSearchResults {
             scores,
             slots,

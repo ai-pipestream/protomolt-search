@@ -12,7 +12,8 @@ use std::sync::Weak;
 
 use tokio::sync::{oneshot, watch};
 
-use super::stream_scan::{batch_response, BatchPacking, EmittedRows, FloorTimes, StreamScanCtx};
+use super::scan_stamps::FloorTimes;
+use super::stream_scan::{batch_response, BatchPacking, EmittedRows, StreamScanCtx};
 use crate::hnsw::Resumed;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamUnsettled, StreamWidenBar, StreamWidening};

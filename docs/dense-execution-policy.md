@@ -187,6 +187,7 @@ has; that request runs unary and returns what a unary coordinator returns:
 |---|---|---|
 | `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
 | `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
+| a raw `Search` that names `shard_beam_multiple` (a fixed reply per shard) | `UNARY` | `SHARD_BEAM` |
 | an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`) | `UNARY` | `HNSW_WALK` |
 | any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
 | the dense leg of a `CASCADE` composite, or of an `RRF` or `SCORE_BLEND` that needs both legs in one call per shard | `UNARY` | `COMPOSITE_LEG` |

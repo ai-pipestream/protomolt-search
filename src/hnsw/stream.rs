@@ -336,7 +336,7 @@ impl HnswIndex {
         &self,
         query_count: usize,
         completed: bool,
-        (plan, ef, doublings): (&Plan<'_>, usize, u32),
+        (plan, ef, doublings, entry_restarts): (&Plan<'_>, usize, u32, u32),
         enumerated_part: bool,
     ) -> PartCounts {
         if self.is_empty() || query_count == 0 {
@@ -352,6 +352,7 @@ impl HnswIndex {
         if !completed {
             return PartCounts {
                 total: 1,
+                entry_restarts,
                 ..Default::default()
             };
         }
@@ -366,6 +367,7 @@ impl HnswIndex {
             walked: u32::from(!enumerated_part),
             widest_beam: u32::try_from(widest_beam).unwrap_or(u32::MAX),
             beam_doublings,
+            entry_restarts,
             ..Default::default()
         }
     }
@@ -496,13 +498,12 @@ impl HnswIndex {
         if !stopped && end_reason == VectorStreamEndReason::Unspecified {
             end_reason = VectorStreamEndReason::Exhausted;
         }
-        let mut parts = self.part_summary(
+        let parts = self.part_summary(
             query_count,
             !stopped,
-            (&plan, ef, totals.doublings),
+            (&plan, ef, totals.doublings, totals.restarts),
             totals.enumerated_part,
         );
-        parts.entry_restarts = totals.restarts;
         Ok(totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth))
     }
 

@@ -18,7 +18,7 @@
 
 use super::*;
 use pipestream_search::coordinator::{RequestFilters, StreamFanoutResult};
-use pipestream_search::pb::FloorPruneMode;
+use pipestream_search::pb::{FloorPruneMode, ShardScanStats, StreamSearchSummary};
 use pipestream_search::vector::{
     FloorPruneSpec, VectorSearchOptions, VectorStreamBatch, VectorStreamControl,
 };
@@ -333,6 +333,37 @@ fn profile_filters(k: usize) -> RequestFilters {
     }
 }
 
+/// The rows the shards of one unary answer scored.
+fn unary_rows(stats: &[Option<ShardScanStats>]) -> u64 {
+    let stats = stats.iter().flatten();
+    stats
+        .map(|s| s.graph_rows_scored + s.tail_enumerated_rows)
+        .sum()
+}
+
+/// One query's unary recall, rows scored, doublings and restarts.
+fn unary_note(stats: &[Option<ShardScanStats>], recall: f64) -> String {
+    let rows = unary_rows(stats);
+    let stats = stats.iter().flatten();
+    let doubled = stats.clone().filter(|s| s.beam_doublings > 0).count();
+    let restarts: u32 = stats.clone().map(|s| s.entry_restarts).sum();
+    let most = stats.map(|s| s.beam_doublings).max().unwrap_or(0);
+    format!("unary recall {recall:.4} rows {rows} shards doubled {doubled} most doublings {most} restarts {restarts}")
+}
+
+/// One query's streamed recall, rows scored, pauses and restarts.
+fn streamed_note(summaries: &[StreamSearchSummary], recall: f64) -> String {
+    let (mut paused, mut went_on, mut at_once) = (0, 0, 0);
+    for n in summaries.iter().map(|s| s.widening.unwrap_or_default()) {
+        paused += n.paused;
+        went_on += n.went_on;
+        at_once += n.at_once;
+    }
+    let rows: u64 = summaries.iter().map(|s| s.blocks_scanned).sum();
+    let restarts: u32 = summaries.iter().map(|s| s.entry_restarts).sum();
+    format!("streamed recall {recall:.4} rows {rows} paused {paused} went on {went_on} at once {at_once} restarts {restarts}")
+}
+
 /// Every query twice at `k`, unary and streamed as `route` asks; the
 /// second pass is measured.
 async fn profile_k(
@@ -365,24 +396,9 @@ async fn profile_k(
                     u_ids = r.hits.iter().map(|h| h.vector_id).collect();
                     let recall = recall_of(&u_ids, exact, k);
                     unary.recall += recall;
-                    *unary.scanned.get_or_insert(0) += r
-                        .shard_stats
-                        .iter()
-                        .flatten()
-                        .map(|s| s.graph_rows_scored + s.tail_enumerated_rows)
-                        .sum::<u64>();
+                    *unary.scanned.get_or_insert(0) += unary_rows(&r.shard_stats);
                     unary.per_query.push(recall);
-                    let stats = r.shard_stats.iter().flatten();
-                    let rows: u64 = stats
-                        .clone()
-                        .map(|s| s.graph_rows_scored + s.tail_enumerated_rows)
-                        .sum();
-                    let doubled = stats.clone().filter(|s| s.beam_doublings > 0).count();
-                    let restarts: u32 = stats.clone().map(|s| s.entry_restarts).sum();
-                    let most = stats.map(|s| s.beam_doublings).max().unwrap_or(0);
-                    u_note = format!(
-                        "unary recall {recall:.4} rows {rows} shards doubled {doubled} most doublings {most} restarts {restarts}"
-                    );
+                    u_note = unary_note(&r.shard_stats, recall);
                 }
             }
             if route != "unary" {
@@ -413,18 +429,8 @@ async fn profile_k(
                     }
                     same += usize::from(!u_ids.is_empty() && s_ids == u_ids);
                     if std::env::var("PROFILE_PER_QUERY").as_deref() == Ok("1") {
-                        let w = r.summaries.iter().map(|s| s.widening.unwrap_or_default());
-                        let (mut paused, mut went_on, mut at_once) = (0, 0, 0);
-                        for n in w {
-                            paused += n.paused;
-                            went_on += n.went_on;
-                            at_once += n.at_once;
-                        }
-                        let rows: u64 = r.summaries.iter().map(|s| s.blocks_scanned).sum();
-                        let restarts: u32 = r.summaries.iter().map(|s| s.entry_restarts).sum();
-                        println!(
-                            "query k {k} q {qi} | {u_note} | streamed recall {recall:.4} rows {rows} paused {paused} went on {went_on} at once {at_once} restarts {restarts}"
-                        );
+                        let s_note = streamed_note(&r.summaries, recall);
+                        println!("query k {k} q {qi} | {u_note} | {s_note}");
                     }
                 }
             }

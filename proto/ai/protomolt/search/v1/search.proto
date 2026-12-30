@@ -2954,7 +2954,8 @@ message SearchRequest {
   // the rows of that final beam, never more than k. Where that beam is
   // narrower than k, a shard holding more of the best k than its beam loses
   // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
-  // Refused with floor_prune = true.
+  // Refused with floor_prune = true. Runs on the unary route, which the
+  // receipt names (DENSE_UNARY_REASON_SHARD_BEAM).
   optional float shard_beam_multiple = 42;
   // Each shard decides alone whether a graph walk that is still finding good
   // rows goes on with a wider beam, on what it has found itself. False lets
@@ -7353,6 +7354,9 @@ enum DenseUnaryReason {
   // The plan walks an HNSW graph, and the coordinator streams no walks
   // (`--stream-hnsw=false`).
   DENSE_UNARY_REASON_HNSW_WALK = 5;
+  // The request names `SearchRequest.shard_beam_multiple`, whose fixed
+  // reply per shard exists on the unary route only.
+  DENSE_UNARY_REASON_SHARD_BEAM = 6;
 }
 
 // One measured point of a dense execution policy

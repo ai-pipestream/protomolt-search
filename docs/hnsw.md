@@ -864,8 +864,9 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   under the scan's own lock: the copy's lifetime, whose identity is random,
   and a count of the changes to its rows other than appends. The main pass,
   unary or streamed, asks the copy that answered the seed first, and sends it
-  the seed's version as `rows_since`. A copy remembers the last 4,096 rows
-  that were deleted or replaced, and answers which went since that version
+  the seed's version as `rows_since`. A copy keeps up to 4 MiB of the rows
+  that were deleted or replaced (262,144 rows deleted one at a time, or far
+  more in large deletes), and answers which went since that version
   (`rows_retired`). Those leave the seed; the rest are rows the main pass read
   too, under the same ids. A relay's version holds its children's, so that it
   can ask each about its own; it accounts for its rows when the same children

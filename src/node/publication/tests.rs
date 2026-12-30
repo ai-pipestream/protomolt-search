@@ -263,7 +263,7 @@ fn an_earlier_version_is_read_whole_after_a_publication() {
     let (root, mut config, old) = fixture("rows-version");
     config.slot_offset = 100;
     let node = NodeServiceImpl::open(config, None).unwrap();
-    let version = || read_shard(&node.state).rows_version().unwrap();
+    let version = || read_shard(&node.state).rows_read(&[]).unwrap().version;
     let (before, named) = (version(), read_shard(&node.state).rows_as_of().unwrap());
     let read = || {
         let rows = read_shard(&node.state).rows_for(Some(&named), 0, &[], 100);

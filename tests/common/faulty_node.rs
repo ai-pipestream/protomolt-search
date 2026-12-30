@@ -12,12 +12,8 @@ use super::in_process_node::serve_in_process;
 use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
-use pipestream_search::pb::{
-    node_service_server::NodeServiceServer, search_shard_response, FloorUpdate,
-    SearchShardResponse, StartStreamSearch,
-};
+use pipestream_search::pb::{node_service_server::NodeServiceServer, StartStreamSearch};
 use pipestream_search::MAX_MESSAGE_BYTES;
-use prost::Message;
 use tokio::task::JoinHandle;
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
@@ -25,8 +21,8 @@ use tonic::{Code, Status};
 
 mod answers;
 use answers::{
-    broken_answer, failed_after_rows, failed_at_end, failed_trailers, opening_start,
-    rows_then_failed, slow_answer, stalled_after_rows, Cut,
+    broken_answer, failed_after_rows, failed_at_end, opening_start, rows_then_failed, slow_answer,
+    stalled_after_rows, Cut,
 };
 
 #[derive(Clone)]
@@ -411,38 +407,6 @@ impl Faults {
             }
             fault => fault,
         }
-    }
-}
-
-impl FloorFirst {
-    /// The HTTP response of the answer: one message, then the trailers of
-    /// a failed call or nothing at all.
-    async fn answer(self) -> http::Response<Body> {
-        use tokio_stream::StreamExt;
-        self.peer.wait_for_calls("SearchShard", self.calls).await;
-        let message = SearchShardResponse {
-            payload: Some(search_shard_response::Payload::FloorUpdate(FloorUpdate {
-                floor: self.floor,
-            })),
-        };
-        let mut frame = vec![0u8];
-        frame.extend((message.encoded_len() as u32).to_be_bytes());
-        message.encode(&mut frame).expect("a Vec grows as needed");
-        let floor = Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame)));
-        let body = match self.after {
-            AfterFloor::Refuse(code) => {
-                let frames = [floor, Ok(failed_trailers(code, FLOOR_THEN_REFUSED))];
-                Body::new(http_body_util::StreamBody::new(tokio_stream::iter(frames)))
-            }
-            AfterFloor::Hang => {
-                let frames = tokio_stream::iter([floor]).chain(tokio_stream::pending());
-                Body::new(http_body_util::StreamBody::new(frames))
-            }
-        };
-        http::Response::builder()
-            .header("content-type", "application/grpc")
-            .body(body)
-            .expect("a static header is valid")
     }
 }
 

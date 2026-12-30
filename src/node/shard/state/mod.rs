@@ -170,17 +170,10 @@ impl ShardState {
         self.rows_history = RowsHistory::default();
     }
 
-    /// What a scan under this guard reads, as `SearchShardDone.rows_version`
-    /// states it: this copy's lifetime, whose identity is random, and the
-    /// changes to its rows other than appends.
-    pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
-        let mut version = self.stats_incarnation.bytes()?;
-        version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
-        Ok(version)
-    }
-
     /// The rows a scan under this guard reads, and which of the rows a scan
-    /// read at `since`, an earlier answer's version, have gone.
+    /// read at `since`, an earlier answer's version, have gone. The version
+    /// is `SearchShardDone.rows_version`: this copy's lifetime, whose identity
+    /// is random, and the changes to its rows other than appends.
     pub(crate) fn rows_read(&self, since: &[u8]) -> Result<RowsSeen, Status> {
         let lifetime = self.stats_incarnation.bytes()?;
         let retired = since

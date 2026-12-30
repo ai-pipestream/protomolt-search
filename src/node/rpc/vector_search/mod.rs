@@ -4,6 +4,7 @@ mod exact_scan;
 mod exact_stream;
 mod own_parents;
 mod own_top;
+mod scan_stamps;
 mod search_shard;
 mod stream_scan;
 mod stream_search;

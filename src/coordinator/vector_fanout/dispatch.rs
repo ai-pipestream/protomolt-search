@@ -380,28 +380,7 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(test)]
         open_hooks::record_opened(ask.request_id, (0..n_nodes).map(asked).collect());
-        let ctx = ShardQueryCtx {
-            vector_field: Arc::from(self.vector_field()?),
-            embedding_model: Arc::from(self.embedding_model()?),
-            admission: self.vector_read_barrier(mask)?,
-            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
-            request_id: Arc::from(ask.request_id),
-            vector: Arc::new(ask.vector.to_vec()),
-            k: ask.k,
-            tie_complete: ask.tie_complete,
-            collapse: ask.collapse,
-            filters: Arc::new(filters.clone()),
-            share_floors: ask.stage != QueryStage::DenseSeed,
-            shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
-            left_out: Arc::new((0..n_nodes).map(|shard| self.left_out(shard)).collect()),
-            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
-            tracker: Arc::new(Mutex::new(FloorTracker::new())),
-            gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
-            raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
-            hedges: Arc::new(AtomicU64::new(0)),
-            hedge_wins: Arc::new(AtomicU64::new(0)),
-            terms: self.fanout_terms(),
-        };
+        let ctx = self.shard_query_ctx(ask, mask, n_nodes)?;
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let raised = Arc::clone(&ctx.raised);
         let known = Self::filter_known(filters, mask);
@@ -441,6 +420,38 @@ impl CoordinatorServiceImpl {
             answered_by: AnsweredBy::new(),
             stage: ask.stage,
             beams: shard_beams(&ctx, n_nodes),
+        })
+    }
+
+    /// What every shard worker of one dispatch shares.
+    fn shard_query_ctx(
+        &self,
+        ask: &VectorAsk<'_>,
+        mask: Option<&crate::placement::ShardMask>,
+        n_nodes: usize,
+    ) -> Result<ShardQueryCtx, Status> {
+        let filters = ask.filters;
+        Ok(ShardQueryCtx {
+            vector_field: Arc::from(self.vector_field()?),
+            embedding_model: Arc::from(self.embedding_model()?),
+            admission: self.vector_read_barrier(mask)?,
+            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
+            request_id: Arc::from(ask.request_id),
+            vector: Arc::new(ask.vector.to_vec()),
+            k: ask.k,
+            tie_complete: ask.tie_complete,
+            collapse: ask.collapse,
+            filters: Arc::new(filters.clone()),
+            share_floors: ask.stage != QueryStage::DenseSeed,
+            shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
+            left_out: Arc::new((0..n_nodes).map(|shard| self.left_out(shard)).collect()),
+            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
+            tracker: Arc::new(Mutex::new(FloorTracker::new())),
+            gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
+            raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
+            hedges: Arc::new(AtomicU64::new(0)),
+            hedge_wins: Arc::new(AtomicU64::new(0)),
+            terms: self.fanout_terms(),
         })
     }
 

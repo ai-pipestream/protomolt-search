@@ -3,7 +3,8 @@
 use crate::node::*;
 use crate::pb::StartStreamSearch;
 
-use super::own_top::OwnTop;
+use super::own_top::{emit_own_top, own_top, OwnTop};
+use super::scan_stamps::{stamp_rows, FloorTimes};
 use super::stream_widen::{first_pass, widening, Left, PausedWalks, Waiting};
 use super::{collect_rerank_candidates, validate_query_dim};
 
@@ -406,100 +407,6 @@ pub(super) fn batch_response(
     StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),
     }
-}
-
-/// The best rows a full scan cuts its batches by. A walk has rules of its
-/// own for the rows it finds and when it ends.
-fn own_top(
-    index: &VectorIndex,
-    start: &StartStreamSearch,
-    parents: Option<&ParentMap>,
-) -> Option<OwnTop> {
-    let contract = index.descriptor().quality_contract;
-    let exhaustive = contract == crate::vector::QualityContract::ExhaustiveQuantized;
-    OwnTop::of(start, parents).filter(|_| exhaustive)
-}
-
-/// Send the rows of a batch that may be in an answer, and raise the scan's
-/// floor to the shard's own.
-fn emit_own_top(
-    batch: &crate::vector::VectorStreamBatch<'_>,
-    own: Option<&mut OwnTop>,
-    ctx: &StreamScanCtx,
-    packing: &BatchPacking<'_>,
-    emitted: &mut EmittedRows,
-) -> VectorStreamControl {
-    let Some(own) = own else {
-        return emit_stream_batch(batch, ctx, packing, emitted);
-    };
-    let kept = own.cut(batch);
-    if !kept.slots.is_empty()
-        && emit_stream_batch(&kept, ctx, packing, emitted) == VectorStreamControl::Stop
-    {
-        return VectorStreamControl::Stop;
-    }
-    own.trim(&ctx.scan_tx, packing.stride());
-    own.floor().map_or(
-        VectorStreamControl::Continue,
-        VectorStreamControl::RaiseFloor,
-    )
-}
-
-/// When a scan's floor rose: how often, the first raise's time and value,
-/// and the last raise's time, in microseconds since the request arrived.
-#[derive(Default)]
-pub(super) struct FloorTimes {
-    raises: u64,
-    first: Option<(u64, f32)>,
-    last_micros: u64,
-}
-
-impl FloorTimes {
-    /// Poll the scan's control, noting when the floor `floor_now` rose.
-    pub(super) fn poll(&mut self, ctx: &StreamScanCtx, floor_now: &mut f32) -> VectorStreamControl {
-        let before = self.raises;
-        let control = poll_stream_control(
-            &ctx.scan_signals,
-            ctx.stream_poll_delay,
-            ctx.share_floors,
-            floor_now,
-            &mut self.raises,
-        );
-        if self.raises > before {
-            let at = ctx.received.elapsed().as_micros() as u64;
-            self.first.get_or_insert((at, *floor_now));
-            self.last_micros = at;
-        }
-        control
-    }
-
-    pub(super) fn raises(&self) -> u64 {
-        self.raises
-    }
-
-    pub(super) fn stamp(&self, terminal: &mut StreamSearchSummary) {
-        if let Some((at, floor)) = self.first {
-            terminal.first_floor_micros = at;
-            terminal.first_floor = floor;
-            terminal.last_floor_micros = self.last_micros;
-        }
-    }
-}
-
-/// Say which rows the scan read: whose they were, since which change, and
-/// at which version of the shard's data.
-pub(super) fn stamp_rows(
-    terminal: &mut StreamSearchSummary,
-    guard: &ShardState,
-    start: &crate::pb::StartStreamSearch,
-) -> Result<(), Status> {
-    // Only a collapse scan answers, and from the guard it scanned under.
-    terminal.parents_colocated = start.collapse_parents && guard.parents_colocated();
-    let rows = guard.rows_read(&start.rows_since)?;
-    terminal.rows_version = rows.version;
-    terminal.rows_retired = rows.retired;
-    terminal.data_version = guard.data_version_read(start.as_of.as_ref())?;
-    Ok(())
 }
 
 /// A scan's summary, the identities it answers from, and what it left to go

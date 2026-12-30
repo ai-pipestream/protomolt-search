@@ -44,14 +44,25 @@ impl TwoCopies {
         }
     }
 
+    /// A coordinator over both copies of shard 1. Its walks run unary, as
+    /// the faults these tests set on `SearchShard` assume; a test of the
+    /// streamed route turns streaming walks on.
     pub(super) fn both(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.primary.clone()])
             .with_replicas(vec![None, Some(self.replica.clone())])
+            .with_stream_hnsw(false)
     }
 
     /// A coordinator that knows shard 1's replica as its only copy.
     pub(super) fn replica_only(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.replica.clone()])
+            .with_stream_hnsw(false)
+    }
+
+    /// A coordinator that knows shard 1's primary as its only copy.
+    pub(super) fn primary_only(&self) -> CoordinatorServiceImpl {
+        identified_coordinator(vec![self.first.clone(), self.primary.clone()])
+            .with_stream_hnsw(false)
     }
 }
 
@@ -182,7 +193,7 @@ async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
 async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_dropped() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let both = shards.both();
-    let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()]);
+    let only = shards.primary_only();
     for q in 0..6 {
         let name = format!("q{q}");
         let ask = seeded_request(&query_vector(q), Some(true));
@@ -263,8 +274,8 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
 async fn a_cap_measured_on_a_lost_shard_is_dropped() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let addrs = vec![shards.first.clone(), shards.primary.clone()];
-    let fleet = identified_coordinator(addrs);
-    let left = identified_coordinator(vec![shards.first.clone()]);
+    let fleet = identified_coordinator(addrs).with_stream_hnsw(false);
+    let left = identified_coordinator(vec![shards.first.clone()]).with_stream_hnsw(false);
     let ask = seeded_request(&query_vector(2), Some(true));
     let want = search(&left, local_only(&ask)).await;
     let faults = &shards.primary_faults;

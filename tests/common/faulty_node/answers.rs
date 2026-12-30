@@ -12,7 +12,8 @@ use tonic::body::Body;
 use tonic::codegen::http;
 use tonic::{Code, Status};
 
-use super::{FAILED_AFTER_ROWS, FAILED_AT_END};
+use super::{AfterFloor, FloorFirst, FAILED_AFTER_ROWS, FAILED_AT_END, FLOOR_THEN_REFUSED};
+use pipestream_search::pb::FloorUpdate;
 
 /// The trailers of a call failed with `code` and `message`.
 pub(super) fn failed_trailers(code: Code, message: &'static str) -> http_body::Frame<bytes::Bytes> {
@@ -273,4 +274,36 @@ pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response
         let frames = tokio_stream::wrappers::ReceiverStream::new(rx);
         Body::new(http_body_util::StreamBody::new(frames))
     })
+}
+
+impl FloorFirst {
+    /// The HTTP response of the answer: one message, then the trailers of
+    /// a failed call or nothing at all.
+    pub(super) async fn answer(self) -> http::Response<Body> {
+        use tokio_stream::StreamExt;
+        self.peer.wait_for_calls("SearchShard", self.calls).await;
+        let message = SearchShardResponse {
+            payload: Some(search_shard_response::Payload::FloorUpdate(FloorUpdate {
+                floor: self.floor,
+            })),
+        };
+        let mut frame = vec![0u8];
+        frame.extend((message.encoded_len() as u32).to_be_bytes());
+        message.encode(&mut frame).expect("a Vec grows as needed");
+        let floor = Ok::<_, Status>(http_body::Frame::data(bytes::Bytes::from(frame)));
+        let body = match self.after {
+            AfterFloor::Refuse(code) => {
+                let frames = [floor, Ok(failed_trailers(code, FLOOR_THEN_REFUSED))];
+                Body::new(http_body_util::StreamBody::new(tokio_stream::iter(frames)))
+            }
+            AfterFloor::Hang => {
+                let frames = tokio_stream::iter([floor]).chain(tokio_stream::pending());
+                Body::new(http_body_util::StreamBody::new(frames))
+            }
+        };
+        http::Response::builder()
+            .header("content-type", "application/grpc")
+            .body(body)
+            .expect("a static header is valid")
+    }
 }

@@ -118,7 +118,11 @@ async fn append(client: &mut NodeServiceClient<tonic::transport::Channel>, rows:
         .add_documents(tokio_stream::iter(documents))
         .await
         .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(rows.to_vec(), fixtures::DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(
+        rows.to_vec(),
+        fixtures::DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     client
         .add_vectors(tokio_stream::iter([vectors]))
         .await

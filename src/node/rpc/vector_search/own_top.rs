@@ -7,6 +7,7 @@
 //! to leave them out.
 
 use super::own_parents::BestParents;
+use super::stream_scan::{emit_stream_batch, BatchPacking, EmittedRows, StreamScanCtx};
 use crate::best_rows::{BestRows, Ranked};
 use crate::node::*;
 use crate::pb::StartStreamSearch;
@@ -156,6 +157,43 @@ impl OwnTop {
             !batch.hits.is_empty()
         });
     }
+}
+
+/// The best rows a full scan cuts its batches by. A walk has rules of its
+/// own for the rows it finds and when it ends.
+pub(super) fn own_top(
+    index: &VectorIndex,
+    start: &StartStreamSearch,
+    parents: Option<&ParentMap>,
+) -> Option<OwnTop> {
+    let contract = index.descriptor().quality_contract;
+    let exhaustive = contract == crate::vector::QualityContract::ExhaustiveQuantized;
+    OwnTop::of(start, parents).filter(|_| exhaustive)
+}
+
+/// Send the rows of a batch that may be in an answer, and raise the scan's
+/// floor to the shard's own.
+pub(super) fn emit_own_top(
+    batch: &crate::vector::VectorStreamBatch<'_>,
+    own: Option<&mut OwnTop>,
+    ctx: &StreamScanCtx,
+    packing: &BatchPacking<'_>,
+    emitted: &mut EmittedRows,
+) -> VectorStreamControl {
+    let Some(own) = own else {
+        return emit_stream_batch(batch, ctx, packing, emitted);
+    };
+    let kept = own.cut(batch);
+    if !kept.slots.is_empty()
+        && emit_stream_batch(&kept, ctx, packing, emitted) == VectorStreamControl::Stop
+    {
+        return VectorStreamControl::Stop;
+    }
+    own.trim(&ctx.scan_tx, packing.stride());
+    own.floor().map_or(
+        VectorStreamControl::Continue,
+        VectorStreamControl::RaiseFloor,
+    )
 }
 
 #[cfg(test)]

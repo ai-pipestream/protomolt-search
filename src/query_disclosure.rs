@@ -143,7 +143,13 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
     planner_reason.clear();
     policy_id.clear();
     *filter_selectivity_ppm = 0;
-    if let Some(DensePolicyPoint {
+    if let Some(point) = policy_point {
+        redact_policy_point(point);
+    }
+}
+
+fn redact_policy_point(point: &mut DensePolicyPoint) {
+    let DensePolicyPoint {
         k: _,
         filter_selectivity_ppm_min,
         filter_selectivity_ppm_max,
@@ -164,13 +170,11 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         exhaustive_p99_us: _,
         approximate_qps: _,
         exhaustive_qps: _,
-    }) = policy_point
-    {
-        *filter_selectivity_ppm_min = 0;
-        *filter_selectivity_ppm_max = 0;
-        // Rows a segment: the physical layout's scale.
-        *enumerate_max_rows = None;
-    }
+    } = point;
+    *filter_selectivity_ppm_min = 0;
+    *filter_selectivity_ppm_max = 0;
+    // Rows a segment: the physical layout's scale.
+    *enumerate_max_rows = None;
 }
 
 #[cfg(test)]

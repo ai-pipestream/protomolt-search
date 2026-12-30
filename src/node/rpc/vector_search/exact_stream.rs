@@ -7,9 +7,10 @@ use super::exact_scan::{
     vector_row_ranges, EXACT_SCAN_CHUNK_ROWS,
 };
 use super::own_top::OwnTop;
+use super::scan_stamps::stamp_rows;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    stamp_rows, BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult, StreamScanned,
+    BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult, StreamScanned,
 };
 use super::validate_query_dim;
 
