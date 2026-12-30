@@ -59,7 +59,7 @@ fn of_blue(mut query: QueryRequest) -> QueryRequest {
 }
 
 /// Every shape but one: the words with a beginning are read from all shards.
-fn shapes() -> Vec<(&'static str, QueryRequest)> {
+pub(super) fn shapes() -> Vec<(&'static str, QueryRequest)> {
     let shapes = of_text().into_iter().chain(of_vectors_and_filters());
     let shapes = shapes
         .chain(super::documents::of_groups())
@@ -216,4 +216,54 @@ async fn a_wanted_shard_that_goes_away_during_a_query_is_missed() {
         }
         assert!(refused > 1, "{name}: {refused} calls were missed");
     }
+}
+
+/// Longer than a version check waits.
+const LATE: Duration = Duration::from_millis(400);
+
+/// The ruled-out shard restarted, and tells its version late while it answers the rest in
+/// time. The query needs no row of it, so it may not be refused for that.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ruled_out_shard_that_restarted_and_is_late_does_not_refuse_a_query() {
+    let fleet = sorted_fleet().await;
+    let service = placed_over(&fleet.links);
+    let query = of_blue(QueryRequest {
+        selection_k: 0,
+        ..of(vectors())
+    });
+    answer(&service, &query).await.unwrap();
+    let other = node(0, None).await;
+    let odd = (0..ROWS as u64).filter(|row| row % 2 == 1);
+    delete(&other, odd.collect()).await;
+    fleet.faults[0].restart_as(other.as_ref().clone());
+    fleet.faults[0].slow_start("TermStats", LATE);
+    // A coordinator without a placement waits for the shard, as this one did before.
+    let whole = answer(&super::hybrid::cold_over(&fleet.links, true), &query)
+        .await
+        .unwrap();
+    let mut refused = Vec::new();
+    for _ in 0..4 {
+        match answer(&service, &query).await {
+            Ok(found) => assert_eq!(found.hits, whole.hits),
+            Err(error) => refused.push(error.message().to_string()),
+        }
+        tokio::time::sleep(LATE).await;
+    }
+    assert!(refused.len() < 2, "refused again and again: {refused:?}");
+}
+
+/// A shard whose rows the query wants is waited for, never read as remembered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wanted_shard_that_is_late_shows_what_was_written() {
+    let fleet = sorted_fleet().await;
+    let service = placed_over(&fleet.links);
+    let query = of_blue(QueryRequest {
+        selection_k: 0,
+        ..of(vectors())
+    });
+    let before = answer(&service, &query).await.unwrap();
+    delete(&fleet.nodes[1], vec![before.hits[0].doc_id]).await;
+    fleet.faults[1].slow_start("TermStats", LATE);
+    let after = answer(&service, &query).await.unwrap();
+    assert_eq!(after.hits[0].doc_id, before.hits[1].doc_id);
 }

@@ -123,11 +123,13 @@ impl StatsCache {
         guard.get(node)?.values().next().map(|share| share.epoch)
     }
 
-    /// Note that `node` was at `version`.
+    /// Note that `node` was at `version`, unless a later one is noted.
     pub(crate) fn note_version(&self, node: usize, version: StatsClaim) {
         let mut guard = self.versions.lock().expect("stats cache lock poisoned");
         if let Some(slot) = guard.get_mut(node) {
-            *slot = Some(version);
+            if !slot.is_some_and(|noted| version.is_before(noted)) {
+                *slot = Some(version);
+            }
         }
     }
 
@@ -293,12 +295,18 @@ impl StatsCache {
         }
     }
 
-    /// Drop one node's share if it is still the one of `claim`: the node
-    /// turned out to have moved on after the search that used it.
+    /// Forget `claim` of one node, its share and that it was noted: the node
+    /// turned out to have moved on. The next request that wants its version
+    /// then waits for it.
     pub(crate) fn outdated(&self, node: usize, claim: StatsClaim) {
         let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
         if let Some(slot) = guard.get_mut(node) {
             slot.retain(|_, share| share.epoch != claim);
+        }
+        drop(guard);
+        let mut guard = self.versions.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.take_if(|noted| *noted == claim);
         }
     }
 

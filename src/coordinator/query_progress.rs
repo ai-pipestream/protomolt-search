@@ -1,6 +1,7 @@
 //! Query revisions, progress delivery, and stream completion.
 
 mod read_versions;
+mod remembered;
 mod revision;
 
 use super::*;

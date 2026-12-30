@@ -22,17 +22,17 @@ const BLUE: &str = "color == 'blue'";
 /// Longer than a version check waits.
 const LATE: Duration = Duration::from_millis(800);
 
-type Found = (Vec<(u64, u32)>, QueryStatus);
+pub(super) type Found = (Vec<(u64, u32)>, QueryStatus);
 
 #[derive(Clone, Copy, Debug)]
-enum Search {
+pub(super) enum Search {
     Words,
     Hybrid(FusionMode),
     Boosted,
 }
 
 /// The rows, their scores and the status of the search.
-async fn ask(
+pub(super) async fn ask(
     service: &CoordinatorServiceImpl,
     search: Search,
     partial: bool,
@@ -105,7 +105,7 @@ async fn below_a_patient_relay(fleet: &Fleet, wait: Duration) -> CoordinatorServ
     cold_over(&[relay, NodeLink::local(node(2000, None).await)], true)
 }
 
-const DIRECT: [Search; 7] = [
+pub(super) const DIRECT: [Search; 7] = [
     Search::Words,
     Search::Boosted,
     Search::Hybrid(FusionMode::GlobalRank),
