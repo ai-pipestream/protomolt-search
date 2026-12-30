@@ -54,6 +54,8 @@ mod clustered_generation;
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_over_a_relay.rs"]
+mod clustered_over_a_relay;
 #[path = "query_api/clustered_routes.rs"]
 mod clustered_routes;
 #[path = "query_api/clustered_second_run.rs"]

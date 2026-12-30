@@ -40,8 +40,8 @@ impl QueryOutcome {
 pub(crate) trait StatesOutcome {
     fn issues(&mut self) -> &mut Vec<QueryIssue>;
 
-    /// How many shards the answer lacks, wholly or in part.
-    fn shards_short(&self) -> u32;
+    /// How many shards stand behind the answer in full.
+    fn shards_complete(&self) -> u32;
 }
 
 impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
@@ -49,8 +49,8 @@ impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
         self.get_mut().issues()
     }
 
-    fn shards_short(&self) -> u32 {
-        self.get_ref().shards_short()
+    fn shards_complete(&self) -> u32 {
+        self.get_ref().shards_complete()
     }
 }
 
@@ -60,8 +60,8 @@ impl<T: StatesOutcome, B> StatesOutcome for (T, B) {
         self.0.issues()
     }
 
-    fn shards_short(&self) -> u32 {
-        self.0.shards_short()
+    fn shards_complete(&self) -> u32 {
+        self.0.shards_complete()
     }
 }
 
@@ -82,11 +82,8 @@ macro_rules! carries_outcome {
                 &mut self.issues
             }
 
-            fn shards_short(&self) -> u32 {
-                let short = |coverage: &QueryCoverage| {
-                    coverage.shards_missing.saturating_add(coverage.shards_partial)
-                };
-                self.coverage.as_ref().map_or(0, short)
+            fn shards_complete(&self) -> u32 {
+                self.coverage.as_ref().map_or(0, |coverage| coverage.shards_complete)
             }
         }
     )*};

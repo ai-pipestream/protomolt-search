@@ -307,7 +307,7 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   stays out of the second run, so it is not waited for again.
 - A relay that answered a scan without a shard below it counts as a copy that
   failed, when the relay has a replica. The search starts over there, and the
-  answer that lacks fewer shards is returned. Until that shard is back, every
+  answer that more shards stand behind in full is returned. Until that shard is back, every
   such search runs twice.
 - When both copies are relays that lack a shard below them, the second run takes
   what one of them has, so the answer lacks that shard alone. Two relays over the

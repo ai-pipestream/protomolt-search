@@ -129,6 +129,8 @@ mod backend_beside_pin;
 mod backend_capability_intersection;
 #[path = "relay/child_loss.rs"]
 mod child_loss;
+#[path = "relay/copies_that_lack_two_children.rs"]
+mod copies_that_lack_two_children;
 #[path = "relay/dictionaries_and_diagnostics.rs"]
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]

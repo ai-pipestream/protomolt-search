@@ -1,6 +1,7 @@
 //! A shard is away or stands still behind a relay, or behind two: the answer is
 //! the one its coordinator would give without them, which lacks that shard alone.
 
+use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -485,8 +486,33 @@ const SCORING: [Fails; 2] = [
     ("scoring hangs", |faults| faults.hang("Bm25Rescore")),
 ];
 
-/// Each cell has a clock of its own, which runs only while nothing else is left to do:
-/// so a silent shard costs no time, and a busy machine makes no answer late.
+/// Run `cell` over each of `cells`, four at a time. Each has a clock of its own, which
+/// runs only while nothing else is left to do: so a silent shard costs no time, and a
+/// busy machine makes no answer late.
+pub(super) fn each_by_its_own_clock<C, F>(cells: &[C], cell: impl Fn(C) -> F + Sync)
+where
+    C: Copy + Sync,
+    F: Future<Output = ()> + Send + 'static,
+{
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let in_turn = || {
+        let mut failed = Vec::new();
+        while let Some(it) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
+            let mut clock = tokio::runtime::Builder::new_current_thread();
+            let clock = clock.enable_all().start_paused(true).build().unwrap();
+            let ran = clock.block_on(async { tokio::spawn(cell(*it)).await });
+            failed.extend(ran.err().map(|error| error.to_string()));
+        }
+        failed
+    };
+    let failed: Vec<String> = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(in_turn)).collect();
+        let done = threads.into_iter().map(|thread| thread.join().unwrap());
+        done.flatten().collect()
+    });
+    assert!(failed.is_empty(), "{} cells: {failed:#?}", failed.len());
+}
+
 #[test]
 fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let late = SEARCHES.into_iter().filter(|search| search.streams_words());
@@ -501,24 +527,9 @@ fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
             cells.extend(SEARCHES.map(|search| (stream, fails, search)));
         }
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let in_turn = || {
-        let mut failed = Vec::new();
-        while let Some(cell) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let (stream, fails, search) = *cell;
-            let mut clock = tokio::runtime::Builder::new_current_thread();
-            let clock = clock.enable_all().start_paused(true).build().unwrap();
-            let ran = clock.block_on(async { tokio::spawn(alike(stream, fails, search)).await });
-            failed.extend(ran.err().map(|error| error.to_string()));
-        }
-        failed
-    };
-    let failed: Vec<String> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..4).map(|_| scope.spawn(in_turn)).collect();
-        let done = threads.into_iter().map(|thread| thread.join().unwrap());
-        done.flatten().collect()
+    each_by_its_own_clock(&cells, |(stream, fails, search)| {
+        alike(stream, fails, search)
     });
-    assert!(failed.is_empty(), "{} cells: {failed:#?}", failed.len());
 }
 
 /// A shard that was away for the first read of a search and is back for the next
