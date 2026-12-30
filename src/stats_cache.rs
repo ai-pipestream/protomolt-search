@@ -369,6 +369,37 @@ mod scope_tests {
         assert_eq!(retained.epoch, StatsClaim::required(4, &[1; 32]).unwrap());
     }
 
+    /// An answer that was long on its way tells an earlier state than one heard
+    /// since. Another lifetime, or a relay, does not say which came first.
+    #[test]
+    fn an_earlier_version_of_the_same_lifetime_is_not_noted_over_a_later_one() {
+        let version = |lifetime: u8, stats_epoch, names_rows: bool| {
+            let read = TermStatsResponse {
+                stats_epoch,
+                stats_incarnation: vec![lifetime; 32],
+                rows: names_rows.then(|| crate::pb::RowsAsOf {
+                    lifetime: vec![lifetime; 32],
+                    revision: stats_epoch,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            StatsClaim::just_read(&read).unwrap()
+        };
+        let cache = StatsCache::new(1);
+        for (noted, last) in [
+            (version(1, 5, true), version(1, 5, true)),
+            (version(1, 4, true), version(1, 5, true)),
+            (version(1, 6, true), version(1, 6, true)),
+            (version(2, 1, true), version(2, 1, true)),
+            (version(3, 8, false), version(3, 8, false)),
+            (version(3, 7, false), version(3, 7, false)),
+        ] {
+            cache.note_version(0, noted);
+            assert_eq!(cache.last_version(0), Some(last));
+        }
+    }
+
     #[test]
     fn statistics_of_an_earlier_version_do_not_replace_the_current_ones() {
         // A relay names no rows, and its numbers do not say which came first.
