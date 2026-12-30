@@ -42,6 +42,8 @@ impl BrowseEcho<'_> {
             sort_rows: page.sort_rows,
             sort_columns_known: page.sort_columns_known,
             sort_column_types: page.sort_column_types,
+            coverage: None,
+            issues: Vec::new(),
         }))
     }
 }

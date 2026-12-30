@@ -125,6 +125,9 @@ pub(crate) enum OutsideARequest {
     Refused,
     /// A relay passes on what its children say.
     PassedOn(Arc<ToldByChildren>),
+    /// The same in a first read of the relay, whose scope is for the children it
+    /// loses: its answer is refused by the parent, or not, that hears the note.
+    PassedOnBesideAScope(Arc<ToldByChildren>),
 }
 
 /// Who hears the notes of one shard.
@@ -162,7 +165,9 @@ impl Listener {
         let hears = match does {
             OutsideARequest::Unheard => return None,
             OutsideARequest::Refused => Hears::Refusal,
-            OutsideARequest::PassedOn(told) => Hears::Relay(Arc::clone(told)),
+            OutsideARequest::PassedOn(told) | OutsideARequest::PassedOnBesideAScope(told) => {
+                Hears::Relay(Arc::clone(told))
+            }
         };
         Some(Self {
             shard,

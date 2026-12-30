@@ -1,7 +1,7 @@
 //! Request admission, topology checks, and node client access.
 
 use super::*;
-use crate::rows_coming_back::OutsideARequest::Unheard;
+use crate::rows_coming_back::OutsideARequest::{PassedOn, PassedOnBesideAScope, Unheard};
 use crate::rows_coming_back::{Listener, OutsideARequest, ToldByChildren};
 
 /// A request that reads vectors names the field it reads and the embedding
@@ -427,9 +427,10 @@ impl CoordinatorServiceImpl {
             let replica = |held: &Option<String>| held.as_deref() == Some(addr);
             self.replica_addrs.iter().position(replica)
         })?;
+        let beside = matches!(self.outside_a_request, PassedOnBesideAScope(_));
         match &self.request_scope {
-            Some(scope) => Some(Listener::of_request(Arc::clone(scope), shard, addr)),
-            None => Listener::outside(&self.outside_a_request, shard, addr),
+            Some(scope) if !beside => Some(Listener::of_request(Arc::clone(scope), shard, addr)),
+            _ => Listener::outside(&self.outside_a_request, shard, addr),
         }
     }
 
@@ -444,8 +445,17 @@ impl CoordinatorServiceImpl {
     /// The clone a relay serves one call of its parent on: `told` keeps what
     /// the children say of rows they lack.
     pub(crate) fn passing_on(mut self, told: Arc<ToldByChildren>) -> Self {
-        self.outside_a_request = OutsideARequest::PassedOn(told);
+        self.outside_a_request = PassedOn(told);
         self.result_memory = self.result_memory.of_a_relay();
+        self
+    }
+
+    /// Of a clone that passes on what the children say: it still does so with a
+    /// request scope, which records the children it loses.
+    pub(crate) fn passing_on_beside_its_scope(mut self) -> Self {
+        if let PassedOn(told) = self.outside_a_request {
+            self.outside_a_request = PassedOnBesideAScope(told);
+        }
         self
     }
 

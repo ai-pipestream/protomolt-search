@@ -132,7 +132,7 @@ impl CoordinatorServiceImpl {
         let uncached: Vec<usize> = {
             let cache = probe.cache.lock().expect("shard vector row cache poisoned");
             (0..self.node_addrs.len())
-                .filter(|shard| !self.shard_lost(*shard) && self.left_out(*shard).is_empty())
+                .filter(|shard| !self.shard_lost(*shard) && self.known_left_out(*shard).is_empty())
                 .filter(|shard| cache.get(&self.node_addrs[*shard]).copied().unwrap_or(0) == 0)
                 .collect()
         };
@@ -168,22 +168,36 @@ impl CoordinatorServiceImpl {
                 "shard {shard} ({addr}) reports no leaf shards with its vector backend"
             )));
         }
-        self.health.leaves_reported(addr, backend.leaf_shards);
+        self.keep_leaf_shards(addr, backend.leaf_shards, backend.issues.is_empty());
         Ok(())
+    }
+
+    /// Keep that the target at `addr` answers for `leaves` leaf shards. A relay
+    /// whose answer is not `whole` counts as many below a node it lost as it last
+    /// heard of, which may be too few, so that never lowers what is known: a later
+    /// answer without the node would else look whole.
+    pub(crate) fn keep_leaf_shards(&self, addr: &str, leaves: u32, whole: bool) {
+        let known = match whole {
+            true => 0,
+            false => self.health.leaves(&[addr.to_string()])[0],
+        };
+        self.health.leaves_reported(addr, leaves.max(known));
     }
 
     /// The request for shard `shard`'s vector backend: a relay reports it
     /// without the nodes this request already goes on without.
     pub(crate) fn backend_request_of(&self, shard: usize) -> crate::pb::GetVectorBackendRequest {
         crate::pb::GetVectorBackendRequest {
-            left_out: self.left_out(shard),
+            left_out: self.known_left_out(shard),
+            allow_partial_results: false,
+            caller_timeout_ms: Some(self.fanout_timeout_ms()),
         }
     }
 
     /// Keep the vector rows `shard` reported for later requests, unless this
     /// one goes on without a part of them.
     pub(crate) fn note_vector_rows(&self, shard: usize, rows: u64) {
-        if self.left_out(shard).is_empty() {
+        if self.known_left_out(shard).is_empty() {
             self.shard_vector_rows
                 .lock()
                 .expect("shard vector row cache poisoned")

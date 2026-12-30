@@ -94,6 +94,8 @@ fn empty_term_stats(request: &TermStatsRequest) -> TermStatsResponse {
         // own: its callers score under the statistics claim.
         rows: None,
         prefix_matches: Vec::new(),
+        coverage: None,
+        issues: Vec::new(),
     }
 }
 

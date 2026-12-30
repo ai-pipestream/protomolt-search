@@ -38,6 +38,8 @@ use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;
+#[path = "query_api/behind_relays.rs"]
+mod behind_relays;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
 #[path = "query_api/clustered_ahead.rs"]

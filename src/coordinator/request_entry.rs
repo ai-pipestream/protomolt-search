@@ -51,6 +51,13 @@ impl FanoutTerms {
         }
     }
 
+    /// How long a wait on a shard that starts now may last, in milliseconds, as
+    /// a relay is told of it.
+    pub(in crate::coordinator) fn wait_ms(&self) -> u32 {
+        let now = tokio::time::Instant::now();
+        as_timeout_ms(self.deadline().saturating_duration_since(now))
+    }
+
     /// Whether the request may go on without the shard that returned
     /// `error`.
     pub(in crate::coordinator) fn may_lose(&self, error: &Status) -> bool {
@@ -81,6 +88,13 @@ impl FanoutTerms {
             admission.fail(error.clone());
         }
     }
+}
+
+/// `wait` as a request states a time limit: one that is over is stated as the
+/// shortest there is.
+fn as_timeout_ms(wait: Duration) -> u32 {
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    wait.as_millis().clamp(1, max) as u32
 }
 
 impl CoordinatorServiceImpl {
@@ -124,9 +138,10 @@ impl CoordinatorServiceImpl {
 
     /// The clone a relay serves one call of its parent on. The relay's own
     /// shard timeout bounds each child; the parent says whether the relay
-    /// may answer without one.
-    pub(crate) fn relaying(&self, allow_partial: bool) -> Self {
-        let policy = RequestPolicy::relayed(allow_partial, self.limits.shard_timeout);
+    /// may answer without one, and perhaps how long it waits itself.
+    pub(crate) fn relaying(&self, allow_partial: bool, parent_waits: Option<Duration>) -> Self {
+        let shard_timeout = self.limits.shard_timeout;
+        let policy = RequestPolicy::relayed(allow_partial, shard_timeout, parent_waits);
         let mut scoped = self.clone();
         scoped.request_scope = Some(Arc::new(RequestScope::new(
             policy,
@@ -253,9 +268,8 @@ impl CoordinatorServiceImpl {
 
     /// [`Self::fanout_timeout`] in milliseconds: the identity exchange's own
     /// time limit, and what a relay is told of its caller's patience.
-    pub(in crate::coordinator) fn fanout_timeout_ms(&self) -> u32 {
-        let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
-        self.fanout_timeout().as_millis().clamp(1, max) as u32
+    pub(crate) fn fanout_timeout_ms(&self) -> u32 {
+        as_timeout_ms(self.fanout_timeout())
     }
 
     /// How long a fan-out that starts now may wait for a shard.

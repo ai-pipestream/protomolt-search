@@ -142,9 +142,9 @@ impl RelayService {
             refuse_unmerged_bm25("Bm25QueryStream", req)?;
             let (pinned, frozen) = self.pin();
             let claims = self.child_claims(
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
-                frozen.node_addresses().len(),
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                frozen.node_addresses(),
+                &[],
             )?;
             if frozen.node_addresses().is_empty() {
                 return Err(Status::failed_precondition(

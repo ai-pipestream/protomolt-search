@@ -26,6 +26,11 @@ impl ShardRead {
     pub(super) fn by_primary(&self) -> bool {
         matches!(self.backend, Ok((_, None)))
     }
+
+    /// What a relay answered without.
+    pub(super) fn lacks(&self) -> &[crate::pb::QueryIssue] {
+        self.backend.as_ref().map_or(&[], |(at, _)| &at.issues)
+    }
 }
 
 fn backend_read_timed_out() -> Status {
@@ -242,6 +247,12 @@ impl CoordinatorServiceImpl {
             && reads.iter().all(explained)
     }
 
+    /// Whether a scan beside `read` went on without every node that the read lacks,
+    /// so that the two are of the same shards.
+    pub(super) fn scanned_without(&self, read: &ShardRead) -> bool {
+        self.shard_lost(read.shard) || self.lost_below(read.shard, read.lacks())
+    }
+
     /// `reads` with every relay that refused asked again without the nodes a
     /// scan has lost below it since.
     pub(super) async fn read_without_lost_nodes(
@@ -251,7 +262,7 @@ impl CoordinatorServiceImpl {
         let refused = reads.iter().filter(|read| read.backend.is_err());
         let again: Vec<usize> = refused
             .map(|read| read.shard)
-            .filter(|shard| !self.left_out(*shard).is_empty())
+            .filter(|shard| !self.known_left_out(*shard).is_empty())
             .collect();
         let deadline = self.request_deadline();
         for fresh in self
@@ -314,7 +325,12 @@ impl CoordinatorServiceImpl {
     ) -> Result<Option<crate::pb::GetVectorBackendResponse>, Status> {
         let shard = read.shard;
         match read.backend {
-            Ok((backend, None)) => Ok(Some(backend)),
+            // A scan beside the read lost the whole of it since.
+            Ok((backend, _)) if !backend.issues.is_empty() && self.shard_lost(shard) => Ok(None),
+            Ok((backend, None)) => {
+                self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
+                Ok(Some(backend))
+            }
             Ok((backend, Some(primary_error))) => {
                 self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
                 Ok(Some(backend))
@@ -353,7 +369,8 @@ impl CoordinatorServiceImpl {
                 .filter(|_| replicas && written.is_none())
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
-            let request = self.backend_request_of(shard);
+            let mut request = self.backend_request_of(shard);
+            request.allow_partial_results = written.is_none() && self.may_read_partly(shard);
             let meant = written.map(|shards| (addr.clone(), shards[shard].clone()));
             let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
             let task = tokio::spawn(async move {
