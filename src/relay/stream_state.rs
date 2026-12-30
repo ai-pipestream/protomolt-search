@@ -58,6 +58,8 @@ pub(super) struct StreamTotals {
     fp32_pages_touched: u64,
     fp32_tasks: u32,
     missing_parts: bool,
+    /// A child said that it holds no row with a vector.
+    without_vectors: bool,
     pub(super) end_reason: crate::vector::VectorStreamEndReason,
 }
 
@@ -99,6 +101,7 @@ impl StreamTotals {
             .fp32_pages_touched
             .saturating_add(summary.fp32_pages_touched);
         self.fp32_tasks = self.fp32_tasks.saturating_add(summary.fp32_tasks);
+        self.without_vectors |= summary.states_no_vectors();
         self.end_reason = self
             .end_reason
             .merge(crate::vector::VectorStreamEndReason::from_proto(
@@ -279,6 +282,7 @@ impl ForwardState {
             fp32_logical_bytes: t.fp32_logical_bytes,
             fp32_pages_touched: t.fp32_pages_touched,
             fp32_tasks: t.fp32_tasks,
+            without_vectors: t.without_vectors && t.parts_total == 0 && keep_parts,
             parents_colocated: self.colocation.proven(),
             rows_version: self.rows_versions.combined(&self.left_out),
             data_version: self.data_versions.combined(&self.left_out),
@@ -371,7 +375,8 @@ impl ForwardState {
             || summary.emitted > 0
             || summary.blocks_scanned > 0
             || summary.fp32_rows_scored > 0;
-        if nonempty && summary.parts_total == 0 && !summary.no_scan_finished() {
+        let stated = summary.states_no_vectors() || summary.no_scan_finished();
+        if nonempty && !stated && summary.parts_total == 0 {
             self.totals.missing_parts = true;
         }
         if summary.parts_skipped > summary.parts_total {

@@ -4,6 +4,7 @@ mod analysis;
 mod balance;
 mod closed;
 mod compacted;
+mod first_ids;
 mod former_primaries;
 mod given_up;
 mod grants;

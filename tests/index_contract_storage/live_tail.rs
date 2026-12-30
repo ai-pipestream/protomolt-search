@@ -54,12 +54,18 @@ async fn bound_source(config: NodeConfig) -> (String, (u64, String), ServerTask)
     (address, (health.wal_generation, health.wal_log_id), server)
 }
 
-#[tokio::test]
-async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() {
+/// An empty directory of the test's own under the target's temporary one.
+fn fresh_root(name: &str) -> std::path::PathBuf {
     let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("index_contract_live_tail_{}", std::process::id()));
+        .join(format!("{name}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
+#[tokio::test]
+async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() {
+    let root = fresh_root("index_contract_live_tail");
     let config = |name: &str| NodeConfig {
         vector_field: "semantic".into(),
         index_path: Some(root.join(format!("{name}.tv"))),
@@ -88,6 +94,7 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
         source,
         source_hash_lo: 0,
         source_hash_hi: u64::MAX,
+        source_slot_offset: None,
         source_wal_generation: generation,
         source_clock: 0,
         source_log_id: log_id,

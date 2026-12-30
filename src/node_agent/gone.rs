@@ -142,9 +142,10 @@ impl NodeAgent {
             && self.root().is_ok_and(|root| given_up(root).is_file())
     }
 
-    /// Whether the plane does not have `copy` as given up, which an operator did. It
-    /// hears of that also when no other node can take over: the copy has no rows, and
-    /// an image or a backup can open the shard elsewhere.
+    /// Whether an operator gave `copy` up and the plane does not have it so. It hears of
+    /// that also when it knows of the removal, had the copy as not ready, or has no
+    /// other node that can take over: the copy has no rows, and an image or a backup
+    /// can open the shard elsewhere.
     fn is_news(&self, copy: &ShardReplicaState) -> bool {
         copy.node_id == self.inner.config.node_id
             && !copy.given_up

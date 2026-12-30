@@ -439,6 +439,7 @@ impl CoordinatorServiceImpl {
             }
             Pass::Dropped(known) => known,
         };
+        self.seeded_passes_dropped();
         let mut result = self.run_unseeded(query, &known).await?;
         result.seeded_cap_dropped = true;
         Ok(result)

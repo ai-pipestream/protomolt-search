@@ -271,6 +271,7 @@ impl DurableControlPlane {
                     replica: route.replica.clone(),
                     hash_lo,
                     hash_hi,
+                    slot_offset: route.slot_offset,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;

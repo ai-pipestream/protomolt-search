@@ -66,6 +66,8 @@ mod collapse;
 mod collapse_shard_loss;
 #[path = "query_api/composites_and_validation.rs"]
 mod composites_and_validation;
+#[path = "query_api/count_time_limits.rs"]
+mod count_time_limits;
 #[path = "query_api/cursors_and_browse.rs"]
 mod cursors_and_browse;
 #[path = "query_api/default_route.rs"]
@@ -78,6 +80,8 @@ mod document_identities;
 mod filter_limits;
 #[path = "query_api/health_marks.rs"]
 mod health_marks;
+#[path = "query_api/hedged_replica.rs"]
+mod hedged_replica;
 #[path = "query_api/hybrid_stream_loss.rs"]
 mod hybrid_stream_loss;
 #[path = "query_api/identity_exchange_loss.rs"]

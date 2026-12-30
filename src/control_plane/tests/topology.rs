@@ -26,6 +26,7 @@ fn pristine_state_bootstraps_the_live_topology_without_renumbering_it() {
         replica: None,
         hash_range: Some((0, u64::MAX)),
         placement: None,
+        slot_offset: Some(0),
     }];
     plane.bootstrap_topology(4, &routes).unwrap();
     let node = register(&plane, "a", "http://a", "az-a", 100);
@@ -55,6 +56,7 @@ fn bootstrap_requires_ranges_and_never_overwrites_durable_authority() {
                 replica: None,
                 hash_range: None,
                 placement: None,
+                slot_offset: None,
             }],
         )
         .unwrap_err();
@@ -68,6 +70,7 @@ fn bootstrap_requires_ranges_and_never_overwrites_durable_authority() {
                 replica: None,
                 hash_range: Some((0, u64::MAX)),
                 placement: None,
+                slot_offset: None,
             }],
         )
         .unwrap();
@@ -79,6 +82,7 @@ fn bootstrap_requires_ranges_and_never_overwrites_durable_authority() {
                 replica: None,
                 hash_range: Some((0, u64::MAX)),
                 placement: None,
+                slot_offset: None,
             }],
         )
         .unwrap();

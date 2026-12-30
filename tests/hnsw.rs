@@ -43,6 +43,8 @@ mod multi_shard_floor_pruning;
 mod opportunistic_cost;
 #[path = "hnsw/primary_down.rs"]
 mod primary_down;
+#[path = "hnsw/seed_left_out.rs"]
+mod seed_left_out;
 #[path = "hnsw/seeded_cap.rs"]
 mod seeded_cap;
 #[path = "hnsw/seeded_cap_cost.rs"]

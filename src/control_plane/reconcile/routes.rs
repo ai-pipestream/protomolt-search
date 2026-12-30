@@ -88,6 +88,7 @@ impl DurableControlPlane {
             replica: replica.map(|replica| replica.addr.clone()),
             hash_lo: primary.hash_lo,
             hash_hi: primary.hash_hi,
+            slot_offset: Some(primary.slot_offset),
         })
     }
 

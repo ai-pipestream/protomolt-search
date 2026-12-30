@@ -143,3 +143,16 @@ async fn a_leftover_that_is_given_up_is_reported() {
         std::fs::remove_dir_all(&data_dir).unwrap();
     }
 }
+
+/// The plane has the copy as not ready, as while its word index is built: the
+/// give-up is reported all the same.
+#[tokio::test]
+async fn a_give_up_of_a_copy_that_was_not_ready_is_reported() {
+    let (agent, plane) = agent("given-up-not-ready").await;
+    let data_dir = agent.inner.config.data_dir.clone();
+    let mut plan = two_copies_of(&["s0"]);
+    plan.replicas[0].ready = false;
+    give_up_copy(&data_dir, "", "s0").unwrap();
+    assert_eq!(round(&agent, &plane, &plan).await, [gone(&plan, true)]);
+    std::fs::remove_dir_all(&data_dir).unwrap();
+}

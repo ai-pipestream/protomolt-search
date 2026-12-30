@@ -192,7 +192,7 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
 /// a was compacted, so b's copy carries a's note on where its log came from. a
 /// restarts and takes a write, which renames its log. b reads that log and a
 /// dies before b asks how the renamed log came about: b reports the new name
-/// with no note, and takes the note once a answers again.
+/// with no note.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_renamed_log_carries_no_note_until_its_source_states_one() {
     let c = cluster("renamed-note", 1, 2, 4_000).await;

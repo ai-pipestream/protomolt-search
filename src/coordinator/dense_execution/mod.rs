@@ -10,6 +10,8 @@ mod provider;
 mod quality;
 mod resolve;
 mod transport;
+#[cfg(test)]
+mod without_vectors_tests;
 
 pub(crate) use transport::{plan_is_staged, DenseTransport};
 pub use transport::{BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT};
@@ -88,8 +90,9 @@ impl CoordinatorServiceImpl {
         let mut exec = DenseScanExecution::default();
         let mut regimes = crate::vector::FilterRegimeCounts::default();
         for &(shard, stats) in shard_stats {
-            let nonempty =
-                self.shard_is_nonempty(shard) || stats.is_some_and(|s| s.parts_total > 0);
+            let without = stats.is_some_and(ShardScanStats::states_no_vectors);
+            let nonempty = (self.shard_is_nonempty(shard) && !without)
+                || stats.is_some_and(|s| s.parts_total > 0);
             if nonempty {
                 exec.evidence.consulted_shards += 1;
             }
@@ -167,7 +170,8 @@ impl CoordinatorServiceImpl {
             {
                 continue;
             }
-            let nonempty = self.shard_is_nonempty(shard) || s.parts_total > 0;
+            let nonempty =
+                (self.shard_is_nonempty(shard) && !s.states_no_vectors()) || s.parts_total > 0;
             if nonempty {
                 exec.evidence.consulted_shards += 1;
                 if s.parts_total > 0 {
