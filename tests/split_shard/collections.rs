@@ -225,7 +225,7 @@ async fn an_interrupted_split_finishes_after_the_documented_moves() {
         result = ready.agent.run_once() => panic!("the split ended before the cut: {result:?}"),
         () = reached.notified() => {}
     }
-    ready.agent.stop();
+    stop_agent(&ready.agent, &["s0-0", "s0-1"]).await;
     let d = data_dir.display();
     sh(format!(
         "cd '{d}'\nmv collection/books/shards/* .\nmv collection/books/splits/s0 s0.split\n\

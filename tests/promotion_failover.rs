@@ -15,6 +15,10 @@ mod dir;
 #[path = "common/ingest.rs"]
 mod ingest;
 
+#[path = "common/stopped_agent.rs"]
+mod stopped_agent;
+use stopped_agent::stop_agent;
+
 #[path = "promotion_failover/support.rs"]
 mod support;
 
@@ -119,7 +123,7 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
         n.report_all().await.unwrap();
     }
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     assert_eq!(role(&plan, "s0", "b"), "primary");
@@ -190,7 +194,7 @@ async fn a_restarted_plane_does_not_replace_a_primary_that_stayed_up() {
     let service = ClusterControlService::new(plane).with_coordinator(coordinator.clone());
     service.publish_current_topology().unwrap();
     let control = serve_control(service).await;
-    b.stop();
+    stop_agent(&b, &["s0"]).await;
     let config = agent_config("b", c.dir.join("b-data"), &control, "http://b:1", 60_000);
     let b2 = NodeAgent::new(config, Vec::new());
     b2.report_disk(DISK.0, DISK.1);
@@ -227,7 +231,7 @@ async fn a_node_replaced_under_the_same_name_starts_a_log_no_copy_stands_in() {
     let b_record = plan.replicas.iter().find(|r| r.node_id == "b").unwrap();
     let b_clock = b_record.log_position.as_ref().unwrap().clock;
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     let node = NodeServiceImpl::open(shard_config(c.dir.join("a-new/shard")), None).unwrap();
     let addr = c.addrs_a[0].clone();
     let _server = serve_node_at(node.clone(), &addr).await;
@@ -273,7 +277,7 @@ async fn a_restarted_copy_keeps_its_place_and_takes_over_with_every_write() {
     let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
-    b.stop();
+    stop_agent(&b, &["s0"]).await;
     let b = c.placed_agent("b", 60_000).await;
     ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
@@ -285,7 +289,7 @@ async fn a_restarted_copy_keeps_its_place_and_takes_over_with_every_write() {
     let b_record = plan.replicas.iter().find(|r| r.node_id == "b").unwrap();
     assert_eq!(b_record.log_position.as_ref().unwrap().log_id, log);
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     assert_eq!(role(&plan, "s0", "b"), "primary", "{}", refusals(&plan));
@@ -350,7 +354,7 @@ async fn a_copy_behind_by_deletes_is_not_promoted() {
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     assert_ne!(role(&plan, "s0", "b"), "primary");
@@ -395,7 +399,7 @@ async fn the_copy_with_the_rows_since_a_compaction_takes_over() {
     assert_eq!(counts(&b.shard_addr("s0").unwrap()).await.2, live);
 
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     tokio::time::sleep(LEASE_ENDS).await;
     let plan = reconcile(&c.control).await;
     let positions: Vec<_> = (plan.replicas.iter())
