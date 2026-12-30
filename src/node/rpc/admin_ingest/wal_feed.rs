@@ -58,7 +58,7 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 }
 
 /// The records after a requested clock plus the watermark they were read under.
-struct WalPrefix {
+pub(crate) struct WalPrefix {
     generation: u64,
     log_id: String,
     high_watermark: u64,
@@ -114,11 +114,42 @@ fn spawn_wal_feed(
 }
 
 impl NodeServiceImpl {
+    /// Make the newest log generation on disk the one the next open
+    /// serves, before a split reads the log there. A cutover pending its
+    /// closing flush has a newer generation on disk that a restart rolls
+    /// back, so its closing flush runs now (an idle shard has no writer to
+    /// run it), and a stranded marker is refused as a WAL read refuses it.
+    /// Returns the directory of the generation the log is in, read under
+    /// the same lock: the split reads that one, not the newest on disk, so
+    /// a compaction that cuts over after this step is not followed. A later
+    /// compaction makes a new generation number, and the split's cursor on
+    /// this one is then refused, never answered from another log.
+    ///
+    /// Built only with the node agent, whose split calls it, and in tests.
+    #[cfg(any(feature = "net", test))]
+    pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
+        let pending = read_shard(&self.state).pending_compaction.is_some();
+        if pending {
+            self.flush_closing_cutover()?;
+        }
+        let guard = read_shard(&self.state);
+        if guard.pending_compaction.is_some() {
+            return Err(Status::failed_precondition(
+                "a compaction cutover is still pending its closing flush on this shard",
+            ));
+        }
+        self.check_no_stranded_marker(&guard)?;
+        let wal = guard.wal.as_ref().ok_or_else(|| {
+            Status::failed_precondition("this shard has no WAL; a split reads the log")
+        })?;
+        Ok(wal.dir().to_path_buf())
+    }
+
     /// Read the WAL records after `req.after_clock` up to the flush marker
     /// in force, and the health of the rows they describe, under one read
     /// lock. A crash now would cut the log back to that marker, so a reader
     /// never gets a record that its shard can lose.
-    fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
+    pub(crate) fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let guard = read_shard(&self.state);
         let wal = guard.wal.as_ref().ok_or_else(|| {
             Status::failed_precondition("this shard has no WAL; live catch-up is unavailable")
@@ -164,6 +195,8 @@ impl NodeServiceImpl {
         self.read_wal_prefix(req)
     }
 
+    /// The `ReadWal` call: stream the durable prefix after the caller's clock,
+    /// then a completion frame with the health of its rows.
     pub(in crate::node::rpc) async fn handle_read_wal(
         &self,
         request: Request<ReadWalRequest>,

@@ -46,6 +46,7 @@ mod entry;
 mod ids;
 mod lexical;
 mod pool;
+mod prefixes;
 mod prepare;
 mod prepare_dense;
 mod prepare_depth;
@@ -56,6 +57,7 @@ mod selection;
 
 pub(crate) use dense_targets::{plans_a_dense_leaf, require_dense_targets};
 pub(crate) use entry::execute;
+pub(crate) use prefixes::prefixes_of;
 pub(crate) use selection::required_filter;
 
 use tonic::Status;

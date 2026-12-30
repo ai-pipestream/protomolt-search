@@ -73,7 +73,8 @@ the text of a row deleted since. This holds for every fusion mode.
   shard, also one without a candidate, whether it still stands at its claim,
   since its share is in every score.
 - A search with a boost reads two sets of statistics, the text's and the
-  boost's. It pins the versions of its shards first, and everything it reads is
+  boost's, and one for [words by their beginning](prefix-terms.md) reads those
+  words before their statistics. Such a search pins the versions of its shards first, and everything it reads is
   of those. A composite `Query` does [the same](query-read-versions.md). Beside a
   relay or with a clustered vector provider no call can name rows, so the versions
   are read again at the end. When a shard moved, the search runs once more, and is

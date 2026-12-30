@@ -123,3 +123,5 @@ mod vector_bindings_and_compaction;
 mod vectors_after_documents;
 #[path = "mapped_ingest/wire_boundaries_and_utf8.rs"]
 mod wire_boundaries_and_utf8;
+#[path = "mapped_ingest/wrong_shard.rs"]
+mod wrong_shard;

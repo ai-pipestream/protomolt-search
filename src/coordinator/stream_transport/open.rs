@@ -100,6 +100,7 @@ impl<'a> StreamOpen<'a> {
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
                 left_out: asked.left_out,
+                ask_every_child: asked.every_child,
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
@@ -140,6 +141,8 @@ impl<'a> StreamOpen<'a> {
 struct ShardAsk {
     /// The nodes below the shard the request already goes on without.
     left_out: Vec<String>,
+    /// Whether a relay asks its children whatever the filter rules out.
+    every_child: bool,
     filter: Option<crate::pb::FilterExpr>,
     floor_share_ppm: Option<u32>,
 }
@@ -278,6 +281,7 @@ impl CoordinatorServiceImpl {
                 token,
                 ShardAsk {
                     left_out: self.left_out(shard),
+                    every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
                 },

@@ -68,14 +68,8 @@ impl CoordinatorServiceImpl {
             let routes = req
                 .shards
                 .into_iter()
-                .map(|shard| TopologyRoute {
-                    addr: crate::config::normalize_addr(shard.addr),
-                    replica: (!shard.replica.is_empty())
-                        .then(|| crate::config::normalize_addr(shard.replica)),
-                    hash_range: Some((shard.hash_lo, shard.hash_hi)),
-                    placement: shard.has_placement.then_some(shard.placement as i64),
-                })
-                .collect();
+                .map(published_route)
+                .collect::<Result<Vec<_>, Status>>()?;
             let tree = req
                 .placement
                 .as_ref()
@@ -128,4 +122,22 @@ impl CoordinatorServiceImpl {
         })
         .await
     }
+}
+
+/// A shard of a published topology. One without a first id is refused here,
+/// before the old topology is replaced: every write to the new one would be.
+fn published_route(shard: crate::pb::PublishedTopologyShard) -> Result<TopologyRoute, Status> {
+    let slot_offset = shard.slot_offset.ok_or_else(|| {
+        Status::invalid_argument(format!(
+            "the published shard {} states no slot_offset; routed writes are checked against it",
+            shard.addr
+        ))
+    })?;
+    Ok(TopologyRoute {
+        addr: crate::config::normalize_addr(shard.addr),
+        replica: (!shard.replica.is_empty()).then(|| crate::config::normalize_addr(shard.replica)),
+        hash_range: Some((shard.hash_lo, shard.hash_hi)),
+        placement: shard.has_placement.then_some(shard.placement as i64),
+        slot_offset: Some(slot_offset),
+    })
 }

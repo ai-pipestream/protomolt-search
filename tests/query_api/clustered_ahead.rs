@@ -316,3 +316,45 @@ async fn a_write_between_the_calls_of_a_search_refuses_at_most_that_search() {
         assert!(passed > 1, "{kind:?} asked shard 1 {passed} times");
     }
 }
+
+/// Whether an FP32 scan reads every row of the shards that are left is told by
+/// the rows a shard reaches over: a document behind a vector without one makes
+/// them one more than its vectors or its documents.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_exhaustive_fp32_query_sees_the_row_without_a_vector_of_a_shard_that_is_left() {
+    use pipestream_search::pb::{DenseExecutionMode, DensePrecisionRequest};
+    let fleet = Fleet::start("ahead-fp32").await;
+    let lost = Faults::default();
+    lost.take_down(tonic::Code::Unavailable);
+    let node = NodeServiceImpl::new(None, Default::default());
+    let (link, _guard) = serve_faulty_in_process(node, lost);
+    let coordinator = fleet.clustered().await.with_link(ADDRS[0], link);
+    let ask = || {
+        let request = QueryRequest {
+            k: N_DOCS as u32,
+            selection: Some(common::dense_selection(
+                "vec",
+                vector_of_the_last_row(),
+                DenseExecutionMode::Exhaustive as i32,
+                DensePrecisionRequest::Fp32 as i32,
+            )),
+            allow_partial_results: Some(true),
+            ..Default::default()
+        };
+        coordinator.query(Request::new(request))
+    };
+    let left = ask().await.unwrap().into_inner();
+    assert_eq!(left.status, QueryStatus::Warn as i32);
+    assert_eq!(left.hits.len(), RECORDED);
+    let mut node = fleet.links[1].clone();
+    add_vectors(&mut node, fleet.vectors[..DIM].to_vec()).await;
+    add_documents(&mut node, fleet.documents[..1].to_vec()).await;
+    let refused = ask().await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    let reason = format!(
+        "holds {} rows but the shard holds {}",
+        RECORDED + 1,
+        RECORDED + 2
+    );
+    assert!(refused.message().contains(&reason), "{refused}");
+}

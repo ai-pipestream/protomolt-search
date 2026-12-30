@@ -57,6 +57,7 @@ fn fixed_relay() -> RelayService {
             replica: None,
             hash_range: None,
             placement: None,
+            slot_offset: None,
         })
         .collect();
     let map = MapSnapshot {
@@ -292,6 +293,7 @@ async fn reads_of_one_childs_version_are_not_forwarded() {
 fn share(doc_count: u64, dfs: &[u32], known: bool, positions: bool) -> TermStatsResponse {
     TermStatsResponse {
         rows: None,
+        prefix_matches: Vec::new(),
         version_only: false,
         visibility_fingerprint: Vec::new(),
         visibility_columns_known: Vec::new(),
@@ -338,13 +340,14 @@ fn version_probes_refuse_legacy_mixed_or_nonempty_statistics() {
     let merged = merge_term_stats(&request, &[probe.clone(), probe.clone()]).unwrap();
     assert!(merged.version_only);
     assert_eq!(merged.doc_count, 0);
-    for case in 0..5 {
+    for case in 0..6 {
         let mut malformed = probe.clone();
         match case {
             0 => malformed.version_only = false,
             1 => malformed.doc_count = 1,
             2 => malformed.total_doc_length = 1,
             3 => malformed.doc_frequencies.push(0),
+            4 => malformed.prefix_matches.push(Default::default()),
             _ => malformed.field_stats.push(Default::default()),
         }
         assert_eq!(
@@ -465,6 +468,16 @@ fn health_merges_contiguous_children_and_refuses_gaps() {
         !merged.wal_clocked && merged.wal_generation == 0,
         "a relay has no WAL"
     );
+
+    // A document behind a vector without one: 100 of each, and 101 rows.
+    let behind = [report(0, 100, 101), report(101, 5, 5)];
+    assert_eq!(
+        merge_health("", &children, &behind).unwrap().document_slots,
+        106
+    );
+    // Documents that wait for their vectors, before vectors without documents.
+    let apart = merge_health("", &children, &[report(0, 0, 5), report(5, 6, 2)]).unwrap();
+    assert_eq!(apart.num_vectors.max(apart.document_slots), 11);
 
     let err = merge_health("", &children, &[report(0, 100, 100), report(105, 5, 5)]).unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);

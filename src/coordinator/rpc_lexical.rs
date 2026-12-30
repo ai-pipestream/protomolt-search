@@ -55,9 +55,33 @@ impl CoordinatorServiceImpl {
             fields.bm25(&req, user_filter.as_ref(), &projections)?;
         }
         let filter = self.visible_filter(user_filter)?;
-        let (mut response, shards_skipped) = self
-            .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
-            .await?;
+        let (projections, filter) = (&projections, filter.as_ref());
+        // The words that begin with a prefix are read before the statistics, with
+        // the versions. A `Query` has pinned those already.
+        let expands =
+            !req.prefixes.is_empty() || req.fields.iter().any(|field| !field.prefixes.is_empty());
+        let pins = expands && self.query_read_versions.is_none();
+        let req = &req;
+        let once = |reader: Self| async move {
+            let round = reader.execute_bm25_rpc(req, k, projections, filter);
+            round.await
+        };
+        let search = |reader: Self| async move {
+            match pins {
+                false => once(reader).await,
+                true => {
+                    let mask = reader.shard_mask(filter);
+                    let body = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+                    let fields = req.fields.iter().map(|field| {
+                        let spec = field.analysis.as_ref();
+                        (&field.field[..], spec, &field.prefixes[..])
+                    });
+                    let reader = reader.listing(std::iter::once(body).chain(fields));
+                    reader.at_one_version(mask.as_ref(), once).await
+                }
+            }
+        };
+        let (mut response, shards_skipped) = self.knowing_every_column(search).await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(fields) = &self.field_permissions {
             fields.disclose(&mut response)?;
