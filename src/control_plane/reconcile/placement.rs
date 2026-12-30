@@ -184,22 +184,20 @@ impl DurableControlPlane {
         Self::make_primary(state, shard_id, &promote);
     }
 
-    /// Make `node_id`'s copy of `shard_id` the primary and every other
-    /// copy a replica.
+    /// The copy on `node_id` is the primary of the shard from now on. The others were
+    /// made of the primary before it, and lack each row that this one takes.
     pub(in crate::control_plane) fn make_primary(
         state: &mut StoredState,
         shard_id: &str,
         node_id: &str,
     ) {
-        for held in state
-            .replicas
-            .values_mut()
-            .filter(|held| held.shard_id == shard_id)
-        {
-            held.role = if held.node_id == node_id {
-                StoredRole::Primary
-            } else {
-                StoredRole::Replica
+        let copies = state.replicas.values_mut();
+        for copy in copies.filter(|copy| copy.shard_id == shard_id) {
+            let leads = copy.node_id == node_id;
+            copy.is_of_an_earlier_primary = !leads;
+            copy.role = match leads {
+                true => StoredRole::Primary,
+                false => StoredRole::Replica,
             };
         }
         let key = replica_key(shard_id, node_id);
