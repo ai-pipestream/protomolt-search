@@ -49,8 +49,8 @@ use tonic::Status;
 
 #[cfg(feature = "tls")]
 use super::transport::{
-    Isolation, ListenerHost, PeerDirectory, PeerRejection, PeerRejections, RaftTransportService,
-    SnapshotRejections, TonicNetworkFactory, TransportLimits,
+    Isolation, ListenerHost, PeerDirectory, PeerRejection, PeerRejections, Pings,
+    RaftTransportService, SnapshotRejections, TonicNetworkFactory, TransportLimits,
 };
 #[cfg(feature = "tls")]
 use crate::security::{ClientTls, ServerTls};

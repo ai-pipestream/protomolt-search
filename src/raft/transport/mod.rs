@@ -21,6 +21,7 @@ mod stage;
 mod wire;
 
 use self::connections::Connections;
+pub(super) use self::connections::Pings;
 pub use self::directory::certificate_sha256;
 pub(crate) use self::network::classify;
 pub(crate) use self::stage::ListenerHost;

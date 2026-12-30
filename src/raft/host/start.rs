@@ -133,7 +133,7 @@ impl RaftHost {
             Arc::clone(&transport.directory),
             transport.client_tls,
             transport.limits.clone(),
-            config.peer_keepalive(),
+            config.peer_pings(),
             isolation.clone(),
             timing.clone(),
         );

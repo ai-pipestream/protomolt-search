@@ -150,10 +150,16 @@ impl HostConfig {
 
     /// A leader pings a silent peer after the time in which it would have to hear from
     /// that one to stay the leader, and gives the connection up after the longest one.
-    pub(super) fn peer_keepalive(&self) -> crate::http2::Keepalive {
-        crate::http2::Keepalive {
+    /// That of a snapshot is given up only after the time that a chunk may take.
+    #[cfg(feature = "tls")]
+    pub(in crate::raft) fn peer_pings(&self) -> Pings {
+        let given_up_after = |timeout_ms| crate::http2::Keepalive {
             interval: Duration::from_millis(self.election_timeout_min_ms),
-            timeout: Duration::from_millis(self.election_timeout_max_ms),
+            timeout: Duration::from_millis(timeout_ms),
+        };
+        Pings {
+            for_calls: given_up_after(self.election_timeout_max_ms),
+            for_snapshots: given_up_after(self.install_snapshot_timeout_ms),
         }
     }
 

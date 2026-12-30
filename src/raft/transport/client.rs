@@ -8,7 +8,7 @@ impl TonicNetworkFactory {
         directory: Arc<PeerDirectory>,
         client_tls: ClientTls,
         limits: TransportLimits,
-        keepalive: crate::http2::Keepalive,
+        pings: Pings,
         isolation: Isolation,
         timing: String,
     ) -> Self {
@@ -16,7 +16,7 @@ impl TonicNetworkFactory {
             shared: Arc::new(Shared {
                 node_id,
                 directory,
-                connections: Connections::new(client_tls, limits, keepalive),
+                connections: Connections::new(client_tls, limits, pings),
                 isolation,
                 timing: timing
                     .parse()

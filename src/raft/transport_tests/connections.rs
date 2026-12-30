@@ -1,8 +1,9 @@
-//! How often a node connects to a peer, counted by a proxy in front of that one.
+//! The connections of a node to a peer, seen by a proxy in front of that one.
 
 use super::*;
 use crate::http2::Keepalive;
-use crate::raft::transport::{Isolation, TonicNetworkFactory};
+use crate::raft::transport::{Isolation, Pings, TonicNetworkFactory};
+use crate::raft::ControlRaft;
 use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
 use openraft::raft::{InstallSnapshotRequest, VoteRequest};
 use openraft::{BasicNode, SnapshotMeta, Vote};
@@ -62,16 +63,37 @@ impl Proxy {
 }
 
 /// The networks of node 1, as the library asks for them.
-fn networks(cluster: &Cluster, keepalive: Keepalive) -> TonicNetworkFactory {
+fn networks(cluster: &Cluster, pings: Pings) -> TonicNetworkFactory {
     TonicNetworkFactory::new(
         1,
         Arc::clone(&cluster.directory),
         client_tls("node-1"),
         transport(1, &cluster.directory).limits,
-        keepalive,
+        pings,
         Isolation::default(),
         cluster_config().timing_agreement(),
     )
+}
+
+fn same_pings(on_both: Keepalive) -> Pings {
+    Pings {
+        for_calls: on_both,
+        for_snapshots: on_both,
+    }
+}
+
+/// A chunk of a snapshot of a term that is over, so node 2 answers with its own vote.
+fn old_chunk(bytes: usize) -> InstallSnapshotRequest<ControlRaft> {
+    InstallSnapshotRequest {
+        vote: Vote::new_committed(0, 1),
+        meta: SnapshotMeta {
+            snapshot_id: format!("0-{bytes}-{:064}", 0),
+            ..Default::default()
+        },
+        offset: 0,
+        data: vec![0; bytes],
+        done: false,
+    }
 }
 
 /// Node 2 refuses a vote for a term that is over, and that is an answer.
@@ -95,7 +117,7 @@ async fn short_calls_to_a_peer_share_one_connection() {
     let cluster = three_voters("one-connection").await;
     let peer = cluster.host(2).listen_addr().unwrap();
     let proxy = Proxy::before(peer).await;
-    let mut networks = networks(&cluster, Keepalive::default());
+    let mut networks = networks(&cluster, same_pings(Keepalive::default()));
     for _ in 0..5 {
         assert!(ask(&mut networks, proxy.addr, Duration::from_secs(10)).await);
     }
@@ -115,7 +137,7 @@ async fn short_calls_to_a_peer_share_one_connection() {
 async fn a_snapshot_does_not_go_over_the_connection_of_the_short_calls() {
     let cluster = three_voters("snapshot-connection").await;
     let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
-    let mut networks = networks(&cluster, Keepalive::default());
+    let mut networks = networks(&cluster, same_pings(Keepalive::default()));
     let limit = Duration::from_secs(10);
     let peer = BasicNode {
         addr: proxy.addr.to_string(),
@@ -124,21 +146,61 @@ async fn a_snapshot_does_not_go_over_the_connection_of_the_short_calls() {
     for connections in [1, 2, 2] {
         assert!(ask(&mut networks, proxy.addr, limit).await);
         assert_eq!(proxy.connections(), connections);
-        // Of a term that is over, so node 2 answers with its own vote.
-        let chunk = InstallSnapshotRequest {
-            vote: Vote::new_committed(0, 1),
-            meta: SnapshotMeta {
-                snapshot_id: format!("0-16-{:064}", 0),
-                ..Default::default()
-            },
-            offset: 0,
-            data: vec![0; 16],
-            done: false,
-        };
-        let answer = network.install_snapshot(chunk, RPCOption::new(limit)).await;
+        let answer = network.install_snapshot(old_chunk(16), RPCOption::new(limit));
+        let answer = answer.await;
         assert!(answer.unwrap().vote > Vote::new_committed(0, 1));
     }
     proxy.accepts.abort();
+    cluster.shutdown().await;
+}
+
+/// A line for one connection. It brings the peer this many bytes in a second, and the
+/// answers at once.
+async fn slow_line(peer: SocketAddr, rate: usize) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let passes_on = tokio::spawn(async move {
+        let (from, _) = listener.accept().await.unwrap();
+        let to = TcpStream::connect(peer).await.unwrap();
+        let (mut asks, mut hears) = from.into_split();
+        let (mut answers, mut takes) = to.into_split();
+        let there = async {
+            let mut part = vec![0; rate / 50];
+            while let Ok(read @ 1..) = asks.read(&mut part).await {
+                takes.write_all(&part[..read]).await.unwrap();
+                tokio::time::sleep(Duration::from_secs(1) * read as u32 / rate as u32).await;
+            }
+        };
+        let _ = tokio::join!(there, tokio::io::copy(&mut answers, &mut hears));
+    });
+    (addr, passes_on)
+}
+
+/// A ping waits behind the chunk that is on its way. On a slow line that is long after
+/// a peer that answers no short call would be given up. The connection has to last until
+/// the chunk itself takes too long, or each try would begin it anew and none would end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_line_brings_a_whole_chunk_over() {
+    let cluster = three_voters("slow-line").await;
+    let peer = cluster.host(2).listen_addr().unwrap();
+    // It takes about two seconds.
+    let (at, line) = slow_line(peer, 200_000).await;
+    let config = HostConfig {
+        election_timeout_min_ms: 50,
+        election_timeout_max_ms: 100,
+        install_snapshot_timeout_ms: 60_000,
+        ..cluster_config()
+    };
+    let mut networks = networks(&cluster, config.peer_pings());
+    let peer = BasicNode {
+        addr: at.to_string(),
+    };
+    let mut network = networks.new_client(2, &peer).await;
+    let option = RPCOption::new(Duration::from_millis(config.install_snapshot_timeout_ms));
+    let answer = network.install_snapshot(old_chunk(400_000), option).await;
+    assert!(answer.unwrap().vote > Vote::new_committed(0, 1));
+    line.abort();
     cluster.shutdown().await;
 }
 
@@ -150,7 +212,7 @@ async fn a_snapshot_does_not_go_over_the_connection_of_the_short_calls() {
 async fn a_peer_that_hangs_in_the_handshake_is_reached_again() {
     let cluster = three_voters("dead-handshake").await;
     let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
-    let mut networks = networks(&cluster, Keepalive::from_millis(50, 50));
+    let mut networks = networks(&cluster, same_pings(Keepalive::from_millis(50, 50)));
     for _ in 0..2 {
         let silent = proxy.connections() + 1;
         proxy.silent.send_replace(silent);
@@ -171,7 +233,7 @@ async fn a_peer_that_hangs_in_the_handshake_is_reached_again() {
 async fn a_dead_connection_to_a_peer_is_replaced() {
     let cluster = three_voters("dead-connection").await;
     let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
-    let mut networks = networks(&cluster, Keepalive::from_millis(50, 50));
+    let mut networks = networks(&cluster, same_pings(Keepalive::from_millis(50, 50)));
     assert!(ask(&mut networks, proxy.addr, Duration::from_secs(10)).await);
     proxy.silent.send_replace(1);
     let again =

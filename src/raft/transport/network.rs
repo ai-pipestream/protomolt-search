@@ -65,7 +65,7 @@ impl TonicNetwork {
     ) -> Result<&mut RaftTransportClient<Channel>, Rpc<E>> {
         self.check_target()?;
         if self.for_snapshots.is_none() {
-            let dialed = self.shared.connections.dial(&self.addr);
+            let dialed = self.shared.connections.for_snapshots(&self.addr);
             self.for_snapshots = Some(dialed.map_err(Self::unreachable)?);
         }
         Ok(self.for_snapshots.as_mut().expect("it was just dialed"))
