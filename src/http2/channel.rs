@@ -4,10 +4,12 @@ use std::error::Error;
 use std::future::poll_fn;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use http_body::Body as _;
 use hyper::rt;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tonic::body::Body;
 use tonic::codegen::http::{request::Parts, Request, Response, Uri};
 use tonic::codegen::{BoxFuture, Service, StdError};
@@ -20,6 +22,9 @@ mod body;
 mod dials;
 use body::{Back, Tracked, Way};
 use dials::{Dials, Failed, Seat};
+
+/// The header with the time limit of a call.
+const TIME_LIMIT: &str = "grpc-timeout";
 
 /// A channel to one peer, as tonic's own, but a dial that fails ends every call that
 /// waits for it.
@@ -36,7 +41,7 @@ use dials::{Dials, Failed, Seat};
 /// say that its peer had all of the limit, and a call that has joined it dials once more.
 ///
 /// A peer that closes a connection in good order names the requests that it has not taken.
-/// Those go out once more, on the next connection.
+/// Those go out once more, on the next connection, and have what is left of their time limit.
 ///
 /// A call that fails with `UNAVAILABLE` can have arrived, as with any channel: the next dial
 /// can succeed and take the request in the moment in which the call hears of the failure.
@@ -90,7 +95,8 @@ impl Service<Request<Body>> for Channel {
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        let (head, body) = request.into_parts();
+        let (mut head, body) = request.into_parts();
+        let ends = end_of(&head);
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {
@@ -106,12 +112,16 @@ impl Service<Request<Body>> for Channel {
                     Ended::Done(answer) => return answer,
                 };
                 // Nobody notices at once that a connection is closing, so it can get the request
-                // again. After that, the call has one more dial.
+                // again. A try that began after a new dial can't have gone to it, and is the last.
                 if first.is_some_and(|first| since > first || !back.is_closing) {
                     return Err(back.why);
                 }
                 first.get_or_insert_with(|| waiting.seat.dials.last());
                 body = back.body;
+                if let Some(ends) = ends {
+                    // tonic would give the next try the whole time again, and tell the peer so.
+                    leave(&mut head, ends.saturating_duration_since(Instant::now()));
+                }
                 // It waits without a break, so that nobody gives up a dial that is going on.
                 waiting = Waiting::on(Arc::clone(&waiting.seat.dials));
             }
@@ -149,7 +159,8 @@ impl Waiting {
 
     /// The request to send, which goes `back` if no connection takes it.
     fn sent(&self, head: &Parts, body: Body, back: oneshot::Sender<Back>) -> Request<Body> {
-        // An empty body stays one. `Body::new` would ask the tracked one for its end.
+        // Without a body, the head is the whole request, and the peer can have it. So it does
+        // not come back.
         let body = if body.is_end_stream() {
             self.seat.leave();
             body
@@ -228,6 +239,22 @@ impl Drop for Waiting {
     }
 }
 
+/// When a call ends by its own time limit.
+fn end_of(head: &Parts) -> Option<Instant> {
+    let limit = head.headers.get(TIME_LIMIT)?.to_str().ok()?;
+    Instant::now().checked_add(crate::relay::parsed_timeout(limit)?)
+}
+
+/// Let `head` say that its call has `left` of its time limit.
+fn leave(head: &mut Parts, left: Duration) {
+    let mut request = tonic::Request::new(());
+    request.set_timeout(left);
+    let mut headers = request.into_parts().0.into_headers();
+    if let Some(left) = headers.remove(TIME_LIMIT) {
+        head.headers.insert(TIME_LIMIT, left);
+    }
+}
+
 /// Whether no connection came up. A connection that takes no more calls fails them too.
 fn comes_from_a_dial(error: &transport::Error) -> bool {
     with_sources(error).any(|error| error.is::<ConnectError>())
@@ -282,3 +309,7 @@ mod tests;
 #[cfg(test)]
 #[path = "channel/refusal_tests.rs"]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "channel/closing_tests.rs"]
+mod closing_tests;
