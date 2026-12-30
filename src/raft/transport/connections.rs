@@ -52,11 +52,10 @@ impl Connections {
         let url = secure_url(addr, Some(&self.client_tls));
         let endpoint = Endpoint::from_shared(url).map_err(|e| format!("raft peer address: {e}"))?;
         let connect_timeout = Duration::from_millis(self.limits.connect_timeout_ms);
-        let endpoint = crate::http2::calling(endpoint, self.keepalive)
-            .connect_timeout(connect_timeout)
-            .tcp_nodelay(true);
+        let endpoint = crate::http2::calling(endpoint, self.keepalive);
         let endpoint = apply_client_tls(endpoint, Some(&self.client_tls))?;
-        Ok(RaftTransportClient::new(endpoint.connect_lazy())
+        let channel = crate::http2::dialing(endpoint, connect_timeout);
+        Ok(RaftTransportClient::new(channel)
             .max_decoding_message_size(self.limits.max_message_bytes)
             .max_encoding_message_size(self.limits.max_message_bytes))
     }
