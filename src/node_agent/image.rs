@@ -2,10 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::node::{NodeServiceImpl, StagedImage};
+use crate::node::{Becomes, NodeServiceImpl, StagedImage};
 use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, InstallSnapshotFromRequest, PlacementAction, ShardReplicaState};
 
+use super::began_anew::check_same_shard;
 use super::{NodeAgent, PlacedShard};
 
 /// Keeps clients out of a copy while another image goes over it. A row that
@@ -55,7 +56,7 @@ impl NodeAgent {
         node: &NodeServiceImpl,
     ) -> Result<(), String> {
         let shard_id = &action.shard_id;
-        let image = fetch_image(node, source).await?;
+        let image = self.image_for(node, source).await?;
         let is_counted_on = |placed: PlacedShard| {
             let record = self.record_here(shard_id, plan);
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
@@ -72,15 +73,7 @@ impl NodeAgent {
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
             // after this, no client has written to it before the image is there.
-            let refused = match self.plan().await {
-                Ok(now) if self.is_primary_of(shard_id, &now) => Some(format!(
-                    "the copy of shard {shard_id:?} here has become the primary; it keeps what it \
-                     has"
-                )),
-                Ok(now) => is_taken_back(action, &now),
-                Err(error) => Some(error),
-            };
-            if let Some(refused) = refused {
+            if let Err(refused) = self.check_is_still_wanted(action).await {
                 image.discard().await;
                 return Err(refused);
             }
@@ -95,7 +88,7 @@ impl NodeAgent {
         #[cfg(test)]
         self.before_install().await;
         // Refused under the shard's lock when the copy has been opened since.
-        node.install_image(image, turn)
+        node.install_image(image, Becomes::ACopy, turn)
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
         self.count_the_install().await;
@@ -125,6 +118,37 @@ impl NodeAgent {
             }
         })?;
         Ok(())
+    }
+
+    /// The image of `source` for the copy that `node` serves. A copy that has rows takes
+    /// none of a shard that began with another log.
+    async fn image_for(
+        &self,
+        node: &NodeServiceImpl,
+        source: &ShardReplicaState,
+    ) -> Result<StagedImage, String> {
+        let shard_id = &source.shard_id;
+        let image = fetch_image(node, source).await?;
+        if self.placed(shard_id).is_some_and(|placed| placed.installed) {
+            let first_log = &image.manifest.wal_first_log_id;
+            if let Err(refused) = check_same_shard(shard_id, node, first_log) {
+                image.discard().await;
+                return Err(refused);
+            }
+        }
+        Ok(image)
+    }
+
+    /// Ask the plane whether the image of `action` still has to go over the copy here.
+    async fn check_is_still_wanted(&self, action: &PlacementAction) -> Result<(), String> {
+        let shard_id = &action.shard_id;
+        let now = self.plan().await?;
+        if self.is_primary_of(shard_id, &now) {
+            return Err(format!(
+                "the copy of shard {shard_id:?} here has become the primary; it keeps what it has"
+            ));
+        }
+        is_taken_back(action, &now).map_or(Ok(()), Err)
     }
 
     /// Let the copy follow before an image goes over it, when `plan` may still

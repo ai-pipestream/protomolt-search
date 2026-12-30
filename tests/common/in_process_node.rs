@@ -14,6 +14,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
+use pipestream_search::http2::Channel;
 use pipestream_search::link::NodeLink;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -53,8 +54,8 @@ where
             }
         }
     });
-    let channel =
-        Endpoint::from_static("http://in-process.invalid").connect_with_connector_lazy(connector);
+    let endpoint = Endpoint::from_static("http://in-process.invalid");
+    let channel = Channel::over(endpoint, connector);
     (NodeLink::remote(channel), server)
 }
 

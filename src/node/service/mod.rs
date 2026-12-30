@@ -5,15 +5,21 @@ use crate::node::*;
 
 mod attach;
 mod builder;
+mod closed;
 mod fence;
 mod grants;
 mod hand_over;
+#[cfg(feature = "net")]
+mod lacks;
 mod layout_diagnostics;
 mod open;
 
+pub use self::closed::WhileOpen;
 pub(in crate::node) use self::fence::Brings;
 pub use self::grants::{HostTime, WriteGrants};
 pub use self::hand_over::Closing;
+#[cfg(feature = "net")]
+pub(crate) use self::lacks::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
@@ -32,6 +38,8 @@ pub struct NodeServiceImpl {
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
     pub(in crate::node) ingest_fence: Arc<tokio::sync::watch::Sender<fence::IngestFences>>,
+    /// Whether the shard answers calls at all ([`Self::close_for`]).
+    pub(in crate::node) closed: closed::Closed,
     /// What the stream brings that this handle serves, as far as a fence goes
     /// by it.
     pub(in crate::node) stream_brings: fence::Brings,
@@ -178,6 +186,7 @@ impl NodeServiceImpl {
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
+            closed: closed::Closed::default(),
             stream_brings: fence::Brings::Other,
             seal_lock: Arc::clone(&sealer.seal_lock),
             sealer,
@@ -334,10 +343,11 @@ impl NodeServiceImpl {
 
     /// Build the tonic server for this service with explicit decoding and
     /// encoding message size limits (see [`crate::MAX_MESSAGE_BYTES`]).
-    pub fn into_server(self, max_message_bytes: usize) -> NodeServiceServer<Self> {
-        NodeServiceServer::new(self)
+    pub fn into_server(self, max_message_bytes: usize) -> WhileOpen<NodeServiceServer<Self>> {
+        let server = NodeServiceServer::new(self.clone())
             .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
+            .max_encoding_message_size(max_message_bytes);
+        WhileOpen::of(&self, server)
     }
 
     /// A new provider image for `dim`: wrapped as the tail of a

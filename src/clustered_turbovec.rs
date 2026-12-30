@@ -23,10 +23,11 @@ mod imp {
     use std::pin::Pin;
     use std::sync::Arc;
 
+    use crate::http2::Channel;
     use tokio::sync::watch;
     use tokio_stream::wrappers::WatchStream;
     use tokio_stream::{Stream, StreamExt};
-    use tonic::transport::{Channel, Endpoint};
+    use tonic::transport::Endpoint;
     use tonic::{Request, Status};
     use turbovec_grpc::proto::coordinator_client::CoordinatorClient;
     use turbovec_grpc::proto::coordinator_server::Coordinator;
@@ -269,9 +270,12 @@ mod imp {
             let endpoint = Endpoint::from_shared(endpoint.to_string()).map_err(|error| {
                 format!("invalid TurboVec coordinator endpoint {endpoint:?}: {error}")
             })?;
-            let client = CoordinatorClient::new(endpoint.connect_lazy())
-                .max_decoding_message_size(max_message_bytes)
-                .max_encoding_message_size(max_message_bytes);
+            let client = CoordinatorClient::new(crate::http2::watching(
+                endpoint,
+                crate::http2::Keepalive::default().timeout,
+            ))
+            .max_decoding_message_size(max_message_bytes)
+            .max_encoding_message_size(max_message_bytes);
             Ok(Self {
                 transport: ClusteredTurboVecTransport::External(client),
             })

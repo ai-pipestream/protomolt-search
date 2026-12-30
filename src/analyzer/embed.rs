@@ -166,7 +166,7 @@ async fn remote_identity(
         bundle: None,
     };
     let (spec, _) = remote
-        .verify_model_handshake(&model_name, "", &any_bundle)
+        .verify_model_handshake(&model_name, &any_bundle)
         .await
         .map_err(|e| inspect_remote_client_err(&clean_addr, e))?;
     Ok(EmbedderIdentity {
@@ -229,7 +229,7 @@ async fn embed_remote(
         .or(uri_handshake.as_ref())
     {
         if hs.bundle.is_some() {
-            let result = remote.verify_model_handshake(&model_name, "", hs).await;
+            let result = remote.verify_model_handshake(&model_name, hs).await;
             invalidate_cached_model(&clean_addr, &model_name);
             result
                 .map_err(|e| inspect_remote_client_err(&clean_addr, e))?
@@ -254,13 +254,7 @@ async fn embed_remote(
         turbo_client::RemotePriority::Bulk
     };
     let (flat, dim) = remote
-        .embed_texts(
-            &model_name,
-            texts,
-            role.wire_name(),
-            Some(prio),
-            options.timeout,
-        )
+        .embed_texts(&model_name, texts, role, prio, options.timeout)
         .await
         .map_err(|e| inspect_remote_client_err(&clean_addr, e))?;
     if expected_dim != 0 && dim != expected_dim as usize {
@@ -275,7 +269,7 @@ async fn embed_remote(
 fn remote_for_generation(
     addr: &str,
     options: &RemoteCallOptions,
-) -> Result<(turbo_client::RemoteClient, u64), Status> {
+) -> Result<(super::RemoteClient, u64), Status> {
     loop {
         let generation = turbo_pool_generation();
         let remote = remote_client_for(addr, options)?;
@@ -324,7 +318,7 @@ fn invalidate_cached_model(addr: &str, model: &str) {
 async fn enforce_tofu_remote_model_handshake(
     clean_addr: &str,
     model_name: &str,
-    remote: &turbo_client::RemoteClient,
+    remote: &super::RemoteClient,
     generation: u64,
     timeout: Option<std::time::Duration>,
 ) -> Result<u32, Status> {
@@ -349,7 +343,7 @@ async fn enforce_tofu_remote_model_handshake(
 async fn verify_cached_model(
     entry: &ModelEntry,
     model_name: &str,
-    remote: &turbo_client::RemoteClient,
+    remote: &super::RemoteClient,
     generation: u64,
 ) -> Result<u32, Status> {
     let runtime = tokio::runtime::Handle::try_current()
@@ -369,10 +363,7 @@ async fn verify_cached_model(
         analysis: None,
         bundle: cached.fingerprint,
     };
-    match remote
-        .verify_model_handshake(model_name, "", &expected)
-        .await
-    {
+    match remote.verify_model_handshake(model_name, &expected).await {
         Ok((spec, fingerprint)) => {
             if fingerprint.sha256 != [0; 32] {
                 cached.dim = spec.dim;

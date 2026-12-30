@@ -1,7 +1,7 @@
 //! What the agent asks of the control plane beside its lease: the plan. And the
 //! state of a shard as the plane is to hear it.
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Request;
 
 use crate::pb::cluster_control_client::ClusterControlClient;
@@ -25,9 +25,9 @@ impl NodeAgent {
             tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(&addr))
                 .map_err(|e| format!("control address {addr}: {e}"))?
                 .tcp_nodelay(true);
-        let endpoint = crate::http2::calling(endpoint, self.inner.config.keepalive);
         let endpoint = crate::security::secure_endpoint(endpoint)?;
-        let client = ClusterControlClient::new(endpoint.connect_lazy())
+        let channel = crate::http2::watching(endpoint, self.inner.config.keepalive.timeout);
+        let client = ClusterControlClient::new(channel)
             .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
             .max_encoding_message_size(crate::MAX_MESSAGE_BYTES);
         *self.inner.control.lock().expect("control lock") = Some(client.clone());
@@ -131,6 +131,7 @@ impl NodeAgent {
             self.log_unranged(shard);
             return Ok(None);
         };
+        self.name_by_its_log(shard, plan)?;
         // From this report on the plane can give the shard to another node.
         shard.node.go_by_grants(&shard.shard_id, &self.inner.grants);
         let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
@@ -142,6 +143,9 @@ impl NodeAgent {
             .replicas
             .iter()
             .find(|record| record.shard_id == shard.shard_id && &record.node_id == node_id);
+        if self.close_if_begun_anew(shard, plan, &health)? {
+            return Ok(record.map(|record| self.without_its_rows(shard, record)));
+        }
         // The plane owns roles: a shard it has a record of reports the
         // role that record holds (a promotion or demotion happened
         // there); one it has never seen is a primary if configured, a
@@ -186,6 +190,7 @@ impl NodeAgent {
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
             log_position,
+            first_log_id: first_log_id_of(shard, &health),
             closed: String::new(),
             closed_for: self.closed_for(shard),
             asks_to_close_for: shard
@@ -215,6 +220,14 @@ impl NodeAgent {
     }
 }
 
+/// Which shard the copy is one of. Before its first image it is one of none, and without a
+/// log nobody can say.
+fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> Option<String> {
+    let waits = shard.placed.as_ref().is_some_and(|it| !it.installed);
+    let is_known = !waits && !health.wal_log_id.is_empty();
+    is_known.then(|| health.wal_first_log_id.clone())
+}
+
 /// How far the copy's log reaches. A primary states its own log tip; a
 /// placed replica the primary position its catch-up has applied through. A
 /// configured copy the plane made a replica follows no primary yet, so it
@@ -235,10 +248,5 @@ pub(super) fn log_position_of(
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
-    placed.filter(known).map(|placed| LogPosition {
-        wal_generation: placed.cursor_generation,
-        clock: placed.cursor_clock,
-        log_id: placed.cursor_log.clone(),
-        made_from: placed.cursor_log_made_from.clone().map(Into::into),
-    })
+    placed.filter(known).map(PlacedShard::cursor)
 }

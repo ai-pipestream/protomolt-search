@@ -132,6 +132,7 @@ impl NodeServiceImpl {
             wal_clocked: wal.is_some(),
             wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
             wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
+            wal_first_log_id: wal.map_or_else(String::new, |wal| wal.first_log_id().to_string()),
             document_slots,
             shard: Some(self.shard_identity()),
             open_rows,

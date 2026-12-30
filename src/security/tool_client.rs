@@ -126,16 +126,24 @@ impl ToolClient {
     }
 
     /// A channel to `addr` whose handshake is deferred to the first call.
-    pub fn channel(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
-        Ok(self.endpoint(addr)?.connect_lazy())
+    pub fn channel(&self, addr: &str) -> Result<crate::http2::Channel, String> {
+        let limit = crate::http2::Keepalive::default().timeout;
+        Ok(crate::http2::watching(self.endpoint(addr)?, limit))
     }
 
     /// A connected channel to `addr`.
-    pub async fn connect(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
-        self.endpoint(addr)?
-            .connect()
-            .await
-            .map_err(|e| format!("connect {}: {e}", self.url(addr)))
+    pub async fn connect(&self, addr: &str) -> Result<crate::http2::Channel, String> {
+        let channel = self.dial(addr).await;
+        channel.map_err(|e| format!("connect {}: {e}", self.url(addr)))
+    }
+
+    /// The same, with the error of the connection for a caller that looks into it.
+    pub async fn dial(
+        &self,
+        addr: &str,
+    ) -> Result<crate::http2::Channel, Box<dyn std::error::Error + Send + Sync>> {
+        let limit = crate::http2::Keepalive::default().timeout;
+        Ok(crate::http2::watched(self.endpoint(addr)?, limit).await?)
     }
 
     /// The interceptor that adds the bearer header to each call (a no-op
@@ -164,7 +172,7 @@ impl tonic::service::Interceptor for Bearer {
 /// The client type a tool holds for the coordinator's public surface: a
 /// channel with the bearer interceptor.
 pub type PublicChannel =
-    tonic::service::interceptor::InterceptedService<tonic::transport::Channel, Bearer>;
+    tonic::service::interceptor::InterceptedService<crate::http2::Channel, Bearer>;
 
 /// Read `--embedding-model=<name>` from the process arguments: the model
 /// a tool's query vectors came from. Every vector read names it and each

@@ -4,7 +4,7 @@
 /// `TurboVocabularyService::ImportCorpusStatistics`,
 /// compiling a deterministic `TCIDF001` corpus IDF artifact under `Bulk` priority.
 pub async fn export_corpus_statistics_to_kserve(
-    client: &turbo_client::RemoteClient,
+    client: &crate::analyzer::RemoteClient,
     language: &str,
     artifact_name: &str,
     doc_count: u64,
@@ -39,9 +39,7 @@ pub async fn export_corpus_statistics_to_kserve(
         });
     }
 
-    let mut vocab = client
-        .vocabulary_client()
-        .map_err(|e| crate::analyzer::remote_client_err_to_status(client, e))?;
+    let mut vocab = client.vocabulary()?;
     let req = client
         .prepare_request(
             tokio_stream::iter(frames),

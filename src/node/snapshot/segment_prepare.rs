@@ -188,7 +188,8 @@ impl PreparedSegments {
     }
 
     /// Start the log of a shard that gets this image, in `logs` and as the
-    /// generation after `previous`, whose records describe other contents.
+    /// generation after `previous`, whose records describe other contents. It
+    /// names the same first log.
     pub(super) fn start_log(
         &self,
         previous: &wal::WalManifest,
@@ -212,6 +213,7 @@ impl PreparedSegments {
         let mut manifest = wal_manifest(index, config, source_generation + 1, preexisting);
         manifest.bucket_bits = previous.bucket_bits;
         manifest.bucket_count = previous.bucket_count;
+        manifest.first_log_id = previous.first_log_id.clone();
         let mut log = WalWriter::create(logs, manifest)?;
         log.append(wal_record::Op::Snapshot(SnapshotMarker {
             source_generation,
