@@ -38,7 +38,7 @@ pub(super) fn inspect_remote_client_err(addr: &str, err: turbo_client::ClientErr
 
 #[cfg(feature = "net")]
 pub(crate) fn remote_client_err_to_status(
-    client: &turbo_client::RemoteClient,
+    client: &super::RemoteClient,
     err: turbo_client::ClientError,
 ) -> Status {
     inspect_remote_client_err(&client.config().endpoint, err)

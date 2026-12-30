@@ -133,10 +133,17 @@ impl ToolClient {
 
     /// A connected channel to `addr`.
     pub async fn connect(&self, addr: &str) -> Result<tonic::transport::Channel, String> {
+        let channel = self.dial(addr).await;
+        channel.map_err(|e| format!("connect {}: {e}", self.url(addr)))
+    }
+
+    /// The same, with the error of the connection for a caller that looks into it.
+    pub async fn dial(
+        &self,
+        addr: &str,
+    ) -> Result<tonic::transport::Channel, Box<dyn std::error::Error + Send + Sync>> {
         let limit = crate::http2::Keepalive::default().timeout;
-        crate::http2::dialed(self.endpoint(addr)?, limit)
-            .await
-            .map_err(|e| format!("connect {}: {e}", self.url(addr)))
+        Ok(crate::http2::dialed(self.endpoint(addr)?, limit).await?)
     }
 
     /// The interceptor that adds the bearer header to each call (a no-op

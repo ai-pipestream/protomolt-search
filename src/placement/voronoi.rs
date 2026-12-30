@@ -32,7 +32,7 @@ pub struct VoronoiTrainingSpec {
 /// `Bulk` priority.
 #[cfg(feature = "net")]
 pub async fn train_voronoi_centroids_on_kserve(
-    client: &turbo_client::RemoteClient,
+    client: &crate::analyzer::RemoteClient,
     spec: &VoronoiTrainingSpec,
     flat_samples: &[f32],
     finish_deadline_us: u64,
@@ -76,9 +76,7 @@ pub async fn train_voronoi_centroids_on_kserve(
         });
     }
 
-    let mut vocab = client
-        .vocabulary_client()
-        .map_err(|e| crate::analyzer::remote_client_err_to_status(client, e))?;
+    let mut vocab = client.vocabulary()?;
     let req = client
         .prepare_request(
             tokio_stream::iter(frames),
@@ -181,7 +179,7 @@ impl VoronoiRouter {
     /// `TCENT001` artifact into a ready-to-route [`VoronoiRouter`].
     #[cfg(feature = "net")]
     pub async fn train_and_load_from_kserve(
-        client: &turbo_client::RemoteClient,
+        client: &crate::analyzer::RemoteClient,
         spec: &VoronoiTrainingSpec,
         flat_samples: &[f32],
         finish_deadline_us: u64,
@@ -194,9 +192,7 @@ impl VoronoiRouter {
             train_voronoi_centroids_on_kserve(client, spec, flat_samples, finish_deadline_us)
                 .await?;
         let timeout = crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?;
-        let mut vocab = client
-            .vocabulary_client()
-            .map_err(|e| tonic::Status::from_error(Box::new(e)))?;
+        let mut vocab = client.vocabulary()?;
         let dl_req = client
             .prepare_request(
                 DownloadVocabularyRequest {

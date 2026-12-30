@@ -30,7 +30,7 @@ use crate::vocab::VocabularyListener;
 /// prepares requests for it, the service stub, and the per-RPC deadline.
 pub(super) struct RemoteLink<'a> {
     pub(super) addr: &'a str,
-    pub(super) remote: &'a turbo_client::RemoteClient,
+    pub(super) remote: &'a super::RemoteClient,
     pub(super) client: &'a mut AnalysisServiceClient<Channel>,
     pub(super) timeout: Option<Duration>,
 }
@@ -43,19 +43,6 @@ pub(super) struct SessionRequest<'a> {
     pub(super) vocab: Option<&'a Arc<VocabularyListener>>,
 }
 
-/// The analysis service stub over `remote`'s pooled channel.
-pub(super) fn analysis_client(
-    remote: &turbo_client::RemoteClient,
-) -> Result<AnalysisServiceClient<Channel>, Status> {
-    let ch = remote
-        .pool()
-        .channel(remote.config())
-        .map_err(client_err_to_status)?;
-    Ok(AnalysisServiceClient::new(ch)
-        .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
-        .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
-}
-
 pub(super) async fn analyze_document_remote(
     addr: &str,
     text: &str,
@@ -64,7 +51,7 @@ pub(super) async fn analyze_document_remote(
     options: &RemoteCallOptions,
 ) -> Result<AnalyzedDoc, Status> {
     let remote = remote_client_for(addr, options)?;
-    let mut client = analysis_client(&remote)?;
+    let mut client = remote.analysis()?;
     let session = wire::WireSessionOptions {
         spec: spec.cloned(),
         layers,

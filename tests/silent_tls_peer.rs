@@ -24,6 +24,10 @@ use tonic::transport::server::Router;
 
 #[path = "common/dir.rs"]
 mod dir;
+#[path = "silent_tls_peer/operators.rs"]
+mod operators;
+#[path = "silent_tls_peer/text_analysis.rs"]
+mod text_analysis;
 use dir::{tempdir, TestDir};
 
 /// How long a peer may say nothing here.
@@ -137,12 +141,12 @@ async fn a_coordinator_reaches_its_node_again() {
     assert_eq!(gate.silent.load(Ordering::SeqCst), 0);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_node_reaches_the_control_plane_again() {
+/// A node that has not called its control plane yet.
+async fn node_of_a_gated_plane(tag: &str) -> (Gate, NodeAgent, TestDir) {
     let plane = DurableControlPlane::in_memory(ControlPolicy::default());
     let service = ClusterControlService::new(plane).into_server(1 << 20);
     let gate = Gate::before(|mut server| server.add_service(service), 1).await;
-    let dir = tempdir("silent-tls-agent");
+    let dir = tempdir(tag);
     let config = NodeAgentConfig {
         node_id: "a".into(),
         control_addr: gate.addr.clone(),
@@ -164,7 +168,18 @@ async fn a_node_reaches_the_control_plane_again() {
         keepalive: KEEPALIVE,
     };
     let agent = NodeAgent::new(config, Vec::new());
+    (gate, agent, dir)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_reaches_the_control_plane_again() {
+    let (gate, agent, _dir) = node_of_a_gated_plane("silent-tls-agent").await;
     reached("the node", || async { agent.register().await.is_ok() }).await;
+    assert_eq!(gate.silent.load(Ordering::SeqCst), 0);
+    agent.stop();
+
+    let (gate, agent, _dir) = node_of_a_gated_plane("silent-tls-plan").await;
+    reached("the plan", || async { agent.plan().await.is_ok() }).await;
     assert_eq!(gate.silent.load(Ordering::SeqCst), 0);
     agent.stop();
 }

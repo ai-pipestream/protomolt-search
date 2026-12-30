@@ -35,7 +35,7 @@ pub enum RerankBackend {
     #[cfg(feature = "net")]
     Remote {
         /// Pooled remote `turbo-kserve` client.
-        client: Box<turbo_client::RemoteClient>,
+        client: Box<crate::analyzer::RemoteClient>,
         /// `TURBO_TASK_RERANK` bundle name served on `turbo-kserve`.
         rerank_model: String,
         /// Optional `TURBO_TASK_EMBED` bundle name for pooled/MaxSim highlights.
