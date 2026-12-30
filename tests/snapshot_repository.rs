@@ -265,11 +265,19 @@ async fn install(
         InstallSnapshotFromRequest {
             source: Some(source),
             expected_manifest_sha256: expected_sha.to_string(),
-            bearer_token: String::new(),
-            accept_record_loss: false,
+            ..Default::default()
         },
     )
     .await
+}
+
+fn with_the_token(url: String, expected_sha: &str) -> InstallSnapshotFromRequest {
+    InstallSnapshotFromRequest {
+        source: Some(Source::Url(url)),
+        expected_manifest_sha256: expected_sha.to_string(),
+        bearer_token: "repository-token".into(),
+        ..Default::default()
+    }
 }
 
 /// A source shard: seeded, DOCS rows, flushed twice into two segments.
@@ -751,12 +759,7 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
     // the client resumes with a Range request; the install equals.
     let installed = install_snapshot_from(
         &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("{base}/"))),
-            expected_manifest_sha256: export.manifest_sha256.clone(),
-            bearer_token: "repository-token".into(),
-            accept_record_loss: false,
-        },
+        with_the_token(format!("{base}/"), &export.manifest_sha256),
     )
     .await
     .unwrap();
@@ -769,17 +772,9 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
     assert_eq!(counts(&health(&target).await), want_counts);
     assert_eq!(signature(&target).await, want);
     // A repository that is not there, and a scheme that is not a source.
-    let error = install_snapshot_from(
-        &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("{base}/missing"))),
-            expected_manifest_sha256: String::new(),
-            bearer_token: "repository-token".into(),
-            accept_record_loss: false,
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = install_snapshot_from(&target, with_the_token(format!("{base}/missing"), ""))
+        .await
+        .unwrap_err();
     assert!(error.message().contains("HTTP 404"), "{}", error.message());
     let error = install(&target, Source::Url("ftp://nas/repo".into()), "")
         .await
