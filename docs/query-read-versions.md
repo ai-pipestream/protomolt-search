@@ -100,8 +100,9 @@ these probes do not establish a new cross-provider snapshot guarantee.
 
 `TermStatsRequest.version_only = true` requires empty terms and fields. Nodes
 return only their version, the row counts it stands for, canonical visibility
-fingerprint and column-known flags, with `TermStatsResponse.version_only = true`. Corpus counts and lengths
-are zero and statistics shares are empty. The node does not walk rows, postings
+fingerprint and column-known flags, with `TermStatsResponse.version_only = true`,
+and the words that begin with each of the `prefixes` the request names. Corpus counts and lengths
+are zero and statistics shares are empty. Without `prefixes` the node does not walk rows, postings
 or tombstones for this probe, and can report its version during a bulk build;
 that does not make the unfinished build searchable.
 

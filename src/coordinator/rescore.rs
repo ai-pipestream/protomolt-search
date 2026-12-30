@@ -109,7 +109,6 @@ impl CoordinatorServiceImpl {
                 "BM25 rescore needs the complete statistics read set",
             ));
         }
-        let candidates = by_shard;
         let mut by_shard = by_shard.clone();
         let ruled_out = self.ruled_out.as_deref();
         let all = self.document_visibility.is_some() || !score_stages.is_empty();
@@ -126,11 +125,7 @@ impl CoordinatorServiceImpl {
         let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
         let unasked = self.check_unasked_shards(ruled_out, claims);
         let ((found, known, away), ()) = tokio::try_join!(scored, unasked)?;
-        self.known_without(known.map(|()| found), away, |reader| async move {
-            let round = reader.bm25_rescore_round(lexical, claims, candidates, score_stages);
-            round.await
-        })
-        .await
+        self.known_without(known.map(|()| found), away)
     }
 
     /// The candidates' scores with each asked shard's time and scored rows, and

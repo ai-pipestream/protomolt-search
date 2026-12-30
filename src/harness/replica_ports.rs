@@ -9,6 +9,8 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::sync::Mutex;
 
+use crate::listener::end_listening;
+
 /// Where the first run begins.
 const FIRST: u16 = 10_240;
 
@@ -40,12 +42,16 @@ pub fn replica_listen() -> SocketAddr {
 }
 
 /// The guard of the run that begins at `first`, if all of its ports are free.
-/// Whoever has the guard is the only one to look at the others.
+/// Whoever has the guard is the only one to look at the others. Each of these listeners
+/// is ended by name: a child process that starts meanwhile can have a copy of the
+/// socket, and the shard that opens there next would find the port taken.
 fn free_run(first: u16) -> Option<TcpListener> {
     let guard = TcpListener::bind((Ipv4Addr::LOCALHOST, first)).ok()?;
     let is_free = |port: u16| {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
-            && UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
+        TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok_and(|it| {
+            end_listening(&it);
+            true
+        }) && UdpSocket::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
     };
     (first + 1..first + RUN).all(is_free).then_some(guard)
 }

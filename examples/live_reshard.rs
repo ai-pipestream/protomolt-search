@@ -49,37 +49,38 @@ fn usage() -> &'static str {
      live_reshard cutover --state=FILE --coordinator=URL --publish-map=FILE"
 }
 
-/// `init`: capture the installed children's tips at the source cutoff and
-/// write the live-reshard state.
+/// The children named in the map at `path`, and the generation it states.
+fn children_in(path: &Path) -> Result<(u64, Vec<LiveChild>), String> {
+    let map = pipestream_search::config::load_shard_map(path)?;
+    let child = |shard: pipestream_search::config::ShardMapShard| {
+        let (hash_lo, hash_hi) = shard
+            .hash_lo
+            .zip(shard.hash_hi)
+            .ok_or("every child needs hash_lo and hash_hi")?;
+        let slot_offset = shard.slot_offset.ok_or("every child needs slot_offset")?;
+        Ok(LiveChild {
+            addr: pipestream_search::config::normalize_addr(shard.addr),
+            replica: shard.replica.map(pipestream_search::config::normalize_addr),
+            hash_lo,
+            hash_hi,
+            slot_offset,
+            base_vectors: 0,
+            base_document_slots: 0,
+            applied_vectors: 0,
+            applied_documents: 0,
+        })
+    };
+    let children: Result<_, String> = map.shards.into_iter().map(child).collect();
+    Ok((map.generation, children?))
+}
+
+/// Record the source and the children at the baseline's cutoff.
 async fn init() -> Result<(), Box<dyn std::error::Error>> {
     let source = pipestream_search::config::normalize_addr(option("source")?);
-    let cutoff_path = option("cutoff")?;
-    let cutoff: CutoffFile = toml::from_str(&std::fs::read_to_string(&cutoff_path)?)?;
+    let cutoff: CutoffFile = toml::from_str(&std::fs::read_to_string(option("cutoff")?)?)?;
     let live_map = pipestream_search::config::load_shard_map(Path::new(&option("shard-map")?))?;
     let (hash_lo, hash_hi) = pipestream_search::replication::source_range_in(&live_map, &source)?;
-    let children_map =
-        pipestream_search::config::load_shard_map(Path::new(&option("children-map")?))?;
-    let children = children_map
-        .shards
-        .into_iter()
-        .map(|shard| {
-            let (hash_lo, hash_hi) = shard
-                .hash_lo
-                .zip(shard.hash_hi)
-                .ok_or("every child needs hash_lo and hash_hi")?;
-            Ok(LiveChild {
-                addr: pipestream_search::config::normalize_addr(shard.addr),
-                replica: shard.replica.map(pipestream_search::config::normalize_addr),
-                hash_lo,
-                hash_hi,
-                slot_offset: shard.slot_offset,
-                base_vectors: 0,
-                base_document_slots: 0,
-                applied_vectors: 0,
-                applied_documents: 0,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    let (generation, children) = children_in(Path::new(&option("children-map")?))?;
     let source = LiveSource {
         addr: source,
         hash_lo,
@@ -93,7 +94,7 @@ async fn init() -> Result<(), Box<dyn std::error::Error>> {
     let state = pipestream_search::replication::initialize_live_reshard(
         source,
         live_map.generation,
-        children_map.generation,
+        generation,
         children,
     )
     .await?;

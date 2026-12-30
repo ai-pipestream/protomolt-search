@@ -89,6 +89,8 @@ impl FailedCopy {
 pub(in crate::coordinator) struct ShardCall {
     mark: ShardMark,
     deadline: tokio::time::Instant,
+    /// What has run out at the deadline, for the error of a silent shard.
+    limit: &'static str,
     /// The request leaves the shard alone, so the call is not made.
     left_alone: bool,
 }
@@ -116,7 +118,8 @@ impl ShardCall {
         let answer = match tokio::time::timeout_at(self.deadline, call).await {
             Ok(answer) => answer.map(Response::into_inner),
             Err(_) => Err(Status::deadline_exceeded(format!(
-                "{what} exceeded the shard timeout"
+                "{what} exceeded {}",
+                self.limit
             ))),
         };
         self.mark.noted(answer)
@@ -124,30 +127,6 @@ impl ShardCall {
 }
 
 impl CoordinatorServiceImpl {
-    /// `result`, unless the shards that answered do not know a column the
-    /// request names: one that is `away` may. When the request left a shard
-    /// alone, `again` makes the call once more with that shard asked too;
-    /// otherwise the shard's error stands.
-    pub(super) async fn known_without<T, Again>(
-        &self,
-        result: Result<T, Status>,
-        away: Option<Status>,
-        again: impl FnOnce(Self) -> Again,
-    ) -> Result<T, Status>
-    where
-        Again: Future<Output = Result<T, Status>>,
-    {
-        match (result, away) {
-            (Err(error), Some(away)) if error.code() == tonic::Code::InvalidArgument => {
-                match self.asking_the_silent() {
-                    Some(reader) => Box::pin(again(reader)).await,
-                    None => Err(away),
-                }
-            }
-            (result, _) => result,
-        }
-    }
-
     /// A unary call to `shard` that waits until `deadline`.
     pub(in crate::coordinator) fn shard_call(
         &self,
@@ -157,6 +136,12 @@ impl CoordinatorServiceImpl {
         ShardCall {
             mark: self.shard_mark(shard),
             deadline,
+            limit: match &self.request_scope {
+                Some(scope) if scope.ends_the_budget(deadline) => {
+                    "the time the request had for its shards"
+                }
+                _ => "the shard timeout",
+            },
             left_alone: false,
         }
     }

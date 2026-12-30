@@ -431,7 +431,12 @@ above the bound is reported to the library as too large so it halves the
 batch, and a single entry above it is a named refusal. Each RPC carries the
 library's hard deadline; a connect failure or refused connection is
 `Unreachable`, a deadline is `Timeout`, and any other status is a network
-error. `Isolation` (tests and the `fault-injection` feature) makes a node
+error. `connect_timeout_ms` covers the TCP connect and the TLS handshake, so a
+peer that hangs between the two is dialed again. An open connection that brings
+nothing is pinged after `election_timeout_min_ms` and given up after
+`election_timeout_max_ms` more. The connection for snapshots waits
+`install_snapshot_timeout_ms` for the answer, because a ping waits behind the
+chunk that is being sent. `Isolation` (tests and the `fault-injection` feature) makes a node
 refuse every RPC to and from chosen peers in both directions.
 
 ## Membership

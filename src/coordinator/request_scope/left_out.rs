@@ -28,6 +28,15 @@ impl ScopeState {
 }
 
 impl RequestScope {
+    /// A fan-out of this request asks fewer shards than there are, by its filter.
+    pub(crate) fn rules_shards_out(&self) {
+        self.state().ruled_shards_out = true;
+    }
+
+    pub(crate) fn ruled_shards_out(&self) -> bool {
+        self.state().ruled_shards_out
+    }
+
     /// Count the shards at `targets` as missing from the start: the caller
     /// of this relay already goes on without them. Their health is not
     /// marked, since nothing was asked of them.

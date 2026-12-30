@@ -78,8 +78,10 @@ async fn a_fast_replica_answers_for_a_slow_streamed_primary() {
     let told = after(HEDGE_MS, streamed(&coordinator, &fleet, 5_000)).await;
     fleet.faults.heal();
     assert_eq!(replica_calls(&fleet), asked + 1, "the replica raced once");
-    // A copy that won a race is not a failover: no row is missing.
-    assert_eq!(told, well, "the whole answer, no row twice");
+    // A copy that won a race is not a failover, and is named: it could lack rows.
+    let named = vec![QueryIssueReason::ReplicaAnswered as i32];
+    let expected = (QueryStatus::Warn as i32, well.1, well.2, named);
+    assert_eq!(told, expected, "the whole answer, no row twice");
 }
 
 #[tokio::test(start_paused = true)]

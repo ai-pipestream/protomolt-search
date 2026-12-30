@@ -88,21 +88,37 @@ pub(super) async fn sorted_fleet() -> Fleet {
 
 /// The fleet as the children of one relay, which knows the placement.
 async fn below_a_relay(fleet: &Fleet) -> CoordinatorServiceImpl {
-    below_a_patient_relay(fleet, FanoutLimits::default().version_check_timeout).await
+    below_a_relay_of(
+        placed_over(&fleet.links),
+        FanoutLimits::default().version_check_timeout,
+    )
+    .await
 }
 
 /// The same with a relay that gives the version check `wait`.
-async fn below_a_patient_relay(fleet: &Fleet, wait: Duration) -> CoordinatorServiceImpl {
+pub(super) async fn below_a_relay_of(
+    below: CoordinatorServiceImpl,
+    wait: Duration,
+) -> CoordinatorServiceImpl {
+    beside_a_relay_of(below, wait, NodeLink::local(node(2000, None).await)).await
+}
+
+/// A coordinator over such a relay and the shard `beside` it.
+pub(super) async fn beside_a_relay_of(
+    below: CoordinatorServiceImpl,
+    wait: Duration,
+    beside: NodeLink,
+) -> CoordinatorServiceImpl {
     let limits = FanoutLimits {
         shard_timeout: Duration::from_millis(SHARD_TIMEOUT_MS.into()),
         version_check_timeout: wait,
         ..Default::default()
     };
-    let below = placed_over(&fleet.links).with_limits(limits);
+    let below = below.with_limits(limits);
     let (relay, _service, _server) = harness::start_relay_over(below).await;
     let relay = tonic::transport::Channel::from_shared(relay).unwrap();
     let relay = NodeLink::remote(relay.connect().await.unwrap());
-    cold_over(&[relay, NodeLink::local(node(2000, None).await)], true)
+    cold_over(&[relay, beside], true)
 }
 
 pub(super) const DIRECT: [Search; 7] = [
@@ -249,7 +265,7 @@ async fn a_search_beside_a_relay_checks_the_counts_of_a_ruled_out_shard() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_relay_answers_within_its_callers_time_beside_a_frozen_child() {
     let fleet = sorted_fleet().await;
-    let service = below_a_patient_relay(&fleet, 4 * SOON).await;
+    let service = below_a_relay_of(placed_over(&fleet.links), 4 * SOON).await;
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         let search = HybridSearchRequest {
             filter: BLUE.into(),

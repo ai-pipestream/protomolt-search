@@ -15,6 +15,7 @@ mod closing_read_tests;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
+mod every_column;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
@@ -92,6 +93,7 @@ mod vector_fanout;
 #[cfg(test)]
 mod vector_field_read_tests;
 mod vector_rows;
+mod written_shards;
 
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
@@ -384,8 +386,12 @@ pub struct CoordinatorServiceImpl {
     /// pinned its versions, each with the counts remembered of it then. It asks
     /// them nothing more that it can do without.
     unheard: Option<Arc<Vec<Option<crate::stats_cache::HeldCounts>>>>,
-    /// Set for a call that needs what only one of those shards may know.
-    asks_the_silent: bool,
+    /// The words this request lists from the shards' dictionaries, read with the
+    /// versions it pins.
+    prefix_lookups: Arc<lexical_stats::PrefixLookups>,
+    /// Set for a run that asks the shards the filter rules out too: one of them
+    /// may have a column that no other shard knows.
+    asks_every_shard: bool,
     /// The version checks that go on after their search gave them up.
     late_versions: crate::version_check::LateVersions,
     document_visibility: Option<crate::pb::DocumentVisibility>,
@@ -429,6 +435,9 @@ pub struct CoordinatorServiceImpl {
     /// Inclusive stable-key ranges parallel to `node_addrs`. Empty for the
     /// legacy explicitly addressed topology.
     hash_ranges: Vec<Option<(u64, u64)>>,
+    /// Each shard's first id as the map states it, parallel to `node_addrs`;
+    /// empty when nothing states them.
+    slot_offsets: Vec<Option<u64>>,
     /// Placement codes parallel to `node_addrs` and their validated tree
     /// (`Empty` and `None` when unplaced).
     placement_codes: Vec<Option<i64>>,

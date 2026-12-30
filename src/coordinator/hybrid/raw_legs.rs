@@ -164,6 +164,7 @@ fn scan_stats(summary: &crate::pb::StreamSearchSummary) -> ShardScanStats {
         parts_enumerated: summary.parts_enumerated,
         parts_scanned: summary.parts_scanned,
         parts_staged: summary.parts_staged,
+        without_vectors: summary.without_vectors,
         ..Default::default()
     }
 }

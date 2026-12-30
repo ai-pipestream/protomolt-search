@@ -13,13 +13,26 @@ impl NodeServiceImpl {
         visibility: Option<&crate::pb::DocumentVisibility>,
         as_of: Option<&crate::pb::RowsAsOf>,
     ) -> Result<crate::pb::SuggestTermsResponse, Status> {
+        let guard = read_shard(&self.state);
+        let read = guard.rows_for(as_of, 0, &[], self.config.slot_offset)?;
+        self.scan_dictionary_at((&guard, &read), field, prefix, cap, visibility)
+    }
+
+    /// As [`Self::scan_dictionary`], over the rows `read` of a shard the caller
+    /// holds.
+    pub(in crate::node) fn scan_dictionary_at(
+        &self,
+        (guard, read): (&ShardState, &RowsRead),
+        field: &str,
+        prefix: &str,
+        cap: usize,
+        visibility: Option<&crate::pb::DocumentVisibility>,
+    ) -> Result<crate::pb::SuggestTermsResponse, Status> {
         if prefix.is_empty() {
             return Err(Status::invalid_argument("a term prefix must be non-empty"));
         }
         let scope = crate::visibility::VisibilityScope::new(visibility)?;
         let filter = visibility.and_then(|view| view.filter.as_ref());
-        let guard = read_shard(&self.state);
-        let read = guard.rows_for(as_of, 0, &[], self.config.slot_offset)?;
         let (_, columns_known) = filter_known_flags(guard.bm25.as_ref(), &[], filter);
         let mut response = crate::pb::SuggestTermsResponse {
             visibility_fingerprint: scope.fingerprint().to_vec(),
@@ -42,7 +55,7 @@ impl NodeServiceImpl {
             let (_, allow, _) = resolve_shard_filters(
                 Some(store),
                 None,
-                read.documents(&guard),
+                read.documents(guard),
                 ShardFilterInputs {
                     geo: &[],
                     regions: &[],

@@ -259,6 +259,7 @@ impl CoordinatorServiceImpl {
             let request = crate::pb::FilterBitmapRequest {
                 visibility: self.document_visibility.clone(),
                 geo_filters: filters.geo.clone(),
+                ask_every_child: self.asks_every_shard,
                 filter: Self::shard_filter_tree(filters, mask, shard),
                 built_from: Some(self.clustered_built_from.as_ref().clone()),
             };

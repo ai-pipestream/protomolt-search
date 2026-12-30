@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use tonic::{Code, Request, Response, Status};
 
+use super::last_message::StreamMessage;
 use super::registry::{code_index, COMPLETE, ERRORS, FIRST_RESPONSE, IN_FLIGHT, REQUESTS};
 use super::routes::{Route, REQUEST_ROUTES};
 
@@ -128,9 +129,10 @@ where
 /// stream comes back wrapped in [`Timed`], which records the
 /// `first_response` phase when the first message is handed to the
 /// transport and the `complete` phase (plus the error row and the
-/// in-flight departure) at the stream's terminal event: exhaustion, a
-/// terminal `Err`, or the stream being dropped unread. A refusal
-/// before the stream opens records both phases at once.
+/// in-flight departure) at the stream's terminal event: its last message
+/// ([`StreamMessage`]), exhaustion, a terminal `Err`, or the stream being
+/// dropped before. A refusal before the stream opens records both phases
+/// at once.
 pub async fn timed_stream<R, S, F, Fut>(
     route: Route,
     request: Request<R>,
@@ -185,6 +187,7 @@ impl<S> Timed<S> {
 impl<S, M> tokio_stream::Stream for Timed<S>
 where
     S: tokio_stream::Stream<Item = Result<M, Status>> + Unpin,
+    M: StreamMessage,
 {
     type Item = S::Item;
 
@@ -193,7 +196,12 @@ where
         let next = Pin::new(&mut this.inner).poll_next(cx);
         if let Some(ticket) = this.ticket.as_mut() {
             match &next {
-                Poll::Ready(Some(Ok(_))) => ticket.first_response(),
+                Poll::Ready(Some(Ok(message))) => {
+                    ticket.first_response();
+                    if message.is_last() {
+                        ticket.finish(Code::Ok);
+                    }
+                }
                 Poll::Ready(Some(Err(status))) => ticket.finish(status.code()),
                 Poll::Ready(None) => ticket.finish(Code::Ok),
                 Poll::Pending => {}

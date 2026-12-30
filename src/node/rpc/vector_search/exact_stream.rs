@@ -186,6 +186,7 @@ fn build_exact_stream_summary(
         parents_colocated: false,
         rows_version: Vec::new(),
         data_version: Vec::new(),
+        without_vectors: false,
     }
 }
 
@@ -262,6 +263,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    terminal.without_vectors = guard.holds_no_vectors();
     terminal.rows_version = guard.rows_version()?;
     terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
     Ok((terminal, identities))

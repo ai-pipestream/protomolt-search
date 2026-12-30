@@ -150,6 +150,7 @@ impl NodeAgent {
             source: split.source.addr.clone(),
             source_hash_lo: split.action.hash_lo,
             source_hash_hi: split.action.hash_hi,
+            source_slot_offset: Some(split.source.node.shard_identity().slot_offset),
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
             source_log_id: cutoff.log_id,

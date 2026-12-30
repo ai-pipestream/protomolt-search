@@ -29,6 +29,22 @@ fn check_hash_tiling(mut ranges: Vec<(u64, u64, usize)>, scope: &str) -> Result<
     Ok(())
 }
 
+impl TopologyRoute {
+    /// Whether `other` describes the same route, where one of the two may
+    /// leave the first id out.
+    pub(crate) fn agrees_with(&self, other: &Self) -> bool {
+        let stated = Self {
+            slot_offset: self.slot_offset.or(other.slot_offset),
+            ..self.clone()
+        };
+        stated
+            == Self {
+                slot_offset: other.slot_offset.or(self.slot_offset),
+                ..other.clone()
+            }
+    }
+}
+
 /// The routes a shard map file names, as a coordinator reads them: one
 /// per entry in map order, addresses normalized. A map whose stated id
 /// ranges overlap is refused.
@@ -53,6 +69,7 @@ pub fn shard_map_routes(map: &crate::config::ShardMap) -> Result<Vec<TopologyRou
                 replica: entry.replica.clone().map(normalize_addr),
                 hash_range,
                 placement: entry.placement.map(|code| code as i64),
+                slot_offset: entry.slot_offset,
             })
         })
         .collect()
@@ -72,8 +89,9 @@ pub fn check_shard_map(map: &crate::config::ShardMap) -> Result<(), String> {
     .map(|_| ())
 }
 
-/// No two entries' stated id ranges overlap. An entry is named by its
-/// position and address; its replica serves the same range.
+/// No two entries' stated id ranges overlap, and none states an end without
+/// a start. An entry is named by its position and address; its replica serves
+/// the same range.
 fn check_slot_ranges(map: &crate::config::ShardMap) -> Result<(), String> {
     let names: Vec<String> = map
         .shards
@@ -81,16 +99,22 @@ fn check_slot_ranges(map: &crate::config::ShardMap) -> Result<(), String> {
         .enumerate()
         .map(|(shard, entry)| format!("shard map entry {shard} ({})", entry.addr))
         .collect();
-    let ranges: Vec<crate::slot_range::StatedRange<'_>> = map
-        .shards
-        .iter()
-        .zip(&names)
-        .map(|(entry, shard)| crate::slot_range::StatedRange {
-            shard,
-            slot_offset: entry.slot_offset,
-            slot_limit: entry.slot_limit,
-        })
-        .collect();
+    let mut ranges = Vec::with_capacity(names.len());
+    for (entry, shard) in map.shards.iter().zip(&names) {
+        match (entry.slot_offset, entry.slot_limit) {
+            (Some(slot_offset), slot_limit) => ranges.push(crate::slot_range::StatedRange {
+                shard,
+                slot_offset,
+                slot_limit,
+            }),
+            (None, Some(limit)) => {
+                return Err(format!(
+                    "{shard} states slot_limit {limit} without the slot_offset its ids start at"
+                ))
+            }
+            (None, None) => {}
+        }
+    }
     crate::slot_range::check_disjoint(&ranges)
 }
 
@@ -108,6 +132,7 @@ pub(in crate::coordinator) fn build_topology(
     };
     check_placement_codes(&routes, placement.as_deref())?;
     check_route_addresses(&routes)?;
+    check_first_ids(&routes)?;
     check_hash_ranges(&routes, placement.as_deref())?;
     Ok(CoordinatorTopology {
         generation,
@@ -115,6 +140,25 @@ pub(in crate::coordinator) fn build_topology(
         routes,
         placement,
     })
+}
+
+/// No two shards state the same first id: they would hand out the same ids,
+/// and a call meant for one of them could be answered by the other.
+fn check_first_ids(routes: &[TopologyRoute]) -> Result<(), String> {
+    let mut seen = std::collections::HashMap::new();
+    for (shard, route) in routes.iter().enumerate() {
+        let Some(slot_offset) = route.slot_offset else {
+            continue;
+        };
+        if let Some(other) = seen.insert(slot_offset, shard) {
+            return Err(format!(
+                "topology shards {other} ({}) and {shard} ({}) both start at id {slot_offset}; no \
+                 two shards hold the same ids",
+                routes[other].addr, route.addr
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Every shard names a leaf of the tree and every leaf has a shard, or the
