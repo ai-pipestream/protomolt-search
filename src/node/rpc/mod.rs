@@ -95,7 +95,7 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<crate::pb::CheckBackendRowsResponse>, Status> {
         beside(
             self.rows_coming_back(),
-            self.handle_check_backend_rows(request),
+            self.handle_check_backend_rows(self.meant_here(request)?),
         )
         .await
     }
