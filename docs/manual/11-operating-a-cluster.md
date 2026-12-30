@@ -93,8 +93,9 @@ Useful settings:
 - `--stream-search` (default true) has shards stream the rows above a shared
   cutoff for single vector searches; `false` asks each shard for one answer.
   Results are identical.
-- `--stream-hnsw` (default false) does the same for searches that walk an HNSW
-  graph, where streaming measured slower. It needs `--stream-search`.
+- `--stream-hnsw` (default true) does the same for searches that walk an HNSW
+  graph, whose shards then widen their unsettled walks together. It needs
+  `--stream-search`; `false` asks each shard for one answer.
 - `--bm25-stream` (default true) uses the coordinator-owned lexical candidate
   stream; `false` is the exact unary A/B route.
 - `--max-message-mib` (default 256) caps gRPC messages in both directions.

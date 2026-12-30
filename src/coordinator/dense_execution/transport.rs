@@ -18,10 +18,10 @@ pub const STREAM_SEARCH_BY_DEFAULT: bool = true;
 pub const BM25_STREAM_BY_DEFAULT: bool = true;
 
 /// Whether a streaming coordinator streams HNSW walks too (`--stream-hnsw`).
-/// Off: on the same rows a streamed walk took 1.7 to 3.2 times as long as one
-/// answer per shard. The builder, the server and the embedded engine start
-/// from it.
-pub const STREAM_HNSW_BY_DEFAULT: bool = false;
+/// On: the shards widen their unsettled walks together, and a streamed walk
+/// is the faster route from `k = 100` on (`docs/hnsw.md`). The builder, the
+/// server and the embedded engine start from it.
+pub const STREAM_HNSW_BY_DEFAULT: bool = true;
 
 /// The transport a dense selection runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

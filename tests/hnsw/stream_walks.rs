@@ -112,3 +112,44 @@ async fn walks_stream_only_when_asked_to_and_exhaustive_scans_always_do() {
     coordinator.search(Request::new(every_row)).await.unwrap();
     assert_eq!(calls.since(), (0, 1));
 }
+
+/// A coordinator built without any HNSW setting streams graph walks and
+/// offers the shards to widen together. One that answers once per shard
+/// still widens a walk that has not settled, as the streamed walk does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_without_hnsw_settings_streams_walks_and_widens_them() {
+    use super::widen_together::{ask, search, shard};
+    let shards = [
+        shard("default_path", 0, None).await,
+        shard("default_path", 1, None).await,
+    ];
+    let addrs: Vec<String> = shards.iter().map(|shard| shard.addr.clone()).collect();
+    let coordinator = identified_coordinator(addrs.clone());
+    const QUERIES: u64 = 20;
+    for q in 0..QUERIES {
+        assert_eq!(search(&coordinator, ask(q, K)).await.hits.len(), K as usize);
+    }
+    for (i, shard) in shards.iter().enumerate() {
+        let faults = &shard.faults;
+        assert_eq!(faults.calls("SearchShard"), 0, "shard {i}");
+        assert_eq!(faults.calls("StreamSearch"), QUERIES as usize, "shard {i}");
+        let starts = faults.starts();
+        let offered = starts.iter().filter(|start| start.widen_together.is_some());
+        assert_eq!(offered.count(), starts.len(), "shard {i}");
+    }
+    let request = dense_request(&ask(0, K).vector, K, DenseExecutionMode::Balanced);
+    let receipt = query(&coordinator, request).await.unwrap().dense_execution;
+    let receipt = receipt.unwrap();
+    let shape = (receipt.shape(), receipt.unary_reason());
+    assert_eq!(
+        shape,
+        (DenseExecutionShape::Streaming, DenseUnaryReason::Unspecified)
+    );
+
+    let single = identified_coordinator(addrs).with_stream_search(false);
+    let mut widened = 0;
+    for q in 0..QUERIES {
+        widened += usize::from(search(&single, ask(q, K)).await.beam_doublings > 0);
+    }
+    assert!(widened > 0, "no single-reply walk widened");
+}
