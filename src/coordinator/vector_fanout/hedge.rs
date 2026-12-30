@@ -69,6 +69,10 @@ pub(in crate::coordinator) async fn run_shard_with_hedge(
 ) -> Result<ShardAnswered, Status> {
     let deadline = ctx.terms.deadline();
     let admitted = ctx.admission.is_some();
+    let ctx = ShardQueryCtx {
+        until: (!admitted).then_some(deadline),
+        ..ctx
+    };
     let failed = FailedCopy::default();
     let attempt = async {
         let (first, copy, second) = match copies {

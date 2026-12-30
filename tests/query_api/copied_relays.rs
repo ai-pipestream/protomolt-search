@@ -47,9 +47,9 @@ async fn lost_by_both_copies(search: Search) {
 }
 
 /// A child is silent in both copies of a relay. The answer lacks that child alone, and
-/// comes without a third run that waits for it again.
+/// comes after one wait for it at each copy.
 #[test]
-fn a_child_silent_in_both_copies_costs_less_than_three_timeouts() {
+fn a_child_silent_in_both_copies_is_waited_for_once_at_each() {
     let ways = [(false, false), (false, true), (true, false), (true, true)];
     let cells = SEARCHES.map(|search| ways.map(|way| (search, way)));
     each_by_its_own_clock(cells.as_flattened(), |(search, way)| {
@@ -72,7 +72,7 @@ async fn silent_in_both_copies(search: Search, (stream, warm): (bool, bool)) {
     let answer = answer.expect(&case);
     let without_it = ((1, 1), search.rows_of(1));
     assert_eq!((answer.shards, answer.rows.len()), without_it, "{case}");
-    assert!(waited < TIMEOUT * 3, "{case}: {waited:?}");
+    assert!(waited < TIMEOUT * 9 / 4, "{case}: {waited:?}");
 }
 
 /// A relay lost a child, and its replica refuses every call because of the state it is in,

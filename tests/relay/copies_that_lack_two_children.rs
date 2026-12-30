@@ -80,11 +80,18 @@ const LOST: [(&[usize], &[usize], &[usize]); 6] = [
     (&[2], &[3], &[0, 1, 3, 4]),
 ];
 
-/// Both copies of a relay lack children, and the answer has the rows of all that the
-/// better one has left, also when the coordinator never heard how many shards the relay
-/// stands for.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn of_two_relays_that_lack_children_the_one_with_more_left_is_in_the_answer() {
+/// Five shards: the first two behind a relay of their own, the others behind one that has
+/// a copy, over other copies of the same shards.
+struct Fleet {
+    vectors: Vec<f32>,
+    copies: [[Faults; SHARDS]; 2],
+    relays: [String; 2],
+    copy: String,
+    limits: FanoutLimits,
+    _nodes: Vec<Box<dyn std::any::Any + Send>>,
+}
+
+async fn fleet(limits: FanoutLimits) -> Fleet {
     let vectors = unit_vectors(4 * SHARDS, DIM, 0x510_0399);
     let copies: [[Faults; SHARDS]; 2] = Default::default();
     let mut nodes = Vec::new();
@@ -95,42 +102,103 @@ async fn of_two_relays_that_lack_children_the_one_with_more_left_is_in_the_answe
         }
     }
     let addrs = |copy: usize| nodes.iter().skip(copy).step_by(2).map(|(addr, _)| addr);
-    let partial = |over: CoordinatorServiceImpl| {
-        let limits = FanoutLimits::default();
-        over.with_limits(limits).with_allow_partial_results(true)
+    let relay = |of: Vec<String>| {
+        let below = CoordinatorServiceImpl::new(of).with_limits(limits);
+        start_relay_over(below.with_allow_partial_results(true))
     };
-    let relay = |of: Vec<String>| start_relay_over(partial(CoordinatorServiceImpl::new(of)));
-    let (first, _, _first) = relay(addrs(0).take(2).cloned().collect()).await;
-    let (last, _, _last) = relay(addrs(0).skip(2).cloned().collect()).await;
-    let (copy, _, _copy) = relay(addrs(1).skip(2).cloned().collect()).await;
-    let heal = || copies.iter().flatten().for_each(Faults::heal);
+    let (first, _, one) = relay(addrs(0).take(2).cloned().collect()).await;
+    let (last, _, two) = relay(addrs(0).skip(2).cloned().collect()).await;
+    let (copy, _, three) = relay(addrs(1).skip(2).cloned().collect()).await;
+    Fleet {
+        vectors,
+        copies,
+        relays: [first, last],
+        copy,
+        limits,
+        _nodes: vec![Box::new((one, two, three))],
+    }
+}
+
+impl Fleet {
+    /// What is wrong with the answer when `spoil` was done to the shards `one` of the
+    /// relay and `other` of its copy, and the shards `left` are to be in it.
+    async fn wrong(
+        &self,
+        by: By,
+        (stream, heard): (bool, bool),
+        (one, other, left): (&[usize], &[usize], &[usize]),
+        spoil: fn(&Faults),
+    ) -> Option<String> {
+        let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
+        let over = over(self.relays.to_vec(), stream)
+            .with_limits(self.limits)
+            .with_allow_partial_results(true)
+            .with_bm25_stream(stream)
+            .with_replicas(vec![None, Some(self.copy.clone())]);
+        if heard {
+            let whole = by.ask(&over, &self.vectors).await.expect(&case);
+            assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
+        }
+        for (faults, lost) in self.copies.iter().zip([one, other]) {
+            lost.iter().for_each(|shard| spoil(&faults[*shard]));
+        }
+        let answer = by.ask(&over, &self.vectors).await;
+        self.copies.iter().flatten().for_each(Faults::heal);
+        let rows = left.iter().map(|shard| 4 * *shard as u64);
+        let rows = rows.flat_map(|first| first..first + 4).collect();
+        let count = left.len() as u32;
+        let expected = (rows, (count, SHARDS as u32 - count));
+        let right = answer.as_ref().is_ok_and(|answer| *answer == expected);
+        (!right).then(|| format!("{case}: {answer:?}"))
+    }
+}
+
+/// Both copies of a relay lack children, and the answer has the rows of all that the
+/// better one has left, also when the coordinator never heard how many shards the relay
+/// stands for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn of_two_relays_that_lack_children_the_one_with_more_left_is_in_the_answer() {
+    let fleet = fleet(FanoutLimits::default()).await;
+    let down = |faults: &Faults| faults.take_down(Code::Unavailable);
     let mut wrong = Vec::new();
     for by in [By::Vector, By::Words, By::Both] {
-        for (stream, heard) in [(false, false), (false, true), (true, false), (true, true)] {
-            for (one, other, left) in LOST {
-                let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
-                let over = partial(over(vec![first.clone(), last.clone()], stream))
-                    .with_bm25_stream(stream)
-                    .with_replicas(vec![None, Some(copy.clone())]);
-                if heard {
-                    let whole = by.ask(&over, &vectors).await.expect(&case);
-                    assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
-                }
-                for (faults, lost) in copies.iter().zip([one, other]) {
-                    let lost = lost.iter().map(|shard| &faults[*shard]);
-                    lost.for_each(|faults| faults.take_down(Code::Unavailable));
-                }
-                let answer = by.ask(&over, &vectors).await;
-                heal();
-                let rows = left.iter().map(|shard| 4 * *shard as u64);
-                let rows = rows.flat_map(|first| first..first + 4).collect();
-                let count = left.len() as u32;
-                let expected = (rows, (count, SHARDS as u32 - count));
-                if !answer.as_ref().is_ok_and(|answer| *answer == expected) {
-                    wrong.push(format!("{case}: {answer:?}"));
-                }
+        for way in [(false, false), (false, true), (true, false), (true, true)] {
+            for lost in LOST {
+                wrong.extend(fleet.wrong(by, way, lost, down).await);
             }
         }
     }
     assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+/// The same with children that say nothing. The relay asked first waits for one, and its
+/// copy still says in time what it has.
+async fn lost_to_silence(by: By) {
+    let limits = FanoutLimits {
+        shard_timeout: std::time::Duration::from_secs(2),
+        ..Default::default()
+    };
+    let fleet = fleet(limits).await;
+    let mut wrong = Vec::new();
+    for way in [(false, false), (true, true)] {
+        for lost in [LOST[2], LOST[4]] {
+            wrong.extend(fleet.wrong(by, way, lost, Faults::freeze).await);
+        }
+    }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vector_search_has_what_the_better_of_two_relays_with_silent_children_has() {
+    lost_to_silence(By::Vector).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_word_search_has_what_the_better_of_two_relays_with_silent_children_has() {
+    lost_to_silence(By::Words).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrid_search_has_what_the_better_of_two_relays_with_silent_children_has() {
+    lost_to_silence(By::Both).await;
 }

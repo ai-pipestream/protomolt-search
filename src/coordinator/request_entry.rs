@@ -54,8 +54,7 @@ impl FanoutTerms {
     /// How long a wait on a shard that starts now may last, in milliseconds, as
     /// a relay is told of it.
     pub(in crate::coordinator) fn wait_ms(&self) -> u32 {
-        let now = tokio::time::Instant::now();
-        as_timeout_ms(self.deadline().saturating_duration_since(now))
+        ms_until(self.deadline())
     }
 
     /// Whether the request may go on without the shard that returned
@@ -88,6 +87,12 @@ impl FanoutTerms {
             admission.fail(error.clone());
         }
     }
+}
+
+/// How long a wait that starts now and ends at `deadline` lasts, in milliseconds, as a
+/// relay is told of it.
+pub(in crate::coordinator) fn ms_until(deadline: tokio::time::Instant) -> u32 {
+    as_timeout_ms(deadline.saturating_duration_since(tokio::time::Instant::now()))
 }
 
 /// `wait` as a request states a time limit: one that is over is stated as the

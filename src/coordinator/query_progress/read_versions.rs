@@ -58,18 +58,22 @@ async fn read_version_hedged(
     let Some(replica) = replica else {
         return Ok((primary.await?, None));
     };
+    let asked_last = |replica, mut request: TermStatsRequest| {
+        request.caller_timeout_ms = failed.time_left_ms(request.caller_timeout_ms);
+        read_version(replica, request)
+    };
     let Some(delay) = hedge_delay else {
         return match primary.await {
             Ok(read) => Ok((read, None)),
-            Err(error) => replica_read(pair, read_version(replica, request), error).await,
+            Err(error) => replica_read(pair, asked_last(replica, request), error).await,
         };
     };
     match tokio::time::timeout(delay, &mut primary).await {
         Ok(Ok(read)) => return Ok((read, None)),
-        Ok(Err(error)) => return replica_read(pair, read_version(replica, request), error).await,
+        Ok(Err(error)) => return replica_read(pair, asked_last(replica, request), error).await,
         Err(_) => {}
     }
-    let mut replica = Box::pin(read_version(replica, request));
+    let mut replica = Box::pin(asked_last(replica, request));
     tokio::select! {
         result = &mut primary => match result {
             Ok(read) => Ok((read, None)),
@@ -140,7 +144,7 @@ impl CoordinatorServiceImpl {
             let started = std::time::Instant::now();
             let read = async move {
                 // The shard's two copies have this one clock.
-                let failed = FailedCopy::default();
+                let failed = FailedCopy::until(Some(deadline));
                 let pair = (shard, &failed);
                 let attempt = read_version_hedged(pair, primary, replica, request, hedge_delay);
                 let late = || failed.timed_out(shard as u32, version_read_timed_out());
