@@ -363,9 +363,14 @@ fn lost(issues: &[QueryIssue]) -> Vec<String> {
         QueryIssueReason::ShardTimeout,
         QueryIssueReason::ResourceExhausted,
     ];
-    // The copy that a search began with is no shard that the answer lacks.
+    // These tell of the other copy of a shard, which the answer has.
+    let of_copies = [
+        QueryIssueReason::StartedOver,
+        QueryIssueReason::ReplicaFailover,
+        QueryIssueReason::ReplicaAnswered,
+    ];
     let leaf = |issue: &&QueryIssue| {
-        issue.target.contains("shard-") && issue.reason() != QueryIssueReason::StartedOver
+        issue.target.contains("shard-") && !of_copies.contains(&issue.reason())
     };
     let mut lost: Vec<String> = issues
         .iter()
