@@ -228,14 +228,13 @@ impl NodeAgent {
         shard.node.let_new_rows_in();
         let reopened = shard.node.keeps_clients_out(MOVES);
         if reopened {
+            // open_again has told the plane, as the primary in its own log.
             self.open_again(shard, plan).await?;
+            self.lead(shard).await?;
+            return Ok(true);
         }
-        if !reopened {
-            // open_again has told the plane already, with the same report.
-            let mut turn = self.turn().await;
-            self.report_before_leading(&mut turn, shard, plan).await?;
-        }
-        Ok(self.lead(shard).await? || reopened)
+        let mut turn = self.turn().await;
+        self.lead_reported(&mut turn, shard, plan).await
     }
 
     /// Whether the primary is closed for clients now. While a row lacks its vector
@@ -266,11 +265,27 @@ impl NodeAgent {
         }
     }
 
+    /// [`Self::lead`], after the plane has heard the copy as the primary in its
+    /// own log ([`Self::report_before_leading`]). Every way a copy here comes
+    /// to lead goes through this: a promotion, a forced one, a move's hand-over
+    /// and a split's children. A copy that leads already reports nothing new,
+    /// and one that a move had closed has reported in `open_again`.
+    pub(super) async fn lead_reported(
+        &self,
+        turn: &mut super::reports::Turn<'_>,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
+        self.report_before_leading(turn, shard, plan).await?;
+        self.lead(shard).await
+    }
+
     /// The copy here is the primary one. From now on it can have rows that no other
     /// has, so its node writes that down before it lets clients in; what an image
     /// or a catch-up writes after that does not say otherwise, because it goes by
     /// the turn that this ends. Whether the copy followed another before. The
-    /// caller holds the shard's [`super::roles::Role`].
+    /// caller holds the shard's [`super::roles::Role`]. Production paths call it
+    /// through [`Self::lead_reported`]; a test opens a copy without a plane.
     pub(super) async fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
         let placed = self.placed(&shard.shard_id);
         let followed = placed

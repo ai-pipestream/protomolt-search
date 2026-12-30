@@ -339,3 +339,28 @@ async fn a_split_that_stops_with_its_fence_up_goes_on_behind_it() {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// The children report as primaries in their own logs before they take a row
+/// from clients, as every copy that comes to lead does. The plane's record of
+/// each places it in that log before the next report.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_children_report_their_own_logs_before_they_take_rows() {
+    let dir = directory("children-report");
+    let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+    let running = before_the_split(&dir, Home::Configuration, &mut plane).await;
+    running.agent.run_once().await.unwrap();
+    let plan = plane.reconcile().await;
+    for id in CHILDREN {
+        let addr = running.agent.shard_addr(id).unwrap();
+        let mut child = NodeServiceClient::connect(addr).await.unwrap();
+        let health = child.health(crate::pb::HealthRequest {}).await.unwrap();
+        let record = plan.replicas.iter().find(|it| it.shard_id == id).unwrap();
+        let at = record
+            .log_position
+            .as_ref()
+            .expect("a child states its log");
+        assert_eq!(at.log_id, health.into_inner().wal_log_id, "{id}");
+    }
+    running.stop().await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

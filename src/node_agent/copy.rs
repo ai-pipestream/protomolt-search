@@ -316,12 +316,15 @@ impl NodeAgent {
             "node {:?}: replica {:?} bootstrapped from {} (action {})",
             self.inner.config.node_id, action.shard_id, source_addr, action.action_id
         );
-        // The writes of the shard wait for this. The completion has told the
-        // plane where the copy's log stands, so no report comes first here.
+        // The writes of the shard wait for this. The completion was built while
+        // the copy followed, so it placed the copy in the source's log: the copy
+        // reports its own log as the primary first, as after a promotion. If
+        // the plane does not hear it, the shard takes no rows, and the lead
+        // loop tries again.
         let shard = self.served(&action.shard_id);
         let shard = shard.filter(|_| self.is_primary_of(&action.shard_id, &plan));
         if let Some(shard) = shard.filter(|_| role.admits(&plan, self)) {
-            self.lead(&shard).await?;
+            self.lead_reported(turn, &shard, &plan).await?;
             role.decided(&plan);
         }
         Ok(())

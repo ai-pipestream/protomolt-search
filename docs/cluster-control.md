@@ -1013,7 +1013,19 @@ compaction of its primary. It qualifies there when it has read that log to
 its end and the primary has reported nothing written since. A replica that
 has its image from the compacted log already qualifies when the primary
 last reported a position in the log before. A position in any other log is
-not comparable, neither ahead nor behind. After a promotion the other copies still stand in the old
+not comparable, neither ahead nor behind.
+
+A copy that comes to lead reports itself as the primary, at the tip of its own
+log, before it takes a row from a client: after a promotion, a forced
+promotion, the completion of a move's copy, and as a child of a split. While
+the plane does not hear that report, the copy takes no row and tries again on
+the next pass. A completion states where the copy stood in its source's log,
+and without the report a copy that only followed the source would look as far
+along as the new primary. A primary that restarts owes no such report: until
+its first write it states the position it last reported, and the records it
+writes after the restart continue the same log, within limit 1 below.
+
+After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be
 promoted until it is copied from the new primary again. Of the

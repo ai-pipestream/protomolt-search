@@ -438,7 +438,8 @@ impl NodeAgent {
             let Some(shard) = shard.filter(|_| is_primary && role.admits(plan, self)) else {
                 continue;
             };
-            self.lead(&shard).await?;
+            let mut turn = self.turn().await;
+            self.lead_reported(&mut turn, &shard, plan).await?;
             role.decided(plan);
         }
         Ok(())
