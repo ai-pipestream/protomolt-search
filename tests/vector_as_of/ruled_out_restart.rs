@@ -1,6 +1,6 @@
 //! A shard that the filter rules out comes back as another copy, and its answer
 //! to how it stands is always too late for the version check. Its other answers
-//! are not: it refuses the version that is remembered of it.
+//! are not, and refuse the version that is remembered of it.
 
 use super::hybrid::cold_over;
 use super::hybrid_shards::{placed_over, placing, relayed};
@@ -49,16 +49,17 @@ impl Restarts {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ruled_out_shard_that_restarts_refuses_a_query_once() {
-    refuses_once(false).await;
+async fn a_ruled_out_shard_that_restarts_refuses_no_query() {
+    refuses_none(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_ruled_out_relay_whose_shard_restarts_refuses_a_query_once() {
-    refuses_once(true).await;
+async fn a_ruled_out_relay_whose_shard_restarts_refuses_no_query() {
+    refuses_none(true).await;
 }
 
-async fn refuses_once(relay: bool) {
+/// The counts of the query's words are remembered, so it leaves the shard alone.
+async fn refuses_none(relay: bool) {
     let fleets = Restarts::new().await;
     let mut links = fleets.0.links.clone();
     if relay {
@@ -69,15 +70,56 @@ async fn refuses_once(relay: bool) {
         let service = placed(&links);
         let whole = answer(&service, &query).await.expect(&case);
         fleets.come_back();
-        if let Err(error) = answer(&service, &query).await {
-            assert_eq!(error.code(), tonic::Code::FailedPrecondition, "{error}");
-        }
-        for _ in 0..2 {
+        for _ in 0..3 {
             let found = answer(&service, &query).await.expect(&case);
             assert_eq!(found, whole, "{case}");
         }
         fleets.as_before();
     }
+}
+
+/// The shard tells its new version while the query is under way. What the query
+/// pinned stays good for it, though the next one is to read the new version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_told_in_the_middle_of_a_query_does_not_refuse_it() {
+    let fleets = Restarts::new().await;
+    for (name, query) in shapes() {
+        let service = placed(&fleets.0.links);
+        let whole = answer(&service, &query).await.expect(name);
+        fleets.come_back();
+        // The other shard is asked again only after the answer has come.
+        let other = &fleets.0.faults[1];
+        other.change_after_any(1, tokio::time::sleep(LATE * 2));
+        let found = answer(&service, &query).await.expect(name);
+        assert_eq!(found, whole, "{name}");
+        other.heal();
+        fleets.as_before();
+    }
+}
+
+/// A query for words nobody asked for yet needs the shard's counts at the
+/// version it pinned. The shard has ended the remembered one, which refuses the
+/// query once: the next one waits for the shard.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ruled_out_shard_that_restarts_refuses_new_words_once() {
+    let fleets = Restarts::new().await;
+    let mut refused = 0;
+    for (name, query) in shapes() {
+        let whole = answer(&placed(&fleets.0.links), &query).await.expect(name);
+        let service = placed(&fleets.0.links);
+        ask(&service, Search::Words, false).await.unwrap();
+        fleets.come_back();
+        if let Err(error) = answer(&service, &query).await {
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition, "{error}");
+            refused += 1;
+        }
+        for _ in 0..2 {
+            let found = answer(&service, &query).await.expect(name);
+            assert_eq!(found, whole, "{name}");
+        }
+        fleets.as_before();
+    }
+    assert!(refused > 0, "no query needed the counts of new words");
 }
 
 /// `Bm25Search` and `HybridSearch` read the versions again by themselves.
@@ -113,7 +155,7 @@ async fn a_version_that_comes_late_serves_the_next_query() {
     let service = placed(&fleets.0.links);
     let whole = answer(&service, &vectors).await.unwrap();
     fleets.come_back();
-    answer(&service, &vectors).await.unwrap_err();
+    assert_eq!(answer(&service, &vectors).await.unwrap(), whole);
     tokio::time::sleep(LATE * 3).await;
     fleets.0.faults[0].heal();
     fleets.0.faults[0].take_down(tonic::Code::Unavailable);
@@ -149,5 +191,46 @@ async fn a_replica_that_answers_late_leaves_what_is_remembered_of_the_primary() 
         assert_eq!(found, whole, "{name}");
         fleets.0.faults[0].heal();
         fleets.1.faults[0].heal();
+    }
+}
+
+/// The words of the query are remembered of the shard and those of its boost
+/// are not. Both scores of a row are of one state all the same: the boost's
+/// counts, read of the shard as it came back, do not go with the remembered ones.
+/// A relay names no rows, so the shard behind it can't refuse the version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_boost_is_scored_in_the_same_state_as_the_text() {
+    let fleet = sorted_fleet().await;
+    let few = node(0, None).await;
+    let gone = (0..ROWS as u64).filter(|row| row % 2 == 1 || *row > 20);
+    delete(&few, gone.collect()).await;
+    let faults = &fleet.faults[0];
+    let shapes = shapes().into_iter();
+    for (name, query) in shapes.filter(|(name, _)| name.contains("boosted by text")) {
+        let links = [relayed(&fleet.links[0]).await, fleet.links[1].clone()];
+        let whole = |service: CoordinatorServiceImpl| {
+            let query = &query;
+            async move { answer(&service, query).await.expect(name) }
+        };
+        let before = whole(placed(&links)).await;
+        let service = placed(&links);
+        let plain = QueryRequest {
+            boosts: Vec::new(),
+            selection_k: 0,
+            ..query.clone()
+        };
+        answer(&service, &plain).await.expect(name);
+        faults.restart_as(few.as_ref().clone());
+        let after = whole(placed(&links)).await;
+        assert_ne!(after, before, "{name}");
+        faults.slow_answer("TermStats", LATE);
+        let refused = answer(&service, &query).await.expect_err(name);
+        assert!(is_stale_stats_epoch(&refused), "{name}: {refused}");
+        for _ in 0..2 {
+            let found = answer(&service, &query).await.expect(name);
+            assert_eq!(found, after, "{name}");
+        }
+        faults.heal();
+        faults.restart_as(fleet.nodes[0].as_ref().clone());
     }
 }

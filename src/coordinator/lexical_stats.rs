@@ -242,7 +242,11 @@ impl CoordinatorServiceImpl {
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
                 if self.stats_are_shared(i) {
-                    let cached = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                    let kept = self
+                        .kept_counts(i)
+                        .and_then(|kept| kept.body(terms, &scope));
+                    let cached =
+                        kept.or_else(|| self.stats_cache.lookup_body_scoped(i, terms, &scope));
                     *share = cached.and_then(|share| {
                         let epoch = self.claim_at_pin(i, share.epoch)?;
                         Some(crate::stats_cache::BodyShare { epoch, ..share })
@@ -337,8 +341,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// Read term statistics from each of `shards` the request still asks,
-    /// in shard order: of the version it pinned, where the shard's rows at
-    /// that version are known.
+    /// in shard order: of the version it pinned. A shard that answers another
+    /// one refuses the request, and the pinned one is not remembered any more.
     pub(super) async fn read_term_stats(
         &self,
         shards: &[usize],
@@ -358,13 +362,19 @@ impl CoordinatorServiceImpl {
         let read = self
             .ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
             .await?;
+        let Some(pinned) = self.query_read_versions.as_ref() else {
+            return Ok(read);
+        };
         for (shard, stats) in &read {
-            if let Some((claim, _)) = self.pinned_version(*shard) {
-                if StatsClaim::just_read(stats)? != claim {
-                    return Err(Status::failed_precondition(format!(
-                        "shard {shard} answered statistics of another version than the one named"
-                    )));
-                }
+            let claim = pinned[*shard];
+            if StatsClaim::just_read(stats)? != claim {
+                // A relay names no rows, so it answers as it stands now. Beside
+                // counts of the pinned version these would be of two states.
+                self.stats_cache.outdated(*shard, claim);
+                return Err(crate::stats_identity::stale_stats_epoch_status(format!(
+                    "shard {shard} answered statistics of another version than the one pinned; \
+                     search again"
+                )));
             }
         }
         Ok(read)
