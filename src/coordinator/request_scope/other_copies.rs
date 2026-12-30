@@ -65,6 +65,10 @@ impl CopiesRead {
     }
 
     fn note(&mut self, shard: usize, address: &str, error: Status, part: Part) {
+        // What both copies say now counts for more than what one of them gave before.
+        if is_of_both_copies(&error) {
+            self.failed.retain(|copy| copy.shard != shard);
+        }
         if !self.has_failed(shard, address) {
             self.failed.push(FailedCopy {
                 shard,
