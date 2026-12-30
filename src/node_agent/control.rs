@@ -14,8 +14,9 @@ use crate::pb::{
     ShardReplicaRole, ShardReplicaState,
 };
 
-use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
 use super::{NodeAgent, PlacedShard, ServedShard};
+use crate::slot_range::rows_of;
 
 impl NodeAgent {
     pub(super) async fn control(&self) -> Result<ClusterControlClient<Channel>, String> {

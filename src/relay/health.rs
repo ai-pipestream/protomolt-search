@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use crate::pb::{HealthRequest, HealthResponse};
 
 use super::{grpc_timeout, RelayService};
-use crate::node_agent::host::rows_of;
+use crate::slot_range::rows_of;
 
 /// The children in slot order, given each one's `(offset, span)`, refused by
 /// name when a child's range overlaps the next or, unless `gaps_allowed`,

@@ -65,13 +65,14 @@ use crate::pb::NodeLease;
 
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
-pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
 pub use self::layout::check_data_dir_layout;
 pub use self::split::restore_split_fence;
 use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
 };
+pub use crate::slot_range::rows_of;
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).

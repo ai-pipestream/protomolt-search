@@ -1,17 +1,9 @@
-//! What the agent reads off the host and its shards: row counts,
-//! fingerprints, disk and memory, and a peer's health.
+//! What the agent reads off the host and its shards: fingerprints,
+//! disk and memory, and a peer's health.
 
 use std::path::Path;
 
 use crate::pb::{HealthRequest, HealthResponse};
-
-/// The row count a shard reports: the larger of its vector and document
-/// tips (aligned shards have one number). `bm25_docs` is no such tip: a
-/// document behind a vector without one leaves a row empty, which it does not
-/// count.
-pub fn rows_of(health: &HealthResponse) -> u64 {
-    health.num_vectors.max(health.document_slots)
-}
 
 /// The analyzer of each text field as one string, in field-table order:
 /// its fingerprint, zeros for a field that no row uses, and `unnamed` for
