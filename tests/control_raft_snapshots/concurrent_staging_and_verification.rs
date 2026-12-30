@@ -2,7 +2,6 @@
 
 use super::*;
 
-#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn r153_blocking_image_verification_does_not_starve_tokio_workers_under_concurrent_retries() {
     let _serial = serial();
@@ -104,7 +103,6 @@ async fn r153_blocking_image_verification_does_not_starve_tokio_workers_under_co
     cluster.shutdown().await;
 }
 
-#[cfg(feature = "fault-injection")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r153_a_higher_vote_can_stage_while_an_earlier_install_is_stalled() {
     let _serial = serial();
