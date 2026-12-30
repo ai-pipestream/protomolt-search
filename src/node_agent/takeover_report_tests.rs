@@ -63,11 +63,16 @@ async fn a_new_primary_lost_early_leaves_the_copy_made_of_it(reports: bool) {
         let _ = e.run_once().await;
     }
     assert!(has(&e, &row).await, "e did not copy the new primary");
-    it.lose(&lead).await;
+    // The other copies keep their leases, so one of them can be promoted.
+    let others: Vec<&NodeAgent> = [&it.c, &d, &e]
+        .into_iter()
+        .filter(|node| node.node_id() != lead.node_id())
+        .collect();
+    lose(&it.record_of_the_plane, &lead, &others).await;
     let now = it.primary().await;
     let new = [&it.c, &d, &e].into_iter().find(|n| n.node_id() == now);
     let kept = match new {
-        Some(new) => has(new, &row).await,
+        Some(new) => now != lead.node_id() && has(new, &row).await,
         None => false,
     };
     for node in [&it.a, &d, &e] {
@@ -127,7 +132,9 @@ async fn a_moved_primary_lost_before_its_next_report_is_not_replaced() {
         .await
         .unwrap();
     assert!(has(&lead, &row).await);
-    it.lose(&lead).await;
+    // The other copy keeps its lease, so it could be promoted.
+    let other = if lead.node_id() == "c" { &d } else { &it.c };
+    lose(&it.record_of_the_plane, &lead, &[other]).await;
     let now = it.primary().await;
     for node in [&it.a, &d] {
         node.stop();
@@ -164,7 +171,9 @@ async fn a_forced_primary_lost_before_its_next_report_is_not_replaced() {
         .await
         .unwrap();
     it.a.report_all().await.unwrap();
-    it.lose(&it.a).await;
+    // `c` and `d` keep their leases through both losses, so `d` could be
+    // promoted at the second.
+    lose(&it.record_of_the_plane, &it.a, &[&it.c, &d]).await;
     assert_eq!(it.primary().await, "a");
     on_record_as_primary(&mut it.control(), "s0", "c").await;
     it.c.lead_once().await.unwrap();
@@ -172,7 +181,7 @@ async fn a_forced_primary_lost_before_its_next_report_is_not_replaced() {
     add_rows(&it.c.shard_addr("s0").unwrap(), std::slice::from_ref(&row))
         .await
         .unwrap();
-    it.lose(&it.c).await;
+    lose(&it.record_of_the_plane, &it.c, &[&d]).await;
     let now = it.primary().await;
     d.stop();
     it.ended();

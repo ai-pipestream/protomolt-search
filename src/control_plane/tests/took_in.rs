@@ -188,16 +188,18 @@ fn a_new_primary_lost_before_its_first_report_is_placed_by_its_place_before() {
 
 /// The primary on `a` compacted twice while `d` was away: its log "z" took in
 /// "x" up to 20 and "y" up to 25. `b` stands where `a` last reported, and `d`
-/// comes back still in "x" at 20, then `a` is lost: `b` takes over, since the
+/// comes back still in "x" at 20 and reports, then `a` reports and is lost: `b` takes over, since the
 /// report places `d` behind it.
 #[test]
 fn a_copy_from_before_two_compactions_is_placed_behind_the_primary() {
     let plane = plane();
     let [a, b, d] = ["a", "b", "d"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    // The plane keeps of a report's names those that a copy stands in, so `d`
+    // reports first, as when its node comes back before the primary's report.
+    report_replica(&plane, &d, state(REPLICA, 20, at("x", 20, &[])), 0);
     let z = at("z", 29, &[("x", 20), ("y", 25)]);
     report_replica(&plane, &a, state(PRIMARY, 14, z.clone()), 0);
     report_replica(&plane, &b, state(REPLICA, 14, z), 0);
-    report_replica(&plane, &d, state(REPLICA, 20, at("x", 20, &[])), 0);
     renew(&plane, &b, 5_000);
     renew(&plane, &d, 5_000);
     let (plan, _) = plane.reconcile(false, 10_101).unwrap();

@@ -2668,7 +2668,7 @@ message SnapshotRepositoryManifest {
   uint64 unsealed_rows = 16;
   // The identities that log wrote under before its restarts (HealthResponse
   // wal_earlier_logs), read with the cutoff. A copy made from the image
-  // states them with its position. (18 to 20 are taken by another branch.)
+  // states them with its position.
   repeated LogEnd wal_earlier_logs = 21;
   // The logs other than wal_log_id that the shard had every record of, each up to
   // a clock (HealthResponse wal_took_in and wal_earlier_logs).

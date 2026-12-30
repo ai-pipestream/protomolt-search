@@ -45,7 +45,7 @@ fn lost_with(c: ShardReplicaState, d: ShardReplicaState) -> (DurableControlPlane
 }
 
 fn primary_of(plan: &ClusterPlan) -> &str {
-    let mut copies = plan.replicas.iter();
+    let mut copies = plan.replicas.iter().filter(|copy| copy.shard_id == "s0");
     let primary = copies.find(|copy| copy.role() == ShardReplicaRole::Primary);
     &primary.unwrap().node_id
 }
@@ -195,4 +195,21 @@ fn a_further_copy_on_a_node_being_emptied_takes_over() {
         it.kind == PlacementActionKind::CopyReplica as i32 && it.reason == "graceful drain"
     });
     assert!(moves_on, "{:?}", plan.actions);
+}
+
+/// d's node comes back with two shards and reports the other one first, as an
+/// agent reports one after the other, and the plane looks between: that report
+/// says nothing of d's copy of s0, which still holds the takeover back.
+#[test]
+fn a_report_of_another_shard_does_not_stand_for_the_copy() {
+    let replica = ShardReplicaRole::Replica;
+    let (plane, _) = lost_with(copy(replica, 15, "log-a"), copy(replica, 20, "log-a"));
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    let other = replica_state("other", ShardReplicaRole::Primary, 3, 1, 0..=u64::MAX);
+    report_replica(&plane, &d, other, 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    report_replica(&plane, &d, copy(replica, 20, "log-a"), 11_001);
+    let (plan, _) = plane.reconcile(false, 11_002).unwrap();
+    assert_eq!(primary_of(&plan), "d");
 }

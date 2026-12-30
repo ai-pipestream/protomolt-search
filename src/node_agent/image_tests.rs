@@ -95,16 +95,18 @@ impl Scene {
     where
         F: Future<Output = ()> + Send + 'static,
     {
-        Self::set_up(tag, between, true).await
+        Self::set_up(tag, between, true, 2).await
     }
 
     /// There is no copy yet. With `fill` false the shard had only the rows of
     /// [`FIRST`], deleted and then compacted away: its image has no rows, which
     /// a shard that never sealed one cannot give (an export needs a catalog).
+    /// The plane wants `copies` copies of the shard.
     async fn set_up<F>(
         tag: &str,
         between: impl Fn(Arc<Scene>) -> F + Send + Sync + 'static,
         fill: bool,
+        copies: usize,
     ) -> Arc<Self>
     where
         F: Future<Output = ()> + Send + 'static,
@@ -120,7 +122,7 @@ impl Scene {
         }
         let shard = ServedShard::configured("s0", node, a_addr.clone(), Some((0, u64::MAX)));
         let plane = DurableControlPlane::in_memory(ControlPolicy {
-            replication_factor: 2,
+            replication_factor: copies,
             split_rows: u64::MAX,
             compact_segments: u32::MAX,
             merge_rows: 0,

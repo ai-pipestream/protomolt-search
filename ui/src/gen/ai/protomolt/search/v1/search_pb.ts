@@ -5476,7 +5476,7 @@ export type SnapshotRepositoryManifest = Message<"ai.protomolt.search.v1.Snapsho
   /**
    * The identities that log wrote under before its restarts (HealthResponse
    * wal_earlier_logs), read with the cutoff. A copy made from the image
-   * states them with its position. (18 to 20 are taken by another branch.)
+   * states them with its position.
    *
    * @generated from field: repeated ai.protomolt.search.v1.LogEnd wal_earlier_logs = 21;
    */
