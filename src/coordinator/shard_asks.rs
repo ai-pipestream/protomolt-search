@@ -1,6 +1,9 @@
 //! One unary call to every shard a request still asks.
 
 use std::future::Future;
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
 
 use super::*;
 use crate::pb::QueryStage;
@@ -36,6 +39,24 @@ impl ShardMark {
             }
         }
         answer
+    }
+}
+
+/// The error of a shard that ends a fan-out, and what came of the others.
+pub(crate) struct Refused<T> {
+    pub(crate) error: Status,
+    pub(crate) answers: Vec<(usize, T)>,
+    /// The calls not looked at yet. Each ends by the deadline of the fan-out.
+    pub(crate) waiting: Vec<JoinHandle<(Duration, Result<T, Status>)>>,
+}
+
+impl<T> From<Status> for Refused<T> {
+    fn from(error: Status) -> Self {
+        Self {
+            error,
+            answers: Vec::new(),
+            waiting: Vec::new(),
+        }
     }
 }
 
@@ -212,6 +233,13 @@ impl CoordinatorServiceImpl {
         scope.map_or_else(Vec::new, |scope| scope.outcome().issues)
     }
 
+    /// The children whose failure ended a call that a relay's parent wanted a whole
+    /// answer to.
+    pub(crate) fn children_that_failed_a_whole_answer(&self) -> Vec<usize> {
+        let scope = self.request_scope.as_ref();
+        scope.map_or_else(Vec::new, |scope| scope.failed_a_whole_answer())
+    }
+
     /// Hold this request to the shards it still asks, from here on. A stage
     /// that reads from the shards once the answer's rows are merged calls
     /// this first: a shard that then fails cannot be left out of an answer
@@ -238,6 +266,11 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Until when an answer is awaited that only tells how a shard is.
+    pub(crate) fn version_check_deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::now() + self.limits.version_check_timeout
+    }
+
     /// Make one call to each of `shards` the request still asks and return
     /// the answers in shard order. Every call is bounded by the shard
     /// timeout. A shard that fails is left out when the request goes on
@@ -254,12 +287,12 @@ impl CoordinatorServiceImpl {
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
     {
-        self.ask_shards_naming(stage, what, shards, call, |_, error| error)
-            .await
+        let answers = self.ask_shards_naming(stage, what, shards, call, |_, error| error);
+        answers.await.map_err(|refused| refused.error)
     }
 
     /// As [`Self::ask_shards`], with each shard's error as `named` gives it: a
-    /// relay's parent has to be told which child failed.
+    /// relay's parent has to be told which child failed, and what the relay has left.
     pub(crate) async fn ask_shards_naming<T, Fut>(
         &self,
         stage: QueryStage,
@@ -267,7 +300,7 @@ impl CoordinatorServiceImpl {
         shards: impl IntoIterator<Item = usize>,
         call: impl Fn(usize, crate::link::NodeLink) -> Fut,
         named: impl Fn(usize, Status) -> Status,
-    ) -> Result<Vec<(usize, T)>, Status>
+    ) -> Result<Vec<(usize, T)>, Refused<T>>
     where
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
@@ -288,14 +321,21 @@ impl CoordinatorServiceImpl {
             tasks.push((shard, task));
         }
         let mut answers = Vec::with_capacity(tasks.len());
-        for (shard, task) in tasks {
+        let mut tasks = tasks.into_iter();
+        while let Some((shard, task)) = tasks.next() {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("{what} task failed: {error}")))?;
             match answer.map_err(|error| named(shard, error)) {
                 Ok(answer) => answers.push((shard, answer)),
                 Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
-                Err(error) => return Err(error),
+                Err(error) => {
+                    return Err(Refused {
+                        error,
+                        answers,
+                        waiting: tasks.map(|(_, task)| task).collect(),
+                    })
+                }
             }
         }
         Ok(answers)

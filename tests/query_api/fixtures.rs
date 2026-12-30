@@ -174,6 +174,9 @@ impl FaultyFleet {
             spec.config.index_path = Some(dir.join(format!("shard{shard}.tv")));
             spec.config.wal = true;
             spec.config.wal_buckets = 8;
+            // Shards that are set alike share their lanes for exact scores. To wait for
+            // another test's is to a paused clock as if nothing were left to do.
+            spec.config.rerank_parallel = 100 + fleet as usize;
             spec
         };
         let spec_0 = stored(0);

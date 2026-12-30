@@ -13,7 +13,6 @@ use crate::pb::{
 use crate::placement::ShardMask;
 
 use super::stream_search::child_error;
-use crate::query_status::lacks_a_child_status;
 
 /// What a parent says of how it reads, as every such call carries it.
 pub(super) struct Terms<'a> {
@@ -142,10 +141,11 @@ where
         child_error(child, addr, route, error)
     };
     let children = (0..requests.len()).filter(|child| requests[*child].is_some());
-    let mut shares = relaying
-        .ask_shards_naming(stage, route, children, ask, named)
-        .await
-        .map_err(lacks_a_child_status)?;
+    let shares = relaying.ask_shards_naming(stage, route, children, ask, named);
+    let mut shares = match shares.await {
+        Ok(shares) => shares,
+        Err(refused) => return Err(super::shards_left::after_a_read(relaying, refused).await),
+    };
     for (child, share) in &mut shares {
         let (coverage, issues) = share.take_told();
         // What a relay says of a filtered read leaves out the shards that its

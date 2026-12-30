@@ -48,7 +48,7 @@ async fn lost_by_both_copies(search: Search) {
 
 /// A coordinator over one relay whose replica is a relay too. Below both is the first
 /// shard, and below each one of `second`.
-fn over_copied_relays(
+pub(super) fn over_copied_relays(
     fleet: &FaultyFleet,
     [one, other]: [&String; 2],
     stream: bool,

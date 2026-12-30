@@ -11,6 +11,9 @@ use crate::stats_identity::REFUSAL_REASON_HEADER;
 /// asked for a whole answer.
 const LACKS_A_CHILD_REASON: &str = "relay-lacks-a-child";
 
+/// Beside [`LACKS_A_CHILD_REASON`]: how many shards the relay still has.
+const SHARDS_LEFT_HEADER: &str = "psearch-shards-left";
+
 /// One of the two copies of a shard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ShardCopy {
@@ -18,30 +21,47 @@ pub(crate) enum ShardCopy {
     Replica,
 }
 
-/// `error` of a node below a relay, for a parent that asked for a whole answer. It
-/// tells that the relay answers for its other nodes if the parent takes that. An error
-/// that no answer may go on without stays as it is, and so does one with a reason.
-pub(crate) fn lacks_a_child_status(error: Status) -> Status {
-    let has_reason = error.metadata().contains_key(REFUSAL_REASON_HEADER);
-    if has_reason || !may_degrade(shard_reason(&error)) {
-        return error;
-    }
+/// Whether an answer may go on without the node below a relay that failed with
+/// `error`. Not when that has a reason of its own.
+pub(crate) fn may_lack_a_child(error: &Status) -> bool {
+    let reason = error.metadata().get(REFUSAL_REASON_HEADER);
+    reason.is_none_or(|reason| reason == LACKS_A_CHILD_REASON) && may_degrade(shard_reason(error))
+}
+
+/// `error` of a node below a relay, which [`may_lack_a_child`], for a parent that asked
+/// for a whole answer. It tells that the relay answers for its `left` other shards if
+/// the parent takes that. One that has none left gives no reason.
+pub(crate) fn lacks_a_child_status(error: Status, left: u32) -> Status {
     let mut metadata: MetadataMap = error.metadata().clone();
-    let reason = MetadataValue::from_static(LACKS_A_CHILD_REASON);
-    metadata.insert(REFUSAL_REASON_HEADER, reason);
+    if left > 0 {
+        let reason = MetadataValue::from_static(LACKS_A_CHILD_REASON);
+        metadata.insert(REFUSAL_REASON_HEADER, reason);
+        metadata.insert(SHARDS_LEFT_HEADER, left.into());
+    } else {
+        metadata.remove(REFUSAL_REASON_HEADER);
+        metadata.remove(SHARDS_LEFT_HEADER);
+    }
     Status::with_metadata(shard_code(&error), error.message(), metadata)
 }
 
-fn lacks_a_child(error: &Status) -> bool {
-    let reason = error.metadata().get(REFUSAL_REASON_HEADER);
-    reason.is_some_and(|reason| reason == LACKS_A_CHILD_REASON)
+/// How many shards the relay that refused with `error` could still answer for, none when
+/// it doesn't say.
+pub(crate) fn shards_left(error: &Status) -> u32 {
+    let metadata = error.metadata();
+    let reason = metadata.get(REFUSAL_REASON_HEADER);
+    let lacks_a_child = reason.is_some_and(|reason| reason == LACKS_A_CHILD_REASON);
+    let left = metadata.get(SHARDS_LEFT_HEADER);
+    let left = left
+        .filter(|_| lacks_a_child)
+        .and_then(|left| left.to_str().ok());
+    left.and_then(|left| left.parse().ok()).unwrap_or(0)
 }
 
-/// The copy that could answer for a part of its shards, when `error` came from
-/// [`both_failed`].
-pub(crate) fn copy_that_lacks_a_child(error: &Status) -> Option<ShardCopy> {
+/// The copy that could answer for more shards, and for how many, when `error` came from
+/// [`both_failed`]. None when neither could.
+pub(crate) fn copy_with_shards_left(error: &Status) -> Option<(ShardCopy, u32)> {
     let source = std::error::Error::source(error)?;
-    source.downcast_ref::<BothCopies>()?.lacks_a_child
+    source.downcast_ref::<BothCopies>()?.left
 }
 
 /// The error of a shard whose primary and replica both failed. A failure
@@ -69,20 +89,21 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
         code,
         format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
     );
-    let lacks_a_child = match (lacks_a_child(primary), lacks_a_child(replica)) {
-        (true, _) => Some(ShardCopy::Primary),
-        (_, true) => Some(ShardCopy::Replica),
-        _ => None,
+    let left = match (shards_left(primary), shards_left(replica)) {
+        (0, 0) => None,
+        (primary, replica) if primary >= replica => Some((ShardCopy::Primary, primary)),
+        (_, replica) => Some((ShardCopy::Replica, replica)),
     };
-    both.set_source(std::sync::Arc::new(BothCopies { lacks_a_child }));
+    both.set_source(std::sync::Arc::new(BothCopies { left }));
     both
 }
 
 /// The source of an error that stands for both copies of a shard.
 #[derive(Debug)]
 struct BothCopies {
-    /// The copy that is a relay and only lacks a node below it.
-    lacks_a_child: Option<ShardCopy>,
+    /// The copy that is a relay with shards left below it, the one with more of them,
+    /// and how many.
+    left: Option<(ShardCopy, u32)>,
 }
 
 impl std::fmt::Display for BothCopies {
