@@ -426,7 +426,8 @@ async fn a_closed_copy_that_opens_again_is_not_put_back_in_the_old_log() {
 
 /// The copy that takes over names the log it followed in its own, up to where it
 /// stood there, before its first report as the primary
-/// (`HealthResponse.wal_took_in`).
+/// (`HealthResponse.wal_took_in`), and its agent's report brings that to the
+/// plane.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_that_takes_over_names_the_log_it_followed() {
     let it = Move::to_come("names-before", Writes::AsRouted, 4).await;
@@ -450,4 +451,12 @@ async fn a_copy_that_takes_over_names_the_log_it_followed() {
     let named = health.wal_took_in.iter().find(|log| log.log_id == a_log);
     assert_eq!(named.map(|log| log.end_clock), Some(stood.cursor_clock));
     assert_ne!(health.wal_log_id, a_log);
+    // The agent's report carries it to the plane.
+    it.c.report_all().await.unwrap();
+    let plan = it.plan().await;
+    let c = plan.replicas.iter().find(|it| it.node_id == "c").unwrap();
+    let at = c.log_position.as_ref().unwrap();
+    let named = at.took_in.iter().find(|log| log.log_id == a_log);
+    assert_eq!(named.map(|log| log.end_clock), Some(stood.cursor_clock));
+    it.ended();
 }
