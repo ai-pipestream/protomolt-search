@@ -215,6 +215,11 @@ impl NodeServiceImpl {
         wal.map_or_else(String::new, |wal| wal.first_log_id().to_string())
     }
 
+    /// Whether the shard has no rows, not even deleted ones.
+    pub fn is_empty(&self) -> bool {
+        physical_rows(&read_shard(&self.state)) == 0
+    }
+
     /// Whether the shard has only just begun, without a row and with an empty log.
     pub fn is_new(&self) -> bool {
         has_only_begun(&read_shard(&self.state))

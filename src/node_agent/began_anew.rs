@@ -91,7 +91,8 @@ impl KnowsTheRows for AgentOf {
         let plan = agent.plan().await?;
         let shard = agent.served(&self.shard_id);
         let shard = shard.ok_or("the node serves this shard no more")?;
-        agent.begun_anew(&self.shard_id, &plan, &shard.node.first_log_id())
+        let is_empty = shard.node.is_empty();
+        agent.begun_anew(&self.shard_id, &plan, &shard.node.first_log_id(), is_empty)
     }
 
     fn goes_on_without(&self) -> Result<(), String> {
@@ -114,7 +115,9 @@ impl NodeAgent {
             // Its rows came with an image, so it is the one that this is from.
             return Ok(false);
         }
-        let Some(lacks) = self.begun_anew(&shard.shard_id, plan, first_log_id)? else {
+        let is_empty = rows_of(health) == 0;
+        let lacks = self.begun_anew(&shard.shard_id, plan, first_log_id, is_empty)?;
+        let Some(lacks) = lacks else {
             goes_on_as(shard, first_log_id)?;
             shard.node.close_for(None);
             return Ok(false);
@@ -189,11 +192,18 @@ impl NodeAgent {
         shard_id: &str,
         plan: &ClusterPlan,
         first_log_id: &str,
+        is_empty: bool,
     ) -> Result<Option<Lacks>, String> {
         let node_id = &self.inner.config.node_id;
         let is_given_up = self.is_given_up(shard_id);
         let is_here = |copy: &&ShardReplicaState| &copy.node_id == node_id;
-        let is_same = |copy: &&ShardReplicaState| !is_another(first_log_id, copy.first_log_id());
+        // A plane of a version before the names keeps none, also of what this node says. A
+        // shard has got its rows only while it was open, so the record is of this one.
+        let is_own =
+            |copy: &ShardReplicaState| copy.first_log_id.is_none() && !is_empty && is_here(&copy);
+        let is_same = |copy: &&ShardReplicaState| {
+            is_own(copy) || !is_another(first_log_id, copy.first_log_id())
+        };
         // A copy that waits for its first image has no rows and names nothing.
         let is_one = |copy: &&ShardReplicaState| copy.rows > 0 || !copy.first_log_id().is_empty();
         let counts = |copy: &&ShardReplicaState| {
@@ -208,9 +218,8 @@ impl NodeAgent {
         // A copy without a name is older than the names. It can be one of the shard here
         // that got its image from a node of an earlier version, so it closes only a shard
         // that has no rows to lose.
-        let is_empty_here = !copies.clone().any(|it| is_here(&it) && it.rows > 0);
         let is_other = |copy: &ShardReplicaState| match &copy.first_log_id {
-            Some(name) => !name.is_empty() || is_empty_here,
+            Some(name) => !name.is_empty() || is_empty,
             None => false,
         };
         let has_other_rows = |copy: &&ShardReplicaState| has_rows_elsewhere(copy) && is_other(copy);

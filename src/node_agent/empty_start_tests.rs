@@ -423,7 +423,7 @@ async fn only_a_copy_with_other_rows_closes_a_shard() {
             replicas: vec![copy],
             ..Default::default()
         };
-        let lacks = a.begun_anew("s0", &plan, own).unwrap();
+        let lacks = a.begun_anew("s0", &plan, own, true).unwrap();
         let case = format!("{own:?} beside {known:?}, removed: {removed}");
         assert_eq!(lacks.is_some(), is_closed, "{case}");
     }
@@ -452,17 +452,20 @@ async fn a_shard_with_a_good_copy_is_not_closed_for_a_third_one() {
                 replicas,
                 ..Default::default()
             };
-            let lacks = a.begun_anew("s0", &plan, "one").unwrap();
+            let is_empty = !is_on_record;
+            let lacks = a.begun_anew("s0", &plan, "one", is_empty).unwrap();
             let case = format!("{rows_of_b} and {rows_of_c} rows, on record: {is_on_record}");
             assert_eq!(lacks.is_some(), is_closed, "{case}");
         }
     }
-    let lacks = |replicas| {
+    let lacks = |replicas: Vec<ShardReplicaState>| {
+        let has_rows = |copy: &ShardReplicaState| copy.node_id == "a" && copy.rows > 0;
+        let is_empty = !replicas.iter().any(has_rows);
         let plan = ClusterPlan {
             replicas,
             ..Default::default()
         };
-        a.begun_anew("s0", &plan, "one").unwrap()
+        a.begun_anew("s0", &plan, "one", is_empty).unwrap()
     };
     // `c` had rows before its first log, so it can be a copy of the one on record.
     assert_eq!(lacks(vec![copy("a", "one", 1), copy("c", "", 1)]), None);

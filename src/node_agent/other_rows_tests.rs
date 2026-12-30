@@ -8,11 +8,11 @@ use super::closed_tests::over;
 use super::empty_start_tests::{assert_closed, configured, writes_to, Pair};
 use super::lost_rows_tests::{add_a_row, backup_of, connect, empty_plane, force, install, plan_of};
 use super::moves_tests::lose;
-use super::split::retry_tests::{agent_with, shard_config, ROWS};
+use super::split::retry_tests::{agent_with, directory, shard_config, ROWS};
 use super::{wait_for_the_plan, NodeAgent};
 use crate::node::NodeServiceImpl;
 use crate::pb::install_snapshot_from_request::Source;
-use crate::pb::{ClusterPlan, ShardReplicaRole};
+use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
 
 async fn rounds(agents: &[&NodeAgent], count: usize) {
     for _ in 0..count {
@@ -248,4 +248,37 @@ async fn a_copy_that_an_older_version_made_takes_the_name_of_its_primary() {
     assert!(refused.contains("began anew"), "{refused}");
     drop(copy);
     it.end();
+}
+
+/// A plane of a version before the names keeps none. The rows on its record of the node
+/// here are those that the shard has, unless the shard is empty: then its disk is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_shard_stays_open_under_a_plane_that_keeps_no_names() {
+    let dir = directory("older-plane");
+    let a = agent_with(&dir, "a", "http://plane", Vec::new());
+    let copy = |node_id: &str, name: Option<&str>| ShardReplicaState {
+        shard_id: "s0".into(),
+        node_id: node_id.into(),
+        first_log_id: name.map(Into::into),
+        rows: ROWS,
+        ..Default::default()
+    };
+    for (others, is_empty, is_closed) in [
+        (vec![], false, false),
+        (vec![], true, true),
+        (vec![copy("b", None)], false, false),
+        (vec![copy("b", None)], true, true),
+        (vec![copy("b", Some("other"))], false, true),
+    ] {
+        let case = format!("{others:?}, empty: {is_empty}");
+        let mut replicas = others;
+        replicas.push(copy("a", None));
+        let plan = ClusterPlan {
+            replicas,
+            ..Default::default()
+        };
+        let lacks = a.begun_anew("s0", &plan, "one", is_empty).unwrap();
+        assert_eq!(lacks.is_some(), is_closed, "{case}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
