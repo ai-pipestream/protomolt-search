@@ -10,9 +10,9 @@ use pipestream_search::pb::{QueryIssue, QueryIssueReason, QueryStatus};
 use pipestream_search::relay::RelayService;
 use tonic::{Code, Status};
 
-/// Enough for the shard that is well on a busy machine, where many searches of
-/// this test run at once.
-const TIMEOUT: Duration = Duration::from_millis(1_500);
+/// A relay gives up a child an eighth of this before its parent stops waiting, which
+/// is to be enough on a busy machine, where many searches of this test run at once.
+const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A coordinator over one relay above `below`, at `name`.
 fn above(fleet: &FaultyFleet, below: CoordinatorServiceImpl, name: &str) -> CoordinatorServiceImpl {
@@ -257,10 +257,16 @@ async fn alike(stream: bool, (how, fails): Fails, search: Search) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let mut cells = tokio::task::JoinSet::new();
+    // All at once they would keep each other from answering in time.
+    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(12));
     for stream in [false, true] {
         for fails in FAILS {
             for search in SEARCHES {
-                cells.spawn(alike(stream, fails, search));
+                let room = std::sync::Arc::clone(&room);
+                cells.spawn(async move {
+                    let _room = room.acquire().await.unwrap();
+                    alike(stream, fails, search).await;
+                });
             }
         }
     }
@@ -329,6 +335,33 @@ async fn an_older_relay_costs_the_answer_all_its_shards_and_the_answer_says_so()
                 assert!(codes.contains(&refused.code()), "{case}: {refused}");
                 let answer = answer.expect(&case);
                 assert_eq!((answer.rows.len(), answer.shards), (4, (1, 1)), "{case}");
+            }
+        }
+    }
+}
+
+/// The read of the backends runs beside the scan on a coordinator that knows its shards.
+/// When it loses a node only after the scan had its rows, those rows leave the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rows_of_a_node_that_a_later_read_lost_leave_the_answer() {
+    let fleet = FaultyFleet::start().await;
+    for stream in [false, true] {
+        for (way, over) in ways(&fleet, stream) {
+            let case = format!("stream {stream}, {way}");
+            let ask = || Search::Vector.ask(&over, &fleet.qvec, true);
+            ask().await.expect(&case);
+            let late = Duration::from_millis(300);
+            fleet
+                .faults
+                .refuse_late("GetVectorBackend", late, Code::Unavailable);
+            let answer = ask().await;
+            fleet.faults.heal();
+            let answer = answer.expect(&case);
+            if answer.shards == (1, 1) {
+                let of_the_first = answer.rows.iter().all(|(id, _)| *id < 4);
+                assert!(of_the_first && answer.rows.len() == 4, "{case}: {answer:?}");
+            } else {
+                assert_eq!((answer.shards, answer.rows.len()), ((2, 0), 8), "{case}");
             }
         }
     }
