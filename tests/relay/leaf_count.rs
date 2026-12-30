@@ -224,11 +224,17 @@ async fn a_relay_counts_a_child_relay_it_loses_as_that_relays_leaves() {
             partial.coverage, coverage,
             "warm {warm}: relay B's two leaves"
         );
-        let [issue] = partial.issues.as_slice() else {
-            panic!("warm {warm}: {:?}", partial.issues);
+        let issues = partial.issues.iter();
+        let said: Vec<_> = issues
+            .map(|issue| (issue.reason(), issue.shard, issue.target.as_str()))
+            .collect();
+        // Relay B lost the child to a read before the scan, and told of it.
+        let refused = (QueryIssueReason::ShardUnavailable, Some(1), child.as_str());
+        let timed_out = (QueryIssueReason::ShardTimeout, Some(1), b.as_str());
+        let expected: &[_] = match warm {
+            true => &[timed_out],
+            false => &[refused, timed_out],
         };
-        let said = (issue.reason, issue.shard, issue.target.as_str());
-        let timed_out = QueryIssueReason::ShardTimeout as i32;
-        assert_eq!(said, (timed_out, Some(1), b.as_str()), "warm {warm}");
+        assert_eq!(said, expected, "warm {warm}");
     }
 }

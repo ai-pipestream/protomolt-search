@@ -100,6 +100,8 @@ mod leaves_and_dense_modes;
 mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
+#[path = "query_api/older_relays.rs"]
+mod older_relays;
 #[path = "query_api/query_streaming.rs"]
 mod query_streaming;
 #[path = "query_api/replica_failover.rs"]

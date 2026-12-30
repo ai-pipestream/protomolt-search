@@ -33,13 +33,13 @@ async fn summary(relay: &str, vector: Vec<f32>) -> StreamSearchSummary {
 }
 
 /// Two answers of a relay read the same data when their versions agree. One
-/// without a child has none, so it agrees with no other, not even with one
-/// that lost the same child.
+/// without a child therefore agrees with one that lost the same child, and with no
+/// other.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_relay_that_lost_a_child_states_no_version() {
+async fn a_relay_that_lost_a_child_states_the_version_of_the_others() {
     let vectors = unit_vectors(8, DIM, 0x510_0347);
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &vectors);
-    let faults = Faults::default();
+    let faults: [Faults; 2] = Default::default();
     let mut children = Vec::new();
     for (shard, rows) in vectors.chunks(4 * DIM).enumerate() {
         let mut index = seeded_index(DIM, BIT_WIDTH, &shift, &scale);
@@ -49,12 +49,7 @@ async fn a_relay_that_lost_a_child_states_no_version() {
             ..stated_embedding(TEST_MODEL, DIM)
         };
         let node = NodeServiceImpl::new(Some(index), config);
-        let faults = if shard == 1 {
-            faults.clone()
-        } else {
-            Faults::default()
-        };
-        children.push(serve_faulty(node, faults).await.0);
+        children.push(serve_faulty(node, faults[shard].clone()).await.0);
     }
     let (relay, _, _server) = start_relay(children).await;
     let query = vectors[..DIM].to_vec();
@@ -64,8 +59,17 @@ async fn a_relay_that_lost_a_child_states_no_version() {
         whole.data_version,
         summary(&relay, query.clone()).await.data_version
     );
-    faults.refuse("StreamSearch", Code::Unavailable);
-    let partial = summary(&relay, query).await;
-    assert_eq!(partial.coverage.unwrap().shards_missing, 1);
-    assert!(partial.data_version.is_empty());
+    let mut without = Vec::new();
+    for lost in &faults {
+        lost.refuse("StreamSearch", Code::Unavailable);
+        let partial = summary(&relay, query.clone()).await;
+        let again = summary(&relay, query.clone()).await;
+        lost.heal();
+        assert_eq!(partial.coverage.unwrap().shards_missing, 1);
+        assert!(!partial.data_version.is_empty());
+        assert_eq!(partial.data_version, again.data_version);
+        without.push(partial.data_version);
+    }
+    assert_ne!(without[0], without[1]);
+    assert!(!without.contains(&whole.data_version));
 }

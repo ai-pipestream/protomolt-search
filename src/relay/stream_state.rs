@@ -285,7 +285,7 @@ impl ForwardState {
             without_vectors: t.without_vectors && t.parts_total == 0 && keep_parts,
             parents_colocated: self.colocation.proven(),
             rows_version: self.rows_versions.combined(&self.left_out),
-            data_version: self.data_versions.combined(&self.left_out),
+            data_version: self.data_versions.of_those_that_answered(),
         }
     }
 

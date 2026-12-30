@@ -2,6 +2,7 @@
 use super::dense_execution::is_configured_ann;
 use super::health_ledger::HealthLedger;
 use super::CoordinatorServiceImpl;
+use crate::pb::{GetVectorBackendRequest, GetVectorBackendResponse};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use tonic::Status;
 
 /// What one shard's capability probe found.
 enum Probed {
-    Backend(String, Box<crate::pb::GetVectorBackendResponse>),
+    Backend(String, Box<GetVectorBackendResponse>),
     /// The shard refused or failed the probe. Its fan-out call reports why.
     Unknown,
     /// No copy of the shard said anything within the shard timeout.
@@ -23,6 +24,8 @@ pub(crate) struct ShardVectorRowProbe {
     tasks: JoinSet<Probed>,
     observed: Vec<(String, u64)>,
     silent: Vec<String>,
+    /// Relays that answered without a node below them.
+    short: Vec<(String, Box<GetVectorBackendResponse>)>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
     /// Where each answering shard's leaf shard count is kept, and whether
     /// it walks a graph.
@@ -35,6 +38,10 @@ impl ShardVectorRowProbe {
     pub(crate) async fn wait(&mut self) {
         while let Some(result) = self.tasks.join_next().await {
             match result {
+                Ok(Probed::Backend(addr, backend)) if !backend.issues.is_empty() => {
+                    // Its rows are not those of later requests.
+                    self.short.push((addr, backend));
+                }
                 Ok(Probed::Backend(addr, backend)) => {
                     self.ledger.leaves_reported(&addr, backend.leaf_shards);
                     if let Some(descriptor) = &backend.descriptor {
@@ -74,12 +81,15 @@ async fn probe_backend(
     addr: String,
     primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
+    request: GetVectorBackendRequest,
     deadline: tokio::time::Instant,
 ) -> Probed {
-    let ask = |mut link: crate::link::NodeLink| async move {
-        link.get_vector_backend(crate::pb::GetVectorBackendRequest::default())
-            .await
-            .map(tonic::Response::into_inner)
+    let ask = |mut link: crate::link::NodeLink| {
+        let request = request.clone();
+        async move {
+            let answer = link.get_vector_backend(request).await;
+            answer.map(tonic::Response::into_inner)
+        }
     };
     let heard = AtomicBool::new(false);
     let answer = async {
@@ -120,6 +130,7 @@ impl CoordinatorServiceImpl {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&self.shard_vector_rows),
             ledger: Arc::clone(&self.health),
         };
@@ -147,9 +158,15 @@ impl CoordinatorServiceImpl {
                 .get(shard)
                 .and_then(Option::as_deref)
                 .and_then(|replica| self.node_client(replica).ok());
+            // A relay gives up a silent child in time, or this request would lose
+            // the whole relay.
+            let request = GetVectorBackendRequest {
+                allow_partial_results: self.may_read_partly(shard),
+                ..self.backend_request_of(shard)
+            };
             probe
                 .tasks
-                .spawn(probe_backend(addr, client, replica, deadline));
+                .spawn(probe_backend(addr, client, replica, request, deadline));
         }
         probe
     }
@@ -223,7 +240,8 @@ impl CoordinatorServiceImpl {
 
     /// A shard that stayed silent for the whole shard timeout of its probe
     /// has timed out: the request goes on without it when it may, and
-    /// fails otherwise.
+    /// fails otherwise. So it does without the nodes that a relay's answer to
+    /// the probe lacks.
     pub(crate) fn settle_silent_shards(
         &self,
         probe: &ShardVectorRowProbe,
@@ -238,6 +256,11 @@ impl CoordinatorServiceImpl {
             ));
             if !self.lose_shard(shard, crate::pb::QueryStage::Dense, &error, waited) {
                 return Err(error);
+            }
+        }
+        for (addr, backend) in &probe.short {
+            if let Some(shard) = self.node_addrs.iter().position(|node| node == addr) {
+                self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
             }
         }
         Ok(())
@@ -255,6 +278,7 @@ mod tests {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
             ledger: Arc::clone(&coordinator.health),
         };
@@ -306,6 +330,7 @@ mod tests {
             tasks: JoinSet::new(),
             observed: Vec::new(),
             silent: Vec::new(),
+            short: Vec::new(),
             cache: Arc::clone(&coordinator.shard_vector_rows),
             ledger: Arc::clone(&coordinator.health),
         };

@@ -397,7 +397,7 @@ impl RelayService {
 
     /// The receipt over one share per child, `None` for a child left out:
     /// it stands under its expected claim, or its mark that it has none.
-    fn receipt_over<R: crate::visibility::ScopedReadResponse>(
+    pub(super) fn receipt_over<R: crate::visibility::ScopedReadResponse>(
         &self,
         pinned: &MapSnapshot,
         children: Vec<String>,
