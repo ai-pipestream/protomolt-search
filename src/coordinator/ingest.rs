@@ -145,31 +145,32 @@ impl CoordinatorServiceImpl {
             }
             let addr = self.node_addrs[shard].clone();
             let mut client = self.node_client(&addr)?;
-            let batch = crate::shard_name::meant_for(&shards[shard], tokio_stream::iter(batch));
+            let name = shards[shard].clone();
             tasks.spawn(async move {
-                let response = client
-                    .ingest_mapped(batch)
+                let response = super::sent_again::ingest(&mut client, &name, batch)
                     .await
-                    .map_err(|error| part_failed(shard, &addr, error, is_alone))?
-                    .into_inner();
+                    .map_err(|error| part_failed(shard, &addr, error, is_alone))?;
                 Ok::<_, Status>((shard, addr, response))
             });
         }
         let mut shards = Vec::new();
         let mut added = 0u64;
         let mut parents = 0u64;
+        let mut already_stored = 0u64;
         while let Some(result) = tasks.join_next().await {
             let (shard, addr, response) = result.map_err(|error| {
                 Status::internal(format!("routed ingest task failed: {error}"))
             })??;
             added = added.saturating_add(response.added);
             parents = parents.saturating_add(response.parents);
+            already_stored = already_stored.saturating_add(response.already_stored);
             shards.push(RoutedShardIngest {
                 shard: shard as u32,
                 addr,
                 added: response.added,
                 parents: response.parents,
                 first_id: response.first_id,
+                already_stored: response.already_stored,
             });
         }
         shards.sort_by_key(|result| result.shard);
@@ -178,6 +179,7 @@ impl CoordinatorServiceImpl {
             parents,
             served_topology_generation: self.topology_generation,
             shards,
+            already_stored,
         })
     }
 }

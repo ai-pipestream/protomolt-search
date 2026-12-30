@@ -83,6 +83,7 @@ impl NodeServiceImpl {
             gen_dir: wal.dir().to_path_buf(),
             cutoff_generation,
             cutoff_clock: wal.high_watermark(),
+            write_calls: wal.write_calls().clone(),
             manifest,
             rows_now,
             tombstones_now: guard.live_docs.deleted_count().min(rows_now),

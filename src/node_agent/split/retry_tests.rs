@@ -46,6 +46,8 @@ mod place;
 mod reopened;
 #[path = "restart_tests.rs"]
 mod restart;
+#[path = "sent_again_tests.rs"]
+mod sent_again;
 #[path = "settle_tests.rs"]
 mod settle;
 

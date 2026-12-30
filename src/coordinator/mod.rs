@@ -69,6 +69,7 @@ mod rpc_query;
 mod rpc_query_stream;
 #[cfg(test)]
 mod scoped_fold_tests;
+mod sent_again;
 mod shard_asks;
 mod signals;
 mod start_over;

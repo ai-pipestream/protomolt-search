@@ -158,5 +158,9 @@ async fn an_export_leaves_an_open_row_out_and_says_so() {
     let (_, exported) = source.export("whole").await;
     assert_eq!((exported.document_rows, exported.live_rows), (5, 3));
     assert_eq!(exported.unsealed_rows, 0);
-    assert_eq!(exported.wal_high_watermark, end + 2, "the vector, the seal");
+    assert_eq!(
+        exported.wal_high_watermark,
+        end + 3,
+        "the call, its vector, the seal"
+    );
 }

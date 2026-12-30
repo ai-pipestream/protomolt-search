@@ -39,6 +39,30 @@ pub(crate) struct SentWrite {
     number: u64,
 }
 
+/// One stream that can go out again when its connection is lost. All calls whose requests have
+/// this among their extensions are tries of it. Until it is dropped, the node keeps in mind
+/// what the tries have stored.
+#[derive(Clone, Default)]
+pub(crate) struct Tries(Arc<Mutex<Tried>>);
+
+#[derive(Default)]
+struct Tried {
+    /// The name of the first one.
+    first: Option<WriteCall>,
+    sent: Vec<SentWrite>,
+}
+
+impl Tries {
+    fn tried(&self) -> MutexGuard<'_, Tried> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a try has gone out under a name, so that another one can say what it repeats.
+    pub(crate) fn can_repeat(&self) -> bool {
+        self.tried().first.is_some()
+    }
+}
+
 impl Drop for SentWrite {
     fn drop(&mut self) {
         self.writer.calls().open.remove(&self.number);
@@ -75,12 +99,36 @@ impl Writer {
             // Its caller has named it.
             return None;
         }
-        let (name, call) = self.begin()?;
+        let tries = head.extensions.get::<Tries>().cloned();
+        let (name, call) = match &tries {
+            Some(tries) => (self.begin_try(&mut tries.tried())?, None),
+            None => {
+                let (name, call) = self.begin()?;
+                (name, Some(call))
+            }
+        };
         let mut metadata = MetadataMap::new();
         let value = MetadataValue::from_bytes(&name.encode_to_vec());
         metadata.insert_bin(WRITE_CALL_METADATA, value);
         head.headers.extend(metadata.into_headers());
-        Some(call)
+        call
+    }
+
+    /// The name of the next try. An earlier one is over then, but its number stays open for
+    /// the names of other calls.
+    fn begin_try(self: &Arc<Self>, tried: &mut Tried) -> Option<WriteCall> {
+        let (mut name, call) = self.begin()?;
+        name.still_open
+            .retain(|open| tried.sent.iter().all(|sent| sent.number != *open));
+        tried.sent.push(call);
+        match &tried.first {
+            Some(first) => {
+                name.first_try = first.number;
+                name.open_at_first_try.clone_from(&first.still_open);
+            }
+            None => tried.first = Some(name.clone()),
+        }
+        Some(name)
     }
 
     fn begin(self: &Arc<Self>) -> Option<(WriteCall, SentWrite)> {
@@ -97,6 +145,7 @@ impl Writer {
             writer,
             number,
             still_open,
+            ..WriteCall::default()
         };
         let writer = Arc::clone(self);
         Some((name, SentWrite { writer, number }))
@@ -133,12 +182,12 @@ mod tests {
             (&first.writer, &second.writer),
             (&third.writer, &third.writer)
         );
-        assert!(!second.says_is_over(&first) && !third.says_is_over(&first));
-        assert!(third.says_is_over(&second));
+        assert!(!second.says_is_over(first.number) && !third.says_is_over(first.number));
+        assert!(third.says_is_over(second.number));
         // What it can't know yet it doesn't say.
-        assert!(!first.says_is_over(&second) && !second.says_is_over(&third));
+        assert!(!first.says_is_over(second.number) && !second.says_is_over(third.number));
         drop(waits);
-        assert!(write(&writer).unwrap().0.says_is_over(&first));
+        assert!(write(&writer).unwrap().0.says_is_over(first.number));
     }
 
     /// A node refuses a call with more metadata, also one that it could take.
@@ -179,5 +228,34 @@ mod tests {
             assert!(Arc::new(Writer::new()).name(&mut head).is_none(), "{path}");
             assert!(head.headers.is_empty());
         }
+    }
+
+    #[test]
+    fn a_try_says_which_stream_it_repeats() {
+        let writer = Arc::new(Writer::new());
+        let (_, _other) = write(&writer).unwrap();
+        let tries = Tries::default();
+        let send = || {
+            let mut head = head(&format!("{SERVICE_NAME}/IngestMapped"));
+            head.extensions.insert(tries.clone());
+            assert!(writer.name(&mut head).is_none(), "the tries keep the call");
+            let metadata = MetadataMap::from_headers(head.headers.clone());
+            super::super::name_of(&metadata).unwrap().unwrap()
+        };
+        assert!(!tries.can_repeat());
+        let first = send();
+        assert_eq!((first.first_try, &first.still_open[..]), (0, &[1][..]));
+        assert!(tries.can_repeat());
+        let (_, _later) = write(&writer).unwrap();
+        for _ in 0..2 {
+            let next = send();
+            assert_eq!((next.first_try, &next.open_at_first_try[..]), (2, &[1][..]));
+            // It ends the tries before it, and nothing else.
+            assert_eq!(next.still_open, [1, 3]);
+        }
+        // Another call leaves them to the shard's memory until the stream is done.
+        assert_eq!(write(&writer).unwrap().0.still_open, [1, 2, 3, 4, 5]);
+        drop(tries);
+        assert_eq!(write(&writer).unwrap().0.still_open, [1, 3]);
     }
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use prost::Message;
 
+use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::frames::{scan_records, write_frame, RecordScan};
 use super::kept::{remove_note, KeptRows};
@@ -20,7 +21,7 @@ use super::manifest::{
 };
 use super::recover::cut_to_durable_point;
 use super::sources;
-use crate::pb::wal::{wal_record, WalRecord};
+use crate::pb::wal::{wal_record, LoggedWriteCall, WalRecord};
 
 /// How long a first-open waits for a concurrent creator's manifest to
 /// appear before giving up. The winning create is a directory create
@@ -115,6 +116,10 @@ fn resume_at_durable_point(
     };
     let mut writer = WalWriter::resume(gen, manifest)?;
     writer.fence = ledger.retiring(recovery.tombstones);
+    writer.calls = match kept.as_mut() {
+        Some(kept) => kept.take_calls(),
+        None => recovery.calls,
+    };
     writer.hold_kept(kept);
     Ok(writer)
 }
@@ -208,6 +213,10 @@ pub struct WalWriter {
     pub(super) reopened: bool,
     /// Records behind the durable point that the shard has yet to apply.
     pub(super) kept: Option<KeptRows>,
+    /// The write calls whose rows are here, those of the kept records included.
+    pub(super) calls: WriteCalls,
+    /// What goes in front of the next row.
+    pub(super) next_call: Option<LoggedWriteCall>,
 }
 
 impl WalWriter {
@@ -246,6 +255,8 @@ impl WalWriter {
             sources: None,
             reopened: false,
             kept: None,
+            calls: WriteCalls::default(),
+            next_call: None,
         })
     }
 
@@ -309,6 +320,8 @@ impl WalWriter {
                         sources: None,
                         reopened: false,
                         kept: None,
+                        calls: WriteCalls::default(),
+                        next_call: None,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -372,6 +385,8 @@ impl WalWriter {
             fence: FenceLedger::default(),
             reopened: true,
             kept: None,
+            calls: WriteCalls::default(),
+            next_call: None,
         })
     }
 

@@ -2,6 +2,16 @@
 
 use crate::node::*;
 
+/// Go past the first `stored` rows of `source`, which an earlier try has stored.
+async fn pass_stored(source: &mut IngestSource<'_>, stored: u64) -> Result<(), Status> {
+    for _ in 0..stored {
+        if source.next().await?.is_none() {
+            return Err(super::another_stream());
+        }
+    }
+    Ok(())
+}
+
 impl NodeServiceImpl {
     /// WAL replay requires ADMIN, except on a verified cluster-member channel.
     pub(in crate::node) fn authorize_wal_replay<T>(
@@ -105,7 +115,8 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::AddDocuments, request, |request| async move {
             let replay = replay_first_id(request.metadata())?;
             let replay_permit = self.authorize_wal_replay(&request, replay.is_some())?;
-            let _ingest = self.claim_ingest()?;
+            let ingest = self.claim_ingest()?;
+            let already_stored = ingest.stored.documents;
             let addr = self.config.analysis_addr.clone().ok_or_else(|| {
                 Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
             })?;
@@ -120,6 +131,7 @@ impl NodeServiceImpl {
                 logged: replay.is_some(),
                 replay_permit: replay_permit.clone().map(Box::new),
             };
+            pass_stored(&mut source, already_stored).await?;
             let (added, first_id, total, wal_generation) =
                 self.run_ingest_source(&addr, &mut source).await?;
             crate::metrics::add_ingested(added, 0);
@@ -133,6 +145,7 @@ impl NodeServiceImpl {
                 total,
                 first_id,
                 wal_generation,
+                already_stored,
             }))
         })
         .await
@@ -178,7 +191,8 @@ impl NodeServiceImpl {
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
         crate::metrics::timed(Route::IngestMapped, request, |request| async move {
-            let _ingest = self.claim_ingest()?;
+            let ingest = self.claim_ingest()?;
+            let already_stored = ingest.stored.documents;
             let addr = self.config.analysis_addr.clone().ok_or_else(|| {
                 Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
             })?;
@@ -218,6 +232,7 @@ impl NodeServiceImpl {
                     payload: Vec::new(),
                 },
             }));
+            pass_stored(&mut source, already_stored).await?;
             let (added, first_id, total, wal_generation) =
                 self.run_ingest_source(&addr, &mut source).await?;
             // Each mapped row carries exactly one vector.
@@ -235,6 +250,7 @@ impl NodeServiceImpl {
                 fingerprint,
                 parents,
                 wal_generation,
+                already_stored,
             }))
         })
         .await

@@ -233,6 +233,14 @@ impl NodeServiceImpl {
                     record.clock, snapshot.source_generation
                 )));
             }
+            Some(wal_record::Op::WriteCall(call)) => {
+                // Its rows follow it here as they do there.
+                let wal = shadow.state.wal.as_mut();
+                let wal = wal.ok_or_else(|| Status::internal("the shadow lost its log"))?;
+                wal.append(wal_record::Op::WriteCall(call))
+                    .map_err(|e| Status::internal(format!("rewrite a write call: {e}")))?;
+                return Ok(());
+            }
             Some(wal_record::Op::Flush(_)) => return Ok(()),
             None => return Err(Status::internal("WAL record without an operation")),
         }

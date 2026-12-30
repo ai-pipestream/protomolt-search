@@ -17,6 +17,7 @@ use std::sync::{Arc, Weak};
 
 use serde::{Deserialize, Serialize};
 
+use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::merge::{Merge, Position};
 use super::writer::WalWriter;
@@ -101,6 +102,7 @@ pub(crate) struct KeptRows {
     document_tip: u64,
     deleted: Vec<u64>,
     ledger: FenceLedger,
+    calls: WriteCalls,
     /// The process ends: they stay what they are until the next one.
     stay: bool,
     /// How many rows they are, for [`KeptRows::watch`].
@@ -109,14 +111,15 @@ pub(crate) struct KeptRows {
 
 impl KeptRows {
     /// What the last stop kept of the log in `gen_dir`, whose durable point
-    /// is at clock `after` and at these positions of its `files`; and how
+    /// is at clock `after`, behind the rows of these `calls`, and at these
+    /// positions of its `files`; and how
     /// far each file then goes. The catalog seals `sealed_rows` rows from
     /// `slot_offset` on. `None` without a note, and with one that does not
     /// describe this log.
     pub(super) fn find(
         gen_dir: &Path,
         files: Vec<(PathBuf, Position)>,
-        after: u64,
+        (after, calls): (u64, &WriteCalls),
         (slot_offset, sealed_rows): (u64, u64),
     ) -> io::Result<Option<(Self, Vec<Position>)>> {
         let Some(note) = read_note(gen_dir)?.filter(|note| note.clock > after) else {
@@ -134,6 +137,7 @@ impl KeptRows {
             document_tip: 0,
             deleted: Vec::new(),
             ledger: FenceLedger::reopened(after, sealed_rows),
+            calls: calls.clone(),
             stay: false,
             count: Arc::default(),
         };
@@ -164,6 +168,12 @@ impl KeptRows {
             _ => {}
         }
         self.ledger.record(record.clock, &op);
+        self.calls.follow(&op);
+    }
+
+    /// The write calls of the log up to its last record.
+    pub(super) fn take_calls(&mut self) -> WriteCalls {
+        std::mem::take(&mut self.calls)
     }
 
     pub(super) fn take_ledger(&mut self) -> FenceLedger {

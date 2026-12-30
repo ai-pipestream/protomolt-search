@@ -15,7 +15,7 @@ use tonic::transport::Channel;
 use tower::ServiceExt;
 
 /// How many documents the node at `addr` holds.
-async fn documents_of(addr: &str) -> u64 {
+pub(crate) async fn documents_of(addr: &str) -> u64 {
     let mut node = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let health = node.health(HealthRequest {}).await.unwrap().into_inner();
     health.document_slots

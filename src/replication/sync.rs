@@ -342,7 +342,7 @@ impl ReplicaWriter {
             Some(wal_record::Op::Bind(binding)) => {
                 apply_logged_binding(&mut self.client, &binding, ("replica", self.turn)).await
             }
-            Some(wal_record::Op::Flush(_)) | None => Ok(()),
+            Some(wal_record::Op::Flush(_) | wal_record::Op::WriteCall(_)) | None => Ok(()),
         }
     }
 

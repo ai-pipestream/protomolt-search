@@ -7,6 +7,7 @@ use super::grants::WriteGrants;
 use super::hand_over::HandsOver;
 use crate::node::*;
 use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
+use crate::wal::CallRows;
 
 #[path = "fence_of_closed.rs"]
 mod of_closed;
@@ -576,8 +577,12 @@ impl NodeServiceImpl {
                 "another ingest stream is active on this shard, which has taken nothing of this one",
             ));
         }
-        let claimed = IngestGuard(self.ingest_busy.clone());
+        let mut claimed = IngestGuard {
+            busy: self.ingest_busy.clone(),
+            stored: CallRows::default(),
+        };
         self.check_fence_for(brings)?;
+        claimed.stored = self.rows_of_earlier_tries()?;
         Ok(claimed)
     }
 }

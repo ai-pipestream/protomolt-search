@@ -23,7 +23,28 @@ fn exact_vectors_available(guard: &ShardState) -> bool {
     })
 }
 
+fn another_stream() -> Status {
+    Status::invalid_argument(
+        "this is not the stream that its writer sent before: the rows that the shard has of \
+         that one do not end where a row or a batch of this one does",
+    )
+}
+
 impl NodeServiceImpl {
+    /// How many of the `stored` vectors of an earlier try are behind `batch`, which is one of
+    /// them. A batch is stored as a whole.
+    fn after_stored_batch(&self, stored: u64, batch: &AddVectorsRequest) -> Result<u64, Status> {
+        let dim = match batch.dim {
+            0 => read_shard(&self.state)
+                .index
+                .as_ref()
+                .and_then(VectorIndex::dim_opt),
+            dim => Some(dim as usize),
+        };
+        let rows = dim.map_or(0, |dim| batch.vectors.len() / dim) as u64;
+        stored.checked_sub(rows).ok_or_else(another_stream)
+    }
+
     /// Wait for room for `batch` and count it until the returned value
     /// drops. Vectors for documents the tail already holds always get in:
     /// until they arrive those documents cannot be written out.
@@ -219,18 +240,24 @@ impl NodeServiceImpl {
         request: Request<Streaming<AddVectorsRequest>>,
     ) -> Result<Response<AddVectorsResponse>, Status> {
         crate::metrics::timed(Route::AddVectors, request, |request| async move {
-            let _ingest = self.claim_ingest()?;
+            let ingest = self.claim_ingest()?;
+            let already_stored = ingest.stored.vectors;
+            let mut stored = already_stored;
             let mut keys = StreamKeys::from_metadata(request.metadata())?;
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
             while let Some(mut batch) = inbound.message().await? {
+                let key = keys.next_row("vector")?;
+                if stored > 0 {
+                    stored = self.after_stored_batch(stored, &batch)?;
+                    continue;
+                }
                 if !batch.vectors.is_empty() {
                     read_shard(&self.state).check_write_model(&batch.embedding_model)?;
                 }
                 batch.embedding_model.clear();
                 let service = self.clone();
-                let key = keys.next_row("vector")?;
                 let _in_flight = self.vector_room(&batch).await?;
                 let mutation = self.mutation_gate.clone().read_owned().await;
                 let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
@@ -249,6 +276,9 @@ impl NodeServiceImpl {
                 self.seal_if_due().await?;
             }
             keys.finish("vector")?;
+            if stored > 0 {
+                return Err(another_stream());
+            }
             let (total, wal_generation) = {
                 let guard = read_shard(&self.state);
                 (
@@ -262,6 +292,7 @@ impl NodeServiceImpl {
                 total,
                 first_id,
                 wal_generation,
+                already_stored,
             }))
         })
         .await

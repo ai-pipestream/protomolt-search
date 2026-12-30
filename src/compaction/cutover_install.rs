@@ -62,6 +62,10 @@ impl NodeServiceImpl {
             settlement: Default::default(),
         });
         carry_acknowledged_retirements(shadow, live);
+        if let (Some(wal), Some(replaced)) = (shadow.state.wal.as_mut(), live.wal.as_ref()) {
+            // A stream can have its place here and no row yet.
+            wal.take_next_call(replaced);
+        }
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
         shadow.state.parents = Default::default();

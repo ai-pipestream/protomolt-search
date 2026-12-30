@@ -208,7 +208,8 @@ impl NodeServiceImpl {
         }
         check_log_covers_shard(pre, build.rows_before)?;
         new_wal
-            .flush()
+            .go_on_with(&pre.write_calls)
+            .and_then(|()| new_wal.flush())
             .map_err(|e| Status::internal(format!("fsync the rewritten WAL generation: {e}")))?;
         let mut shadow = self.open_segmented_shadow(pre, &build, new_wal)?;
         shadow.id_map = build.id_map;

@@ -249,11 +249,15 @@ impl ShardState {
 }
 
 /// RAII release for the ingest gate.
-pub(in crate::node) struct IngestGuard(pub(in crate::node) Arc<std::sync::atomic::AtomicBool>);
+pub(in crate::node) struct IngestGuard {
+    pub(in crate::node) busy: Arc<std::sync::atomic::AtomicBool>,
+    /// The rows that earlier tries of the stream have stored.
+    pub(in crate::node) stored: crate::wal::CallRows,
+}
 
 impl Drop for IngestGuard {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+        self.busy.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 
