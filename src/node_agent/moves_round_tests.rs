@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use super::closed_tests::over;
 use super::host::node_health;

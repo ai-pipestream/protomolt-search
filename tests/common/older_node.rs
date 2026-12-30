@@ -8,7 +8,7 @@ use std::task::{Context, Poll};
 
 use http_body_util::BodyExt;
 use pipestream_search::harness::nodelay_incoming;
-use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::node::{NodeServiceImpl, WhileOpen};
 use pipestream_search::pb::node_service_server::NodeServiceServer;
 use pipestream_search::pb::{
     BrowseShardRequest, BrowseShardResponse, GetVectorBackendRequest, GetVectorBackendResponse,
@@ -22,7 +22,7 @@ use tonic::codegen::{http, Service};
 use tonic::Status;
 
 #[derive(Clone)]
-struct OlderNode(NodeServiceServer<NodeServiceImpl>);
+struct OlderNode(WhileOpen<NodeServiceServer<NodeServiceImpl>>);
 
 impl tonic::server::NamedService for OlderNode {
     const NAME: &'static str =

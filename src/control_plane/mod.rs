@@ -12,8 +12,11 @@ mod balance;
 mod clock;
 mod grants;
 mod log_position;
+#[cfg(feature = "net")]
+pub(crate) use self::log_position::{are_of_one_shard, has_all_of};
 mod membership;
 mod moves;
+mod other_rows;
 #[cfg(test)]
 mod ownership_tests;
 #[cfg(test)]

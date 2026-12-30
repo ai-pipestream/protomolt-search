@@ -12,11 +12,11 @@ use std::error::Error;
 use std::time::{Duration, Instant};
 
 use pipestream_search::coordinator::FleetReadiness;
+use pipestream_search::http2::Channel;
 use pipestream_search::pb::search_service_client::SearchServiceClient;
 use pipestream_search::pb::ClusterHealthRequest;
 use pipestream_search::security::{Bearer, ToolClient};
 use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
 
 /// The verifier's client: one channel, with the bearer header on each call.
 pub type Client = SearchServiceClient<InterceptedService<Channel, Bearer>>;
@@ -83,9 +83,9 @@ pub async fn ready_only(
         eprintln!("--ready-only needs --wait-ready=<seconds>");
         return Ok(2);
     }
-    let channel = match security.endpoint(coord)?.connect().await {
+    let channel = match security.dial(coord).await {
         Ok(channel) => channel,
-        Err(e) => return not_serving_yet_or_fatal(Box::new(e)),
+        Err(e) => return not_serving_yet_or_fatal(e),
     };
     let mut client = SearchServiceClient::with_interceptor(channel, security.bearer());
     match wait(&mut client, expect_shards, wait_ready).await {

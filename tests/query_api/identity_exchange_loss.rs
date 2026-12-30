@@ -7,6 +7,7 @@ use super::*;
 use common::faulty_node::serve_faulty;
 use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
 use pipestream_search::harness::{serve_node, start_relay};
+use pipestream_search::http2::{dialed, Keepalive};
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
 use pipestream_search::pb::{
@@ -125,8 +126,9 @@ async fn a_child_lost_during_an_identity_exchange_fails_it() {
     let node = NodeServiceImpl::new(None, spec.config.clone());
     let (addr_1, shard_1) = serve_faulty(node, faults.clone()).await;
     let _shard_1 = ShardGuard::from(shard_1);
-    let channel = tonic::transport::Channel::from_shared(addr_1.clone()).unwrap();
-    load_linked_shard(NodeLink::remote(channel.connect().await.unwrap()), spec).await;
+    let channel = tonic::transport::Endpoint::from_shared(addr_1.clone()).unwrap();
+    let channel = dialed(channel, Keepalive::default().timeout).await;
+    load_linked_shard(NodeLink::remote(channel.unwrap()), spec).await;
     let (relay, _, _relay) = start_relay(vec![addr_0, addr_1]).await;
 
     // Whole, the exchange resolves both rows.

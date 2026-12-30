@@ -4,6 +4,7 @@
 use super::*;
 use crate::tap::Tap;
 use common::{fit_calibration, unit_vectors};
+use pipestream_search::analyzer::RemoteClient;
 use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::mock_analysis::MockAnalysis;
@@ -21,7 +22,7 @@ use pipestream_search::turbo_bridge::rerank::{
 use tonic::{Code, Request, Status};
 use turbo_client::proto::result::analysis_service_server::AnalysisServiceServer;
 use turbo_client::proto::result::RerankAndHighlightRequest;
-use turbo_client::{RemoteClient, RemoteEndpointConfig, RemotePriority};
+use turbo_client::{RemoteEndpointConfig, RemotePriority};
 
 const DIM: usize = 32;
 pub(crate) const QUERY_TEXT: &str = "constitutional appellate jurisdiction";

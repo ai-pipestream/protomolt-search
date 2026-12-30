@@ -27,8 +27,8 @@ pub(super) async fn node_health(
             .map_err(|e| format!("node address {addr}: {e}"))?;
     let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    let mut client =
-        crate::pb::node_service_client::NodeServiceClient::new(endpoint.connect_lazy());
+    let channel = crate::http2::dialing(endpoint, keepalive.timeout);
+    let mut client = crate::pb::node_service_client::NodeServiceClient::new(channel);
     let health = client.health(HealthRequest {});
     let what = format!("health of {addr}");
     Ok(crate::http2::within(keepalive, &what, health)

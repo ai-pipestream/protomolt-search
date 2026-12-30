@@ -180,6 +180,7 @@ async fn check_foreign_ca_and_wrong_bearer(target: &str, repo_dir: &std::path::P
             source: Some(Source::Url(format!("https://localhost:{foreign_port}"))),
             expected_manifest_sha256: String::new(),
             bearer_token: String::new(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -198,6 +199,7 @@ async fn check_foreign_ca_and_wrong_bearer(target: &str, repo_dir: &std::path::P
             source: Some(Source::Url(format!("https://localhost:{port}"))),
             expected_manifest_sha256: String::new(),
             bearer_token: "wrong".into(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -240,6 +242,7 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
             source: Some(Source::Url(format!("https://localhost:{port}"))),
             expected_manifest_sha256: export.manifest_sha256.clone(),
             bearer_token: "nas-token".into(),
+            accept_record_loss: false,
         },
     )
     .await

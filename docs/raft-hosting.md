@@ -436,7 +436,10 @@ peer that hangs between the two is dialed again. An open connection that brings
 nothing is pinged after `election_timeout_min_ms` and given up after
 `election_timeout_max_ms` more. The connection for snapshots waits
 `install_snapshot_timeout_ms` for the answer, because a ping waits behind the
-chunk that is being sent. `Isolation` (tests and the `fault-injection` feature) makes a node
+chunk that is being sent. A line has to bring a whole chunk over within that
+time, or the member never gets a snapshot: with the defaults (1 MiB in 10 s)
+that is about 105 kB a second. For a slower line, raise
+`install_snapshot_timeout_ms` or lower `snapshot_chunk_bytes`. `Isolation` (tests and the `fault-injection` feature) makes a node
 refuse every RPC to and from chosen peers in both directions.
 
 ## Membership

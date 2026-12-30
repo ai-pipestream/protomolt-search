@@ -42,7 +42,10 @@ impl<'a> OutputCopies<'a> {
         let mut nodes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for held in state.replicas.values() {
             if held.hash_lo <= replaced.hash_hi && replaced.hash_lo <= held.hash_hi {
-                let ready = (held.is_sure() && stays(state, held)).then_some(held.node_id.as_str());
+                let is_ready = held.is_sure()
+                    && stays(state, held)
+                    && DurableControlPlane::is_a_copy(state, held);
+                let ready = is_ready.then_some(held.node_id.as_str());
                 nodes.entry(&held.shard_id).or_default().extend(ready);
             }
         }
@@ -125,13 +128,16 @@ impl DurableControlPlane {
             hash_lo: source.hash_lo,
             hash_hi: source.hash_hi,
             slot_offset: source.slot_offset,
+            first_log_id: source.first_log_id.clone(),
             copies: copies.into_values().collect(),
         });
         // A removal goes by the name, and could reach a copy of an output.
         let is_output = |shard_id: &str| outputs.iter().any(|output| output.shard_id == shard_id);
         let mut replaced = state.replaced.iter_mut();
         for replaced in replaced.by_ref().filter(|one| is_output(&one.shard_id)) {
-            replaced.copies.clear();
+            let mut kept = std::mem::take(&mut replaced.copies);
+            kept.retain(|copy| replaced.has_others_rows(copy));
+            replaced.copies = kept;
         }
         let drops_an_output =
             |action: &StoredAction| action.kind == DROP && is_output(&action.shard_id);
@@ -203,14 +209,15 @@ impl DurableControlPlane {
     /// on the node that built them, and until they have more, a leftover is the
     /// only other one. It can go when they have as many as the policy asks for,
     /// or when its own node has one of each: with too few nodes for the policy,
-    /// nothing else would end it.
+    /// nothing else would end it. One with rows of another shard stays.
     fn unused_leftovers(&self, state: &StoredState) -> Vec<StoredReplica> {
         let mut unused = Vec::new();
         for replaced in state.replaced.iter().filter(|one| !one.copies.is_empty()) {
             let outputs = OutputCopies::of(state, replaced);
             let is_copied_again = outputs.are_on(self.policy.replication_factor, state);
             let is_unused = |copy: &&StoredReplica| {
-                !state.topology.leads_to(copy)
+                !replaced.has_others_rows(copy)
+                    && !state.topology.leads_to(copy)
                     && (is_copied_again || outputs.are_all_on(&copy.node_id))
             };
             unused.extend(replaced.copies.iter().filter(is_unused).cloned());
@@ -248,8 +255,11 @@ impl DurableControlPlane {
             let node = state.nodes.get(node_id);
             node.is_some_and(|node| node.state != StoredNodeState::Expired)
         };
+        let dropped = replica_key(&action.shard_id, &action.target_node_id);
+        let dropped = state.replicas.get(&dropped);
         let is_beside = |held: &StoredReplica| {
-            let is_of_shard = held.shard_id == action.shard_id;
+            let is_of_shard = held.shard_id == action.shard_id
+                && !dropped.is_some_and(|dropped| held.begins_unlike(dropped));
             is_of_shard && held.is_sure() && is_there(&held.node_id) && stays(state, held)
         };
         let mut left = state.replaced.iter().flat_map(|replaced| &replaced.copies);

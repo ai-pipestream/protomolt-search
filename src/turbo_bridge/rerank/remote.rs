@@ -14,7 +14,7 @@ use super::{RerankCandidate, RerankSpec, RerankedHit};
 
 /// The remote backend's client, bundle names, and calibration.
 pub(super) struct RemoteRerank<'a> {
-    pub(super) client: &'a turbo_client::RemoteClient,
+    pub(super) client: &'a crate::analyzer::RemoteClient,
     pub(super) rerank_model: &'a str,
     pub(super) embed_model: &'a str,
     pub(super) qa_model: &'a str,

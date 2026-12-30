@@ -95,22 +95,37 @@ impl FleetReadiness {
 
     /// True when `error`, from connecting to the coordinator or from its
     /// `ClusterHealth` call, says only that the coordinator is not serving
-    /// yet: the connection was refused, or the call came back
-    /// `Unavailable`. Every other failure (credentials the coordinator
+    /// yet: the connection was refused, not answered in time or closed halfway, or
+    /// the call came back `Unavailable`. Every other failure (credentials the coordinator
     /// refuses, a TLS handshake that fails, a malformed request) will
     /// fail the same way on the next attempt.
     pub fn coordinator_not_serving_yet(error: &(dyn std::error::Error + 'static)) -> bool {
+        use std::io::ErrorKind;
+
         let mut cause = Some(error);
+        let mut has_broken = false;
         while let Some(current) = cause {
             if let Some(status) = current.downcast_ref::<tonic::Status>() {
-                return status.code() == tonic::Code::Unavailable;
+                // What broke the call is further down.
+                has_broken = crate::query_status::broke_in_transit(status);
+                if !has_broken {
+                    return status.code() == tonic::Code::Unavailable;
+                }
             }
             if let Some(io) = current.downcast_ref::<std::io::Error>() {
-                return io.kind() == std::io::ErrorKind::ConnectionRefused;
+                let not_yet = [
+                    ErrorKind::ConnectionRefused,
+                    ErrorKind::TimedOut,
+                    ErrorKind::ConnectionReset,
+                    ErrorKind::ConnectionAborted,
+                    ErrorKind::BrokenPipe,
+                    ErrorKind::UnexpectedEof,
+                ];
+                return not_yet.contains(&io.kind());
             }
             cause = current.source();
         }
-        false
+        has_broken
     }
 }
 
@@ -311,16 +326,21 @@ mod tests {
     }
 
     #[test]
-    fn only_a_refused_connection_or_unavailable_call_is_worth_another_attempt() {
+    fn only_a_missing_answer_or_an_unavailable_call_is_worth_another_attempt() {
         use std::io::{Error as Io, ErrorKind};
         let socket = |kind| Wrapped(Box::new(Wrapped(Box::new(Io::new(kind, "socket")))));
         let not_yet = FleetReadiness::coordinator_not_serving_yet;
         assert!(not_yet(&socket(ErrorKind::ConnectionRefused)));
+        assert!(not_yet(&socket(ErrorKind::TimedOut)));
+        assert!(not_yet(&socket(ErrorKind::UnexpectedEof)));
         assert!(not_yet(&tonic::Status::unavailable("starting")));
         assert!(!not_yet(&socket(ErrorKind::InvalidData)), "a TLS failure");
         assert!(!not_yet(&tonic::Status::unauthenticated("bad token")));
         assert!(!not_yet(&tonic::Status::permission_denied("no grant")));
         assert!(!not_yet(&Wrapped(Box::new(std::fmt::Error))));
+        let broken = |kind| tonic::Status::from_error(Box::new(Io::new(kind, "socket")));
+        assert!(not_yet(&broken(ErrorKind::ConnectionReset)));
+        assert!(!not_yet(&broken(ErrorKind::InvalidData)), "a TLS failure");
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use pipestream_search::harness::start_empty_node;
 use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::http2::{dialed, Keepalive};
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::{
@@ -59,7 +60,8 @@ pub async fn start_shard(spec: ShardSpec) -> (String, ShardGuard) {
 /// Load a node that is already serving at `addr` with what `spec` holds.
 pub async fn load_shard(addr: &str, spec: ShardSpec) {
     let channel = Endpoint::from_shared(addr.to_string()).unwrap();
-    load_linked_shard(NodeLink::remote(channel.connect().await.unwrap()), spec).await;
+    let channel = dialed(channel, Keepalive::default().timeout).await;
+    load_linked_shard(NodeLink::remote(channel.unwrap()), spec).await;
 }
 
 /// Load the node behind `link` with what `spec` holds.

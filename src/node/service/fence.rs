@@ -8,6 +8,9 @@ use super::hand_over::HandsOver;
 use crate::node::*;
 use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
 
+#[path = "fence_of_closed.rs"]
+mod of_closed;
+
 /// Why a copy takes nothing from clients.
 const FOLLOWS: &str = "another node has the primary copy of the shard";
 
@@ -68,6 +71,8 @@ enum LetsIn {
     Nothing,
     /// What the last row still waits for.
     OpenRow,
+    /// A whole shard for the place of this one.
+    Image,
 }
 
 /// What a write brings, as far as a fence goes by it.
@@ -119,6 +124,12 @@ impl IngestFences {
     /// stream and hands on what it brings. Nobody does that for a replica, and
     /// its primary never gets the rows.
     fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
+        // Nothing of a client is lost with the rows of a closed shard, and only an image
+        // of an operator brings them back, whatever role it has.
+        let is_closed = |fence: &IngestFence| matches!(fence.lets_in, LetsIn::Image);
+        if matches!(brings, Brings::Image(None)) && self.raised.as_ref().is_some_and(is_closed) {
+            return Ok(());
+        }
         let follows = match brings {
             Brings::OwnLog => return Ok(()),
             Brings::Replay(turn) => return self.role.check_replay(turn),
@@ -409,6 +420,7 @@ impl NodeServiceImpl {
         };
         let passes = match (fence.lets_in, brings) {
             (LetsIn::OpenRow, Brings::Part(part)) => self.awaited_part() == Some(part),
+            (LetsIn::Image, Brings::Image(_)) => true,
             _ => false,
         };
         match passes {
@@ -460,6 +472,7 @@ impl NodeServiceImpl {
     fn check_right_to(&self, brings: Brings) -> Result<(), Status> {
         let plane = {
             let fences = self.ingest_fence.borrow();
+            fences.check_as_closed(brings)?;
             fences.check_as_copy(brings)?;
             fences.plane.clone()
         };
@@ -501,8 +514,9 @@ impl NodeServiceImpl {
             refused = self.end_of_stream() => Err(refused),
             answer = served => answer,
         }?;
-        // The shard can have become a copy while `served` came to its end. One that
-        // has only closed to move has all that the stream brought, and takes it along.
+        // The shard can have become a copy while `served` came to its end, or turned out
+        // to lack its rows. One that has only closed to move has all that the stream
+        // brought, and takes it along.
         self.confirmed(self.stream_brings, answer)
     }
 

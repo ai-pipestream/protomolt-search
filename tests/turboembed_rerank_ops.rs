@@ -9,9 +9,8 @@
 //!    `DocLineage.span_start` parent-document UTF-8 byte offsets.
 //! 2. `KserveCallPolicy` bearer auth (`authorization: Bearer ...`), mTLS
 //!    material (`MtlsClientMaterial`), priority lanes (`x-turbo-priority: bulk`
-//!    vs `interactive`), `finish_deadline_us` -> `grpc-timeout` / expired
-//!    `DeadlineExceeded` refusal, and runtime-scoped `RemoteChannelPool`
-//!    eviction when a Tokio runtime drops.
+//!    vs `interactive`), `finish_deadline_us` -> `grpc-timeout`, and
+//!    `DeadlineExceeded` for one that has passed.
 //! 3. `VocabularyListener` -> `export_corpus_statistics_to_kserve`
 //!    (`ImportCorpusStatistics` -> `TCIDF001` `VocabularyCorpusIdf`) and
 //!    `train_voronoi_centroids_on_kserve` (`TrainVoronoiCentroids` ->
@@ -34,6 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::mock::start_mock_analysis;
 use common::{fit_calibration, unit_vectors};
+use pipestream_search::analyzer::RemoteClient;
 use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::link::NodeLink;
@@ -74,9 +74,7 @@ use turbo_client::proto::vocabulary::{
     SuggestPrefixResponse, TrainVoronoiCentroidsRequest, VocabularyArtifactChunk,
     VocabularyArtifactDescriptor, VoronoiCentroidArtifactDescriptor,
 };
-use turbo_client::{
-    RemoteChannelPool, RemoteClient, RemoteEndpointConfig, RemotePriority, VocabularyCorpusIdf,
-};
+use turbo_client::{RemoteEndpointConfig, RemotePriority, VocabularyCorpusIdf};
 
 #[path = "common/dir.rs"]
 mod dir;
