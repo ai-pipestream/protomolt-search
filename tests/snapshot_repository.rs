@@ -266,6 +266,7 @@ async fn install(
             source: Some(source),
             expected_manifest_sha256: expected_sha.to_string(),
             bearer_token: String::new(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -754,6 +755,7 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
             source: Some(Source::Url(format!("{base}/"))),
             expected_manifest_sha256: export.manifest_sha256.clone(),
             bearer_token: "repository-token".into(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -773,6 +775,7 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
             source: Some(Source::Url(format!("{base}/missing"))),
             expected_manifest_sha256: String::new(),
             bearer_token: "repository-token".into(),
+            accept_record_loss: false,
         },
     )
     .await
