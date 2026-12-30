@@ -126,7 +126,8 @@ impl Peer {
 fn assert_gave_up(answer: Result<(), Status>) {
     let why = answer.unwrap_err();
     assert_eq!(why.code(), Code::Unavailable, "{why}");
-    assert!(!why.message().is_empty());
+    // Each caller learns the cause, not only the one whose request came back.
+    assert!(why.to_string().contains("said nothing"), "{why}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -184,9 +185,9 @@ async fn a_failure_is_as_old_as_its_dial() {
     assert_eq!(peer.dials(), 2);
 }
 
-/// It waits for its own dial once, however many fail.
+/// Nobody drove that dial for a while, so its peer had less time than the limit.
 #[tokio::test(start_paused = true)]
-async fn a_call_that_inherits_a_dial_ends_with_the_next() {
+async fn a_dial_that_was_left_makes_no_call_wait() {
     let peer = peer([Silent; 20]);
     let given_up = peer.call();
     tokio::time::sleep(LIMIT / 4).await;
@@ -194,8 +195,7 @@ async fn a_call_that_inherits_a_dial_ends_with_the_next() {
     tokio::time::sleep(LIMIT / 4).await;
     let begun = Instant::now();
     assert_gave_up(peer.call().await.unwrap());
-    let longest = LIMIT / 2 + LIMIT;
-    assert_eq!(begun.elapsed().as_secs(), longest.as_secs());
+    assert_eq!(begun.elapsed().as_secs(), LIMIT.as_secs());
     assert_eq!(peer.dials(), 2);
 }
 
@@ -209,13 +209,74 @@ async fn a_failed_dial_leaves_the_calls_of_an_open_connection_alone() {
     tokio::time::sleep(LIMIT / 4).await;
     peer.leaves.take().unwrap().send(()).unwrap();
     tokio::time::sleep(LIMIT / 4).await;
-    // hyper finds out with the next call that this connection takes no more.
-    peer.call().await.unwrap().unwrap_err();
-    assert_eq!(peer.dials(), 1);
     for call in [peer.call(), peer.call()] {
         assert_gave_up(call.await.unwrap());
     }
     assert!(peer.dials() >= 2 && !on_the_way.is_finished());
     peer.answers.send_replace(true);
     on_the_way.await.unwrap().unwrap();
+}
+
+/// tonic has room for 1,024 calls that wait for a dial. The others wait before that.
+#[tokio::test(start_paused = true)]
+async fn calls_that_find_no_room_end_with_the_others() {
+    let peer = peer([Silent; 20]);
+    let begun = Instant::now();
+    let calls: Vec<_> = (0..3_000).map(|_| peer.call()).collect();
+    for call in calls {
+        assert_gave_up(call.await.unwrap());
+    }
+    assert_eq!(begun.elapsed().as_secs(), LIMIT.as_secs());
+    assert!(peer.dials() <= 2, "{} dials", peer.dials());
+}
+
+/// tonic begins the next dial for a call that is about to end. The next calls can rely on
+/// it, because there is always one of them that waits for it.
+#[tokio::test(start_paused = true)]
+async fn callers_that_keep_asking_wait_for_one_dial_each_time() {
+    let peer = Arc::new(peer([Silent; 40]));
+    let callers: Vec<_> = (0..4)
+        .map(|_| {
+            let peer = Arc::clone(&peer);
+            tokio::spawn(async move {
+                for _ in 0..10 {
+                    let begun = Instant::now();
+                    assert_gave_up(peer.registration().await);
+                    let took = begun.elapsed();
+                    assert!(took <= LIMIT + Duration::from_millis(10), "{took:?}");
+                }
+            })
+        })
+        .collect();
+    for caller in callers {
+        caller.await.unwrap();
+    }
+}
+
+/// tonic would wait for the dial that is left over from the last failure first.
+#[tokio::test(start_paused = true)]
+async fn callers_that_come_back_later_wait_for_one_dial_too() {
+    let peer = peer([Silent; 40]);
+    for _ in 0..5 {
+        let begun = Instant::now();
+        let calls: Vec<_> = (0..4).map(|_| peer.call()).collect();
+        for call in calls {
+            assert_gave_up(call.await.unwrap());
+        }
+        assert_eq!(begun.elapsed().as_secs(), LIMIT.as_secs());
+        tokio::time::sleep(LIMIT / 4).await;
+    }
+}
+
+/// The next call finds that out, before it has gone out. It dials again, and no other
+/// call hears of an error.
+#[tokio::test(start_paused = true)]
+async fn a_call_that_finds_the_connection_closing_dials() {
+    let mut peer = peer([]);
+    peer.call().await.unwrap().unwrap();
+    peer.leaves.take().unwrap().send(()).unwrap();
+    tokio::time::sleep(LIMIT).await;
+    let _answer = peer.call().await.unwrap();
+    assert_eq!(peer.dials(), 2);
+    assert_eq!(peer.channel.dials.failed.borrow().dial, 0);
 }

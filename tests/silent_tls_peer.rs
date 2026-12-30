@@ -250,3 +250,25 @@ async fn calls_that_wait_for_one_handshake_end_together() {
     gate.silent.store(0, Ordering::SeqCst);
     client.clone().health(HealthRequest {}).await.unwrap();
 }
+
+/// The peer has taken the connection of a call that was given up. The next call would wait
+/// for it until the limit, although the peer answers again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handshake_that_was_left_makes_no_call_wait() {
+    let (gate, _dir) = gated_node("silent-tls-left").await;
+    gate.silent.store(1, Ordering::SeqCst);
+    let endpoint = Endpoint::from_shared(gate.addr.clone()).unwrap();
+    let endpoint = apply_client_tls(endpoint, process_client_tls()).unwrap();
+    let mut client = NodeServiceClient::new(dialing(endpoint, 10 * LONG));
+    let mut left = client.clone();
+    let left = tokio::spawn(async move { left.health(HealthRequest {}).await });
+    let is_taken = || {
+        let taken = gate.silent.load(Ordering::SeqCst) == 0;
+        async move { taken }
+    };
+    reached("the silent peer", is_taken).await;
+    left.abort();
+    left.await.unwrap_err();
+    let answer = tokio::time::timeout(LONG, client.health(HealthRequest {})).await;
+    answer.expect("the call waits for the other's").unwrap();
+}

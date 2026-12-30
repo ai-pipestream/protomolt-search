@@ -1,15 +1,15 @@
 //! A channel whose waiting calls end together when a dial has failed.
 
 use std::error::Error;
-use std::future::{poll_fn, Future};
+use std::future::poll_fn;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use http_body::{Body as _, Frame, SizeHint};
 use hyper::rt;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 use tonic::body::Body;
 use tonic::codegen::http::{request::Parts, Request, Response, Uri};
 use tonic::codegen::{BoxFuture, Bytes, Service, StdError};
@@ -18,12 +18,21 @@ use tonic::{ConnectError, Status};
 
 use super::tcp::Within;
 
+mod dials;
+use dials::{Dials, Failed, Seat};
+
 /// A channel to one peer, as tonic's own, but a dial that fails ends every call that
 /// waits for it.
 ///
 /// tonic gives the error of a dial to one of the waiting calls. The next one dials again
 /// and waits as long, and so on: with a peer that answers nothing, the tenth call waits ten
 /// times the limit of a dial. A call that is made after the failure dials again here too.
+///
+/// A dial goes on only while a call waits for it. One that is left before its peer has said
+/// a word is given up, and the next call begins one of its own at once.
+///
+/// A call that fails with `UNAVAILABLE` can have arrived, as with any channel: the next dial
+/// can succeed and take the request in the moment in which the call hears of the failure.
 #[derive(Clone)]
 pub struct Channel {
     calls: transport::Channel,
@@ -37,9 +46,9 @@ impl Channel {
         C: Service<Uri> + Send + 'static,
         C::Response: rt::Read + rt::Write + Send + Unpin + 'static,
         C::Future: Send,
-        StdError: From<C::Error> + Send,
+        C::Error: Into<StdError>,
     {
-        let dials = Arc::<Dials>::default();
+        let dials = Arc::new(Dials::new());
         let calls = endpoint.connect_with_connector_lazy(dials.counting(connector));
         Self { calls, dials }
     }
@@ -49,7 +58,7 @@ impl Channel {
         endpoint: Endpoint,
         connector: Within,
     ) -> Result<Self, transport::Error> {
-        let dials = Arc::<Dials>::default();
+        let dials = Arc::new(Dials::new());
         let connector = dials.counting(connector);
         let calls = endpoint.connect_with_connector(connector).await?;
         Ok(Self { calls, dials })
@@ -67,105 +76,40 @@ impl Service<Request<Body>> for Channel {
     type Error = StdError;
     type Future = BoxFuture<Self::Response, Self::Error>;
 
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.calls.poll_ready(cx).map_err(Into::into)
+    /// Always, so that a call for which tonic's queue has no room yet waits as one that is
+    /// in it, and hears of a failed dial too.
+    fn poll_ready(&mut self, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let (head, body) = request.into_parts();
-        let waiting = Waiting::on(&self.dials);
-        let (request, back) = waiting.sent(&head, body);
-        let first = self.calls.call(request);
         let mut calls = self.calls.clone();
+        let dials = Arc::clone(&self.dials);
         Box::pin(async move {
-            let body = match waiting.answer(first, back).await {
+            let waiting = Waiting::on(dials);
+            let body = match waiting.answer(&mut calls, &head, body).await {
                 Ended::Unsent(_, body) => body,
                 Ended::Done(answer) => return answer,
             };
-            // That dial was begun before this call, which gets one of its own.
-            poll_fn(|cx| calls.poll_ready(cx)).await?;
-            let (request, back) = waiting.sent(&head, body);
-            match waiting.answer(calls.call(request), back).await {
-                Ended::Unsent(why, _) => Err(why.into()),
+            // Nothing that this call has waited for failed. It gets a dial of its own.
+            match waiting.answer(&mut calls, &head, body).await {
+                Ended::Unsent(why, _) => Err(why),
                 Ended::Done(answer) => answer,
             }
         })
     }
 }
 
-/// The dials of one channel, counted from 1.
-struct Dials {
-    begun: AtomicU64,
-    /// The last dial that is not one of a call made now: it has failed, or a call that waited
-    /// for it has ended. Nobody drives a dial that no call waits for, so it can be of any age.
-    past: AtomicU64,
-    failed: watch::Sender<Failed>,
-}
-
-/// The last dial that failed.
-#[derive(Clone)]
-struct Failed {
-    dial: u64,
-    why: Status,
-}
-
-impl Default for Dials {
-    fn default() -> Self {
-        let none = Failed {
-            dial: 0,
-            why: Status::ok(""),
-        };
-        Self {
-            begun: AtomicU64::new(0),
-            past: AtomicU64::new(0),
-            failed: watch::Sender::new(none),
-        }
-    }
-}
-
-impl Dials {
-    fn counting<C>(self: &Arc<Self>, connector: C) -> Counting<C> {
-        let dials = Arc::clone(self);
-        Counting { connector, dials }
-    }
-
-    /// The dial that is going on, or the last one. It is none of a later call.
-    fn leave(&self) -> u64 {
-        let dial = self.begun.load(SeqCst);
-        self.past.fetch_max(dial, SeqCst);
-        dial
-    }
-}
-
-/// Counts the dials that `connector` begins.
-struct Counting<C> {
-    connector: C,
-    dials: Arc<Dials>,
-}
-
-impl<C: Service<Uri>> Service<Uri> for Counting<C> {
-    type Response = C::Response;
-    type Error = C::Error;
-    type Future = C::Future;
-
-    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-        self.connector.poll_ready(cx)
-    }
-
-    fn call(&mut self, uri: Uri) -> Self::Future {
-        self.dials.begun.fetch_add(1, SeqCst);
-        self.connector.call(uri)
-    }
-}
-
 /// How a call ended.
 enum Ended {
     Done(Result<Response<Body>, StdError>),
-    /// With a dial from before the call. Its request has not gone out, and its body is back.
-    Unsent(Status, Body),
+    /// Its request has not gone out, and its body is back. No dial has failed that this call
+    /// waited for: the connection was closing, or the dial was left before.
+    Unsent(StdError, Body),
 }
 
-/// A request that no connection has taken, with the dial that it came back from.
+/// A request that no connection has taken, with the dial that failed it.
 struct Back {
     dial: u64,
     body: Body,
@@ -173,47 +117,42 @@ struct Back {
 
 /// A call that may have to wait for a dial.
 struct Waiting {
-    dials: Arc<Dials>,
-    /// Its own dials are the ones after this.
+    seat: Arc<Seat>,
+    /// The dials that it can wait for are the ones after this.
     past: u64,
-    /// A connection has taken the request.
-    gone_out: Arc<AtomicBool>,
 }
 
 impl Waiting {
-    fn on(dials: &Arc<Dials>) -> Self {
-        Self {
-            dials: Arc::clone(dials),
-            past: dials.past.load(SeqCst),
-            gone_out: Arc::default(),
-        }
+    fn on(dials: Arc<Dials>) -> Self {
+        let (seat, past) = Seat::among(dials);
+        let seat = Arc::new(seat);
+        Self { seat, past }
     }
 
-    /// The request to send, and where it comes back unsent.
-    fn sent(&self, head: &Parts, body: Body) -> (Request<Body>, oneshot::Receiver<Back>) {
-        let (back, comes_back) = oneshot::channel();
+    /// The request to send, which goes `back` if no connection takes it.
+    fn sent(&self, head: &Parts, body: Body, back: oneshot::Sender<Back>) -> Request<Body> {
         // An empty body stays one. `Body::new` would ask the tracked one for its end.
         let body = if body.is_end_stream() {
-            self.gone_out.store(true, SeqCst);
+            self.seat.leave();
             body
         } else {
-            let tracked = Body::new(Tracked {
+            let seat = Arc::clone(&self.seat);
+            Body::new(Tracked {
                 body,
-                dials: Arc::clone(&self.dials),
-                gone_out: Arc::clone(&self.gone_out),
+                seat,
+                is_new: AtomicBool::new(true),
                 back: Some(back),
-            });
-            self.gone_out.store(false, SeqCst);
-            tracked
+            })
         };
-        (Request::from_parts(head.clone(), body), comes_back)
+        Request::from_parts(head.clone(), body)
     }
 
-    async fn answer(
-        &self,
-        answer: impl Future<Output = Result<Response<Body>, transport::Error>>,
-        mut back: oneshot::Receiver<Back>,
-    ) -> Ended {
+    async fn answer(&self, calls: &mut transport::Channel, head: &Parts, body: Body) -> Ended {
+        let (back, mut comes_back) = oneshot::channel();
+        let answer = async {
+            poll_fn(|cx| calls.poll_ready(cx)).await?;
+            calls.call(self.sent(head, body, back)).await
+        };
         let error = tokio::select! {
             biased;
             answer = answer => match answer {
@@ -222,62 +161,63 @@ impl Waiting {
             },
             why = self.failed_dial() => return Ended::Done(Err(why.into())),
         };
-        if !comes_from_a_dial(&error) {
-            return Ended::Done(Err(error.into()));
-        }
-        let Ok(Back { dial, body }) = back.try_recv() else {
+        let Ok(Back { dial, body }) = comes_back.try_recv() else {
             return Ended::Done(Err(error.into()));
         };
-        let why = Status::from_error(error.into());
-        self.dials.failed.send_if_modified(|last| {
+        if dial <= self.past || !comes_from_a_dial(&error) {
+            return Ended::Unsent(error.into(), body);
+        }
+        self.seat.dials.failed.send_if_modified(|last| {
             let is_later = last.dial < dial;
             if is_later {
-                let why = Status::new(why.code(), why.message());
+                let why = Status::unavailable(with_causes(&error));
                 *last = Failed { dial, why };
             }
             is_later
         });
-        if dial > self.past {
-            return Ended::Done(Err(why.into()));
-        }
-        Ended::Unsent(why, body)
+        Ended::Done(Err(error.into()))
     }
 
-    /// Waits until a dial of this call has failed while the request waited for it.
+    /// Waits until a dial has failed for which the request waited.
     async fn failed_dial(&self) -> Status {
-        let mut failed = self.dials.failed.subscribe();
-        let mine = |last: &Failed| last.dial > self.past && !self.gone_out.load(SeqCst);
+        let mut failed = self.seat.dials.failed.subscribe();
+        let mine = |last: &Failed| last.dial > self.past && !self.seat.is_left();
         let last = failed.wait_for(mine).await;
         let last = last.expect("this call has the sender");
+        self.seat.leave();
         Status::new(last.why.code(), last.why.message())
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        if !self.gone_out.load(SeqCst) {
-            self.dials.leave();
-        }
+        self.seat.leave();
     }
 }
 
+/// Whether no connection came up. A connection that takes no more calls fails them too.
 fn comes_from_a_dial(error: &transport::Error) -> bool {
-    let mut next: Option<&(dyn Error + 'static)> = Some(error);
-    while let Some(error) = next {
-        if error.is::<ConnectError>() {
-            return true;
-        }
-        next = error.source();
-    }
-    false
+    with_sources(error).any(|error| error.is::<ConnectError>())
+}
+
+/// For the calls that get no error with sources.
+fn with_causes(error: &transport::Error) -> String {
+    let all: Vec<_> = with_sources(error).map(ToString::to_string).collect();
+    all.join(": ")
+}
+
+fn with_sources(error: &transport::Error) -> impl Iterator<Item = &(dyn Error + 'static)> {
+    let first: &(dyn Error + 'static) = error;
+    std::iter::successors(Some(first), |&error| error.source())
 }
 
 /// The body of a request. A connection looks at it when it takes the request, and nobody
 /// before.
 struct Tracked {
     body: Body,
-    dials: Arc<Dials>,
-    gone_out: Arc<AtomicBool>,
+    seat: Arc<Seat>,
+    /// `Body::new` asks for the end once, before anybody has the request.
+    is_new: AtomicBool,
     back: Option<oneshot::Sender<Back>>,
 }
 
@@ -289,17 +229,19 @@ impl http_body::Body for Tracked {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
-        self.gone_out.store(true, SeqCst);
+        self.seat.leave();
         Pin::new(&mut self.body).poll_frame(cx)
     }
 
     fn is_end_stream(&self) -> bool {
-        self.gone_out.store(true, SeqCst);
+        if !self.is_new.swap(false, SeqCst) {
+            self.seat.leave();
+        }
         self.body.is_end_stream()
     }
 
     fn size_hint(&self) -> SizeHint {
-        self.gone_out.store(true, SeqCst);
+        self.seat.leave();
         self.body.size_hint()
     }
 }
@@ -307,12 +249,12 @@ impl http_body::Body for Tracked {
 impl Drop for Tracked {
     fn drop(&mut self) {
         let Some(back) = self.back.take() else { return };
-        if !self.gone_out.load(SeqCst) {
+        // Nobody takes back the request of a call that has ended.
+        if !self.seat.is_left() {
             // The channel drops the request with the error of its dial, before it begins
             // another one.
-            let dial = self.dials.leave();
+            let dial = self.seat.dials.last();
             let body = std::mem::replace(&mut self.body, Body::empty());
-            // A call that was given up does not wait for it.
             let _ = back.send(Back { dial, body });
         }
     }

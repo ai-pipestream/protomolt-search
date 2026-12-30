@@ -1,9 +1,12 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use super::pool::{channel, runtime_channel_pool};
 
-fn nobody() -> turbo_client::RemoteEndpointConfig {
-    turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12345")
+/// A server that no other test names. A call that fails anywhere in this process drops the
+/// channels to its server from the pools of all runtimes.
+fn server(port: u16) -> turbo_client::RemoteEndpointConfig {
+    turbo_client::RemoteEndpointConfig::new(format!("http://127.0.0.1:{port}"))
 }
 
 #[test]
@@ -16,21 +19,24 @@ fn runtime_shutdown_releases_even_an_unpolled_pool_owner() {
         let first = runtime_channel_pool().unwrap();
         let second = runtime_channel_pool().unwrap();
         assert!(Arc::ptr_eq(&first, &second));
-        let _channel = channel(&nobody()).unwrap();
+        let _channel = channel(&server(12344)).unwrap();
         assert_eq!(first.lock().unwrap().len(), 1);
         Arc::downgrade(&first)
     });
     assert!(weak.upgrade().is_some(), "the runtime owns the idle pool");
     drop(runtime);
-    assert!(
-        weak.upgrade().is_none(),
-        "shutdown must release cached channels"
-    );
+    // Whoever drops the channels to an unhealthy server holds each pool while it looks.
+    let begun = Instant::now();
+    while weak.strong_count() > 0 {
+        let is_late = begun.elapsed() > Duration::from_secs(10);
+        assert!(!is_late, "shutdown must release cached channels");
+        std::thread::yield_now();
+    }
 }
 
 #[test]
 fn channels_outside_a_runtime_refuse_instead_of_panicking() {
-    let error = channel(&nobody()).unwrap_err();
+    let error = channel(&server(12344)).unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("Tokio runtime"));
 }
@@ -38,7 +44,7 @@ fn channels_outside_a_runtime_refuse_instead_of_panicking() {
 /// The channels to the other servers are well, and dialing them anew costs time.
 #[tokio::test]
 async fn only_the_channels_of_an_unhealthy_server_are_dropped() {
-    let other = turbo_client::RemoteEndpointConfig::new("http://127.0.0.1:12346");
+    let (unhealthy, other) = (server(12345), server(12346));
     let left = || runtime_channel_pool().unwrap().lock().unwrap().len();
     // TLS or the caller can name the same server in other ways.
     for named in [
@@ -46,7 +52,7 @@ async fn only_the_channels_of_an_unhealthy_server_are_dropped() {
         "127.0.0.1:12345",
         "https://127.0.0.1:12345/",
     ] {
-        channel(&nobody()).unwrap();
+        channel(&unhealthy).unwrap();
         channel(&other).unwrap();
         assert_eq!(left(), 2);
         let before = super::turbo_pool_generation();
