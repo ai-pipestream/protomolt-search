@@ -5,7 +5,7 @@
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -53,6 +53,10 @@ fn pem(name: &str) -> Vec<u8> {
 struct Gate {
     addr: String,
     silent: Arc<AtomicUsize>,
+    /// How long the others wait for their first answer.
+    late_ms: Arc<AtomicU64>,
+    /// All connections so far.
+    taken: Arc<AtomicUsize>,
 }
 
 impl Gate {
@@ -80,10 +84,14 @@ impl Gate {
         let addr = format!("https://{}", gate.local_addr().unwrap());
         let silent = Arc::new(AtomicUsize::new(silent));
         let left = Arc::clone(&silent);
+        let (late_ms, taken) = (Arc::<AtomicU64>::default(), Arc::<AtomicUsize>::default());
+        let (late, count) = (Arc::clone(&late_ms), Arc::clone(&taken));
         tokio::spawn(async move {
             let mut held = Vec::new();
             loop {
                 let (mut from, _) = gate.accept().await.unwrap();
+                count.fetch_add(1, Ordering::SeqCst);
+                let late = Duration::from_millis(late.load(Ordering::SeqCst));
                 let less = |left: usize| left.checked_sub(1);
                 if left
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
@@ -93,12 +101,18 @@ impl Gate {
                     continue;
                 }
                 tokio::spawn(async move {
+                    tokio::time::sleep(late).await;
                     let mut to = TcpStream::connect(to).await.unwrap();
                     let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
                 });
             }
         });
-        Self { addr, silent }
+        Self {
+            addr,
+            silent,
+            late_ms,
+            taken,
+        }
     }
 }
 
@@ -251,24 +265,30 @@ async fn calls_that_wait_for_one_handshake_end_together() {
     client.clone().health(HealthRequest {}).await.unwrap();
 }
 
-/// The peer has taken the connection of a call that was given up. The next call would wait
-/// for it until the limit, although the peer answers again.
+/// So Raft members call each other: one call after the other, each for less time than a far
+/// or busy peer needs for its first word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_handshake_that_was_left_makes_no_call_wait() {
-    let (gate, _dir) = gated_node("silent-tls-left").await;
-    gate.silent.store(1, Ordering::SeqCst);
-    let endpoint = Endpoint::from_shared(gate.addr.clone()).unwrap();
-    let endpoint = apply_client_tls(endpoint, process_client_tls()).unwrap();
-    let mut client = NodeServiceClient::new(dialing(endpoint, 10 * LONG));
-    let mut left = client.clone();
-    let left = tokio::spawn(async move { left.health(HealthRequest {}).await });
-    let is_taken = || {
-        let taken = gate.silent.load(Ordering::SeqCst) == 0;
-        async move { taken }
-    };
-    reached("the silent peer", is_taken).await;
-    left.abort();
-    left.await.unwrap_err();
-    let answer = tokio::time::timeout(LONG, client.health(HealthRequest {})).await;
-    answer.expect("the call waits for the other's").unwrap();
+async fn short_calls_reach_a_peer_with_a_slow_handshake() {
+    const PATIENCE: Duration = Duration::from_millis(250);
+    for late in [300, 600] {
+        let (gate, _dir) = gated_node("silent-tls-slow").await;
+        gate.silent.store(0, Ordering::SeqCst);
+        gate.late_ms.store(late, Ordering::SeqCst);
+        let taken = gate.taken.load(Ordering::SeqCst);
+        let endpoint = Endpoint::from_shared(gate.addr.clone()).unwrap();
+        let endpoint = apply_client_tls(endpoint, process_client_tls()).unwrap();
+        let client = NodeServiceClient::new(dialing(endpoint, 2 * LONG));
+        let calls = async {
+            loop {
+                let mut client = client.clone();
+                let call = client.health(HealthRequest {});
+                if let Ok(answer) = tokio::time::timeout(PATIENCE, call).await {
+                    return answer;
+                }
+            }
+        };
+        let answer = tokio::time::timeout(LONG, calls).await;
+        answer.expect("no call reaches the peer").unwrap();
+        assert_eq!(gate.taken.load(Ordering::SeqCst) - taken, 1, "{late} ms");
+    }
 }

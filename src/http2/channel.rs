@@ -28,8 +28,12 @@ use dials::{Dials, Failed, Seat};
 /// and waits as long, and so on: with a peer that answers nothing, the tenth call waits ten
 /// times the limit of a dial. A call that is made after the failure dials again here too.
 ///
-/// A dial goes on only while a call waits for it. One that is left before its peer has said
-/// a word is given up, and the next call begins one of its own at once.
+/// tonic begins that dial for a call that is about to end with the failure. If no other call
+/// comes before all have ended, it is given up, and the next call begins its own at once.
+///
+/// A dial that a call has begun goes on when the call gives up, and the next call joins it.
+/// So calls with a short limit reach a peer that is slow to answer. If it fails, nobody can
+/// say that its peer had all of the limit, and a call that has joined it dials once more.
 ///
 /// A call that fails with `UNAVAILABLE` can have arrived, as with any channel: the next dial
 /// can succeed and take the request in the moment in which the call hears of the failure.
@@ -92,7 +96,8 @@ impl Service<Request<Body>> for Channel {
                 Ended::Unsent(_, body) => body,
                 Ended::Done(answer) => return answer,
             };
-            // Nothing that this call has waited for failed. It gets a dial of its own.
+            // No dial that had calls all the time failed. This call gets one of its own.
+            waiting.seat.dials_again();
             match waiting.answer(&mut calls, &head, body).await {
                 Ended::Unsent(why, _) => Err(why),
                 Ended::Done(answer) => answer,
