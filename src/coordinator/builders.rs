@@ -63,7 +63,7 @@ impl CoordinatorServiceImpl {
             stats_cache,
             ruled_out: None,
             unheard: None,
-            asks_the_silent: false,
+            asks_every_shard: false,
             late_versions: Default::default(),
             document_visibility: None,
             field_permissions: None,

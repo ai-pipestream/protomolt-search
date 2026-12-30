@@ -23,6 +23,7 @@ use crate::read_to_end::ReadToEnd;
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{by_score_then_id, KnownFlags};
+use super::ruled_out_columns::time_left;
 use super::shard_scan::{map_moved, on_shard_event, ShardEvent, ShardScan};
 use super::shard_start::{read_start, shard_filters};
 use super::stream_search::{await_vector_rows, child_error, sync_map_changes};
@@ -114,7 +115,7 @@ fn spawn_child_reader(
     tokio::spawn(async move {
         let mut request = Request::new(ReceiverStream::new(req_rx));
         if let Some(at) = deadline {
-            request.set_timeout(at.saturating_duration_since(tokio::time::Instant::now()));
+            request.set_timeout(time_left(at));
         }
         let mut stream = match link.search_shard(request).await {
             Ok(response) => response.into_inner(),
@@ -316,6 +317,15 @@ async fn relay_shard_search(
     if !drive(&mut args, &mut scan, &legs, &mut events).await? {
         return Ok(());
     }
+    let (mask, timeout) = (scan.mask.as_ref(), args.deadline.map(time_left));
+    let asked = scan.known.ask_the_ruled_out(
+        &args.coordinator,
+        &scan.children,
+        &args.filters,
+        mask,
+        timeout,
+    );
+    asked.await?;
     if *args.map_changes.borrow() != args.pinned.control_revision {
         return Err(Status::failed_precondition(format!(
             "relay: the shard map moved from revision {} (generation {}) during SearchShard; \

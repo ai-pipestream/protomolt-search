@@ -15,6 +15,7 @@ mod closing_read_tests;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
+mod every_column;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
@@ -384,8 +385,9 @@ pub struct CoordinatorServiceImpl {
     /// pinned its versions, each with the counts remembered of it then. It asks
     /// them nothing more that it can do without.
     unheard: Option<Arc<Vec<Option<crate::stats_cache::HeldCounts>>>>,
-    /// Set for a call that needs what only one of those shards may know.
-    asks_the_silent: bool,
+    /// Set for a run that asks the shards the filter rules out too: one of them
+    /// may have a column that no other shard knows.
+    asks_every_shard: bool,
     /// The version checks that go on after their search gave them up.
     late_versions: crate::version_check::LateVersions,
     document_visibility: Option<crate::pb::DocumentVisibility>,

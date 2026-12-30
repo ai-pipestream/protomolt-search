@@ -130,7 +130,12 @@ impl CoordinatorServiceImpl {
                 .set(Arc::new(reader))
                 .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
         }
-        let result = crate::query::execute(&scoped, request, cursor.moment()).await;
+        let moment = cursor.moment();
+        let search = |reader: Self| {
+            let request = request.clone();
+            async move { crate::query::execute(&reader, request, moment).await }
+        };
+        let result = scoped.knowing_every_column(search).await;
         let mut response = scoped.certify_reads(result, &reads).await?;
         #[cfg(feature = "net")]
         self.recheck_pinned_backend_rows().await?;

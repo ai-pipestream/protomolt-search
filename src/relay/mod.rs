@@ -29,6 +29,7 @@ mod merge_util;
 mod merge_values;
 mod rescore;
 mod rows_versions;
+mod ruled_out_columns;
 mod service;
 mod shard_legs;
 mod shard_scan;

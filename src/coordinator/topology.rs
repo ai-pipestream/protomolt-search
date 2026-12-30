@@ -340,14 +340,18 @@ impl CoordinatorServiceImpl {
     ) -> Option<crate::placement::ShardMask> {
         let placement = self.placement.as_ref()?;
         let filter = filter?;
-        if !self.knobs.shard_pruning() {
+        if self.asks_every_shard || !self.knobs.shard_pruning() {
             return None;
         }
-        Some(crate::placement::ShardMask::compute(
-            placement,
-            &self.placement_codes,
-            filter,
-        ))
+        let mask = crate::placement::ShardMask::compute(placement, &self.placement_codes, filter);
+        if let Some(scope) = self
+            .request_scope
+            .as_ref()
+            .filter(|_| mask.skipped_count() > 0)
+        {
+            scope.rules_shards_out();
+        }
+        Some(mask)
     }
 
     /// Return `shard`'s filter tree with clauses implied by its placement leaf

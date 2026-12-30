@@ -201,13 +201,13 @@ impl CoordinatorServiceImpl {
     {
         #[cfg(feature = "net")]
         loop {
-            let answer = Box::pin(search(self.clone())).await?;
+            let answer = self.knowing_every_column(&search).await?;
             if self.backend_rows_confirmed().await? {
                 return Ok(answer);
             }
         }
         #[cfg(not(feature = "net"))]
-        Box::pin(search(self.clone())).await
+        self.knowing_every_column(search).await
     }
 
     /// The outcome as this request's response states it: a caller under a

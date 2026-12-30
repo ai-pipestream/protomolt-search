@@ -292,6 +292,9 @@ impl RelayService {
                     bits: share.bits,
                 }));
             }
+            let mask = mask.as_ref();
+            let asked = known.ask_the_ruled_out(&frozen, &children, &filters, mask, timeout);
+            asked.await?;
             let (base_label, label_count, bits) = concat_bitmaps(&children, &ranges, &shares)?;
             self.still_current(&pinned, "ResolveFilterBitmap")?;
             let receipt =
