@@ -158,3 +158,28 @@ fn a_copy_the_plane_cannot_place_is_chosen_over_by_none() {
         assert!(why.contains("does not place"), "{why}");
     }
 }
+
+/// `c` stands at clock 12 of "old", past the end of "old" that the compacted
+/// log of `d` names: the compaction does not have every record of `c`, so `d`
+/// does not lead over it, whichever node reports which.
+#[test]
+fn a_copy_past_the_end_that_a_compaction_names_is_not_led_over() {
+    let old = |clock| at("old", clock, &[]);
+    for copies in [
+        [("c", old(12)), ("d", compacted(true))],
+        [("c", compacted(true)), ("d", old(12))],
+    ] {
+        let short = if copies[0].1.log_id == "old" {
+            "d"
+        } else {
+            "c"
+        };
+        let plan = lost_primary(old(10), copies, &[]);
+        assert_ne!(
+            primary_of(&plan).as_deref(),
+            Some(short),
+            "{:?}",
+            refused(&plan)
+        );
+    }
+}
