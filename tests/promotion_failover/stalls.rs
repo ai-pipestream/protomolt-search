@@ -277,6 +277,10 @@ async fn a_promoted_copy_takes_writes_while_a_long_copy_of_another_shard_runs() 
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     b.report_all().await.unwrap();
+    // a hears of the second copy with one lease and names that one with the next.
+    for _ in 0..2 {
+        c.a.renew().await.unwrap();
+    }
     beat.stop().await;
     c.stop_server(0).await;
     tokio::time::sleep(LEASE_ENDS).await;

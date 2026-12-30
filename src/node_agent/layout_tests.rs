@@ -2,6 +2,7 @@
 //! commands it prints, run as printed, move the shards whose place is
 //! certain, and the rest is named for a decision by hand.
 
+use crate::test_support::ForkGuarded as _;
 use std::path::Path;
 
 use crate::node::{NodeConfig, NodeServiceImpl};
@@ -43,7 +44,7 @@ fn run_shell(commands: &str) {
     let status = std::process::Command::new("/bin/sh")
         .arg("-ec")
         .arg(commands)
-        .status()
+        .status_guarded()
         .unwrap();
     assert!(status.success(), "{commands}");
 }

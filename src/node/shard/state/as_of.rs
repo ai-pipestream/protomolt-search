@@ -42,6 +42,12 @@ impl RowsRead {
         self.end.unwrap_or_else(|| guard.document_rows()) as usize
     }
 
+    /// The rows of the read, of a document or of a vector.
+    pub(in crate::node) fn rows(&self, guard: &ShardState) -> u64 {
+        let vectors = self.vectors(guard.vector_rows() as usize);
+        vectors.max(self.documents(guard)) as u64
+    }
+
     /// The vector rows of the read among a shard's first `held` ones.
     pub(in crate::node) fn vectors(&self, held: usize) -> usize {
         self.vector_end.map_or(held, |end| held.min(end as usize))
@@ -124,9 +130,22 @@ impl ShardState {
         let slot_offset = as_of.map_or(0, |named| named.slot_offset);
         let named = as_of.map(|named| named.rows);
         let rows = self.rows_for(named, expected_epoch, expected_incarnation, slot_offset)?;
-        let Some(named) = named else {
-            return Ok((rows, self.stats_epoch));
+        self.check_claim(as_of, expected_epoch, expected_incarnation)?;
+        Ok((rows, as_of.map_or(self.stats_epoch, |_| expected_epoch)))
+    }
+
+    /// Refuse a claim that is not of this state, or not one the version
+    /// `as_of` names could have come with.
+    pub(in crate::node) fn check_claim(
+        &self,
+        as_of: Option<AsOf<'_>>,
+        expected_epoch: u64,
+        expected_incarnation: &[u8],
+    ) -> Result<(), Status> {
+        let Some(AsOf { rows: named, .. }) = as_of else {
+            return self.check_stats_epoch(expected_epoch, expected_incarnation);
         };
+        self.check_lifetime(named)?;
         if expected_epoch == 0 || expected_incarnation != named.lifetime {
             return Err(Status::invalid_argument(
                 "as_of needs the statistics claim it was given with",
@@ -138,7 +157,16 @@ impl ShardState {
                 self.stats_epoch
             )));
         }
-        Ok((rows, expected_epoch))
+        Ok(())
+    }
+
+    fn check_lifetime(&self, named: &crate::pb::RowsAsOf) -> Result<(), Status> {
+        if named.lifetime == self.stats_incarnation.bytes()? {
+            return Ok(());
+        }
+        Err(stale_stats_epoch_status(
+            "the rows named are of another lifetime of this shard; refetch TermStats",
+        ))
     }
 
     /// The rows this state holds, as a read covers them.
@@ -165,11 +193,7 @@ impl ShardState {
             self.check_stats_epoch(expected_epoch, expected_incarnation)?;
             return Ok(self.rows_now());
         };
-        if as_of.lifetime != self.stats_incarnation.bytes()? {
-            return Err(stale_stats_epoch_status(
-                "the rows named are of another lifetime of this shard; refetch TermStats",
-            ));
-        }
+        self.check_lifetime(as_of)?;
         let Some(mut retired) = self.rows_history.retired_since(as_of.revision) else {
             return Err(stale_stats_epoch_status(format!(
                 "rows were numbered anew, or more were deleted than this shard remembers, since \

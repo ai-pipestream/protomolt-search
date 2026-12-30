@@ -22,23 +22,6 @@ pub(super) fn check_leaf_bindings(
     Ok(())
 }
 
-/// The universe is the shard's rows: the lexical store's documents
-/// (some without a vector) and the provider's vectors (some without a
-/// document yet), whichever reaches further.
-pub(super) fn universe(guard: &ShardState) -> usize {
-    guard
-        .bm25
-        .as_ref()
-        .map_or(0, |store| store.next_doc_id() as usize)
-        .max(guard.index.as_ref().map_or(0, VectorIndex::len))
-        .max(
-            guard
-                .exact_vectors
-                .as_ref()
-                .map_or(0, ExactVectorStore::len),
-        )
-}
-
 /// The live rows the request's visibility view admits, over a universe of
 /// `n` rows of which the first `docs` hold a document.
 pub(super) fn shard_authority(
@@ -77,6 +60,8 @@ pub(super) fn shard_authority(
 pub(super) struct LexicalPrepass<'a> {
     pub(super) guard: &'a ShardState,
     pub(super) n: usize,
+    /// How many of the `n` rows hold a document.
+    pub(super) docs: usize,
     pub(super) prune_enabled: bool,
     pub(super) authority: &'a Bits,
     pub(super) positive: &'a [bool],
@@ -113,8 +98,8 @@ impl LexicalPrepass<'_> {
         Ok(leaves)
     }
 
-    /// The undeleted rows holding any of the leaf's terms in its field and,
-    /// for a phrase, its window.
+    /// The rows holding any of the leaf's terms in its field and, for a phrase,
+    /// its window. Without one, deleted rows are among them.
     fn lexical_members(
         &self,
         leaf: &crate::pb::BooleanPlanLexical,
@@ -135,13 +120,14 @@ impl LexicalPrepass<'_> {
         for term in terms {
             index.for_each_doc_tf(term, &mut |doc_id, _tf| {
                 let slot = doc_id as usize;
-                if slot < self.n && !self.guard.live_docs.is_deleted(slot) {
+                if slot < self.docs {
                     bits.set(slot);
                 }
             });
         }
         if let Some(phrase) = &leaf.phrase {
             let gate = leg_phrase_gate(index, &leaf.field, terms, phrase)?;
+            // The authority holds no deleted row, so none is read.
             let outside: Vec<usize> = bits
                 .iter()
                 .filter(|&slot| !self.authority.test(slot) || !gate.passes(slot as u32))

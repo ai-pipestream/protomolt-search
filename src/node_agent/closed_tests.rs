@@ -73,6 +73,7 @@ pub(super) async fn until<T>(what: &str, look: impl Fn() -> Option<T>) -> T {
 
 pub(super) fn over(channel: Channel, config: NodeAgentConfig) -> NodeAgent {
     let agent = NodeAgent::new(config, Vec::new());
+    agent.inner.grants.stand_still();
     *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(channel));
     agent
 }
@@ -297,6 +298,7 @@ async fn a_damaged_shard_whose_port_is_taken_waits_for_the_port() {
         closed.is_retried && closed.reason.contains(&port),
         "{closed:?}"
     );
+    crate::listener::end_listening(&foreign);
     drop(foreign);
     agent.reopen_closed().await;
     let closed = &agent.closed_shards()["r1"];
@@ -375,4 +377,28 @@ async fn the_shards_are_served_while_the_plane_is_away() {
     until("its port is free", || tcp_free(port).then_some(())).await;
     drop(TcpListener::bind(("127.0.0.1", port)).await.unwrap());
     std::fs::remove_dir_all(&agent.inner.config.data_dir).unwrap();
+}
+
+/// A child process that starts has the listeners of its parent for a moment, also
+/// after the parent has closed them.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_node_opens_its_shards_again_while_a_child_still_has_their_listeners() {
+    let dir = data_dir("shared-listeners");
+    let base = free_port_run();
+    let config = stopped_with_three(&dir, base).await;
+    let before = NodeAgent::new(config.clone(), Vec::new());
+    assert_eq!(before.open_placed().await.unwrap(), SHARDS);
+    let ports = base..base + 3;
+    let shared: Vec<_> = ports.map(crate::test_support::share_listener).collect();
+    let served = std::mem::take(&mut *before.shards());
+    for shard in served.into_values() {
+        shard.stop().await;
+    }
+
+    let after = NodeAgent::new(config, Vec::new());
+    assert_eq!(after.open_placed().await.unwrap(), SHARDS);
+    drop(shared);
+    after.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
 }

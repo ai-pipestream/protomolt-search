@@ -20,6 +20,7 @@ impl NodeServiceImpl {
                     &req.prefix,
                     req.cap as usize,
                     req.visibility.as_ref(),
+                    req.as_of.as_ref(),
                 )
             })
             .await
@@ -50,7 +51,7 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
-                service.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref())
+                service.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref(), None)
             })
             .await
             .map_err(|e| Status::internal(format!("suggest terms task failed: {e}")))?
@@ -155,7 +156,7 @@ impl NodeServiceImpl {
                         regions: geo_regions,
                         tree: req.filter.as_ref(),
                     },
-                    vector_read: VectorRead::of_legs(&req),
+                    vector_read: VectorRead::of_legs(&req, service.config.slot_offset),
                     include_rerank_candidate: req.include_rerank_candidate,
                     max_answer_bytes: LegBudget::MESSAGE,
                     vector_controls: VectorLegControls {

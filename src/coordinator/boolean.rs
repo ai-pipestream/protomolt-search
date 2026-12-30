@@ -301,6 +301,7 @@ impl CoordinatorServiceImpl {
                 max_logical_bytes: self.max_rerank_bytes,
                 exact_batch: self.signal_batch() as u32,
                 aggregate: plan.aggregate.as_ref().map(|(spec, _)| spec.clone()),
+                as_of: claim.as_of(),
             }));
         }
         shard_requests

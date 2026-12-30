@@ -385,7 +385,7 @@ fn a_reopened_plane_does_not_take_old_leases_as_ended() {
         replication_factor: 2,
         ..Default::default()
     };
-    let start = crate::control_plane::state::now_ms();
+    let start = crate::control_plane::clock::time_of_day_ms();
     let plane = DurableControlPlane::open(dir.join("state.json"), policy()).unwrap();
     // Both leases end long before the plane is opened again.
     let granted = start - 60_000;
@@ -398,7 +398,7 @@ fn a_reopened_plane_does_not_take_old_leases_as_ended() {
     drop(plane);
 
     let plane = DurableControlPlane::open(dir.join("state.json"), policy()).unwrap();
-    let opened = crate::control_plane::state::now_ms();
+    let opened = crate::control_plane::clock::time_of_day_ms();
     let b = register(&plane, "b", "http://b", "az-b", opened);
     report_at(&plane, &b, replica, 15, (1, 15), opened).unwrap();
     let (plan, _) = plane.reconcile(false, opened + 1).unwrap();

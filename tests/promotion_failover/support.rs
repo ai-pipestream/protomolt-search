@@ -202,6 +202,17 @@ pub async fn serve_node_at(node: NodeServiceImpl, addr: &str) -> tokio::task::Jo
     })
 }
 
+/// Abort `server`. Its address is free once this returns: the task has ended, and
+/// dropped its listener. `abort` alone returns before that.
+pub async fn stop(server: &tokio::task::AbortHandle) {
+    server.abort();
+    let began = std::time::Instant::now();
+    while !server.is_finished() {
+        assert!(began.elapsed() < Duration::from_secs(5), "a server ran on");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Whether the node behind [`serve_node_dying_after_a_read`] still answers: once
 /// `armed`, it reads out one log and then stops answering `Health`.
 #[derive(Clone, Default)]
@@ -448,26 +459,18 @@ impl Cluster {
         panic!("the copies were not made");
     }
 
-    /// Node a's processes stop answering; its lease then ends.
-    pub fn kill_a(&self) {
+    /// Node a's processes stop answering; its lease then ends. Its addresses are
+    /// free once this returns.
+    pub async fn kill_a(&self) {
+        self.servers_a.iter().for_each(|server| server.abort());
         for server in &self.servers_a {
-            server.abort();
+            stop(server).await;
         }
     }
 
-    /// Node a's server of shard `s` stops, and its address is free once this
-    /// returns: the aborted task has dropped its listener.
+    /// Node a's server of shard `s` stops, as in [`stop`].
     pub async fn stop_server(&self, s: usize) {
-        let server = &self.servers_a[s];
-        server.abort();
-        let began = std::time::Instant::now();
-        while !server.is_finished() {
-            assert!(
-                began.elapsed() < Duration::from_secs(5),
-                "server {s} ran on"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        stop(&self.servers_a[s]).await;
     }
 
     /// The address the coordinator writes shard `s` to.

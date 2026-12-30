@@ -312,6 +312,29 @@ fn test_dir(name: &str) -> PathBuf {
     dir
 }
 
+/// The answer to a write, which is sent again until the shard takes writes. Under
+/// a control plane that begins with the first lease that names the shard.
+async fn once_it_takes_writes<T, F>(write: impl Fn() -> F) -> T
+where
+    F: std::future::Future<Output = Result<tonic::Response<T>, tonic::Status>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let refused = match write().await {
+            Ok(answer) => return answer.into_inner(),
+            Err(refused) => refused,
+        };
+        let early = [
+            "has no lease from its control plane yet",
+            "does not name this node",
+        ];
+        let is_early = early.iter().any(|why| refused.message().contains(why));
+        assert!(is_early, "{refused}");
+        assert!(Instant::now() < deadline, "{refused}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 /// Write a document to the shard at `addr`, which is served by the process
 /// that `args` start, and its vector after a stop and a start of it. The next
 /// process has the document back on its own, and the one after that has no
@@ -329,7 +352,11 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
         &[0.0; DIM],
         &[1.0; DIM],
     );
-    client.configure_vector_backend(calibration).await.unwrap();
+    once_it_takes_writes(|| {
+        let (mut client, calibration) = (client.clone(), calibration.clone());
+        async move { client.configure_vector_backend(calibration).await }
+    })
+    .await;
     let document = AddDocumentsRequest {
         text: "one row in two calls".into(),
         analysis: Some(pipestream_search::analyzer::body_spec()),
@@ -357,7 +384,16 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
         assert!(Instant::now() < deadline, "no write asked for it");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let row = add_vectors_in_one_call(&mut client, unit_vectors(1, DIM, 0x9C33_2000)).await;
+    let added = once_it_takes_writes(|| {
+        let mut client = client.clone();
+        let vectors = AddVectorsRequest::vectors_only(
+            unit_vectors(1, DIM, 0x9C33_2000),
+            0,
+            "multiprocess-unit-vectors",
+        );
+        async move { client.add_vectors(tokio_stream::iter([vectors])).await }
+    });
+    let row = added.await.first_id;
     assert_eq!(row, 0);
     let request = GetDocumentsRequest {
         doc_ids: vec![row],

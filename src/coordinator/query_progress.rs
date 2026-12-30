@@ -1,6 +1,7 @@
 //! Query revisions, progress delivery, and stream completion.
 
 mod read_versions;
+mod remembered;
 mod revision;
 
 use super::*;
@@ -101,9 +102,15 @@ impl CoordinatorServiceImpl {
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
         crate::query::require_dense_targets(&request)?;
         let dense = crate::query::plans_a_dense_leaf(&request);
-        let (mut scoped, reads) = self.pin_for_plan(dense).await?;
-        scoped.reads_at_pin =
-            crate::query::reads_one_dense_leaf(&request) && scoped.names_pinned_rows();
+        let filter = request.selection.as_ref();
+        let filter = filter.and_then(crate::query::required_filter);
+        let (mut scoped, reads) = self
+            .ruling_out_by(filter.as_ref())
+            .pin_for_plan(dense)
+            .await?;
+        // Every call a query makes reads the rows of the version it names, so
+        // its answer is of one state where every shard named one.
+        scoped.reads_at_pin = scoped.names_pinned_rows();
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
         if !self.any_shard_lost() {

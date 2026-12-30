@@ -71,7 +71,12 @@ impl NodeServiceImpl {
         if !req.terms.is_empty() {
             guard.check_query_analysis(leg_field_name(req.bm25_field), req.analysis_fingerprint)?;
         }
-        guard.check_stats_epoch(req.expected_stats_epoch, req.expected_stats_incarnation)?;
+        let as_of = req.vector_read.as_of;
+        guard.check_claim(
+            as_of,
+            req.expected_stats_epoch,
+            req.expected_stats_incarnation,
+        )?;
         let (geo_columns_known, filter_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), req.filters.geo, req.filters.tree);
         let slots = if req.cut.k > 0 && !req.vector.is_empty() {
@@ -123,7 +128,7 @@ impl NodeServiceImpl {
             filter_columns_known,
             read_receipt,
             rerank_candidates,
-            data_version: guard.data_version()?,
+            data_version: guard.data_version_read(as_of.map(|named| named.rows))?,
         })
     }
 
@@ -287,12 +292,7 @@ impl NodeServiceImpl {
                 regions: geo_regions,
                 tree: req.filter.as_ref(),
             },
-            vector_read: VectorRead::leg(
-                k > 0 && !req.vector.is_empty(),
-                &req.vector_field,
-                &req.embedding_model,
-                req.read_context.as_ref(),
-            ),
+            vector_read: VectorRead::of_hybrid(&req, self.config.slot_offset),
             include_rerank_candidate: req.include_rerank_candidate,
             // The answer holds the best `k` of these legs, not all of them.
             max_answer_bytes: usize::MAX,
