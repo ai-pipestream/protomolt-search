@@ -155,3 +155,6 @@ fn both_runs_failed(first: Status, second: &Status) -> Status {
     let details = bytes::Bytes::copy_from_slice(first.details());
     Status::with_details_and_metadata(first.code(), message, details, first.metadata().clone())
 }
+
+#[cfg(test)]
+mod tests;
