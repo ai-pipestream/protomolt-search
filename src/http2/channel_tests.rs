@@ -1,9 +1,11 @@
 //! What the calls of a channel see of its dials, which end here as each test says.
 
 use std::collections::VecDeque;
+use std::future::{poll_fn, Future};
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
@@ -96,6 +98,11 @@ fn peer(script: impl IntoIterator<Item = Dial>) -> Peer {
 impl Peer {
     /// Registers a node, which the plane refuses unless all of the request arrives.
     fn call(&self) -> tokio::task::JoinHandle<Result<(), Status>> {
+        tokio::spawn(self.registration())
+    }
+
+    /// The call, which begins once somebody asks for its answer.
+    fn registration(&self) -> impl Future<Output = Result<(), Status>> {
         let mut client = ClusterControlClient::new(self.channel.clone());
         let request = RegisterNodeRequest {
             node_id: "a".into(),
@@ -108,7 +115,7 @@ impl Peer {
             lease_ms: 60_000,
             ..Default::default()
         };
-        tokio::spawn(async move { client.register_node(request).await.map(drop) })
+        async move { client.register_node(request).await.map(drop) }
     }
 
     fn dials(&self) -> usize {
@@ -160,6 +167,21 @@ async fn a_call_does_not_inherit_the_dial_of_one_that_was_given_up() {
     let begun = Instant::now();
     peer.call().await.unwrap().unwrap();
     assert_eq!((peer.dials(), begun.elapsed().as_secs()), (2, 0));
+}
+
+/// Its caller may look at the error late. A call that is made in between begins after the
+/// failure, too.
+#[tokio::test(start_paused = true)]
+async fn a_failure_is_as_old_as_its_dial() {
+    let peer = peer([Silent]);
+    let mut first = Box::pin(peer.registration());
+    let mut next = Box::pin(peer.registration());
+    assert!(poll_fn(|cx| Poll::Ready(first.as_mut().poll(cx).is_pending())).await);
+    tokio::time::sleep(2 * LIMIT).await;
+    assert!(poll_fn(|cx| Poll::Ready(next.as_mut().poll(cx).is_pending())).await);
+    assert_gave_up(first.await);
+    next.await.unwrap();
+    assert_eq!(peer.dials(), 2);
 }
 
 /// It waits for its own dial once, however many fail.

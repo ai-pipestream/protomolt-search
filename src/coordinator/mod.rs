@@ -115,7 +115,6 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use crate::http2::Channel;
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "net")]
@@ -128,6 +127,8 @@ use crate::clustered_turbovec::{
     ClusteredCandidateEvent, ClusteredLabelFilter, ClusteredTurboVecBackend,
 };
 use crate::fusion::{self, Leg};
+#[cfg(feature = "net")]
+use crate::http2::Channel;
 use crate::merge::{cmp_hits, merge_topk, FloorTracker, MergedHit};
 use crate::metrics::Route;
 use crate::pb::search_service_server::{SearchService, SearchServiceServer};
