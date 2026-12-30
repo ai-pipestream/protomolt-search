@@ -229,11 +229,6 @@ impl Seat {
         (Self { dials, is_left }, past)
     }
 
-    /// The next dial is for this call, too.
-    pub(super) fn dials_again(&self) {
-        self.dials.now().is_wanted = true;
-    }
-
     pub(super) fn is_left(&self) -> bool {
         self.is_left.load(SeqCst)
     }
@@ -245,7 +240,6 @@ impl Seat {
         let mut now = self.dials.now();
         now.waiting -= 1;
         if now.waiting == 0 {
-            now.past = now.begun;
             // One that a call came for goes on with the next call. A peer that answers
             // later than each of its callers waits would never be reached otherwise.
             if now.is_wanted {
