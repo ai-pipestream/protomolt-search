@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use crate::node::NodeServiceImpl;
 use crate::pb::{ClusterPlan, ShardReplicaRole, ShardReplicaState};
 
-use super::super::files::remove_dir;
+use super::super::leaving::Goes;
 use super::super::moves::restore_move_fence;
 use super::super::state::{
     last_split, retired_fence, retired_marker, split_dir, write_retired_marker,
@@ -222,12 +222,21 @@ impl NodeAgent {
             write_retired_marker(&marker, &state.retirement())?;
         }
         let source = self.shards().remove(&state.shard_id);
-        let removed = match source {
-            Some(shard) if is_placed => Some(self.move_away(shard, &state.shard_id).await?),
-            _ => None,
+        match source {
+            Some(shard) if is_placed => self.let_go(shard, Goes::SplitSource).await.map(drop),
+            _ => self.end_split_of_source(&state.shard_id),
+        }
+    }
+
+    /// The source is served no more and has left its place, if it had one of the agent.
+    pub(in crate::node_agent) fn end_split_of_source(&self, shard_id: &str) -> Result<(), String> {
+        let config = &self.inner.config;
+        let split = last_split(&config.data_dir, &config.collection, shard_id)?;
+        let Some(mut state) = split else {
+            return Ok(());
         };
         state.completed = true;
-        state.write(&self.split_dir(&state.shard_id)?)?;
+        state.write(&self.split_dir(shard_id)?)?;
         self.inner
             .stats
             .splits_completed
@@ -239,7 +248,7 @@ impl NodeAgent {
             state.child_names(),
             state.action_id
         );
-        removed.map_or(Ok(()), |removed| remove_dir(&removed))
+        Ok(())
     }
 }
 

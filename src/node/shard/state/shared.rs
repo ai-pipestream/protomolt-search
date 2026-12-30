@@ -27,15 +27,28 @@ impl SharedShard {
             .expect("nobody panicked under the lock")
     }
 
-    /// Ends once nothing holds this shard any more. Whoever waits for it must
+    /// Tells when nothing holds this shard any more. Whoever waits for it must
     /// have let go of it as well.
     #[cfg(feature = "net")]
-    pub(crate) fn released(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let mut held = self.held.subscribe();
-        async move {
-            // Nothing is ever sent, so a change is the end.
-            let _ = held.changed().await;
-        }
+    pub(crate) fn released(&self) -> Released {
+        Released(self.held.subscribe())
+    }
+}
+
+/// Whether anything holds a shard. It doesn't hold the shard itself.
+#[cfg(feature = "net")]
+#[derive(Clone)]
+pub(crate) struct Released(tokio::sync::watch::Receiver<()>);
+
+#[cfg(feature = "net")]
+impl Released {
+    pub(crate) fn is_done(&self) -> bool {
+        // Nothing is ever sent, so an error is the end.
+        self.0.has_changed().is_err()
+    }
+
+    pub(crate) async fn done(&mut self) {
+        while self.0.changed().await.is_ok() {}
     }
 }
 

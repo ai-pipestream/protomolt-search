@@ -13,6 +13,7 @@ use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, S
 
 use super::host::node_health;
 use super::last_rows::Asks;
+use super::leaving::Goes;
 use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
 use crate::slot_range::rows_of;
@@ -368,6 +369,10 @@ impl NodeAgent {
                 dir.display()
             );
         }
+        if self.is_leaving(&action.shard_id) {
+            // A later round completes the action.
+            return Ok(());
+        }
         let mut turn = self.turn().await;
         self.complete_action(&mut turn, action.action_id, Vec::new())
             .await?
@@ -381,8 +386,10 @@ impl NodeAgent {
     }
 
     /// Stop serving this node's placed copy of `shard_id` and remove its
-    /// files; `None` when there is no copy. A shard from the configuration
-    /// is refused, and so is a closed one.
+    /// files, with the records of its split, which has ended without its source, and
+    /// of its move. `None` when there is no copy, or when something still works on its
+    /// files ([`Self::is_leaving`]). A shard from the configuration is refused, and so
+    /// is a closed one.
     pub(super) async fn drop_placed(&self, shard_id: &str) -> Result<Option<PathBuf>, String> {
         let removed = {
             let mut shards = self.shards();
@@ -398,10 +405,12 @@ impl NodeAgent {
             }
         };
         match removed {
+            None if self.is_leaving(shard_id) => Ok(None),
             None => self.check_not_closed(shard_id).map(|()| None),
             Some(shard) => {
-                let dir = self.remove_placed(shard, shard_id).await?;
-                Ok(Some(dir))
+                let is_gone = self.let_go(shard, Goes::Dropped).await?;
+                let dir = self.shard_dir(shard_id)?;
+                Ok(is_gone.then_some(dir))
             }
         }
     }

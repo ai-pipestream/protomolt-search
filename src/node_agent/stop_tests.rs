@@ -100,18 +100,14 @@ async fn a_removed_copy_is_written_to_no_more() {
     });
     assert_eq!(agent.open_placed().await.unwrap(), ["r0"]);
     documents.recv().await.unwrap();
-    let removing = agent.clone();
-    let mut removal = tokio::spawn(async move { removing.drop_placed("r0").await });
-    let early = tokio::time::timeout(std::time::Duration::from_secs(2), &mut removal).await;
+    assert_eq!(agent.drop_placed("r0").await, Ok(None));
+    assert!(agent.is_leaving("r0") && of_shard.exists());
     drop(goes_on);
-    if early.is_err() {
-        removal.await.unwrap().unwrap();
-    }
-    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-    assert!(
-        !of_shard.exists(),
-        "{:?}",
-        std::fs::read_dir(&of_shard).map(|d| d.count())
-    );
+    eventually("the copy goes", || {
+        agent.end_leaving().unwrap();
+        !agent.is_leaving("r0")
+    })
+    .await;
+    assert!(!of_shard.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

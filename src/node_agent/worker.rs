@@ -26,7 +26,8 @@ pub(super) struct Behind {
 }
 
 impl NodeAgent {
-    /// One worker pass: try the closed shards again, read the plan, end or
+    /// One worker pass: try the closed shards again, read the plan, remove what
+    /// was still worked on, end or
     /// reopen what earlier splits left, stop the writes to the shards that move
     /// to another node, execute the actions assigned to this node in order, and
     /// keep placed replicas caught up. Every action runs even after one fails,
@@ -39,6 +40,7 @@ impl NodeAgent {
         let mut first_error = None;
         let node_id = &self.inner.config.node_id;
         let settled = [
+            self.end_leaving(),
             self.keep_out_replaced(&plan).await,
             self.settle_splits(&plan).await,
             self.settle_moves(&plan).await,

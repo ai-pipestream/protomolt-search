@@ -155,7 +155,10 @@ impl NodeServiceImpl {
         let (manifest, sha) = match source {
             Source::Directory(source) => {
                 let staging = directory.to_path_buf();
+                // The copy goes on when the call ends, and the folder is the shard's.
+                let holds_the_shard = self.clone();
                 tokio::task::spawn_blocking(move || {
+                    let _holds_the_shard = holds_the_shard;
                     Self::stage_from_directory(Path::new(&source), &staging)
                 })
                 .await
