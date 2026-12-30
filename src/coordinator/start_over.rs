@@ -64,9 +64,12 @@ impl CoordinatorServiceImpl {
                 return ended;
             }
             answer = self.better_of(answer, ended, &others);
-            let whole = |shard| others.iter().any(|it| it.shard == shard && it.whole);
+            let again = |shard| {
+                let mut others = others.iter();
+                others.any(|it| it.shard == shard && it.beside_a_part)
+            };
             for (shard, replica) in replicas.iter_mut().enumerate() {
-                replica.take_if(|_| !whole(shard));
+                replica.take_if(|_| !again(shard));
             }
             run = next;
         }
@@ -90,7 +93,7 @@ impl CoordinatorServiceImpl {
             Some(error) => error.code() == tonic::Code::InvalidArgument,
         };
         let copy_failed = |error| replica_may_answer(error) && !is_stale_stats(error);
-        let may_help = went_on || error.is_some_and(copy_failed);
+        let may_help = went_on || error.is_some_and(copy_failed) || scope.refused_beside_a_part();
         // Rows that a client was shown are not taken back without a word: such
         // a stream ends as its first run did.
         let shown = self

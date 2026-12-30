@@ -75,6 +75,46 @@ async fn silent_in_both_copies(search: Search, (stream, warm): (bool, bool)) {
     assert!(waited < TIMEOUT * 3, "{case}: {waited:?}");
 }
 
+/// A relay lost a child, and its replica refuses every call because of the state it is in,
+/// as when its shards lack rows. The answer has what the relay has. A primary that refuses
+/// ends the search, whatever its replica has.
+#[test]
+fn a_replica_that_refuses_costs_no_more_than_the_child_that_is_lost() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|search| ways.map(|way| (search, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(search, way)| {
+        lost_beside_a_refusal(search, way)
+    });
+}
+
+async fn lost_beside_a_refusal(search: Search, (stream, warm): (bool, bool)) {
+    let fleet = FaultyFleet::start().await;
+    for primary_refuses in [false, true] {
+        let case = format!("{search:?}, stream {stream}, warm {warm}, {primary_refuses}");
+        let over = over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], stream);
+        if warm {
+            search.ask(&over, &fleet.qvec, true).await.expect(&case);
+        }
+        let (mut lost, mut refuses) = (&fleet.faults, &fleet.steady_calls);
+        if primary_refuses {
+            std::mem::swap(&mut lost, &mut refuses);
+        }
+        lost.take_down(Code::Unavailable);
+        refuses.take_down(Code::FailedPrecondition);
+        let answer = search.ask(&over, &fleet.qvec, true).await;
+        lost.heal();
+        refuses.heal();
+        if primary_refuses {
+            let error = answer.expect_err(&case);
+            assert_eq!(error.code(), Code::FailedPrecondition, "{case}");
+            continue;
+        }
+        let answer = answer.expect(&case);
+        let without_it = ((1, 1), search.rows_of(1));
+        assert_eq!((answer.shards, answer.rows.len()), without_it, "{case}");
+    }
+}
+
 /// A coordinator over one relay whose replica is a relay too. Below both is the first
 /// shard, and below each one of `second`.
 pub(super) fn over_copied_relays(

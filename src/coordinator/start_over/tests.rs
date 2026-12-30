@@ -4,8 +4,8 @@ use tonic::Code;
 
 use super::*;
 use crate::pb::QueryIssueReason::{ReplicaFailover, ShardTimeout, ShardUnavailable, StartedOver};
-use crate::pb::{Bm25SearchResponse, QueryIssueReason, QueryStage};
-use crate::query_status::both_failed;
+use crate::pb::{Bm25SearchResponse, QueryCoverage, QueryIssue, QueryIssueReason, QueryStage};
+use crate::query_status::{both_failed, lacks_a_child_status};
 
 /// What one run of the search does: loses shards, or fails.
 type Run = fn(&CoordinatorServiceImpl) -> Result<(), Status>;
@@ -76,6 +76,30 @@ fn lose_first(run: &CoordinatorServiceImpl) -> Result<(), Status> {
 
 fn lose_last(run: &CoordinatorServiceImpl) -> Result<(), Status> {
     lose(run, 2, Status::unavailable("gone too"))
+}
+
+/// The first shard is a relay that scans without one of its three children.
+fn scan_without_a_child(run: &CoordinatorServiceImpl) -> Result<(), Status> {
+    let coverage = QueryCoverage {
+        shards_planned: 3,
+        shards_complete: 2,
+        shards_missing: 1,
+        ..Default::default()
+    };
+    let lost = QueryIssue {
+        reason: ShardUnavailable as i32,
+        shard: Some(1),
+        ..Default::default()
+    };
+    run.first_read_told(0, Some(coverage), vec![lost])?;
+    run.shard_answered(ShardReport {
+        shard: 0,
+        stage: QueryStage::Dense,
+        rows: 1,
+        elapsed: Duration::ZERO,
+        by_replica: false,
+    });
+    Ok(())
 }
 
 fn whole(_: &CoordinatorServiceImpl) -> Result<(), Status> {
@@ -348,6 +372,56 @@ async fn a_search_refused_after_it_lost_a_shard_stays_refused() {
         let (answer, runs) = serve(&fleet(), partial(), &[refused, whole]).await;
         assert_eq!((answer.unwrap_err().code(), runs.len()), (code, 1));
     }
+}
+
+/// Two relays over the same shards: one lost some, and the other refuses because it is in
+/// another state. The part that the first one has is asked for, wherever the refusal came.
+#[tokio::test]
+async fn a_copy_that_refuses_leaves_the_search_to_the_part_of_the_other() {
+    fn short() -> Status {
+        lacks_a_child_status(Status::unavailable("a child is gone"), 2)
+    }
+    fn refusal() -> Status {
+        Status::failed_precondition("it lacks rows")
+    }
+    let lacks: Run = |run| lose(run, 0, short());
+    let refuses: Run = |run| lose(run, 0, refusal());
+    let both: Run = |run| lose(run, 0, both_failed(0, &short(), &refusal()));
+    // The scan beside a read has a part already, which goes when the read ends the run.
+    let scanned: Run = |run| {
+        scan_without_a_child(run)?;
+        lose(run, 0, refusal())
+    };
+    for (runs, read, shards) in [
+        (
+            &[lacks, refuses, whole][..],
+            &["http://a", "http://a2", "http://a"][..],
+            3,
+        ),
+        (&[both, whole], &["http://a", "http://a"], 3),
+        (
+            &[scanned, refuses, whole],
+            &["http://a", "http://a2", "http://a"],
+            // The scan told how many shards the relay stands for.
+            5,
+        ),
+    ] {
+        let (answer, seen) = serve(&fleet(), partial(), runs).await;
+        let at: Vec<_> = seen.iter().map(|run| &run.node_addrs[0][..]).collect();
+        assert_eq!(at, read);
+        assert_eq!(answer.unwrap().shards_complete(), shards);
+        assert!(seen.last().unwrap().may_list_partly(0));
+    }
+    // A search that wants every shard has no use for a part, and a request that is
+    // refused as such is refused.
+    let (answer, seen) = serve(&fleet(), strict(), &[both, whole]).await;
+    assert_eq!(
+        (answer.unwrap_err().code(), seen.len()),
+        (Code::FailedPrecondition, 1)
+    );
+    let forbids: Run = |run| lose(run, 0, Status::permission_denied("no"));
+    let (_, seen) = serve(&fleet(), partial(), &[lacks, forbids, whole]).await;
+    assert_eq!(seen.len(), 2);
 }
 
 /// The second run keeps the counts of the shards it reads where the first did, and
