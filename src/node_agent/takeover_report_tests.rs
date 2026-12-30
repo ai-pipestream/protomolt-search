@@ -539,10 +539,8 @@ async fn a_copy_with_the_row_of_a_restarted_primary_is_not_passed_over(forgets: 
         node.stop();
     }
     it.ended();
-    assert_ne!(
-        now, "f",
-        "f leads without the row that the ready copy on e has"
-    );
+    // The copy with every row takes over: it has, or takes, the name of the shard.
+    assert_eq!(now, "e", "the ready copy on e has the row");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

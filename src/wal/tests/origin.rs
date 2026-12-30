@@ -174,6 +174,13 @@ fn a_log_names_the_others_that_it_has_taken_in() {
     let fresh = WalWriter::create(&dir.join("fresh"), log.manifest().clone()).unwrap();
     assert_eq!(fresh.took_in(), []);
     assert_eq!(read_manifest(fresh.dir()).unwrap().took_in, []);
+    // So does the first log a node opens of a shard, from a manifest that names some.
+    let mut named = log.manifest().clone();
+    (named.generation, named.preexisting_documents) = (0, 0);
+    assert!(!named.took_in.is_empty());
+    let begun = open_or_create(&dir.join("begun"), 0, named).unwrap();
+    assert_eq!(begun.took_in(), []);
+    assert_eq!(read_manifest(begun.dir()).unwrap().took_in, []);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
