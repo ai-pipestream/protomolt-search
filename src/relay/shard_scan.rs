@@ -58,6 +58,7 @@ pub(super) fn clear_part_counts(stats: &mut ShardScanStats) {
     stats.parts_enumerated = 0;
     stats.parts_scanned = 0;
     stats.parts_staged = 0;
+    stats.without_vectors = false;
 }
 
 pub(super) fn check_child_part_stats(
@@ -166,7 +167,10 @@ pub(super) fn add_scan_stats(
         child,
         "floor pruned count",
     )?;
-    add_part_and_fp32_stats(acc, &share, child)
+    add_part_and_fp32_stats(acc, &share, child)?;
+    acc.without_vectors =
+        acc.parts_total == 0 && (acc.without_vectors || share.states_no_vectors());
+    Ok(())
 }
 
 fn add_part_and_fp32_stats(
@@ -275,7 +279,9 @@ impl ShardScan {
             || share.stats.as_ref().is_some_and(|s| {
                 s.candidates_collected > 0 || s.chunk_calls > 0 || s.fp32_rows_scored > 0
             });
-        if nonempty && share.stats.as_ref().map_or(0, |s| s.parts_total) == 0 {
+        let stats = share.stats.as_ref();
+        let stated = share.hits.is_empty() && stats.is_some_and(ShardScanStats::states_no_vectors);
+        if nonempty && !stated && stats.map_or(0, |s| s.parts_total) == 0 {
             self.missing_parts = true;
         }
         if let Some(stats) = share.stats {

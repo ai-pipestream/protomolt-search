@@ -216,7 +216,24 @@ pub fn redact_issue(issue: &mut QueryIssue) {
     *rows_retained = 0;
 }
 
+impl crate::pb::ShardScanStats {
+    /// Whether the scan had no part to count because the shard holds no row
+    /// with a vector. One that found rows all the same is not believed.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.candidates_collected == 0
+    }
+}
+
 impl crate::pb::StreamSearchSummary {
+    /// As [`crate::pb::ShardScanStats::states_no_vectors`], for a stream.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.emitted == 0
+    }
+
     /// Whether the shard certified its whole scan.
     pub fn certified(&self) -> bool {
         self.status == QueryStatus::Success as i32

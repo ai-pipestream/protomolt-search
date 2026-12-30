@@ -36,6 +36,7 @@ pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
         fp32_logical_bytes: stats.fp32_logical_bytes,
         fp32_pages_touched: stats.fp32_pages_touched,
         fp32_tasks: stats.fp32_tasks,
+        without_vectors: stats.without_vectors,
     }
 }
 

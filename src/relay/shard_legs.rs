@@ -221,7 +221,10 @@ fn merge_leg_shares(
                     .vector_scan
                     .as_ref()
                     .is_some_and(|s| s.candidates_collected > 0 || s.chunk_calls > 0);
-            if nonempty && share.vector_scan.as_ref().map_or(0, |s| s.parts_total) == 0 {
+            let scan = share.vector_scan.as_ref();
+            let stated = share.vector_hits.is_empty()
+                && scan.is_some_and(crate::pb::ShardScanStats::states_no_vectors);
+            if nonempty && !stated && scan.map_or(0, |s| s.parts_total) == 0 {
                 missing_parts = true;
             }
         }

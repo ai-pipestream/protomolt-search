@@ -184,6 +184,7 @@ impl NodeServiceImpl {
         };
         let (hits, mut scan_stats) =
             scan_vector_leg(index, query, cut.max_ties, self.config.chunk_blocks)?;
+        scan_stats.without_vectors = guard.holds_no_vectors();
         scan_stats.segments_total = prune.segments_total;
         scan_stats.segments_skipped = prune.segments_skipped;
         observe_scan(scan_stats.bytes_scanned, scan_stats.scan_nanos);
