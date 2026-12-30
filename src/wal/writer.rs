@@ -227,6 +227,7 @@ impl WalWriter {
         manifest.format_version = FORMAT_VERSION;
         manifest.log_id = new_log_id()?;
         manifest.earlier.clear();
+        manifest.took_in.clear();
         manifest.made_from = None;
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
@@ -294,6 +295,7 @@ impl WalWriter {
                     }
                     manifest.log_id = new_log_id()?;
                     manifest.earlier.clear();
+                    manifest.took_in.clear();
                     manifest.made_from = None;
                     write_manifest(&dir, &manifest)?;
                     return Ok(Self {

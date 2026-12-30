@@ -145,7 +145,8 @@ impl NodeServiceImpl {
         let root = segments_root(path);
         let (num_vectors, num_documents) =
             crate::segments::SegmentCatalog::with_generation_lock(&root, || {
-                segment_cutover::install(self, &mut guard, prepared, tmp_dir, path)
+                let took_in = segment_cutover::took_in(manifest);
+                segment_cutover::install(self, &mut guard, prepared, took_in, tmp_dir, path)
             })
             .map_err(Status::failed_precondition)??;
         Ok(InstallSnapshotResponse {

@@ -312,6 +312,7 @@ pub(super) fn log_position_of(
             log_id: health.wal_log_id.clone(),
             made_from: health.wal_made_from.clone(),
             earlier: health.wal_earlier_logs.clone(),
+            took_in: health.wal_took_in.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
@@ -326,5 +327,7 @@ pub(super) fn log_position_of(
                 end_clock: it.end_clock,
             })
             .collect(),
+        // A copy that follows names no other log: it goes on in its primary's.
+        took_in: Vec::new(),
     })
 }

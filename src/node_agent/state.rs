@@ -125,6 +125,21 @@ pub struct OpenedWith {
 }
 
 impl PlacedShard {
+    /// The logs that the copy has every record of, each up to its end, by where it
+    /// has read them: the one its cursor is in, and that one's identities before
+    /// restarts. None while no image of it is installed.
+    pub(super) fn has_read(&self) -> Vec<EarlierLog> {
+        if !self.installed || self.cursor_log.is_empty() {
+            return Vec::new();
+        }
+        let mut logs = self.cursor_log_earlier.clone();
+        logs.push(EarlierLog {
+            log_id: self.cursor_log.clone(),
+            end_clock: self.cursor_clock,
+        });
+        logs
+    }
+
     /// The generation to report. That of a primary is the one that it has.
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
         let before = self.generation_before.filter(|_| !is_primary);

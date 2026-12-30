@@ -7,7 +7,8 @@ use crate::pb::LogPosition;
 use crate::wal::{EarlierLog, MadeFrom};
 
 /// A WAL position: comparable only within one log, named by its random
-/// identity, and with the log that a compaction made that one from.
+/// identity, with the log that a compaction made that one from, and the other
+/// logs it has taken in.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StoredLogPosition {
@@ -22,6 +23,11 @@ pub(super) struct StoredLogPosition {
     /// log.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) earlier: Vec<EarlierLog>,
+    /// The other logs that a copy in a log of its own has every record of, each
+    /// up to its end: the one it followed before it took over, and those an
+    /// image or a compaction named.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) took_in: Vec<EarlierLog>,
 }
 
 impl StoredLogPosition {
@@ -63,7 +69,56 @@ impl StoredLogPosition {
     /// same rows up to the lower clock, however that log was made.
     pub(super) fn can_have_fewer_rows(&self, other: &Self) -> bool {
         !self.same_clocks(other)
-            && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
+            && (self.compaction_of(other).is_some()
+                || self.made_from_as_much_as(other)
+                || self.took_in_all_of(other))
+    }
+
+    /// Each log that a copy here has every record of, up to where: the one it is
+    /// in, that one under an identity before a restart, and while nothing came
+    /// since, the one a compaction made it from.
+    fn stands(&self) -> Vec<EarlierLog> {
+        let at = |log_id: &str, end_clock| EarlierLog {
+            log_id: log_id.to_string(),
+            end_clock,
+        };
+        let mut logs = vec![at(&self.log_id, self.clock)];
+        let before = self.earlier.iter().filter(|it| self.clock <= it.end_clock);
+        logs.extend(before.map(|it| at(&it.log_id, self.clock)));
+        if let Some(from) = self
+            .made_from
+            .as_ref()
+            .filter(|from| self.clock <= from.clock)
+        {
+            logs.push(at(&from.log_id, from.end_clock));
+            let before = from
+                .earlier
+                .iter()
+                .filter(|it| from.end_clock <= it.end_clock);
+            logs.extend(before.map(|it| at(&it.log_id, from.end_clock)));
+        }
+        logs
+    }
+
+    /// Whether the log of this position has taken in every record that a copy at
+    /// `other` has: `other` stands in a log that this one names, not past where
+    /// it took that one in.
+    pub(super) fn took_in_all_of(&self, other: &Self) -> bool {
+        let has = |log: &EarlierLog| {
+            let mut logs = self.took_in.iter();
+            logs.any(|it| it.log_id == log.log_id && log.end_clock <= it.end_clock)
+        };
+        other.stands().iter().any(has)
+    }
+
+    /// Forget the logs this one has taken in that none of `others` stands in. A
+    /// primary names them all again with each report.
+    pub(super) fn keep_logs_of<'a>(&mut self, others: impl Iterator<Item = &'a Self>) {
+        let logs: std::collections::BTreeSet<String> = others
+            .flat_map(Self::stands)
+            .map(|log| log.log_id)
+            .collect();
+        self.took_in.retain(|log| logs.contains(&log.log_id));
     }
 
     /// Whether the two positions number one log: the same identity, or one of
@@ -116,6 +171,7 @@ impl StoredLogPosition {
             || (self.made_from_as_much_as(other)
                 && self.made_from.as_ref().is_some_and(is_past)
                 && other.made_from.as_ref().is_some_and(is_unchanged))
+            || self.took_in_all_of(other)
     }
 }
 
@@ -132,6 +188,7 @@ impl From<LogPosition> for StoredLogPosition {
                     end_clock: it.end_clock,
                 })
                 .collect(),
+            took_in: position.took_in.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -149,6 +206,7 @@ impl From<StoredLogPosition> for LogPosition {
                     end_clock: it.end_clock,
                 })
                 .collect(),
+            took_in: position.took_in.into_iter().map(Into::into).collect(),
         }
     }
 }

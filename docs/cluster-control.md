@@ -1052,6 +1052,29 @@ left out, as before.
 A log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
 followed by a record adds one, and a new generation starts with none.
 
+A copy that takes over names, in its own log, the log it followed, up to the
+clock where it stood there (`WalManifest::took_in`, health `wal_took_in`,
+`LogPosition.took_in`). It writes that down before its first report as the
+primary and before any row of a client (`NodeAgent::report_before_leading`);
+the clock is its own place in the old log, never what the old primary last
+reported. The note goes on with the log: a compaction carries it to the new
+log, and an image names it together with the identities before restarts
+(`SnapshotRepositoryManifest.wal_took_in`), so a copy made from the image
+names those logs and the image's own up to its cutoff. A recovery that cuts
+the log back before the place where it took a log in drops that note. A log
+names the latest 128.
+
+With it the plane places a copy still in the old log against the new
+primary's report: at or before that clock it has nothing the new primary
+lacks. So when the new primary is lost while one copy has its new image and
+another still waits for one, the copy with the image takes over. A copy past
+that clock is not placed, and the plane promotes none. After a forced
+promotion the note names only what the forced copy had, so a copy that had
+more stays unplaced. Until the new primary has reported, the plane's record
+of it is its place in the old log, and it took no row of a client before that
+report, so that place still says what it has. The plane keeps of a report's
+names only those that another copy stands in.
+
 After a promotion the other copies still stand in the old
 primary's log: none of them can follow the new primary (catch-up
 refuses a log of another identity, and so does `ReadWal`) or be

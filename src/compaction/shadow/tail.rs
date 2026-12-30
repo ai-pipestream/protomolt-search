@@ -364,11 +364,12 @@ impl NodeServiceImpl {
             let guard = crate::node::read_shard(&self.state);
             let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
             still_compacted(wal, pre)?;
-            wal.origin_at(watermark)
+            (wal.origin_at(watermark), wal.took_in())
         };
+        let (origin, took_in) = origin;
         let wal = shadow.state.wal.as_mut();
         wal.expect("the shadow keeps its writer")
-            .takes_over_from(origin)
+            .takes_over_from(origin, took_in)
             .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
     }
 }

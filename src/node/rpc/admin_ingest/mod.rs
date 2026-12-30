@@ -133,6 +133,9 @@ impl NodeServiceImpl {
             wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
             wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
             wal_earlier_logs: wal.map_or_else(Vec::new, earlier_logs),
+            wal_took_in: wal.map_or_else(Vec::new, |wal| {
+                wal.took_in().into_iter().map(Into::into).collect()
+            }),
             document_slots,
             open_rows,
             plan_refused: self.plan_refused().unwrap_or_default(),

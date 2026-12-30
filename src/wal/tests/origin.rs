@@ -16,7 +16,7 @@ fn compacted(dir: &Path) -> WalWriter {
     for id in 0..3 {
         log.append(add_op(id)).unwrap();
     }
-    log.takes_over_from(from_the_log_before(0).unwrap())
+    log.takes_over_from(from_the_log_before(0).unwrap(), Vec::new())
         .unwrap();
     log
 }
@@ -64,11 +64,15 @@ fn a_log_compacted_twice_names_the_one_before_as_long_as_no_row_came_between() {
     second.append(flush_marker(3)).unwrap();
     let mut third = WalWriter::create(&dir.join("third"), manifest(4)).unwrap();
     third.append(add_op(0)).unwrap();
-    third.takes_over_from(second.origin_at(4)).unwrap();
+    third
+        .takes_over_from(second.origin_at(4), second.took_in())
+        .unwrap();
     assert_eq!(third.made_from(), from_the_log_before(1));
 
     second.append(add_op(3)).unwrap();
-    third.takes_over_from(second.origin_at(5)).unwrap();
+    third
+        .takes_over_from(second.origin_at(5), second.took_in())
+        .unwrap();
     let from = third.made_from().unwrap();
     assert_eq!((&*from.log_id, from.end_clock), (second.log_id(), 5));
     assert_eq!(from.clock, 1);
@@ -127,5 +131,80 @@ fn a_torn_origin_is_not_guessed() {
         let refused = read_manifest(log.dir()).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData, "{line}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn end_of(log_id: &str, end_clock: u64) -> EarlierLog {
+    EarlierLog {
+        log_id: log_id.into(),
+        end_clock,
+    }
+}
+
+/// Those of other nodes, and those that the log before a compaction had taken in:
+/// each counts up to its end, and for as long as the records from there are in the
+/// log. A later end of the same log replaces the earlier one.
+#[test]
+fn a_log_names_the_others_that_it_has_taken_in() {
+    let dir = tempdir("origin-took-in");
+    let mut log = compacted(&dir);
+    assert_eq!(log.took_in(), []);
+    log.append(add_op(3)).unwrap();
+    log.flush().unwrap();
+    let of_others = vec![end_of("of a", 40), end_of("of a", 42), end_of("of a", 41)];
+    log.takes_in(of_others).unwrap();
+    assert_eq!(log.took_in(), [end_of("of a", 42)]);
+    assert_eq!(log.manifest().took_in[0].clock, 4);
+    // A compaction of this log names them too.
+    let mut next = WalWriter::create(&dir.join("next"), manifest(4)).unwrap();
+    next.takes_over_from(log.origin_at(4), log.took_in())
+        .unwrap();
+    assert_eq!(next.took_in(), [end_of("of a", 42)]);
+    let generation = log.dir().to_path_buf();
+    drop(log);
+    let mut log = reopened(&generation);
+    assert_eq!(log.took_in(), [end_of("of a", 42)]);
+    // An image of it names them with the identities before a restart.
+    log.append(add_op(4)).unwrap();
+    let old_name = log.earlier().to_vec();
+    assert_eq!(old_name.len(), 1);
+    let passed = log.manifest().passed_through();
+    assert_eq!(passed, [vec![end_of("of a", 42)], old_name].concat());
+    // A new generation starts with none.
+    let fresh = WalWriter::create(&dir.join("fresh"), log.manifest().clone()).unwrap();
+    assert_eq!(fresh.took_in(), []);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A log cut back before the place where it took another one in has lost records
+/// of that one.
+#[test]
+fn a_log_that_lost_rows_of_another_does_not_name_it() {
+    let mut manifest = manifest(4);
+    manifest.took_in = [("early", 3), ("late", 4)]
+        .map(|(log_id, clock)| TakenIn {
+            log_id: log_id.into(),
+            end_clock: 9,
+            clock,
+        })
+        .into();
+    manifest.drop_origin_past(3);
+    let left: Vec<&str> = manifest
+        .took_in
+        .iter()
+        .map(|log| log.log_id.as_str())
+        .collect();
+    assert_eq!(left, ["early"]);
+}
+
+/// What a log names goes over the network with each report.
+#[test]
+fn a_log_names_only_the_latest_of_many() {
+    let dir = tempdir("origin-took-in-many");
+    let mut log = WalWriter::create(&dir, manifest(4)).unwrap();
+    log.takes_in((0..200).map(|id| end_of(&format!("{id}"), 1)).collect())
+        .unwrap();
+    let named: Vec<String> = log.took_in().into_iter().map(|log| log.log_id).collect();
+    assert_eq!((named.len(), named[0].as_str()), (128, "72"));
     std::fs::remove_dir_all(&dir).unwrap();
 }

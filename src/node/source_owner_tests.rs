@@ -127,6 +127,7 @@ fn index_only_snapshot_cannot_import_or_overwrite_source_ownership() {
         wal_clocked: false,
         wal_log_id: String::new(),
         wal_earlier_logs: Vec::new(),
+        wal_took_in: Vec::new(),
         artifacts: vec![],
     };
     let fresh = fixture.config("fresh");

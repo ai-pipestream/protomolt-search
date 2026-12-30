@@ -1523,6 +1523,11 @@ message HealthResponse {
   // the last clock it held then: up to that clock, a position in one of them
   // is the same place in the live log (wal_log_id). Oldest first.
   repeated LogEnd wal_earlier_logs = 29;
+  // Other logs that this shard has every record of up to a clock, the latest one
+  // last: the ones that its rows came from before a compaction, with an image, or
+  // before its node took the shard over. A copy that stands in one of them, not
+  // past that clock, has no row that this shard lacks.
+  repeated LogEnd wal_took_in = 36;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -2614,8 +2619,11 @@ message SnapshotRepositoryManifest {
   uint64 unsealed_rows = 16;
   // The identities that log wrote under before its restarts (HealthResponse
   // wal_earlier_logs), read with the cutoff. A copy made from the image
-  // states them with its position.
-  repeated LogEnd wal_earlier_logs = 18;
+  // states them with its position. (18 to 20 are taken by another branch.)
+  repeated LogEnd wal_earlier_logs = 21;
+  // The logs other than wal_log_id that the shard had every record of, each up to
+  // a clock (HealthResponse wal_took_in and wal_earlier_logs).
+  repeated LogEnd wal_took_in = 19;
 }
 
 message ExportSnapshotRequest {
@@ -8173,6 +8181,11 @@ message LogPosition {
   // (HealthResponse wal_earlier_logs). A primary states them, so a copy that
   // stands in one of them, up to its end, is seen to be in this log.
   repeated LogEnd earlier = 6;
+  // The other logs that a copy in a log of its own has every record of, each up to
+  // a clock (HealthResponse wal_took_in). One that stands in one of them, not past
+  // that, has no row that this copy lacks. Empty while a copy follows the log of its
+  // primary.
+  repeated LogEnd took_in = 7;
 }
 
 // An identity a log wrote under before a restart, and the last clock it held

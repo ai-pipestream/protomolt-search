@@ -1,4 +1,5 @@
-//! Which log a compaction made this one from.
+//! Which log a compaction made this one from, and which other logs this one has
+//! taken in.
 //!
 //! A compaction writes the rows that a shard keeps into a log of its own,
 //! which numbers them anew. A replica that has read the log before to its end
@@ -12,6 +13,31 @@ use serde::{Deserialize, Serialize};
 use super::manifest::{write_manifest, EarlierLog, WalManifest};
 use super::writer::WalWriter;
 use crate::pb::LogOrigin;
+
+/// How many logs one names that it has taken in, the latest ones. Of a copy that
+/// stands in an older one nobody knows whether it has rows of its own.
+const REMEMBERED: usize = 128;
+
+/// Another log that one has every record of up to a clock
+/// (`WalManifest::took_in`): the log of the primary before, when this one took
+/// the shard over, or one that an image or a compaction named.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TakenIn {
+    pub log_id: String,
+    pub end_clock: u64,
+    /// The log that names it has those records from this clock of its own on.
+    pub clock: u64,
+}
+
+impl From<&TakenIn> for EarlierLog {
+    fn from(log: &TakenIn) -> Self {
+        Self {
+            log_id: log.log_id.clone(),
+            end_clock: log.end_clock,
+        }
+    }
+}
 
 /// The log that a compaction took over (`WalManifest::made_from`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +96,35 @@ impl WalManifest {
     /// lost some of its rows, so it says nothing about that one any more.
     pub(super) fn drop_origin_past(&mut self, end_clock: u64) {
         self.made_from.take_if(|from| from.clock > end_clock);
+        self.took_in.retain(|log| log.clock <= end_clock);
+    }
+
+    /// From `clock` on, this log has every record of `logs`, each up to its end.
+    /// A log named again with a later end moves to the back.
+    pub(super) fn take_in(&mut self, logs: Vec<EarlierLog>, clock: u64) {
+        for EarlierLog { log_id, end_clock } in logs {
+            let known = self.took_in.iter().position(|log| log.log_id == log_id);
+            if let Some(at) = known {
+                if self.took_in[at].end_clock >= end_clock {
+                    continue;
+                }
+                self.took_in.remove(at);
+            }
+            self.took_in.push(TakenIn {
+                log_id,
+                end_clock,
+                clock,
+            });
+        }
+        let too_many = self.took_in.len().saturating_sub(REMEMBERED);
+        self.took_in.drain(..too_many);
+    }
+
+    /// Every other log, and every identity of this one but its present one, that
+    /// this log has the records of, each up to its end.
+    pub fn passed_through(&self) -> Vec<EarlierLog> {
+        let took_in = self.took_in.iter().map(EarlierLog::from);
+        took_in.chain(self.earlier.iter().cloned()).collect()
     }
 }
 
@@ -89,9 +144,15 @@ impl WalWriter {
     }
 
     /// Note that this log takes over now from `origin` ([`Self::origin_at`]), whose
-    /// rows it has. On disk before the log can take that one's place.
-    pub(crate) fn takes_over_from(&mut self, origin: MadeFrom) -> io::Result<()> {
+    /// rows it has, and from the logs that one took in (`took_in`). On disk before
+    /// the log can take that one's place.
+    pub(crate) fn takes_over_from(
+        &mut self,
+        origin: MadeFrom,
+        took_in: Vec<EarlierLog>,
+    ) -> io::Result<()> {
         let mut manifest = self.manifest.clone();
+        manifest.take_in(took_in, self.high_watermark());
         manifest.made_from = Some(MadeFrom {
             clock: self.high_watermark(),
             ..origin
@@ -99,6 +160,24 @@ impl WalWriter {
         write_manifest(&self.dir, &manifest)?;
         self.manifest = manifest;
         Ok(())
+    }
+
+    /// Note that this log has every record of `logs` from now on, each up to its
+    /// end. It holds them in its records up to here: a recovery that cuts the log
+    /// back before here drops the note ([`WalManifest::drop_origin_past`]).
+    pub(crate) fn takes_in(&mut self, logs: Vec<EarlierLog>) -> io::Result<()> {
+        let mut manifest = self.manifest.clone();
+        manifest.take_in(logs, self.high_watermark());
+        if manifest != self.manifest {
+            write_manifest(&self.dir, &manifest)?;
+            self.manifest = manifest;
+        }
+        Ok(())
+    }
+
+    /// The other logs that this one has taken in ([`WalManifest::took_in`]).
+    pub fn took_in(&self) -> Vec<EarlierLog> {
+        self.manifest.took_in.iter().map(EarlierLog::from).collect()
     }
 
     /// The log that a compaction made this one from, with the clock up to which

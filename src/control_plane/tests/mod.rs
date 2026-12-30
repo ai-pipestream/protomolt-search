@@ -19,6 +19,7 @@ mod replaced;
 mod restarted;
 mod retired_copies;
 mod slot_limits;
+mod took_in;
 mod topology;
 
 use std::ops::RangeInclusive;

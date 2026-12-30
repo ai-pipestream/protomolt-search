@@ -78,6 +78,10 @@ pub struct RepositoryManifest {
     /// The identities that log wrote under before its restarts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wal_earlier_logs: Vec<crate::wal::EarlierLog>,
+    /// The logs other than `wal_log_id` that the shard had every record of, each up
+    /// to its end (`WalManifest::passed_through`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_took_in: Vec<crate::wal::EarlierLog>,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -176,6 +180,7 @@ impl RepositoryManifest {
                     end_clock: it.end_clock,
                 })
                 .collect(),
+            wal_took_in: self.wal_took_in.iter().cloned().map(Into::into).collect(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -211,6 +216,12 @@ impl RepositoryManifest {
                     log_id: it.log_id.clone(),
                     end_clock: it.end_clock,
                 })
+                .collect(),
+            wal_took_in: manifest
+                .wal_took_in
+                .iter()
+                .cloned()
+                .map(Into::into)
                 .collect(),
             artifacts: manifest
                 .artifacts

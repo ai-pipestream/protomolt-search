@@ -19,6 +19,7 @@ fn manifest() -> RepositoryManifest {
         wal_clocked: true,
         wal_log_id: "log-1".into(),
         wal_earlier_logs: Vec::new(),
+        wal_took_in: Vec::new(),
         artifacts: vec![Artifact {
             file: "vector.index".into(),
             bytes: 3,

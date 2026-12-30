@@ -365,3 +365,31 @@ async fn a_closed_copy_that_opens_again_is_not_put_back_in_the_old_log() {
         "c is on record in another log"
     );
 }
+
+/// The copy that takes over names the log it followed in its own, up to where it
+/// stood there, before its first report as the primary
+/// (`HealthResponse.wal_took_in`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_takes_over_names_the_log_it_followed() {
+    let it = Move::to_come("names-before", Writes::AsRouted, 4).await;
+    it.c.set_before_complete(None);
+    for _ in 0..3 {
+        for node in [&it.a, &it.c] {
+            let _ = node.report_all().await;
+            let _ = node.run_once().await;
+        }
+    }
+    let a_addr = it.a.shard_addr("s0").unwrap();
+    let a_log = node_health(&a_addr, it.a.keepalive()).await.unwrap();
+    let a_log = a_log.wal_log_id;
+    it.lose(&it.a).await;
+    assert_eq!(it.primary().await, "c");
+    let stood = it.c.placed("s0").unwrap();
+    assert_eq!(stood.cursor_log, a_log);
+    it.c.lead_once().await.unwrap();
+    let c_addr = it.c.shard_addr("s0").unwrap();
+    let health = node_health(&c_addr, it.c.keepalive()).await.unwrap();
+    let named = health.wal_took_in.iter().find(|log| log.log_id == a_log);
+    assert_eq!(named.map(|log| log.end_clock), Some(stood.cursor_clock));
+    assert_ne!(health.wal_log_id, a_log);
+}

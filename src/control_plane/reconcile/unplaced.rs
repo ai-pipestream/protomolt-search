@@ -24,7 +24,10 @@ pub(super) fn unplaced_copies(
         .collect();
     (!nodes.is_empty()).then(|| {
         format!(
-            "shard {shard:?} has no primary: the ready copies on nodes {nodes:?} stand in a log              that the last report of the primary on node {:?} does not place, so they may hold              records it confirmed that the others lack; the plane waits for a report that              places them, or force one with ForcePromoteReplica",
+            "shard {shard:?} has no primary: the ready copies on nodes {nodes:?} stand in a log \
+             that the last report of the primary on node {:?} does not place, so they may hold \
+             records it confirmed that the others lack; the plane waits for a report that \
+             places them, or force one with ForcePromoteReplica",
             primary.node_id
         )
     })

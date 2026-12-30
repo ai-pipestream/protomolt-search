@@ -8,7 +8,8 @@ use crate::pb::{
 };
 
 use super::state::{
-    replica_key, StoredNode, StoredNodeState, StoredReplica, StoredRole, StoredState,
+    replica_key, StoredLogPosition, StoredNode, StoredNodeState, StoredReplica, StoredRole,
+    StoredState,
 };
 use super::DurableControlPlane;
 
@@ -187,6 +188,7 @@ impl DurableControlPlane {
         Self::has_heard(&mut state, &request.node_id, request.number);
         let held = state.replicas.get(&key);
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
+        let log_position = Self::position_of(&state, &replica, &request.node_id);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -206,7 +208,7 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint,
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
-                log_position: replica.log_position.map(Into::into),
+                log_position,
                 confirmed: true,
                 closed: replica.closed,
                 closed_for,
@@ -242,6 +244,21 @@ impl DurableControlPlane {
             )));
         }
         Ok(())
+    }
+
+    /// The position that `node_id` states for its copy in `report`, as the plane
+    /// keeps it: of the logs it has taken in, those that another copy stands in. A
+    /// primary can name a hundred, and names them all again with each report.
+    fn position_of(
+        state: &StoredState,
+        report: &ShardReplicaState,
+        node_id: &str,
+    ) -> Option<StoredLogPosition> {
+        let mut position = StoredLogPosition::from(report.log_position.clone()?);
+        let others = state.replicas.values();
+        let others = others.filter(|it| it.shard_id == report.shard_id && it.node_id != node_id);
+        position.keep_logs_of(others.filter_map(|it| it.log_position.as_ref()));
+        Some(position)
     }
 
     pub(super) fn has_heard(state: &mut StoredState, node_id: &str, number: u64) {

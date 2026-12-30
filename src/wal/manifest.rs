@@ -93,6 +93,10 @@ pub struct WalManifest {
     /// identity ended ([`WalManifest::holds_position`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<EarlierLog>,
+    /// The other logs that this one has every record of up to a clock, the latest
+    /// one last ([`WalManifest::passed_through`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub took_in: Vec<super::TakenIn>,
     /// The log that a compaction made this one from. `None` in every other
     /// log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +112,24 @@ pub struct EarlierLog {
     /// The last clock the log held when it was reopened. Past it, the
     /// identity counts records this log does not have.
     pub end_clock: u64,
+}
+
+impl From<EarlierLog> for crate::pb::LogEnd {
+    fn from(log: EarlierLog) -> Self {
+        Self {
+            log_id: log.log_id,
+            end_clock: log.end_clock,
+        }
+    }
+}
+
+impl From<crate::pb::LogEnd> for EarlierLog {
+    fn from(log: crate::pb::LogEnd) -> Self {
+        Self {
+            log_id: log.log_id,
+            end_clock: log.end_clock,
+        }
+    }
 }
 
 /// How many identities a log keeps from before its restarts. Only a restart
