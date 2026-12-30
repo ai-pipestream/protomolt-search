@@ -158,6 +158,27 @@ fn a_given_up_primary_waits_for_a_copy_that_has_all_it_had() {
     assert_eq!(plan.forced_promotions, []);
 }
 
+/// c has all that a reported, but its node has removed it: that copy cannot
+/// come back, so b takes over from the given-up primary.
+#[test]
+fn a_complete_copy_that_is_removed_is_not_waited_for() {
+    let (plane, a) = three((90, "log-a"), (100, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 1);
+    let removed = ShardReplicaState {
+        ready: false,
+        removed: true,
+        ..copy(ShardReplicaRole::Replica, 100, "log-a")
+    };
+    report_replica(&plane, &c, removed, 1);
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("b".into(), 90)));
+    let [forced] = &plan.forced_promotions[..] else {
+        panic!("{:?}", plan.forced_promotions);
+    };
+    assert_eq!(forced.records_given_up, Some(10));
+}
+
 /// Neither replica follows a's log: the shard stays without a primary, and the
 /// refusal names it and the log.
 #[test]
@@ -241,4 +262,42 @@ fn a_replica_to_go_that_took_over_is_not_given_up() {
     report_replica(&plane, &b, gone, 10_002);
     let (plan, _) = plane.reconcile(false, 10_002).unwrap();
     assert_eq!(plan.forced_promotions, [], "{:?}", primary_of(&plan));
+}
+
+/// a is given up, and so is c, which had all that a reported: nothing is left
+/// to wait for, so b takes over, 10 records behind.
+#[test]
+fn a_given_up_primary_does_not_wait_for_a_copy_that_is_gone_as_well() {
+    let (plane, a) = three((90, "log-a"), (100, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 1);
+    report_replica(&plane, &c, gone(100), 1);
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(primary_of(&plan), Some(("b".into(), 90)));
+    let forced = plan.forced_promotions.iter().map(|it| it.records_given_up);
+    assert_eq!(forced.collect::<Vec<_>>(), [Some(10)]);
+}
+
+/// a is given up, and only c, whose node is emptied, has all that a reported:
+/// the plan says that c's node has to register again, as no force goes there.
+#[test]
+fn a_complete_copy_on_a_node_that_is_emptied_is_named_with_the_way_out() {
+    let (plane, a) = three((90, "log-a"), (100, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 1);
+    let emptied = crate::pb::DrainNodeRequest {
+        collection: String::new(),
+        node_id: "c".into(),
+        lease_token: c.lease_token,
+    };
+    plane.drain(emptied, 1).unwrap();
+    report_replica(&plane, &a, gone(100), 1);
+    let (plan, _) = plane.reconcile(false, 1).unwrap();
+    assert_eq!(plan.forced_promotions, []);
+    let refusals = promotion_refusals(&plan);
+    assert!(
+        refusals.iter().any(
+            |it| it.contains("node \"c\" is being emptied") && it.contains("restart its agent")
+        ),
+        "{refusals:?}"
+    );
 }

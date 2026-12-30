@@ -14,17 +14,18 @@ use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlP
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::{DrainNodeRequest, ShardReplicaRole};
 
-/// The plane with three nodes registered, and shard s0 on `b` the way the plane
-/// has it after a copy: `b`'s file describes a finished copy that leads, and the
-/// plane's record names `b` the primary. No placement action made this copy, so
-/// the record is set with ForcePromoteReplica; there is no other copy to lose
-/// records to.
+/// The plane client, its clock and the agents of `a`, `b` and `c`.
 type Three = (
     ClusterControlClient<Channel>,
     DurableControlPlane,
     [NodeAgent; 3],
 );
 
+/// The plane with three nodes registered, and shard s0 on `b` the way the plane
+/// has it after a copy: `b`'s file describes a finished copy that leads, and the
+/// plane's record names `b` the primary. No placement action made this copy, so
+/// the record is set with ForcePromoteReplica; there is no other copy to lose
+/// records to.
 async fn three_with_s0_on_b(dir: &Path) -> Three {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         replication_factor: 3,
@@ -53,7 +54,9 @@ async fn three_with_s0_on_b(dir: &Path) -> Three {
         open: true,
         ..Default::default()
     };
-    fill(&b.serve_placed(placed).await.unwrap()).await;
+    let addr = b.serve_placed(placed).await.unwrap();
+    b.takes_writes_for(&["s0"]);
+    fill(&addr).await;
     b.register().await.unwrap();
     b.report_all().await.unwrap();
     on_record_as_primary(&mut control, "s0", "b").await;
@@ -124,7 +127,7 @@ async fn a_shard_goes_round_nodes_that_are_emptied_in_turn() {
     ];
     for (nth, (emptied, to, others, is_b_lost)) in steps.into_iter().enumerate() {
         if is_b_lost {
-            lose(&clock, b).await;
+            lose(&clock, b, &[a, c]).await;
         }
         for row in 0..2 {
             let addr = primary().await.addr;

@@ -85,7 +85,9 @@ impl Cluster {
             &format!("http://127.0.0.1:{port}"),
             60_000,
         );
-        NodeAgent::new(config, Vec::new())
+        let agent = NodeAgent::new(config, Vec::new());
+        crate::common::fixed_disk(&agent);
+        agent
     }
 
     /// The copy that the plane plans for B.

@@ -259,6 +259,12 @@ impl RequestScope {
         (now + self.policy.shard_timeout).min(end)
     }
 
+    /// Whether a wait until `deadline` uses up the request's fan-out budget. One that
+    /// ends before it is ended by the shard timeout.
+    pub(crate) fn ends_the_budget(&self, deadline: Instant) -> bool {
+        deadline >= self.fanout_deadline
+    }
+
     pub(crate) fn is_lost(&self, shard: usize) -> bool {
         matches!(
             self.state().shards.get(shard),
@@ -345,10 +351,16 @@ impl RequestScope {
     }
 
     /// Mark the health of a shard whose failure fails the request. Nothing
-    /// of the request changes: no answer goes on without the shard.
+    /// of the request changes: no answer goes on without the shard. A request with no
+    /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.ledger
-            .issue(&self.primaries[shard], shard_reason(error));
+        let reason = shard_reason(error);
+        let ended_by_its_caller = self.policy.without_query_timeout
+            && reason == QueryIssueReason::ShardTimeout
+            && self.ends_the_budget(Instant::now());
+        if !ended_by_its_caller {
+            self.ledger.issue(&self.primaries[shard], reason);
+        }
     }
 
     /// Record that the answer dropped a lost shard's primary rows that had
@@ -365,33 +377,6 @@ impl RequestScope {
                 .into(),
             rows_retained: 0,
         });
-    }
-
-    /// Record that a shard's replica answered because its primary failed.
-    /// The rows are complete, so this is recorded whatever the request
-    /// allows. Several calls of one stage may each find the primary gone:
-    /// the answer tells of it once.
-    pub(crate) fn failover(&self, shard: usize, stage: QueryStage, primary_error: &Status) {
-        let primary = &self.primaries[shard];
-        let mut state = self.state();
-        let told = state.issues.iter().any(|issue| {
-            issue.reason() == QueryIssueReason::ReplicaFailover
-                && issue.stage() == stage
-                && issue.shard == Some(shard as u32)
-        });
-        if !told {
-            state.issues.push(QueryIssue {
-                reason: QueryIssueReason::ReplicaFailover as i32,
-                stage: stage as i32,
-                shard: Some(shard as u32),
-                target: primary.clone(),
-                detail: primary_error.message().to_string(),
-                rows_retained: 0,
-            });
-        }
-        drop(state);
-        self.ledger
-            .issue(primary, QueryIssueReason::ReplicaFailover);
     }
 
     /// Record a shard that answered a stage. A relay that went on without
@@ -419,7 +404,9 @@ impl RequestScope {
             });
         }
         drop(state);
-        if by_primary && whole {
+        if !by_primary {
+            self.by_replica(answer.shard, answer.stage);
+        } else if whole {
             self.ledger.query_ok(answer.target);
         }
     }
@@ -586,6 +573,7 @@ mod coming_back;
 mod coverage_tests;
 mod left_out;
 mod lexical_basis;
+mod replicas;
 mod stages;
 
 #[cfg(test)]

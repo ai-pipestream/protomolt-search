@@ -164,6 +164,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         &mut *exec.external,
         &mut *exec.publish,
     );
+    stats.without_vectors = guard.holds_no_vectors();
     stats.segments_total = filters.prune.segments_total;
     stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&stats);
@@ -241,6 +242,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
     )
     .pop()
     .expect("one query in, one result out");
+    stats.without_vectors = guard.holds_no_vectors();
     stats.segments_total = filters.prune.segments_total;
     stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&stats);

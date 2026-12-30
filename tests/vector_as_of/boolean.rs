@@ -358,7 +358,8 @@ async fn a_word_added_while_a_beginning_is_searched_stays_out() {
     assert_eq!(before.prefix_expansions[0].terms.len(), 11);
     let node = fleet.nodes[0].clone();
     let write = async move { one(&node, "row 5 7new", target()).await };
-    fleet.faults[0].change_after("ExpandTermPrefix", 0, write);
+    // The words come with the version, the first call, and the counts after.
+    fleet.faults[0].change_after("TermStats", 1, write);
     let read = answer(&cold(&fleet, false), &query).await.unwrap();
     assert!(fleet.faults[0].changed());
     assert_eq!(read, before);

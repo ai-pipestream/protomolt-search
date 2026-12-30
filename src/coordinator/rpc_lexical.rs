@@ -56,8 +56,8 @@ impl CoordinatorServiceImpl {
         }
         let filter = self.visible_filter(user_filter)?;
         let (projections, filter) = (&projections, filter.as_ref());
-        // The words that begin with a prefix are read before the statistics. A
-        // `Query` has pinned its versions already.
+        // The words that begin with a prefix are read before the statistics, with
+        // the versions. A `Query` has pinned those already.
         let expands =
             !req.prefixes.is_empty() || req.fields.iter().any(|field| !field.prefixes.is_empty());
         let pins = expands && self.query_read_versions.is_none();
@@ -71,6 +71,12 @@ impl CoordinatorServiceImpl {
                 false => once(reader).await,
                 true => {
                     let mask = reader.shard_mask(filter);
+                    let body = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+                    let fields = req.fields.iter().map(|field| {
+                        let spec = field.analysis.as_ref();
+                        (&field.field[..], spec, &field.prefixes[..])
+                    });
+                    let reader = reader.listing(std::iter::once(body).chain(fields));
                     reader.at_one_version(mask.as_ref(), once).await
                 }
             }

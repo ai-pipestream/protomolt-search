@@ -21,7 +21,7 @@ fn blue() -> SelectionQuery {
 
 /// `query` with [`blue`] as a condition of every row, in place of the red
 /// ones it may ask for.
-fn of_blue(mut query: QueryRequest) -> QueryRequest {
+pub(super) fn of_blue(mut query: QueryRequest) -> QueryRequest {
     let whole = query.selection.take().unwrap();
     let and = |mut clauses: Vec<SelectionQuery>| {
         clauses.retain(|clause| *clause != red());

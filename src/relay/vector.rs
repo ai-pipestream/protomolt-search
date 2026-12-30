@@ -66,6 +66,8 @@ pub fn merge_vector_backend(
         stats_incarnation: state_hash.finish().0.to_vec(),
         leaf_shards: summed_leaf_shards(children, reports)?,
         vector_embedding: uniform_embedding(children, reports)?,
+        // A relay answers for several shards and is none of them.
+        shard: None,
         // The token is the relay's to give, not the children's.
         read_epoch: 0,
         read_incarnation: Vec::new(),

@@ -1,18 +1,15 @@
 //! One replica brought to its primary's durable WAL high watermark.
 
-use prost::Message;
-use tonic::transport::Channel;
-
-use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::{
     CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, HealthRequest, HealthResponse,
-    ReadWalRequest, ReadWalResponse,
+    ReadWalRequest, ReadWalResponse, ShardIdentity,
 };
+use prost::Message;
 
 use super::batch::Held;
 use super::binding::apply_logged_binding;
-use super::{client, to_replica, ReplicaCursor};
+use super::{health_of, shard_client, to_replica, ReplicaCursor, ShardClient};
 
 /// The primary's counts at the end of the exported prefix.
 struct PrefixHealth {
@@ -43,7 +40,7 @@ impl PrefixHealth {
 /// The replica a catch-up writes to, with its append tips as they move.
 /// The tips count every admitted row, held or sent.
 pub(super) struct ReplicaWriter {
-    pub(super) client: NodeServiceClient<Channel>,
+    pub(super) client: ShardClient,
     pub(super) target: HealthResponse,
     /// The embedding the primary declares, named on each vector batch.
     pub(super) source_embedding: Option<crate::pb::VectorEmbedding>,
@@ -64,15 +61,10 @@ pub(super) struct ReplicaWriter {
 /// The health of the primary, whose log is still the one that `cursor` is
 /// in, and the identity of that log ([`followed_log`]).
 async fn followed(
-    primary: &mut NodeServiceClient<Channel>,
     cursor: &ReplicaCursor,
     keepalive: crate::http2::Keepalive,
 ) -> Result<(HealthResponse, String), String> {
-    let health = primary.health(HealthRequest {});
-    let what = format!("primary health {}", cursor.primary);
-    let source = crate::http2::within(keepalive, &what, health)
-        .await?
-        .into_inner();
+    let source = health_of(&cursor.primary, "primary", keepalive).await?;
     if !source.wal_clocked {
         return Err(format!(
             "primary {} has no fully clocked WAL generation",
@@ -88,6 +80,14 @@ async fn followed(
     }
     let log_id = followed_log(cursor, &source)?;
     Ok((source, log_id))
+}
+
+/// The shard the primary states: a replica has to be that one.
+fn shard_of(source: &HealthResponse) -> ShardIdentity {
+    ShardIdentity {
+        collection: source.collection.clone(),
+        slot_offset: source.slot_offset,
+    }
 }
 
 /// The frames of a primary's `ReadWal`, each given up once it is later than
@@ -107,7 +107,7 @@ impl Frames {
 
 /// The records of the primary's log `log_id` after `cursor`.
 async fn read_after(
-    primary: &mut NodeServiceClient<Channel>,
+    primary: &mut ShardClient,
     cursor: &ReplicaCursor,
     (generation, log_id): (u64, String),
     keepalive: crate::http2::Keepalive,
@@ -152,8 +152,9 @@ pub async fn is_behind_within(
     cursor: &ReplicaCursor,
     keepalive: crate::http2::Keepalive,
 ) -> Result<bool, String> {
-    let mut primary = client(&cursor.primary, keepalive)?;
-    let (source, log_id) = followed(&mut primary, cursor, keepalive).await?;
+    let (source, log_id) = followed(cursor, keepalive).await?;
+    let shard = shard_of(&source);
+    let mut primary = shard_client(&cursor.primary, &source, &shard, keepalive)?;
     let log = (source.wal_generation, log_id);
     let mut stream = read_after(&mut primary, cursor, log, keepalive).await?;
     let mut fed_through = None;
@@ -188,15 +189,9 @@ pub async fn sync_once_within(
     keepalive: crate::http2::Keepalive,
     turn: Option<u64>,
 ) -> Result<ReplicaCursor, String> {
-    let mut primary = client(&cursor.primary, keepalive)?;
-    let mut replica = client(&cursor.replica, keepalive)?;
-    let (source, log_id) = followed(&mut primary, cursor, keepalive).await?;
+    let (source, log_id) = followed(cursor, keepalive).await?;
     let generation = source.wal_generation;
-    let target = replica
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("replica health {}: {error}", cursor.replica))?
-        .into_inner();
+    let target = health_of(&cursor.replica, "replica", keepalive).await?;
     // Its counts are read with its turn, so they are those of the copy that
     // this round writes to.
     if let Some(turn) = turn.filter(|turn| *turn != target.follow_turn) {
@@ -206,12 +201,9 @@ pub async fn sync_once_within(
             cursor.replica, target.follow_turn
         ));
     }
-    if source.slot_offset != target.slot_offset {
-        return Err(format!(
-            "replica slot offset {} does not match primary {}",
-            target.slot_offset, source.slot_offset
-        ));
-    }
+    let shard = shard_of(&source);
+    let mut primary = shard_client(&cursor.primary, &source, &shard, keepalive)?;
+    let replica = shard_client(&cursor.replica, &target, &shard, keepalive)?;
     let stream = read_after(&mut primary, cursor, (generation, log_id), keepalive).await?;
     let mut writer = ReplicaWriter {
         client: replica,

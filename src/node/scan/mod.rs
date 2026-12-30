@@ -36,19 +36,17 @@ pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
         fp32_logical_bytes: stats.fp32_logical_bytes,
         fp32_pages_touched: stats.fp32_pages_touched,
         fp32_tasks: stats.fp32_tasks,
+        without_vectors: stats.without_vectors,
     }
 }
 
 /// Raise a floor cell (f32 bits) to `floor` if that is higher. Monotone
 /// under any interleaving of the gRPC and UDP lanes; NaN is ignored.
-// fetch_update is deprecated in favor of try_update from Rust 1.99, but the
-// Pi binaries are built on 1.97, which lacks try_update.
-#[allow(deprecated)]
 pub(in crate::node) fn raise_floor_cell(cell: &std::sync::atomic::AtomicU32, floor: f32) {
     if floor.is_nan() {
         return;
     }
-    let _ = cell.fetch_update(
+    let _ = cell.try_update(
         std::sync::atomic::Ordering::AcqRel,
         std::sync::atomic::Ordering::Acquire,
         |cur| (floor > f32::from_bits(cur)).then(|| floor.to_bits()),
@@ -287,6 +285,9 @@ impl NodeServiceImpl {
             return None;
         }
         Some(tokio::spawn(async move {
+            // The socket of a lane that ended before can still be with a child.
+            #[cfg(any(test, feature = "fork-guard"))]
+            drop(crate::test_support::lock_handoff());
             let socket = match tokio::net::UdpSocket::bind(addr).await {
                 Ok(socket) => socket,
                 Err(e) => {

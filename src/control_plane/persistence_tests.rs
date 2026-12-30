@@ -1,27 +1,29 @@
 use std::path::PathBuf;
 
 use crate::pb::{
-    NodeCapacity, RegisterNodeRequest, ReportShardRequest, ShardReplicaRole, ShardReplicaState,
+    NodeCapacity, RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest, ShardReplicaRole,
+    ShardReplicaState,
 };
 
-use super::state::{now_ms, StoredState, StoredTopology};
+use super::clock::time_of_day_ms;
+use super::state::{StoredState, StoredTopology};
 
 use super::*;
 use std::time::Duration;
 
-struct Directory(PathBuf);
+pub(super) struct Directory(PathBuf);
 impl Directory {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "control-persistence-{name}-{}-{}",
             std::process::id(),
-            now_ms()
+            time_of_day_ms()
         ));
         std::fs::create_dir_all(&path).unwrap();
         Self(path)
     }
 
-    fn state(&self) -> PathBuf {
+    pub(super) fn state(&self) -> PathBuf {
         self.0.join("state.json")
     }
 
@@ -46,6 +48,7 @@ fn registration(id: &str) -> RegisterNodeRequest {
             ..Default::default()
         }),
         lease_ms: 10_000,
+        grants_revision: 0,
     }
 }
 
@@ -381,7 +384,7 @@ fn report_copy(plane: &DurableControlPlane, node: &str, role: ShardReplicaRole, 
 fn a_forced_promotion_that_cannot_be_written_changes_no_role() {
     let dir = Directory::new("forced-promotion");
     let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
-    let opened = now_ms();
+    let opened = plane.now_ms();
     report_copy(&plane, "a", ShardReplicaRole::Primary, opened);
     let lost = opened + 20_000;
     report_copy(&plane, "b", ShardReplicaRole::Replica, lost);
@@ -403,4 +406,79 @@ fn a_forced_promotion_that_cannot_be_written_changes_no_role() {
     let forced = plane.plan().unwrap();
     assert_eq!(forced.forced_promotions.len(), 1);
     assert_eq!(forced.control_revision, before.control_revision + 1);
+}
+
+/// The node goes by the longer lease until it hears of the next one, which is shorter.
+/// The plane keeps that end, also when it starts again meanwhile.
+#[test]
+fn a_shorter_lease_does_not_end_before_the_longer_one_that_it_follows() {
+    let dir = Directory::new("shorter-lease");
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    let now = plane.now_ms();
+    let longer = RegisterNodeRequest {
+        lease_ms: 60_000,
+        ..registration("a")
+    };
+    let held = plane.register(longer, now).unwrap();
+    let renewal = RenewNodeLeaseRequest {
+        node_id: "a".into(),
+        lease_token: held.lease_token,
+        lease_ms: 10_000,
+        grants_revision: held.control_revision,
+        ..Default::default()
+    };
+    let renewed = plane.renew(renewal, now + 1_000).unwrap();
+    assert_eq!(renewed.expires_unix_ms, now + 60_000);
+    assert_eq!(dir.stored().nodes["a"].lease_ms, 59_000);
+    let again = RegisterNodeRequest {
+        grants_revision: renewed.control_revision,
+        ..registration("a")
+    };
+    let registered = plane.register(again, now + 2_000).unwrap();
+    assert_eq!(registered.expires_unix_ms, now + 60_000);
+    assert_eq!(dir.stored().nodes["a"].lease_ms, 58_000);
+}
+
+/// The host of the plane comes up with an older time of day, as one without a clock of its
+/// own does, while a node that was lost is still running.
+#[test]
+fn a_lease_after_the_host_clock_went_back_is_as_long_as_any_other() {
+    let dir = Directory::new("clock-went-back");
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    let plane = plane.with_a_still_clock();
+    plane.let_pass(3_600_000);
+    let lost = plane.register(registration("a"), plane.now_ms()).unwrap();
+    plane.let_pass(10_000);
+    plane.reconcile(false, plane.now_ms()).unwrap();
+    assert_eq!(dir.stored().nodes["a"].state, StoredNodeState::Expired);
+    drop(plane);
+
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    let again = RegisterNodeRequest {
+        grants_revision: lost.control_revision,
+        ..registration("a")
+    };
+    let asked = plane.now_ms();
+    let lease = plane.register(again, asked).unwrap();
+    assert_eq!(lease.expires_unix_ms, asked + 10_000);
+    // It is lost again, for good.
+    plane.reconcile(false, asked + 10_000).unwrap();
+    assert_eq!(dir.stored().nodes["a"].state, StoredNodeState::Expired);
+}
+
+/// The plane is upgraded first, and its state file is from before that.
+#[test]
+fn a_state_from_before_leases_were_counted_opens() {
+    let dir = Directory::new("before-leases");
+    let plane = DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap();
+    plane.register(registration("a"), plane.now_ms()).unwrap();
+    drop(plane);
+    let written = std::fs::read(dir.state()).unwrap();
+    let mut state: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    let node = state["nodes"]["a"].as_object_mut().unwrap();
+    node.remove("lease_ms").unwrap();
+    std::fs::write(dir.state(), serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+    drop(DurableControlPlane::open(dir.state(), ControlPolicy::default()).unwrap());
+    // The node can go by a lease of any length.
+    assert_eq!(dir.stored().nodes["a"].lease_ms, 300_000);
 }

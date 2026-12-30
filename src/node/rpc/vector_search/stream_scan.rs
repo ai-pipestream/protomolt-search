@@ -336,6 +336,7 @@ fn build_stream_summary(
         parents_colocated: false,
         rows_version: Vec::new(),
         data_version: Vec::new(),
+        without_vectors: false,
     }
 }
 
@@ -502,6 +503,7 @@ fn execute_stream_scan(
     }
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    terminal.without_vectors = guard.holds_no_vectors();
     terminal.rows_version = guard.rows_version()?;
     terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
     Ok((terminal, identities))

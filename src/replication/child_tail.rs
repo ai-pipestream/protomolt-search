@@ -11,14 +11,16 @@
 
 use std::collections::VecDeque;
 
-use tonic::transport::Channel;
-
-use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::wal::LoggedBinding;
-use crate::pb::{AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthResponse};
+use crate::pb::{
+    AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthRequest, HealthResponse,
+    ShardIdentity,
+};
 
 use super::binding::apply_logged_binding;
-use super::{client, health_of, keyed_request, require_fresh_ingest_replay, LiveChild};
+use super::{
+    health_of, keyed_request, require_fresh_ingest_replay, shard_client, LiveChild, ShardClient,
+};
 
 /// The most rows without a document that are held back for one child. A
 /// longer run of them costs the child one segment more.
@@ -52,7 +54,7 @@ enum Unsealed {
 }
 
 pub(super) struct ChildTail {
-    client: NodeServiceClient<Channel>,
+    client: ShardClient,
     addr: String,
     /// How long the child may go without an answer.
     keepalive: crate::http2::Keepalive,
@@ -82,13 +84,20 @@ pub(super) struct ChildTail {
 }
 
 impl ChildTail {
-    /// Connect to `child` at the point its state records. Every row was
-    /// whole there, so the larger of its two counts is the number of rows.
+    /// Connect to `child`, a shard of the source's `collection`, at the point
+    /// its state records. Every row was whole there, so the larger of its two
+    /// counts is the number of rows.
     pub(super) async fn open(
         child: &LiveChild,
+        collection: &str,
         keepalive: crate::http2::Keepalive,
     ) -> Result<Self, String> {
         let health = health_of(&child.addr, "child", keepalive).await?;
+        let shard = ShardIdentity {
+            collection: collection.to_string(),
+            slot_offset: child.slot_offset,
+        };
+        let client = shard_client(&child.addr, &health, &shard, keepalive)?;
         let vectors = child.base_vectors + child.applied_vectors;
         let documents = child.base_document_slots + child.applied_documents;
         if health.num_vectors < vectors || health.document_slots < documents {
@@ -98,7 +107,7 @@ impl ChildTail {
             ));
         }
         Ok(Self {
-            client: client(&child.addr, keepalive)?,
+            client,
             keepalive,
             addr: child.addr.clone(),
             rows: child.rows(),
@@ -114,12 +123,10 @@ impl ChildTail {
         })
     }
 
-    /// A write to the child: one of the source's log in the child's turn when
-    /// it has one, fresh ingest for a configured child.
+    /// A write to the child, which is one of the source's log, in the child's turn
+    /// when it has one. The child of a split that is not done takes nothing else.
     fn to_child<T>(&self, mut write: tonic::Request<T>) -> tonic::Request<T> {
-        if self.turn.is_some() {
-            super::mark_replica(&mut write, self.turn);
-        }
+        super::mark_replica(&mut write, self.turn);
         write
     }
 
@@ -305,7 +312,13 @@ impl ChildTail {
 
     /// The child's health, held to the rows of the log.
     pub(super) async fn verified_health(&self) -> Result<HealthResponse, String> {
-        let health = health_of(&self.addr, "live child", self.keepalive).await?;
+        // Asked through the client that names the child's shard.
+        let mut client = self.client.clone();
+        let what = format!("live child health {}", self.addr);
+        let health = client.health(HealthRequest {});
+        let health = crate::http2::within(self.keepalive, &what, health)
+            .await?
+            .into_inner();
         let (vectors, documents) = self.tips();
         if (health.num_vectors, health.document_slots) != (vectors, documents) {
             return Err(format!(

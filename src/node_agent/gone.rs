@@ -97,6 +97,8 @@ impl NodeAgent {
     /// Record that the shard's directory has left its place. Called after that
     /// is durable and before anything of the shard is deleted.
     pub(super) fn record_removal(&self, shard_id: &str) -> Result<(), String> {
+        // Once the plane hears of the removal, another copy takes over.
+        self.inner.grants.give_up(shard_id);
         record_removal_in(&self.root()?, shard_id)
     }
 
@@ -114,11 +116,11 @@ impl NodeAgent {
             && self.root().is_ok_and(|root| given_up(root).is_file())
     }
 
-    /// Whether the plane has `copy` as removed, but not yet as given up, which
-    /// an operator did after the node reported the removal.
+    /// Whether an operator gave `copy` up and the plane does not have it so:
+    /// the give-up came after the node reported the removal, or the plane had
+    /// the copy as not ready, which `is_missed` does not report.
     fn is_news(&self, copy: &ShardReplicaState) -> bool {
         copy.node_id == self.inner.config.node_id
-            && copy.removed
             && !copy.given_up
             && self.is_given_up(&copy.shard_id)
     }

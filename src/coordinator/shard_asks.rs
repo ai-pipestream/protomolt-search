@@ -89,6 +89,8 @@ impl FailedCopy {
 pub(in crate::coordinator) struct ShardCall {
     mark: ShardMark,
     deadline: tokio::time::Instant,
+    /// What has run out at the deadline, for the error of a silent shard.
+    limit: &'static str,
     /// The request leaves the shard alone, so the call is not made.
     left_alone: bool,
 }
@@ -116,7 +118,8 @@ impl ShardCall {
         let answer = match tokio::time::timeout_at(self.deadline, call).await {
             Ok(answer) => answer.map(Response::into_inner),
             Err(_) => Err(Status::deadline_exceeded(format!(
-                "{what} exceeded the shard timeout"
+                "{what} exceeded {}",
+                self.limit
             ))),
         };
         self.mark.noted(answer)
@@ -133,6 +136,12 @@ impl CoordinatorServiceImpl {
         ShardCall {
             mark: self.shard_mark(shard),
             deadline,
+            limit: match &self.request_scope {
+                Some(scope) if scope.ends_the_budget(deadline) => {
+                    "the time the request had for its shards"
+                }
+                _ => "the shard timeout",
+            },
             left_alone: false,
         }
     }

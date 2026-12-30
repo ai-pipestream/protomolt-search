@@ -58,6 +58,8 @@ async fn a_copy_takes_rows_from_clients_once_it_is_the_primary() {
     c.run_once().await.unwrap();
     assert!(c.placed("s0").unwrap().leads);
     let c = started_again(&it, &c).await;
+    assert!(refusal(&c).await.contains("has no lease"));
+    c.register().await.unwrap();
     let addr = c.shard_addr("s0").unwrap();
     add_rows(&addr, &["to the primary".into()]).await.unwrap();
     c.stop();
@@ -136,8 +138,11 @@ async fn a_copy_that_was_the_primary_gets_what_it_lacks() {
         it.a.register().await.unwrap();
         it.a.report_all().await.unwrap();
         it.lose(&it.c).await;
-        on_record_as_primary(&mut ClusterControlClient::new(it.plane.clone()), "s0", "a").await;
+        // It lacks that row, so only an operator can have it take over.
+        on_record_as_primary(&mut it.control(), "s0", "a").await;
+        it.a.renew().await.unwrap();
         assert_eq!(it.primary().await, "a");
+        it.a.settle_moves(&it.plan().await).await.unwrap();
         it.taken.lock().unwrap().clear();
         for _ in 0..rows_since {
             assert!(it.takes_writes().await);
@@ -189,7 +194,7 @@ async fn a_shard_does_not_wait_for_a_node_that_is_configured_for_it() {
     }
     a.report_all().await.unwrap();
     c.run_once().await.unwrap();
-    lose(&clock, &a).await;
+    lose(&clock, &a, &[&c]).await;
     c.run_once().await.unwrap();
     let addr = c.shard_addr("s0").unwrap();
     add_rows(&addr, &["later".into()]).await.unwrap();

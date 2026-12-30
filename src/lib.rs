@@ -152,6 +152,8 @@ pub(crate) mod highlight;
 mod integer_map;
 pub(crate) mod interleave;
 mod lineage;
+#[cfg(feature = "net")]
+mod listener;
 pub(crate) mod ltr;
 mod mapped_analysis;
 pub(crate) mod merge;
@@ -170,6 +172,7 @@ mod rangefacet;
 pub(crate) mod rankdiff;
 mod read_to_end;
 mod rows_coming_back;
+pub(crate) mod shard_name;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;

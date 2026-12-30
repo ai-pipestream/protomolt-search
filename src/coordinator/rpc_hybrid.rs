@@ -119,7 +119,7 @@ impl CoordinatorServiceImpl {
 
     /// A search that reads more than its legs, all of it at the versions pinned
     /// here: a boost reads its own statistics, and the words that begin with a
-    /// prefix are read before any. None for another search, and within a request
+    /// prefix are read before any, with the versions. None for another search, and within a request
     /// that pinned its versions.
     async fn hybrid_at_one_version(
         &self,
@@ -135,7 +135,10 @@ impl CoordinatorServiceImpl {
             let req = req.clone();
             Box::pin(async move { pinned.execute_hybrid_with_evidence(req).await })
         };
-        self.at_one_version(mask.as_ref(), search).await.map(Some)
+        let words = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+        let reader = self.listing([words]);
+        let answer = reader.at_one_version(mask.as_ref(), search).await?;
+        Ok(Some(answer))
     }
 
     async fn check_hybrid_raw_controls(

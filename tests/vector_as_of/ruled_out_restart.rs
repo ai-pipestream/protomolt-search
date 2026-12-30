@@ -2,11 +2,13 @@
 //! to how it stands is always too late for the version check. Its other answers
 //! are not, and refuse the version that is remembered of it.
 
+use super::boolean::of_beginnings;
 use super::hybrid::cold_over;
 use super::hybrid_shards::{placed_over, placing, relayed};
 use super::queries::answer;
-use super::query_ruled_out::shapes;
+use super::query_ruled_out::{of_blue, shapes};
 use super::ruled_out_down::{ask, sorted_fleet, Search, DIRECT};
+use super::word_beginnings::document;
 use super::*;
 use pipestream_search::coordinator::FanoutLimits;
 use std::time::Duration;
@@ -232,5 +234,74 @@ async fn a_boost_is_scored_in_the_same_state_as_the_text() {
         }
         faults.heal();
         faults.restart_as(fleet.nodes[0].as_ref().clone());
+    }
+}
+
+/// The version of the ruled-out shard comes too late, and the words with it.
+/// They are asked for by themselves then, at the remembered version.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_asked_for_after_a_late_version_are_of_the_remembered_rows() {
+    let mut apart = 0;
+    for (name, query) in of_beginnings() {
+        let query = of_blue(query);
+        for passed in 0.. {
+            let case = format!("{name}, a new word before call {passed}");
+            let fleet = sorted_fleet().await;
+            let service = placed(&fleet.links);
+            let before = answer(&service, &query).await.expect(&case);
+            let faults = &fleet.faults[0];
+            faults.slow_answer("TermStats", LATE);
+            let asked = faults.calls("ExpandTermPrefix");
+            let node = fleet.nodes[0].clone();
+            let write = async move { document(&node, "row 7new 7new").await };
+            faults.change_after_any(passed, write);
+            let read = answer(&service, &query).await;
+            apart += faults.calls("ExpandTermPrefix") - asked;
+            let changed = faults.changed();
+            faults.heal();
+            if !changed {
+                break;
+            }
+            let after = answer(&placed(&fleet.links), &query).await.expect(&case);
+            assert_ne!(before, after, "{case}");
+            let read = read.expect(&case);
+            assert!(read == before || read == after, "{case}: {read:?}");
+        }
+    }
+    assert!(apart > 0, "the words always came with the version");
+}
+
+/// Behind a relay the shard comes back with fewer words, and its version comes
+/// too late. A relay reads no rows of a version, so its words count only if they
+/// are still of the remembered one.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_of_a_late_relay_whose_shard_restarted_do_not_join_older_scores() {
+    for (name, query) in of_beginnings() {
+        let query = of_blue(query);
+        for relay in [false, true] {
+            let case = format!("{name}, relay {relay}");
+            let restarts = Restarts::new().await;
+            document(&restarts.0.nodes[0], "row 7lone 7lone").await;
+            let mut links = restarts.0.links.clone();
+            if relay {
+                links[0] = relayed(&links[0]).await;
+            }
+            let service = placed(&links);
+            let before = answer(&service, &query).await.expect(&case);
+            let after = answer(&placed(&restarts.1.links), &query).await;
+            let after = after.expect(&case);
+            assert_ne!(before, after, "{case}");
+            restarts.come_back();
+            let mut last = None;
+            for _ in 0..3 {
+                let read = answer(&service, &query).await;
+                if let Ok(found) = &read {
+                    let whole = *found == before || *found == after;
+                    assert!(whole, "{case}: {found:?}");
+                }
+                last = Some(read);
+            }
+            assert_eq!(last.unwrap().expect(&case), after, "{case}");
+        }
     }
 }

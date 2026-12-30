@@ -4,6 +4,20 @@ use super::*;
 use crate::diagnostics::FixedKnob;
 use crate::pb::KnobKind;
 
+/// The live knobs of a new coordinator.
+pub(super) fn defaults() -> Arc<crate::diagnostics::Knobs> {
+    Arc::new(crate::diagnostics::Knobs::coordinator(
+        "coordinator",
+        crate::diagnostics::CoordinatorKnobValues {
+            max_k: DEFAULT_MAX_K,
+            hedge_delay_ms: 0,
+            shard_pruning: true,
+            signal_batch: DEFAULT_SIGNAL_BATCH,
+        },
+        Vec::new(),
+    ))
+}
+
 impl CoordinatorServiceImpl {
     /// Builders run before the coordinator is shared, so a knob change
     /// at build time replaces the set; the live values carry over.
