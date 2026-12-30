@@ -8,6 +8,7 @@ impl TonicNetworkFactory {
         directory: Arc<PeerDirectory>,
         client_tls: ClientTls,
         limits: TransportLimits,
+        keepalive: crate::http2::Keepalive,
         isolation: Isolation,
         timing: String,
     ) -> Self {
@@ -15,8 +16,7 @@ impl TonicNetworkFactory {
             shared: Arc::new(Shared {
                 node_id,
                 directory,
-                client_tls,
-                limits,
+                connections: Connections::new(client_tls, limits, keepalive),
                 isolation,
                 timing: timing
                     .parse()
@@ -49,14 +49,14 @@ impl LeaseForwarder {
         addr: &str,
         timeout: Duration,
     ) -> Result<Option<LogId<NodeId>>, Status> {
-        let mut network = TonicNetwork {
+        let network = TonicNetwork {
             shared: Arc::clone(&self.shared),
             target: leader,
             addr: addr.to_string(),
-            client: None,
+            for_snapshots: None,
         };
         let header = network.header();
-        let client = network.client::<RaftError<NodeId>>().map_err(|e| {
+        let mut client = network.for_calls::<RaftError<NodeId>>().map_err(|e| {
             reasons::reason(
                 Status::unavailable(format!("forwarded lease: {e}")),
                 reasons::LEASE_LEADER_UNREACHABLE,
@@ -125,7 +125,7 @@ impl RaftNetworkFactory<ControlRaft> for TonicNetworkFactory {
             shared: Arc::clone(&self.shared),
             target,
             addr: node.addr.clone(),
-            client: None,
+            for_snapshots: None,
         }
     }
 }

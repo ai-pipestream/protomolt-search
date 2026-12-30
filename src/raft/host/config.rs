@@ -148,6 +148,15 @@ impl HostConfig {
         Ok(())
     }
 
+    /// A leader pings a silent peer after the time in which it would have to hear from
+    /// that one to stay the leader, and gives the connection up after the longest one.
+    pub(super) fn peer_keepalive(&self) -> crate::http2::Keepalive {
+        crate::http2::Keepalive {
+            interval: Duration::from_millis(self.election_timeout_min_ms),
+            timeout: Duration::from_millis(self.election_timeout_max_ms),
+        }
+    }
+
     /// The bound on a linearizable read: an isolated leader cannot collect
     /// a quorum, and past the longest election it is no longer the leader
     /// anyone else believes in.

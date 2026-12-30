@@ -1,0 +1,125 @@
+//! How often a node connects to a peer, counted by a proxy in front of that one.
+
+use super::*;
+use crate::http2::Keepalive;
+use crate::raft::transport::{Isolation, TonicNetworkFactory};
+use openraft::network::{RPCOption, RaftNetwork, RaftNetworkFactory};
+use openraft::raft::VoteRequest;
+use openraft::{BasicNode, Vote};
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::net::{TcpListener, TcpStream};
+
+struct Proxy {
+    addr: SocketAddr,
+    connections: Arc<AtomicUsize>,
+    /// The connections up to this one stay open, and nothing passes them.
+    silent: tokio::sync::watch::Sender<usize>,
+    accepts: tokio::task::JoinHandle<()>,
+}
+
+impl Proxy {
+    async fn before(peer: SocketAddr) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let connections = Arc::new(AtomicUsize::new(0));
+        let (silent, hears) = tokio::sync::watch::channel(0);
+        let count = Arc::clone(&connections);
+        let accepts = tokio::spawn(async move {
+            // They end with this task, and with them what a silent one keeps open.
+            let mut passes_on = tokio::task::JoinSet::new();
+            loop {
+                let (mut from, _) = listener.accept().await.unwrap();
+                let number = count.fetch_add(1, Ordering::SeqCst) + 1;
+                let mut hears = hears.clone();
+                passes_on.spawn(async move {
+                    let mut to = TcpStream::connect(peer).await.unwrap();
+                    let is_silent = async {
+                        let _ = hears.wait_for(|silent| *silent >= number).await;
+                    };
+                    let has_ended = tokio::select! {
+                        _ = tokio::io::copy_bidirectional(&mut from, &mut to) => true,
+                        () = is_silent => false,
+                    };
+                    if !has_ended {
+                        std::future::pending::<()>().await;
+                    }
+                });
+            }
+        });
+        Self {
+            addr,
+            connections,
+            silent,
+            accepts,
+        }
+    }
+
+    fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+/// The networks of node 1, as the library asks for them.
+fn networks(cluster: &Cluster, keepalive: Keepalive) -> TonicNetworkFactory {
+    TonicNetworkFactory::new(
+        1,
+        Arc::clone(&cluster.directory),
+        client_tls("node-1"),
+        transport(1, &cluster.directory).limits,
+        keepalive,
+        Isolation::default(),
+        cluster_config().timing_agreement(),
+    )
+}
+
+/// Node 2 refuses a vote for a term that is over, and that is an answer.
+async fn ask(networks: &mut TonicNetworkFactory, at: SocketAddr, limit: Duration) -> bool {
+    let peer = BasicNode {
+        addr: at.to_string(),
+    };
+    let mut network = networks.new_client(2, &peer).await;
+    let vote = VoteRequest::new(Vote::new(0, 1), None);
+    let answer = network.vote(vote, RPCOption::new(limit)).await;
+    answer.is_ok_and(|answer| !answer.vote_granted)
+}
+
+/// Each read barrier asks over a network of its own. If each of those connected, a
+/// busy machine would have to do a TLS handshake with every voter for each admission,
+/// within one heartbeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn short_calls_to_a_peer_share_one_connection() {
+    let cluster = three_voters("one-connection").await;
+    let peer = cluster.host(2).listen_addr().unwrap();
+    let proxy = Proxy::before(peer).await;
+    let mut networks = networks(&cluster, Keepalive::default());
+    for _ in 0..5 {
+        assert!(ask(&mut networks, proxy.addr, Duration::from_secs(10)).await);
+    }
+    assert_eq!(proxy.connections(), 1);
+    // The peer is at another address now.
+    let moved = Proxy::before(peer).await;
+    assert!(ask(&mut networks, moved.addr, Duration::from_secs(10)).await);
+    assert_eq!((proxy.connections(), moved.connections()), (1, 1));
+    proxy.accepts.abort();
+    moved.accepts.abort();
+    cluster.shutdown().await;
+}
+
+/// Nothing comes back on the shared connection, and nobody closes it. The node finds
+/// that out and connects again, or the peer would stay lost although it is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dead_connection_to_a_peer_is_replaced() {
+    let cluster = three_voters("dead-connection").await;
+    let proxy = Proxy::before(cluster.host(2).listen_addr().unwrap()).await;
+    let mut networks = networks(&cluster, Keepalive::from_millis(50, 50));
+    assert!(ask(&mut networks, proxy.addr, Duration::from_secs(10)).await);
+    proxy.silent.send_replace(1);
+    let again =
+        async { while !ask(&mut networks, proxy.addr, Duration::from_millis(500)).await {} };
+    let again = tokio::time::timeout(Duration::from_secs(60), again).await;
+    again.expect("the node goes on asking over the dead connection");
+    assert!(proxy.connections() > 1);
+    proxy.accepts.abort();
+    cluster.shutdown().await;
+}

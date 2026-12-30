@@ -32,11 +32,8 @@ impl TonicNetwork {
         RPCError::Network(NetworkError::new(&std::io::Error::other(message)))
     }
 
-    /// The target must be a registered member and not isolated, and the
-    /// channel is built once from the cluster client TLS material.
-    pub(super) fn client<E: std::error::Error>(
-        &mut self,
-    ) -> Result<&mut RaftTransportClient<Channel>, Rpc<E>> {
+    /// The target must be a registered member and not isolated.
+    fn check_target<E: std::error::Error>(&self) -> Result<(), Rpc<E>> {
         if !self.shared.directory.knows(self.target) {
             return Err(Self::unreachable(format!(
                 "node {} is not registered in the peer directory",
@@ -49,20 +46,29 @@ impl TonicNetwork {
                 self.target
             )));
         }
-        if self.client.is_none() {
-            let url = secure_url(&self.addr, Some(&self.shared.client_tls));
-            let endpoint = Endpoint::from_shared(url)
-                .map_err(|e| Self::unreachable::<E>(format!("raft peer address: {e}")))?
-                .connect_timeout(Duration::from_millis(self.shared.limits.connect_timeout_ms))
-                .tcp_nodelay(true);
-            let endpoint = apply_client_tls(endpoint, Some(&self.shared.client_tls))
-                .map_err(Self::unreachable::<E>)?;
-            let client = RaftTransportClient::new(endpoint.connect_lazy())
-                .max_decoding_message_size(self.shared.limits.max_message_bytes)
-                .max_encoding_message_size(self.shared.limits.max_message_bytes);
-            self.client = Some(client);
+        Ok(())
+    }
+
+    /// The connection to the target that every short call shares.
+    pub(super) fn for_calls<E: std::error::Error>(
+        &self,
+    ) -> Result<RaftTransportClient<Channel>, Rpc<E>> {
+        self.check_target()?;
+        let connections = &self.shared.connections;
+        connections
+            .for_calls(self.target, &self.addr)
+            .map_err(Self::unreachable)
+    }
+
+    fn for_snapshots<E: std::error::Error>(
+        &mut self,
+    ) -> Result<&mut RaftTransportClient<Channel>, Rpc<E>> {
+        self.check_target()?;
+        if self.for_snapshots.is_none() {
+            let dialed = self.shared.connections.dial(&self.addr);
+            self.for_snapshots = Some(dialed.map_err(Self::unreachable)?);
         }
-        Ok(self.client.as_mut().expect("client was just built"))
+        Ok(self.for_snapshots.as_mut().expect("it was just dialed"))
     }
 
     pub(super) fn request<T>(&self, message: T, option: &RPCOption) -> Request<T> {
@@ -168,7 +174,7 @@ impl RaftNetwork<ControlRaft> for TonicNetwork {
         option: RPCOption,
     ) -> Result<AppendEntriesResponse<NodeId>, Rpc<RaftError<NodeId>>> {
         let message = append_request_to_proto(self.header(), &rpc);
-        let bound = self.shared.limits.max_message_bytes;
+        let bound = self.shared.connections.limits().max_message_bytes;
         if message.encoded_len() > bound {
             if rpc.entries.len() > 1 {
                 return Err(RPCError::PayloadTooLarge(
@@ -183,7 +189,7 @@ impl RaftNetwork<ControlRaft> for TonicNetwork {
         let ttl = option.hard_ttl();
         let request = self.request(message, &option);
         let closed = self.shared.closed.subscribe();
-        let client = self.client()?;
+        let mut client = self.for_calls()?;
         let reply = race_shutdown(closed, client.append_entries(request))
             .await
             .map_err(|err| match err {
@@ -203,17 +209,17 @@ impl RaftNetwork<ControlRaft> for TonicNetwork {
         let group = self.shared.directory.group().clone();
         let message = install_request_to_proto(self.header(), &group, rpc)
             .map_err(|status| Self::network(status.message().to_string()))?;
-        if message.encoded_len() > self.shared.limits.max_message_bytes {
+        if message.encoded_len() > self.shared.connections.limits().max_message_bytes {
             return Err(Self::network(format!(
                 "snapshot chunk of {} bytes exceeds the {} byte transport bound",
                 message.encoded_len(),
-                self.shared.limits.max_message_bytes
+                self.shared.connections.limits().max_message_bytes
             )));
         }
         let ttl = option.hard_ttl();
         let request = self.request(message, &option);
         let closed = self.shared.closed.subscribe();
-        let client = self.client()?;
+        let client = self.for_snapshots()?;
         let reply = race_shutdown(closed, client.install_snapshot(request))
             .await
             .map_err(|err| match err {
@@ -259,7 +265,7 @@ impl RaftNetwork<ControlRaft> for TonicNetwork {
         let ttl = option.hard_ttl();
         let request = self.request(message, &option);
         let closed = self.shared.closed.subscribe();
-        let client = self.client()?;
+        let mut client = self.for_calls()?;
         let reply = race_shutdown(closed, client.vote(request))
             .await
             .map_err(|err| match err {
