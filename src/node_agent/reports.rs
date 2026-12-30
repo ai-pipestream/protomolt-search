@@ -55,7 +55,11 @@ impl NodeAgent {
             number: turn.next_number(),
         };
         let answer = control.complete_placement_action(request).await;
-        Ok(answer.map(Response::into_inner))
+        let plan = answer.map(Response::into_inner);
+        if let Ok(plan) = &plan {
+            self.take_what_is_due(plan).await;
+        }
+        Ok(plan)
     }
 
     /// `ReportShard` for one shard; `Ok(false)` when it has no range yet.
@@ -103,9 +107,13 @@ impl NodeAgent {
                 collection: self.inner.config.collection.clone(),
                 number: turn.next_number(),
             };
-            let Err(refused) = self.control().await?.report_shard(request).await else {
-                self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
-                return Ok(true);
+            let refused = match self.control().await?.report_shard(request).await {
+                Ok(plan) => {
+                    self.inner.stats.reports.fetch_add(1, Ordering::Relaxed);
+                    self.take_what_is_due(plan.get_ref()).await;
+                    return Ok(true);
+                }
+                Err(refused) => refused,
             };
             let has_no_lease = matches!(refused.code(), Code::NotFound | Code::FailedPrecondition)
                 && refused.message().contains("lease");

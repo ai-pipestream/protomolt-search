@@ -103,6 +103,9 @@ async fn cluster_with_a_former_primary(dir: &std::path::Path) -> Cluster {
     assert_eq!(before[0].replica.as_ref(), Some(&addr_b), "b has every row");
 
     heartbeat.stop().await;
+    // Without this one `a` would never hear that it does not have the only copy any more.
+    // It would go on without a lease, and nobody could take its place.
+    a.renew().await.unwrap();
     let taken_over = async {
         while record(&reconcile(&control).await, "b").unwrap().role() != ShardReplicaRole::Primary {
             tokio::time::sleep(Duration::from_millis(100)).await;

@@ -87,6 +87,16 @@ async fn what_the_old_primary_still_sends_does_not_take_a_row_of_the_new_one() {
     }
 }
 
+/// What `a` does between the round that `c` applies and its loss. It takes no more
+/// writes after that.
+enum Then {
+    Nothing,
+    /// It goes on to the same counts in another log.
+    Compacts,
+    /// It removes its first row.
+    Removes,
+}
+
 /// The first time it runs: `a` takes a row, and removes it when `removes`;
 /// the plane loses `a`; the lead loop opens `c`, and a client writes there.
 async fn late_rows_of_a(it: &Move, removes: bool) {
@@ -170,6 +180,7 @@ async fn an_older_plan_that_comes_after_the_opening_does_not_close_the_copy() {
     let newer = it.plan().await;
     assert!(older.control_revision < newer.control_revision);
     it.c.lead_by(&newer).await.unwrap();
+    it.c.renew().await.unwrap();
     assert!(takes_a_row(&it.c).await, "c leads");
     it.c.settle_moves(&older).await.unwrap();
     assert!(takes_a_row(&it.c).await, "an older answer closed c");
@@ -265,7 +276,7 @@ async fn a_move_cut_off_by_the_opening_ends_by_itself() {
     let hook = Arc::downgrade(&it);
     it.c.set_before_complete(Some(Arc::new(move || {
         let it = hook.upgrade().unwrap();
-        Box::pin(async move { applied_and_cut_off(&it).await })
+        Box::pin(async move { applied_and_cut_off(&it, Then::Nothing).await })
     })));
     let _ = it.c.run_once().await;
     it.c.set_before_complete(None);
@@ -288,8 +299,9 @@ async fn a_move_cut_off_by_the_opening_ends_by_itself() {
 }
 
 /// The first time it runs: `a` takes a row, `c`'s catch-up applies it and moves
-/// no cursor, the plane loses `a`, and the lead loop opens `c`.
-async fn applied_and_cut_off(it: &Move) {
+/// no cursor, `a` does what comes `then`, the plane loses `a`, and the lead loop opens
+/// `c`.
+async fn applied_and_cut_off(it: &Move, then: Then) {
     if it.primary().await == "c" {
         return;
     }
@@ -306,12 +318,17 @@ async fn applied_and_cut_off(it: &Move) {
     crate::replication::sync_once_within(&cursor, Default::default(), turn)
         .await
         .unwrap();
+    match then {
+        Then::Nothing => {}
+        Then::Compacts => compact_to_the_same_counts(it).await,
+        Then::Removes => remove_the_first_row(it).await,
+    }
     it.lose(&it.a).await;
     assert_eq!(it.primary().await, "c");
     it.c.lead_once().await.unwrap();
 }
 
-/// The same cut, and then `a` compacts and takes a row of a client: its three
+/// The same cut after `a` has compacted and taken a row of a client: its three
 /// counts are those that `c` held as it opened again, with rows that `c` lacks.
 /// The compaction started another log, so the copy action does not give `a` up.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -321,12 +338,11 @@ async fn a_source_that_compacts_to_the_same_counts_is_not_given_up() {
     let hook = Arc::downgrade(&it);
     it.c.set_before_complete(Some(Arc::new(move || {
         let it = hook.upgrade().unwrap();
-        Box::pin(async move { applied_and_cut_off(&it).await })
+        Box::pin(async move { applied_and_cut_off(&it, Then::Compacts).await })
     })));
     let _ = it.c.run_once().await;
     it.c.set_before_complete(None);
     let held = it.c.placed("s0").unwrap().opened_with.unwrap();
-    compact_to_the_same_counts(&it).await;
     let source = super::host::node_health(&it.old_addr, Default::default())
         .await
         .unwrap();
@@ -355,7 +371,7 @@ async fn a_source_that_compacts_to_the_same_counts_is_not_given_up() {
     it.ended();
 }
 
-/// The same cut, and then `a` removes a row: the delete is the only record of
+/// The same cut after `a` has removed a row: the delete is the only record of
 /// it that `c` lacks, so its counts differ in deleted rows alone. The copy
 /// action does not give `a` up, and the delete with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -365,18 +381,10 @@ async fn a_source_whose_only_extra_record_is_a_delete_is_not_given_up() {
     let hook = Arc::downgrade(&it);
     it.c.set_before_complete(Some(Arc::new(move || {
         let it = hook.upgrade().unwrap();
-        Box::pin(async move { applied_and_cut_off(&it).await })
+        Box::pin(async move { applied_and_cut_off(&it, Then::Removes).await })
     })));
     let _ = it.c.run_once().await;
     it.c.set_before_complete(None);
-    let mut client = NodeServiceClient::connect(it.old_addr.clone())
-        .await
-        .unwrap();
-    let removal = DeleteDocumentsRequest {
-        doc_ids: vec![0],
-        ..Default::default()
-    };
-    client.delete_documents(removal).await.unwrap();
     it.a.register().await.unwrap();
     for _ in 0..3 {
         let _ = it.c.run_once().await;
@@ -389,8 +397,7 @@ async fn a_source_whose_only_extra_record_is_a_delete_is_not_given_up() {
     it.ended();
 }
 
-/// `a` removes its first row, compacts, and takes another from a client.
-async fn compact_to_the_same_counts(it: &Move) {
+async fn remove_the_first_row(it: &Move) {
     let mut client = NodeServiceClient::connect(it.old_addr.clone())
         .await
         .unwrap();
@@ -399,6 +406,11 @@ async fn compact_to_the_same_counts(it: &Move) {
         ..Default::default()
     };
     client.delete_documents(removal).await.unwrap();
+}
+
+/// `a` removes its first row, compacts, and takes another from a client.
+async fn compact_to_the_same_counts(it: &Move) {
+    remove_the_first_row(it).await;
     let node = it.a.served("s0").unwrap().node;
     let compact = move || node.compact_shard(&Default::default());
     tokio::task::spawn_blocking(compact).await.unwrap().unwrap();
