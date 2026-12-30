@@ -11,10 +11,11 @@ use crate::node::{open_rows_told, NodeServiceImpl};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{ClusterPlan, HealthRequest, PlacementAction, ShardReplicaRole, ShardReplicaState};
 
-use super::host::{node_health, rows_of};
+use super::host::node_health;
 use super::last_rows::Asks;
 use super::reports::Turn;
 use super::{NodeAgent, PlacedShard, CATCH_UP_ROUNDS, COMPLETION_ROUNDS};
+use crate::slot_range::rows_of;
 
 /// What one completion attempt came to.
 enum Completion {

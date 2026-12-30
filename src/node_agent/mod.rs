@@ -30,7 +30,7 @@ mod given_up_tests;
 pub(crate) mod gone;
 #[cfg(test)]
 mod gone_tests;
-mod host;
+pub(crate) mod host;
 mod image;
 mod last_rows;
 mod layout;
@@ -130,7 +130,7 @@ use crate::pb::NodeLease;
 pub use self::began_anew::wait_for_the_plan;
 pub use self::closed::ClosedShard;
 pub use self::gone::give_up_copy;
-pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
 use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
 pub use self::lease::wait_for_a_lease;
@@ -139,6 +139,7 @@ use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
 };
+pub use crate::slot_range::rows_of;
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).

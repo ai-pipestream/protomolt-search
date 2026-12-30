@@ -24,10 +24,11 @@ use crate::pb::{
 };
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
-use super::super::host::{node_health, rows_of};
+use super::super::host::node_health;
 use super::super::ports::listener_port;
 use super::super::{NodeAgent, NodeAgentConfig, PlacedShard, ServedShard, SplitState};
 use super::Split;
+use crate::slot_range::rows_of;
 
 #[path = "calls_tests.rs"]
 mod calls;
