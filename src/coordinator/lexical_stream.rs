@@ -31,9 +31,16 @@ pub(super) struct Bm25StreamHeap {
 }
 
 pub(super) struct Bm25StreamShardResult {
-    pub(super) response: Bm25QueryResponse,
+    /// None from a relay that has to be asked again: it lost a node below it, whose
+    /// rows had gone into this round.
+    pub(super) response: Option<Bm25QueryResponse>,
     pub(super) scoring_fingerprint: String,
+    pub(super) told: ToldBelow,
 }
+
+/// What a relay says of the nodes below it: how many answered, and why the others
+/// did not.
+pub(super) type ToldBelow = (Option<crate::pb::QueryCoverage>, Vec<crate::pb::QueryIssue>);
 
 /// Receive compact lexical candidates and require a matching completion certificate.
 pub(super) async fn stream_bm25_shard(
@@ -236,7 +243,16 @@ impl LexicalStream {
         &self,
         completion: crate::pb::Bm25StreamCompletion,
     ) -> Result<Bm25StreamShardResult, Status> {
-        if !completion.certified() {
+        let certified = completion.certified();
+        let told = (completion.coverage, completion.issues);
+        if !certified {
+            if !told.1.is_empty() {
+                return Ok(Bm25StreamShardResult {
+                    response: None,
+                    scoring_fingerprint: completion.scoring_fingerprint,
+                    told,
+                });
+            }
             return Err(Status::cancelled(format!(
                 "shard {}: BM25 scan did not complete",
                 self.shard
@@ -261,8 +277,9 @@ impl LexicalStream {
             ))
         })?;
         Ok(Bm25StreamShardResult {
-            response,
+            response: Some(response),
             scoring_fingerprint: completion.scoring_fingerprint,
+            told,
         })
     }
 }

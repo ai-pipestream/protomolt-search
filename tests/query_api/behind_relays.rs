@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use common::in_process_node::serve_in_process;
-use common::older_node::serve_older_relay;
+use common::older_node::{serve_older_relay, Lacks};
 use pipestream_search::pb::{QueryIssue, QueryIssueReason, QueryStatus};
 use pipestream_search::relay::RelayService;
 use tonic::{Code, Status};
 
 /// A relay gives up a child an eighth of this before its parent stops waiting, which
 /// is to be enough on a busy machine, where many searches of this test run at once.
-const TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// A coordinator over one relay above `below`, at `name`.
 fn above(fleet: &FaultyFleet, below: CoordinatorServiceImpl, name: &str) -> CoordinatorServiceImpl {
@@ -34,7 +34,7 @@ fn beside(
 }
 
 /// Every coordinator and relay has the same shard timeout, as by default.
-pub(super) fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+pub(crate) fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
     let limits = pipestream_search::coordinator::FanoutLimits {
         shard_timeout: TIMEOUT,
         ..Default::default()
@@ -44,20 +44,37 @@ pub(super) fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
 
 /// The two shards of the fleet with no relay above them, one, two, and with a
 /// relay above the second alone.
-fn ways(fleet: &FaultyFleet, stream: bool) -> [(&'static str, CoordinatorServiceImpl); 4] {
-    let direct = || limited(fleet.coordinator()).with_stream_search(stream);
-    let one = || above(fleet, direct(), "low").with_stream_search(stream);
-    let second = limited(fleet.coordinator_of(&[&fleet.primary])).with_stream_search(stream);
+pub(super) fn ways(
+    fleet: &FaultyFleet,
+    stream: bool,
+) -> [(&'static str, CoordinatorServiceImpl); 4] {
+    let direct = || {
+        limited(fleet.coordinator())
+            .with_stream_search(stream)
+            .with_bm25_stream(stream)
+    };
+    let one = || {
+        above(fleet, direct(), "low")
+            .with_stream_search(stream)
+            .with_bm25_stream(stream)
+    };
+    let second = limited(fleet.coordinator_of(&[&fleet.primary]))
+        .with_stream_search(stream)
+        .with_bm25_stream(stream);
     [
         ("no relay", direct()),
         ("one relay", one()),
         (
             "two relays",
-            above(fleet, one(), "high").with_stream_search(stream),
+            above(fleet, one(), "high")
+                .with_stream_search(stream)
+                .with_bm25_stream(stream),
         ),
         (
             "a relay beside a shard",
-            beside(fleet, &[&fleet.shard_0], second, "beside").with_stream_search(stream),
+            beside(fleet, &[&fleet.shard_0], second, "beside")
+                .with_stream_search(stream)
+                .with_bm25_stream(stream),
         ),
     ]
 }
@@ -70,16 +87,30 @@ pub(super) enum Search {
     Fp32,
     Listing,
     Sorted,
+    Words,
+    FilteredWords,
+    Prefix,
+    Bm25,
+    Collapsed,
 }
 
-pub(super) const SEARCHES: [Search; 6] = [
+pub(super) const SEARCHES: [Search; 11] = [
     Search::Vector,
     Search::Dense,
     Search::Filtered,
     Search::Fp32,
     Search::Listing,
     Search::Sorted,
+    Search::Words,
+    Search::FilteredWords,
+    Search::Prefix,
+    Search::Bm25,
+    Search::Collapsed,
 ];
+
+/// Every document of the fleet has the first word, and one of the shard that fails
+/// has both.
+const WORDS: &str = "document 6";
 
 /// What an answer has to say whichever way it came.
 #[derive(Debug, PartialEq)]
@@ -90,15 +121,33 @@ pub(super) struct Answer {
     pub(super) shards: (u32, u32),
     /// The nodes it names as lost.
     lost: Vec<String>,
+    /// Its groups, and how many of them say that none of their rows is missing.
+    groups: (usize, usize),
 }
 
 impl Search {
+    /// Three rows of a search for words, so that rows of one shard keep back those
+    /// of the other. Of the others, all there are.
+    fn k(self) -> u32 {
+        match self {
+            Self::Words | Self::FilteredWords | Self::Prefix | Self::Bm25 => 3,
+            Self::Collapsed => 2,
+            _ => 8,
+        }
+    }
+
+    /// How many rows an answer of so many shards has.
+    pub(super) fn rows_of(self, shards: usize) -> usize {
+        (shards * SHARD_DOCS).min(self.k() as usize)
+    }
+
     pub(super) async fn ask(
         self,
         over: &CoordinatorServiceImpl,
         vector: &[f32],
         partial: bool,
     ) -> Result<Answer, Status> {
+        let mut groups = (0, 0);
         let (rows, status, coverage, issues) = match self {
             Self::Vector => {
                 let request = SearchRequest {
@@ -119,12 +168,31 @@ impl Search {
                     answer.issues,
                 )
             }
+            Self::Bm25 => {
+                let request = Bm25SearchRequest {
+                    text: WORDS.into(),
+                    k: self.k(),
+                    allow_partial_results: Some(partial),
+                    ..Default::default()
+                };
+                let answer = over.bm25_search(Request::new(request)).await?.into_inner();
+                let rows = answer.hits.iter();
+                let rows = rows.map(|hit| (hit.doc_id, hit.score.to_bits()));
+                (
+                    rows.collect(),
+                    answer.status,
+                    answer.coverage,
+                    answer.issues,
+                )
+            }
             _ => {
                 let request = QueryRequest {
                     allow_partial_results: Some(partial),
                     ..self.query(vector)
                 };
                 let answer = query(over, request).await?;
+                let complete = answer.groups.iter().filter(|group| group.complete);
+                groups = (answer.groups.len(), complete.count());
                 (rows(&answer), answer.status, answer.coverage, answer.issues)
             }
         };
@@ -140,6 +208,7 @@ impl Search {
             status,
             shards: (coverage.shards_complete, coverage.shards_missing),
             lost: lost(&issues),
+            groups,
         })
     }
 
@@ -152,6 +221,15 @@ impl Search {
             ),
             Self::Fp32 => fp32_dense_leaf("d", vector),
             Self::Listing | Self::Sorted => cel_filter("f", "year >= 0"),
+            Self::Words | Self::Bm25 => lexical_leaf("w", WORDS),
+            // Every document scores the same, and the first two are of one parent.
+            Self::Collapsed => lexical_leaf("w", "document"),
+            Self::FilteredWords => composite(
+                SelectionOperator::And,
+                vec![lexical_leaf("w", WORDS), cel_filter("f", "year >= 0")],
+                None,
+            ),
+            Self::Prefix => words_beginning_with("doc"),
             Self::Vector | Self::Dense => dense_leaf("d", vector),
         };
         let by_year = QuerySort {
@@ -160,13 +238,36 @@ impl Search {
             ..Default::default()
         };
         let sorted = matches!(self, Self::Sorted);
+        // A pool of two rows makes one group of the two asked for: it looks deeper.
+        let collapsed = matches!(self, Self::Collapsed);
         QueryRequest {
-            k: 8,
+            k: self.k(),
+            selection_k: if collapsed { 2 } else { 0 },
+            collapse: collapsed.then(|| CollapseSpec {
+                column: "parent_id".into(),
+                ..Default::default()
+            }),
             selection: Some(selection),
             sort: sorted.then_some(by_year).into_iter().collect(),
             ..Default::default()
         }
     }
+}
+
+fn words_beginning_with(prefix: &str) -> SelectionQuery {
+    let mut leaf = lexical_leaf("p", "6");
+    let Some(selection_query::Node::Search(search)) = &mut leaf.node else {
+        unreachable!("a lexical leaf is a search");
+    };
+    let Some(search_query::Query::Lexical(query)) = &mut search.query else {
+        unreachable!("a lexical leaf has words");
+    };
+    query.analysis = Some(Default::default());
+    query.prefixes = vec![pipestream_search::pb::TermPrefix {
+        prefix: prefix.into(),
+        ..Default::default()
+    }];
+    leaf
 }
 
 /// The leaf shards that `issues` name, each once. A relay that lost all of its own
@@ -192,18 +293,27 @@ fn lost(issues: &[QueryIssue]) -> Vec<String> {
 }
 
 /// The ways a shard fails: before the search, or only when it is to scan.
-type Fails = (&'static str, fn(&Faults));
+pub(super) type Fails = (&'static str, fn(&Faults));
 
-const FAILS: [Fails; 4] = [
+/// The calls that find rows.
+const SCANS: [&str; 5] = [
+    "StreamSearch",
+    "SearchShard",
+    "BrowseShard",
+    "Bm25Query",
+    "Bm25QueryStream",
+];
+
+pub(super) const FAILS: [Fails; 4] = [
     ("down", |faults| faults.take_down(Code::Unavailable)),
     ("frozen", Faults::freeze),
     ("scan refused", |faults| {
-        for rpc in ["StreamSearch", "SearchShard", "BrowseShard"] {
+        for rpc in SCANS {
             faults.refuse(rpc, Code::Unavailable);
         }
     }),
     ("scan hangs", |faults| {
-        for rpc in ["StreamSearch", "SearchShard", "BrowseShard"] {
+        for rpc in SCANS {
             faults.hang(rpc);
         }
     }),
@@ -227,13 +337,16 @@ async fn alike(stream: bool, (how, fails): Fails, search: Search) {
             }
             fails(&fleet.faults);
             let asked = Instant::now();
-            let answer = search.ask(&over, vector, true).await;
-            let took = asked.elapsed();
-            let strict = search.ask(&over, vector, false).await;
+            let timed = async {
+                let answer = search.ask(&over, vector, true).await;
+                (answer, asked.elapsed())
+            };
+            let ((answer, took), strict) = tokio::join!(timed, search.ask(&over, vector, false));
             fleet.faults.heal();
             let mut answer = answer.unwrap_or_else(|error| panic!("{case}: {error}"));
             assert_eq!(answer.shards, (1, 1), "{case}");
-            assert_eq!(answer.rows.len(), 4, "{case}");
+            assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
+            assert_eq!(answer.groups.1, 0, "{case}: no group is known to be whole");
             assert!(took < TIMEOUT * 5 / 2, "{case}: {took:?}");
             // A relay that has nothing left is itself what the answer lacks.
             if way.contains("beside") && answer.lost.is_empty() {
@@ -249,24 +362,36 @@ async fn alike(stream: bool, (how, fails): Fails, search: Search) {
             }
             // Nothing of the loss is remembered.
             let whole = search.ask(&over, vector, true).await.expect(&case);
-            assert_eq!((whole.shards, whole.rows.len()), ((2, 0), 8), "{case}");
+            assert_eq!(whole.shards, (2, 0), "{case}");
+            assert_eq!(whole.rows.len(), search.rows_of(2), "{case}");
         }
     }
 }
+
+/// Its rows are the best ones, and the others were held back by them.
+const LATE: Fails = ("lost after its rows", |faults| {
+    faults.bm25_rows_then_fail(Code::Unavailable)
+});
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let mut cells = tokio::task::JoinSet::new();
     // All at once they would keep each other from answering in time.
-    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(12));
+    let room = std::sync::Arc::new(tokio::sync::Semaphore::new(20));
+    let in_turn = |cell: Fails, stream, search| {
+        let room = std::sync::Arc::clone(&room);
+        async move {
+            let _room = room.acquire().await.unwrap();
+            alike(stream, cell, search).await;
+        }
+    };
+    for search in SEARCHES.into_iter().filter(|search| search.k() == 3) {
+        cells.spawn(in_turn(LATE, true, search));
+    }
     for stream in [false, true] {
         for fails in FAILS {
             for search in SEARCHES {
-                let room = std::sync::Arc::clone(&room);
-                cells.spawn(async move {
-                    let _room = room.acquire().await.unwrap();
-                    alike(stream, fails, search).await;
-                });
+                cells.spawn(in_turn(fails, stream, search));
             }
         }
     }
@@ -296,7 +421,8 @@ async fn a_shard_that_is_back_in_the_middle_of_a_search_stays_out_of_it() {
                 let answer = search.ask(&over, &fleet.qvec, true).await.expect(&case);
                 fleet.faults.heal();
                 let from_first = answer.rows.iter().filter(|(id, _)| *id < 4).count();
-                assert_eq!((answer.rows.len(), from_first), (4, 4), "{case}");
+                let rows = search.rows_of(1);
+                assert_eq!((answer.rows.len(), from_first), (rows, rows), "{case}");
                 assert_eq!(answer.shards, (1, 1), "{case}");
             }
         }
@@ -308,35 +434,45 @@ async fn a_shard_that_is_back_in_the_middle_of_a_search_stays_out_of_it() {
 /// rest of its rows without a word.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_older_relay_costs_the_answer_all_its_shards_and_the_answer_says_so() {
+    let mut cells = tokio::task::JoinSet::new();
+    for search in SEARCHES {
+        for fails in [FAILS[0], FAILS[1]] {
+            cells.spawn(over_an_older_relay(search, fails));
+        }
+    }
+    cells.join_all().await;
+}
+
+async fn over_an_older_relay(search: Search, (how, fails): Fails) {
     let fleet = FaultyFleet::start().await;
     let relay = |shards: &[&String]| {
         let below = limited(fleet.coordinator_of(shards));
-        serve_older_relay(RelayService::new(std::sync::Arc::new(below)))
+        serve_older_relay(RelayService::new(std::sync::Arc::new(below)), Lacks::Losses)
     };
     let all = relay(&[&fleet.shard_0, &fleet.primary]).await;
     let second = relay(&[&fleet.primary]).await;
-    for search in SEARCHES {
-        for fails in [FAILS[0], FAILS[1]] {
-            let case = format!("{search:?}, {}", fails.0);
-            for warm in [false, true] {
-                let over_all = limited(fleet.coordinator_of(&[&all]));
-                let beside = limited(fleet.coordinator_of(&[&fleet.shard_0, &second]));
-                if warm {
-                    for over in [&over_all, &beside] {
-                        search.ask(over, &fleet.qvec, true).await.expect(&case);
-                    }
-                }
-                fails.1(&fleet.faults);
-                let refused = search.ask(&over_all, &fleet.qvec, true).await;
-                let answer = search.ask(&beside, &fleet.qvec, true).await;
-                fleet.faults.heal();
-                let codes = [Code::Unavailable, Code::DeadlineExceeded];
-                let refused = refused.expect_err(&case);
-                assert!(codes.contains(&refused.code()), "{case}: {refused}");
-                let answer = answer.expect(&case);
-                assert_eq!((answer.rows.len(), answer.shards), (4, (1, 1)), "{case}");
+    let over = |shards: &[&String]| limited(fleet.coordinator_of(shards)).with_bm25_stream(false);
+    let case = format!("{search:?}, {how}");
+    for warm in [false, true] {
+        let over_all = over(&[&all]);
+        let beside = over(&[&fleet.shard_0, &second]);
+        if warm {
+            for over in [&over_all, &beside] {
+                search.ask(over, &fleet.qvec, true).await.expect(&case);
             }
         }
+        fails(&fleet.faults);
+        let (refused, answer) = tokio::join!(
+            search.ask(&over_all, &fleet.qvec, true),
+            search.ask(&beside, &fleet.qvec, true)
+        );
+        fleet.faults.heal();
+        let codes = [Code::Unavailable, Code::DeadlineExceeded];
+        let refused = refused.expect_err(&case);
+        assert!(codes.contains(&refused.code()), "{case}: {refused}");
+        let answer = answer.expect(&case);
+        assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
+        assert_eq!(answer.shards, (1, 1), "{case}");
     }
 }
 

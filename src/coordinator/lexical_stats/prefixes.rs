@@ -110,6 +110,10 @@ impl CoordinatorServiceImpl {
         for prefix in prefixes {
             let lookup = prefix_lookup(field, spec, prefix)?;
             let replies = self.prefix_expansions(&lookup).await?;
+            if replies.is_empty() {
+                // With every shard gone no field is known.
+                self.require_an_answer()?;
+            }
             let union = union_prefix_terms(replies, &lookup)?;
             let expanded: Vec<String> = union.into_iter().collect();
             for term in &expanded {

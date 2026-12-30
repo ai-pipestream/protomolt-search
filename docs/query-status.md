@@ -801,10 +801,10 @@ itself refuses only a scan whose parent refuses a partial answer. For every
 other route the parent decides.
 
 A relay sends its coverage with a vector search (`SearchShard` and
-`StreamSearch`), with a listing (`BrowseShard`) and with the reads a request
-begins with (`TermStats` and `GetVectorBackend`). A relay the parent loses as a
-whole sends none, and neither does one that answers any other route, such as a
-lexical or boolean query, so the parent counts such a relay as the leaf shards
+`StreamSearch`), with a search for words, with a listing (`BrowseShard`) and with
+the reads a request begins with (`TermStats` and `GetVectorBackend`). A relay the
+parent loses as a whole sends none, and neither does one that answers any other
+route, such as a hybrid or boolean query, so the parent counts such a relay as the leaf shards
 it last reported with one of those reads:
 `GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's sum
 from a relay, through relays of relays, and a relay refuses a child that
@@ -829,20 +829,23 @@ is away, too busy or silent:
   call under that version has to name it in `left_out`, or the relay refuses it
   with `UNAVAILABLE`: the child may be back, with rows that no count holds;
 - in a listing, on `BrowseShard`;
+- in a search for words, on `Bm25Query`, `Bm25PhraseQuery` and `Bm25QueryStream`.
+  Once candidates or a floor of the child went up in a stream, other shards may
+  have been pruned by them. The relay then ends the stream with WARN, no rows and
+  an issue that names the child, and the parent runs the round again without it;
 - in a vector search, on `SearchShard` unless the child's floor had counted (see
   the unary vector route above), and on a `StreamSearch` that asks for no
   identities: a relay asked for identities holds its children to the exchange, so
   in a streamed row search with rerank candidates one failed leaf costs its parent
   the whole relay.
 
-Once the relay has given rows in a run of the query, its reads and listings need
-every child again: some of those rows may be the child's, and only the relay knows
-which. A text that filters stand for in part is listed after its scored rows, so
-there the parent loses the relay as a whole.
+Once the relay has given rows in a run of the query, its reads and scoring rounds
+need every child again: some of those rows may be the child's, and only the relay
+knows which. A listing that adds rows to scored ones, as for a text that filters
+stand for in part, may lose a child, and the text is then scored again without it.
 
-The keyword routes and the hybrid legs do not go on without a child yet: there
-the parent loses the relay as a whole, also when only its first reads lack the
-child. When every child of a relay failed, its error names them all, and the
+The hybrid legs do not go on without a child yet: there the parent loses the relay
+as a whole, also when only its first reads lack the child. When every child of a relay failed, its error names them all, and the
 parent goes on without the relay. A shard whose copies are two relays is read
 whole or not at all in the first reads: the other relay may have what the first
 one lacks.
@@ -856,7 +859,9 @@ child that stands still is given up while the parent still listens. For a
 relay reads its children's deliveries before it checks the time, so a child
 that keeps sending can hold it past it. A relay of an older version does not
 know the field: a silent child there costs the parent the whole relay, and the
-answer says so.
+answer says so. A relay that reads past the names in a keyword call's `left_out`
+could give rows of a child that is back. An answer therefore states
+`left_out_heeded`, and the parent loses a relay whose answer does not.
 
 Before any shard is searched the coordinator asks each for its vector
 backend, or for its version, and a child that accepts connections but never

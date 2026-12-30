@@ -285,27 +285,21 @@ pub(super) struct EmbedBody {
     pub(super) text: String,
 }
 
-/// Embed with the configured provider. Remote calls carry the console TLS and bearer
-/// options. With `local-core`, `--analysis turbo` uses the bundle at `TURBO_EMBED_BUNDLE`.
-pub(super) async fn embed_vector(ctx: &Ctx, text: &str) -> Result<Vec<f32>, Status> {
+/// Embed with the configured provider, and name the model that made the vector. The
+/// vector's width must be the width the provider reports, or neither is returned: a
+/// vector of another width did not come from that model. Remote calls carry the console
+/// TLS and bearer options. With `local-core`, `--analysis turbo` uses the bundle at
+/// `TURBO_EMBED_BUNDLE`.
+pub(super) async fn embed_vector_with_model(
+    ctx: &Ctx,
+    text: &str,
+) -> Result<(Vec<f32>, String), Status> {
     let Some(addr) = ctx.analysis.as_deref() else {
         return Err(Status::unimplemented(
             "no --analysis endpoint is configured; dense queries need a pasted vector",
         ));
     };
-    crate::analyzer::embed_text_with_options(addr, text, &ctx.embed).await
-}
-
-/// [`embed_vector`], with the model the provider reports it runs. The
-/// vector's width must be the width the provider reports, or neither is
-/// returned: a vector of another width did not come from that model.
-pub(super) async fn embed_vector_with_model(
-    ctx: &Ctx,
-    text: &str,
-) -> Result<(Vec<f32>, String), Status> {
-    let vector = embed_vector(ctx, text).await?;
-    let addr = ctx.analysis.as_deref().unwrap_or_default();
-    let identity = crate::analyzer::embedder_identity(addr, &ctx.embed).await?;
+    let (vector, identity) = crate::analyzer::embed_text_with_model(addr, text, &ctx.embed).await?;
     if vector.len() != identity.dims as usize {
         return Err(Status::failed_precondition(format!(
             "the embedding provider reports model {:?} at {} dimensions but returned a \

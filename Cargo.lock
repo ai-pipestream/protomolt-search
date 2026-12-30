@@ -906,9 +906,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-util"
-version = "0.1.22"
+version = "0.1.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94af64f0498600fb68aac31ebe9a148489f3f12b989fc22072be2b82368e268a"
+checksum = "3ed6bc133d1596e01ed1c7cffec4c4e3cf6de9ff0e22bd3e805c89977614a2a7"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -3516,7 +3516,7 @@ source = "git+https://github.com/ai-pipestream/turboembed.git?rev=aa7cee39d64e1e
 [[package]]
 name = "turbovec"
 version = "1.1.2"
-source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#a53b814d20b019ebae102f74aa1bc911e25060a3"
+source = "git+https://github.com/ai-pipestream/turbovec.git?branch=main#3bceeacf59503101ac4eadb828a04e8dfad15e0e"
 dependencies = [
  "memmap2",
  "ordered-float 4.6.0",

@@ -11,8 +11,9 @@ use pipestream_search::harness::nodelay_incoming;
 use pipestream_search::node::{NodeServiceImpl, WhileOpen};
 use pipestream_search::pb::node_service_server::NodeServiceServer;
 use pipestream_search::pb::{
-    BrowseShardRequest, BrowseShardResponse, GetVectorBackendRequest, GetVectorBackendResponse,
-    HealthResponse, TermStatsRequest, TermStatsResponse,
+    Bm25QueryRequest, Bm25QueryResponse, BrowseShardRequest, BrowseShardResponse,
+    GetVectorBackendRequest, GetVectorBackendResponse, HealthResponse, TermStatsRequest,
+    TermStatsResponse,
 };
 use pipestream_search::relay::RelayService;
 use pipestream_search::MAX_MESSAGE_BYTES;
@@ -98,8 +99,17 @@ pub async fn serve_older(
     (addr, tokio::spawn(server))
 }
 
+/// What an older relay does not know yet.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lacks {
+    /// To say what any answer lacks.
+    Losses,
+    /// To take names of nodes to leave out in the calls that score a text.
+    KeywordNames,
+}
+
 #[derive(Clone)]
-struct OlderRelay(NodeServiceServer<RelayService>);
+struct OlderRelay(NodeServiceServer<RelayService>, Lacks);
 
 impl tonic::server::NamedService for OlderRelay {
     const NAME: &'static str =
@@ -134,10 +144,24 @@ impl Service<http::Request<Body>> for OlderRelay {
                 edited(answer, silence).await
             }};
         }
-        let mut relay = self.0.clone();
+        let (mut relay, lacks) = (self.0.clone(), self.1);
         Box::pin(async move {
             let path = request.uri().path().to_string();
             Ok(match path.rsplit('/').next() {
+                Some("Bm25Query") => {
+                    let request = read_past(request, |asked: &mut Bm25QueryRequest| {
+                        asked.left_out.clear();
+                        asked.allow_partial_results = false;
+                        asked.caller_timeout_ms = None;
+                    });
+                    let answer = relay.call(request.await).await?;
+                    if answer.headers().contains_key("grpc-status") {
+                        return Ok(answer);
+                    }
+                    let silence = |answered: &mut Bm25QueryResponse| answered.coverage = None;
+                    edited(answer, silence).await
+                }
+                _ if lacks == Lacks::KeywordNames => relay.call(request).await?,
                 Some("TermStats") => {
                     without_new_fields!(relay, request, TermStatsRequest, TermStatsResponse)
                 }
@@ -168,13 +192,13 @@ async fn read_past<M: prost::Message + Default>(
     http::Request::from_parts(head, Body::new(http_body_util::Full::new(framed(&message))))
 }
 
-/// Serve `relay` on 127.0.0.1:0 as an older version of itself. Returns its
-/// `http://` address.
-pub async fn serve_older_relay(relay: RelayService) -> String {
+/// Serve `relay` on 127.0.0.1:0 as an older version of itself, which `lacks`
+/// something. Returns its `http://` address.
+pub async fn serve_older_relay(relay: RelayService, lacks: Lacks) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let server = tonic::transport::Server::builder()
-        .add_service(OlderRelay(relay.into_server(MAX_MESSAGE_BYTES)))
+        .add_service(OlderRelay(relay.into_server(MAX_MESSAGE_BYTES), lacks))
         .serve_with_incoming(nodelay_incoming(listener));
     tokio::spawn(server);
     addr
