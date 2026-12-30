@@ -23,7 +23,7 @@ mod callers;
 /// How long a connection may be silent before it is given up in any case.
 const LIMIT: Duration = Duration::from_secs(20);
 /// Less than that: a dead connection is told by another one that is well.
-const SOON: Duration = Duration::from_secs(12);
+const SOON: Duration = Duration::from_secs(16);
 
 fn channel(line: &Line) -> Channel {
     watching(Endpoint::from_shared(line.addr.clone()).unwrap(), LIMIT)

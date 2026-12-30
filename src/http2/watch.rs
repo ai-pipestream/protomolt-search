@@ -56,7 +56,7 @@ impl Watch {
             written: 0,
             came: 0,
             confirmed: 0,
-            unconfirmed: 0,
+            sent: 0,
             silent: Duration::ZERO,
             asked: None,
             dead_at: None,
@@ -87,11 +87,11 @@ pub(super) struct Watching {
     /// The bytes that were read from the connection, and written to it.
     pub(super) read: u64,
     pub(super) written: u64,
-    /// The bytes that had come, those that the other end had confirmed, and those that it
-    /// had not, at the last look.
+    /// The bytes that had come, those that the other end had confirmed, and all that were
+    /// sent, at the last look.
     came: u64,
     confirmed: u64,
-    unconfirmed: u64,
+    sent: u64,
     /// Counted in looks, not by the clock: a machine that stood still itself has not heard
     /// a silence.
     silent: Duration,
@@ -135,16 +135,18 @@ impl Watching {
     }
 
     /// Whether the connection has shown that it is alive since the last look: a byte has
-    /// come, or some of what was waiting to be sent has arrived. What was sent since does
-    /// not count. Something in between can confirm it, and pass nothing on.
+    /// come, or some of what waited then has arrived and the rest still waits, with a ping
+    /// behind it. Once all of it has arrived the peer can answer. That it arrived proves
+    /// nothing, because something in between can confirm it and pass nothing on.
     fn has_moved(&mut self, tcp: &TcpStream) -> bool {
         let (unread, unconfirmed) = queued(tcp);
         let came = self.read + unread;
         let confirmed = self.written.saturating_sub(unconfirmed);
-        let has_moved = came != self.came || (self.unconfirmed != 0 && confirmed != self.confirmed);
+        let still_waits = confirmed < self.sent;
+        let has_moved = came != self.came || (still_waits && confirmed != self.confirmed);
         self.came = came;
         self.confirmed = confirmed;
-        self.unconfirmed = unconfirmed;
+        self.sent = self.written;
         if has_moved {
             self.silent = Duration::ZERO;
             self.asked = None;

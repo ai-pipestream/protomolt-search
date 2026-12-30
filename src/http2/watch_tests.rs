@@ -1,6 +1,6 @@
 use std::future::poll_fn;
 
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::time::advance;
 
@@ -57,4 +57,37 @@ async fn a_word_of_the_peer_ends_the_silence() {
     advance(LOOK).await;
     assert!(!is_dead(&mut watching, &tcp).await);
     assert_eq!(watching.silent, Duration::ZERO);
+}
+
+/// Bytes that wait behind others show that the line is only slow, as long as some of them
+/// arrive. The last ones show nothing: what follows them could be answered.
+#[tokio::test(start_paused = true)]
+async fn a_queue_that_moves_ends_the_silence_until_it_is_empty() {
+    let (tcp, mut far, mut watching) = watched().await;
+    tcp.writable().await.unwrap();
+    while let Ok(bytes) = tcp.try_write(&[0; 64 << 10]) {
+        watching.written += bytes as u64;
+    }
+    advance(LOOK).await;
+    assert!(!is_dead(&mut watching, &tcp).await);
+    let waits = queued(&tcp).1;
+    assert!(waits > 0 && watching.silent == LOOK);
+    let mut left = watching.written;
+    let mut buffer = vec![0; 64 << 10];
+    while queued(&tcp).1 == waits {
+        left -= far.read(&mut buffer).await.unwrap() as u64;
+    }
+    assert!(queued(&tcp).1 > 0);
+    advance(LOOK).await;
+    assert!(!is_dead(&mut watching, &tcp).await);
+    assert_eq!(watching.silent, Duration::ZERO);
+    while left > 0 {
+        left -= far.read(&mut buffer).await.unwrap() as u64;
+    }
+    while queued(&tcp).1 > 0 {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    advance(LOOK).await;
+    assert!(!is_dead(&mut watching, &tcp).await);
+    assert_eq!(watching.silent, LOOK);
 }

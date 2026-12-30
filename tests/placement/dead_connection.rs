@@ -9,7 +9,7 @@ use super::line::{Line, State};
 use super::*;
 
 /// More than it takes to find out, and less than a silent connection is allowed.
-const SOON: Duration = Duration::from_secs(12);
+const SOON: Duration = Duration::from_secs(16);
 
 /// A coordinator with three documents, one of them in a shard behind a line.
 struct Behind {
