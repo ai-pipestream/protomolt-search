@@ -1,10 +1,12 @@
-//! The children's `rows_version`s as the one value their relay answers, and
-//! the rows their earlier versions held that have gone since.
+//! The children's `rows_version`s, or their `data_version`s, as the one value
+//! their relay answers, and the rows their earlier versions held that have
+//! gone since.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use prost::Message;
+use turbo_sha256::Sha256;
 
 use crate::coordinator::RowsSince;
 use crate::pb::{relay_rows_version::Child, RelayRowsVersion, RowsRetired};
@@ -90,6 +92,32 @@ impl RowsVersions {
     ) -> impl Iterator<Item = (&'a u32, &'a (Vec<u8>, Option<RowsRetired>))> {
         let answered = self.answered.iter();
         answered.filter(|(child, _)| !left_out[**child as usize])
+    }
+}
+
+/// Per child that answered, the `data_version` it gave.
+#[derive(Default)]
+pub(super) struct DataVersions(BTreeMap<usize, Vec<u8>>);
+
+impl DataVersions {
+    pub(super) fn answer(&mut self, child: usize, version: Vec<u8>) {
+        self.0.insert(child, version);
+    }
+
+    /// The combined version: equal in two answers only when the same
+    /// children gave equal ones to both. Empty, which proves nothing, when
+    /// any child was `left_out` or gave none.
+    pub(super) fn combined(&self, left_out: &[bool]) -> Vec<u8> {
+        if left_out.contains(&true) || self.0.values().any(Vec::is_empty) {
+            return Vec::new();
+        }
+        let mut digest = Sha256::new();
+        for (child, version) in &self.0 {
+            digest.update(&(*child as u64).to_le_bytes());
+            digest.update(&(version.len() as u64).to_le_bytes());
+            digest.update(version);
+        }
+        digest.finish().0.to_vec()
     }
 }
 
@@ -188,5 +216,42 @@ mod tests {
             versions.answer(1, b"b".to_vec(), gone(&[]));
             assert_eq!(versions.retired(&[false; 4]), None, "{children} children");
         }
+    }
+}
+
+#[cfg(test)]
+mod data_version_tests {
+    use super::*;
+
+    fn of(children: &[(usize, &[u8])]) -> DataVersions {
+        let mut versions = DataVersions::default();
+        for (child, version) in children {
+            versions.answer(*child, version.to_vec());
+        }
+        versions
+    }
+
+    #[test]
+    fn a_combined_version_moves_with_any_child() {
+        let all = [false; 3];
+        let base = of(&[(0, b"a"), (1, b"b")]).combined(&all);
+        assert!(!base.is_empty());
+        // Arrival order says nothing.
+        assert_eq!(of(&[(1, b"b"), (0, b"a")]).combined(&all), base);
+        for other in [
+            of(&[(0, b"a"), (1, b"c")]),
+            of(&[(0, b"b"), (1, b"a")]),
+            of(&[(0, b"a"), (2, b"b")]),
+            of(&[(0, b"a")]),
+            of(&[(0, b"a"), (1, b"b"), (2, b"c")]),
+        ] {
+            assert_ne!(other.combined(&all), base);
+        }
+    }
+
+    #[test]
+    fn a_child_without_a_version_leaves_the_relay_without_one() {
+        assert!(of(&[(0, b"a"), (1, b"")]).combined(&[false; 2]).is_empty());
+        assert!(of(&[(0, b"a")]).combined(&[false, true]).is_empty());
     }
 }

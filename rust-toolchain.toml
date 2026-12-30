@@ -1,0 +1,5 @@
+# The Rust version of every build: rustup installs and uses it in this
+# directory, whatever a machine has as its default. The workflows and the
+# Dockerfile name the same one; tests/rust_version.rs compares them.
+[toolchain]
+channel = "1.98.0"

@@ -7,12 +7,14 @@ impl StreamQuery<'_> {
     /// Whether the shards of this query may wait for each other before they
     /// widen. Where they may not, each widens on what it knows alone. A
     /// single shard knows all there is to know, and a walk the shared floor
-    /// may cut reports scores that depend on when the floor came.
+    /// may cut reports scores that depend on when the floor came. Only a
+    /// stream of plain rows widens together: a collapse or a fusion leg widens
+    /// on its own.
     pub(super) fn widens_together(&self, asked: usize) -> bool {
         let filters = self.filters;
         asked > 1
             && !filters.widen_alone
-            && !self.collapse
+            && self.collect == Collect::Rows
             && !filters.include_rerank_candidate
             && filters.floor_prune != Some(true)
             && filters.share_first_lambda.is_none()

@@ -14,6 +14,7 @@ fn scan_job(
         vector_field: field.into(),
         embedding_model: crate::harness::TEST_MODEL.into(),
         read_context: Some(context),
+        as_of: (None, 0),
         ready_tx,
         vector: vec![0.25; 16],
         k: 10,
@@ -118,7 +119,7 @@ fn one_coalesced_pass_keeps_each_jobs_authority_and_rejects_only_the_bad_job() {
     }
 }
 #[test]
-fn parent_cache_cannot_cross_same_sized_replacements_or_publish_an_old_build() {
+fn kept_parents_do_not_outlive_the_rows_they_were_read_from() {
     fn store(parent: u64) -> Bm25Shard {
         let mut store = crate::postings::Bm25Store::new();
         store.add_document_with_lineage(
@@ -135,25 +136,47 @@ fn parent_cache_cannot_cross_same_sized_replacements_or_publish_an_old_build() {
         Bm25Shard::Building(store)
     }
     let node = NodeServiceImpl::new(None, Default::default()).with_bm25(Some(store(10)));
-    let old = NodeServiceImpl::parent_map(&node.state, 100, 1).unwrap();
-    assert_eq!(old.rows.as_slice(), &[10]);
+    let parents = |node: &NodeServiceImpl| read_shard(&node.state).parent_map(100, 1).unwrap();
+    assert_eq!(parents(&node).rows.as_slice(), &[10]);
+    let kept = parents(&node);
+    assert!(Arc::ptr_eq(&kept.rows, &parents(&node).rows));
     let node = node.with_bm25(Some(store(20)));
-    let fresh = NodeServiceImpl::parent_map(&node.state, 100, 1).unwrap();
-    assert_eq!(fresh.rows.as_slice(), &[20]);
-    assert_ne!(fresh.claim, old.claim);
+    assert_eq!(parents(&node).rows.as_slice(), &[20]);
+}
+
+/// Rows added since the parents were kept are read anew, and one whose
+/// document came after its vector gets the parent the document names.
+#[test]
+fn kept_parents_grow_with_the_shard() {
+    let own = |slot: u64| 1 << 63 | (100 + slot);
+    let document = |store: &mut crate::postings::Bm25Store, slot: u32, parent_id: u64| {
+        store.add_document_with_lineage(
+            slot,
+            "word".into(),
+            crate::postings::AnalyzedDoc::body(vec![("word".into(), 1, vec![(0, 4)])], 1),
+            Some(crate::postings::DocLineage {
+                parent_id,
+                group_id: 0,
+                span_start: 0,
+                span_end: 4,
+            }),
+        );
+    };
+    let mut store = crate::postings::Bm25Store::new();
+    document(&mut store, 0, 10);
+    let node =
+        NodeServiceImpl::new(None, Default::default()).with_bm25(Some(Bm25Shard::Building(store)));
     let mut guard = write_shard(&node.state);
-    // This is the publication gap: an old read finishes building after
-    // a replacement and must not overwrite its cache with old lineage.
-    assert_eq!(
-        guard.publish_parent_map(&old).unwrap_err().code(),
-        tonic::Code::FailedPrecondition
-    );
-    assert_eq!(guard.parents.as_ref().unwrap().rows.as_slice(), &[20]);
-    // The scan takes its final read guard after obtaining the cache.
-    assert!(guard
-        .check_stats_epoch(old.claim.epoch, &old.claim.incarnation())
-        .is_err());
-    guard
-        .check_stats_epoch(fresh.claim.epoch, &fresh.claim.incarnation())
-        .unwrap();
+    let first = guard.parent_map(100, 2).unwrap();
+    assert_eq!(first.rows.as_slice(), &[10, own(1)]);
+    let Some(Bm25Shard::Building(store)) = guard.bm25.as_mut() else {
+        unreachable!("the shard is being built");
+    };
+    document(store, 1, 11);
+    document(store, 2, 12);
+    let grown = guard.parent_map(100, 4).unwrap();
+    assert_eq!(grown.rows.as_slice(), &[10, 11, 12, own(3)]);
+    assert_eq!(guard.parent_map(100, 1).unwrap().rows.as_slice(), &[10]);
+    let again = guard.parent_map(100, 4).unwrap();
+    assert!(Arc::ptr_eq(&grown.rows, &again.rows), "the longer is kept");
 }

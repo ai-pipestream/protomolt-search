@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use super::{args, config_flag, temp_file, with};
-use crate::config::{parse, ClusteredTurboVecConfig, Role};
+use crate::config::{parse, ClusteredTransportConfig, ClusteredTurboVecConfig, Role};
+use crate::pb::{BackendRows, SealedRows};
 use crate::MAX_MESSAGE_BYTES;
 
 const COORDINATOR: [&str; 2] = ["--role=coordinator", "--nodes=127.0.0.1:50051"];
@@ -65,41 +66,51 @@ fn each_role_needs_something_to_serve() {
 
 #[test]
 fn clustered_turbovec_transports_are_explicit_and_exclusive() {
-    let external = parse(&with(
-        &COORDINATOR,
-        &["--turbovec-coordinator=127.0.0.1:51050"],
-    ))
-    .unwrap();
+    let digest = "0a".repeat(32);
+    let rows = format!("--turbovec-cluster-built-from=0 25 {digest},100 7 {digest}");
+    let built_from = BackendRows {
+        shards: [(0, 25), (100, 7)]
+            .map(|(first_id, rows)| SealedRows {
+                first_id,
+                rows,
+                sha256: digest.clone(),
+            })
+            .to_vec(),
+    };
+    let external = "--turbovec-coordinator=127.0.0.1:51050";
+    let configured = |flags: &[&str]| parse(&with(&COORDINATOR, flags)).unwrap();
     assert_eq!(
-        external.clustered_turbovec,
-        Some(ClusteredTurboVecConfig::External {
-            endpoint: "http://127.0.0.1:51050".to_string(),
+        configured(&[external, &rows]).clustered_turbovec,
+        Some(ClusteredTurboVecConfig {
+            transport: ClusteredTransportConfig::External {
+                endpoint: "http://127.0.0.1:51050".to_string(),
+            },
+            built_from: built_from.clone(),
         })
     );
     let nodes = "--turbovec-cluster-nodes=127.0.0.1:52051 shard-a 7";
-    let error = parse(&with(&COORDINATOR, &[nodes])).unwrap_err();
-    assert!(error.contains("requires turbovec_cluster_state"), "{error}");
-    let embedded = parse(&with(
-        &COORDINATOR,
-        &[nodes, "--allow-ephemeral-turbovec-cluster"],
-    ))
-    .unwrap();
+    let ephemeral = "--allow-ephemeral-turbovec-cluster";
     assert_eq!(
-        embedded.clustered_turbovec,
-        Some(ClusteredTurboVecConfig::InProcess {
-            nodes: vec!["127.0.0.1:52051 shard-a 7".to_string()],
-            state: None,
-            allow_ephemeral: true,
+        configured(&[nodes, ephemeral, &rows]).clustered_turbovec,
+        Some(ClusteredTurboVecConfig {
+            transport: ClusteredTransportConfig::InProcess {
+                nodes: vec!["127.0.0.1:52051 shard-a 7".to_string()],
+                state: None,
+                allow_ephemeral: true,
+            },
+            built_from,
         })
     );
-    let both = parse(&with(
-        &COORDINATOR,
-        &[
-            "--turbovec-coordinator=127.0.0.1:51050",
-            "--turbovec-cluster-nodes=127.0.0.1:52051",
-        ],
-    ));
-    assert!(both.unwrap_err().contains("not both"));
+    for (flags, refusal) in [
+        (&[nodes, &rows][..], "requires turbovec_cluster_state"),
+        (&[external, nodes, &rows], "not both"),
+        (&[external], "requires built_from"),
+        (&[nodes, ephemeral], "requires built_from"),
+        (&[rows.as_str()], "without a clustered TurboVec backend"),
+    ] {
+        let error = parse(&with(&COORDINATOR, flags)).unwrap_err();
+        assert!(error.contains(refusal), "{error}");
+    }
 }
 
 #[test]
@@ -111,6 +122,20 @@ fn switches_default_and_turn_off() {
             .share_floors
     );
     assert!(parse(&args(&COORDINATOR)).unwrap().bm25_stream);
+    assert!(parse(&args(&COORDINATOR)).unwrap().stream_search);
+    assert_eq!(
+        parse(&args(&COORDINATOR)).unwrap().stream_hnsw,
+        crate::coordinator::STREAM_HNSW_BY_DEFAULT
+    );
+    for (flag, on) in [("--stream-hnsw=true", true), ("--stream-hnsw=false", false)] {
+        let parsed = parse(&with(&COORDINATOR, &[flag])).unwrap();
+        assert_eq!(parsed.stream_hnsw, on);
+    }
+    assert!(
+        !parse(&with(&COORDINATOR, &["--stream-search=false"]))
+            .unwrap()
+            .stream_search
+    );
     assert!(
         !parse(&with(&COORDINATOR, &["--bm25-stream=false"]))
             .unwrap()
@@ -181,6 +206,10 @@ fn maturity_knobs_parse_with_safe_defaults() {
         defaults.stream_backlog.limit(),
         crate::node::DEFAULT_STREAM_BACKLOG_BYTES
     );
+    assert_eq!(
+        defaults.result_memory.limit(),
+        crate::coordinator::DEFAULT_RESULT_MEMORY_BYTES
+    );
     assert_eq!(defaults.keepalive, crate::http2::Keepalive::default());
     let cfg = parse(&with(
         &node,
@@ -193,6 +222,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
             "--rerank-parallel=8",
             "--max-rerank-mib=32",
             "--stream-backlog-mib=64",
+            "--result-memory-mib=128",
             "--http2-keepalive-ms=2500",
             "--http2-keepalive-timeout-ms=4000",
         ],
@@ -206,6 +236,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
     assert_eq!(cfg.rerank_parallel, 8);
     assert_eq!(cfg.max_rerank_bytes, 32 * 1024 * 1024);
     assert_eq!(cfg.stream_backlog.limit(), 64 * 1024 * 1024);
+    assert_eq!(cfg.result_memory.limit(), 128 * 1024 * 1024);
     assert_eq!(
         cfg.keepalive,
         crate::http2::Keepalive::from_millis(2500, 4000)
@@ -219,6 +250,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
         "--signal-batch=0",
         "--max-rerank-mib=0",
         "--stream-backlog-mib=0",
+        "--result-memory-mib=0",
         "--http2-keepalive-ms=0",
         "--http2-keepalive-timeout-ms=0",
         "--chunk-blocks=many",

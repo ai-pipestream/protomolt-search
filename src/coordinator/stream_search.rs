@@ -25,7 +25,7 @@ impl CoordinatorServiceImpl {
                 k,
                 initial_floor,
                 filters,
-                collapse: false,
+                collect: super::stream_run::Collect::Rows,
             })
             .await?;
         Ok(StreamFanoutResult {
@@ -41,8 +41,9 @@ impl CoordinatorServiceImpl {
     }
 }
 
-/// The most identity bytes the collector holds for the rows in its heap.
-const MAX_HELD_IDENTITY_BYTES: usize = 32 * 1024 * 1024;
+/// The most identity bytes a collector holds for the rows it keeps: no answer
+/// that goes out in one message carries more.
+const MAX_HELD_IDENTITY_BYTES: usize = crate::MAX_MESSAGE_BYTES;
 
 /// A collected row, with the imported identity it arrived with, if any.
 pub(super) struct HeldRow {
@@ -66,6 +67,10 @@ fn record(rec: &[u8; 12]) -> (u64, f32) {
 pub(super) struct RowCollector {
     k: usize,
     best: BestRows<HeldRow>,
+    /// For a tie-complete leg, the rows past the best `k` that tie the last
+    /// of them. One row more than a leg may hold is kept: a better row may
+    /// still end the tie, so only a finished leg is refused.
+    tied: Option<Vec<HeldRow>>,
     /// The rows that were ever held.
     seen: RowSet,
     /// Whether every batch carries one identity per row.
@@ -81,6 +86,7 @@ impl RowCollector {
         Self {
             k: k as usize,
             best: BestRows::new(k as usize),
+            tied: None,
             seen: RowSet::with_capacity_and_hasher(k as usize * 2, Default::default()),
             inline_identities,
             identity_bytes: 0,
@@ -88,8 +94,17 @@ impl RowCollector {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn held_identity_bytes(&self) -> usize {
+    /// A collector for the leg of a fusion, whose rows come without their
+    /// identities. A `tie_complete` one keeps every row that ties the `k`-th.
+    pub(super) fn leg(k: u32, tie_complete: bool) -> Self {
+        Self {
+            tied: tie_complete.then(Vec::new),
+            ..Self::new(k, false)
+        }
+    }
+
+    /// The encoded bytes of the identities held.
+    pub(super) fn identity_bytes(&self) -> usize {
         self.identity_bytes
     }
 
@@ -129,17 +144,7 @@ impl RowCollector {
                 bytes.len()
             )));
         }
-        let expected = if self.inline_identities {
-            bytes.len() / 12
-        } else {
-            0
-        };
-        if batch.identities.len() != expected {
-            return Err(Status::internal(format!(
-                "shard {shard} sent {} identities with a batch that requires {expected}",
-                batch.identities.len()
-            )));
-        }
+        check_identity_count(shard, &batch, bytes.len() / 12, self.inline_identities)?;
         if batch.opportunistic {
             self.set_aside(shard as u32, batch)?;
             return Ok(super::stream_run::BatchUpdate {
@@ -159,11 +164,9 @@ impl RowCollector {
             let identity = identity.filter(|identity| !identity.document_key.is_empty());
             self.offer(hit, identity)?;
         }
-        let bytes_of = |row: &HeldRow| identity_bytes(row.identity.as_deref());
-        let dropped = self.best.select();
-        self.identity_bytes -= dropped.map(|row| bytes_of(&row)).sum::<usize>();
-        self.check_identity_bytes()?;
-        let kth = self.best.last().map(|row| row.hit.score);
+        self.select(false);
+        check_held_identities(self.identity_bytes)?;
+        let kth = self.kth();
         Ok(super::stream_run::BatchUpdate {
             full: kth.is_some(),
             kth,
@@ -181,10 +184,16 @@ impl RowCollector {
             hit,
             identity: None,
         };
-        if !self.best.admits(&row) || !self.seen.insert((hit.shard, hit.vector_id)) {
+        let admitted = self.best.admits(&row);
+        let ties = self.tied.is_some() && self.kth() == Some(hit.score);
+        if !(admitted || ties) || !self.seen.insert((hit.shard, hit.vector_id)) {
             return Ok(());
         }
-        self.count_identity(hit.shard, hit.vector_id, identity.as_ref())?;
+        if !admitted {
+            self.tie(row);
+            return Ok(());
+        }
+        self.identity_bytes += arrived_identity(&hit, identity.as_ref())?;
         self.best.push(HeldRow {
             identity: identity.map(Box::new),
             ..row
@@ -192,38 +201,10 @@ impl RowCollector {
         Ok(())
     }
 
-    /// Check the identity a kept row arrived with, and count its bytes.
-    fn count_identity(
-        &mut self,
-        shard: u32,
-        vector_id: u64,
-        identity: Option<&crate::pb::DocumentIdentity>,
-    ) -> Result<(), Status> {
-        let Some(held) = identity else {
-            return Ok(());
-        };
-        crate::source_archive::validate_identity(held, held.chunk_ordinal).map_err(|_| {
-            Status::failed_precondition(format!(
-                "shard {shard} sent an invalid identity for row {vector_id}"
-            ))
-        })?;
-        self.identity_bytes += identity_bytes(identity);
-        Ok(())
-    }
-
-    fn check_identity_bytes(&self) -> Result<(), Status> {
-        if self.identity_bytes > MAX_HELD_IDENTITY_BYTES {
-            return Err(Status::resource_exhausted(
-                "the identities of the collected rows exceed 32 MiB",
-            ));
-        }
-        Ok(())
-    }
-
     /// Keep the rows of an opportunistic batch that can still have a place
     /// beside the top k.
     fn set_aside(&mut self, shard: u32, batch: crate::pb::StreamSearchBatch) -> Result<(), Status> {
-        let kth = self.best.last().map(|row| row.hit.score);
+        let kth = self.kth();
         let mut identities = batch.identities.into_iter();
         for rec in batch.hits.as_chunks::<12>().0 {
             let (vector_id, score) = record(rec);
@@ -232,7 +213,12 @@ impl RowCollector {
                 continue;
             }
             let identity = identity.filter(|identity| !identity.document_key.is_empty());
-            self.count_identity(shard, vector_id, identity.as_ref())?;
+            let hit = MergedHit {
+                vector_id,
+                shard,
+                score,
+            };
+            self.identity_bytes += arrived_identity(&hit, identity.as_ref())?;
             let hit = ScoredHit {
                 vector_id,
                 score,
@@ -241,7 +227,7 @@ impl RowCollector {
             };
             self.opportunistic.push((shard, hit));
         }
-        self.check_identity_bytes()
+        check_held_identities(self.identity_bytes)
     }
 
     /// The opportunistic rows held, with the shard that sent each.
@@ -258,8 +244,9 @@ impl RowCollector {
     /// shard leaves them out as well.
     pub(super) fn take_shard(&mut self, shard: usize) -> Vec<HeldRow> {
         let shard = shard as u32;
-        let (taken, kept): (Vec<_>, Vec<_>) =
-            (self.best.take().into_iter()).partition(|row| row.hit.shard == shard);
+        let (taken, kept): (Vec<_>, Vec<_>) = (self.best.take().into_iter())
+            .chain(self.tied.iter_mut().flat_map(std::mem::take))
+            .partition(|row| row.hit.shard == shard);
         for row in kept {
             self.best.push(row);
         }
@@ -287,13 +274,104 @@ impl RowCollector {
         Ok(())
     }
 
-    /// The best `k` rows, best first, each with the identity it arrived with.
-    pub(super) fn finish(self) -> Vec<HeldRow> {
-        self.best.into_sorted()
+    /// Part the best rows from the rest, when enough came in or `now`, and
+    /// let go of the rest but for the ties of a tie-complete leg.
+    fn select(&mut self, now: bool) {
+        let kth = self.kth();
+        let dropped = if now {
+            self.best.settle()
+        } else {
+            self.best.select()
+        };
+        if self.tied.is_none() {
+            let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
+            self.identity_bytes -= bytes.sum::<usize>();
+            return;
+        }
+        // A leg's rows carry no identities.
+        let dropped: Vec<HeldRow> = dropped.collect();
+        if self.kth() != kth {
+            self.tied.iter_mut().for_each(Vec::clear);
+        }
+        for row in dropped {
+            self.tie(row);
+        }
+    }
+
+    /// The score of the last of the best `k` rows, as of the last selection.
+    fn kth(&self) -> Option<f32> {
+        self.best.last().map(|row| row.hit.score)
+    }
+
+    /// Keep a row past the best `k` of a tie-complete leg when it ties the
+    /// last of them.
+    fn tie(&mut self, row: HeldRow) {
+        let kth = self.kth();
+        if let Some(tied) = &mut self.tied {
+            if Some(row.hit.score) == kth && tied.len() <= fusion::MAX_LEG_TIES {
+                tied.push(row);
+            }
+        }
+    }
+
+    /// The best `k` rows and the ties of a tie-complete leg, best first, each
+    /// with the identity it arrived with.
+    pub(super) fn finish(mut self) -> Result<Vec<HeldRow>, Status> {
+        self.select(true);
+        let mut tied = self.tied.take().unwrap_or_default();
+        fusion::LegCut::raw(self.k, true).check("vector", self.k + tied.len())?;
+        let mut all = self.best.into_sorted();
+        tied.sort_unstable_by(HeldRow::rank);
+        all.append(&mut tied);
+        Ok(all)
     }
 }
 
-fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
+/// Refuse a batch that does not carry one identity per row where the stream
+/// asked for them, or carries any where it did not.
+pub(super) fn check_identity_count(
+    shard: usize,
+    batch: &crate::pb::StreamSearchBatch,
+    rows: usize,
+    inline_identities: bool,
+) -> Result<(), Status> {
+    let expected = if inline_identities { rows } else { 0 };
+    if batch.identities.len() == expected {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "shard {shard} sent {} identities with a batch that requires {expected}",
+        batch.identities.len()
+    )))
+}
+
+/// Check the identity `hit` arrived with; returns its bytes.
+pub(super) fn arrived_identity(
+    hit: &MergedHit,
+    identity: Option<&crate::pb::DocumentIdentity>,
+) -> Result<usize, Status> {
+    let Some(identity) = identity else {
+        return Ok(0);
+    };
+    crate::source_archive::validate_identity(identity, identity.chunk_ordinal).map_err(|_| {
+        Status::failed_precondition(format!(
+            "shard {} sent an invalid identity for row {}",
+            hit.shard, hit.vector_id
+        ))
+    })?;
+    Ok(identity_bytes(Some(identity)))
+}
+
+pub(super) fn check_held_identities(bytes: usize) -> Result<(), Status> {
+    if bytes > MAX_HELD_IDENTITY_BYTES {
+        return Err(Status::resource_exhausted(
+            "the identities of the collected rows exceed 256 MiB",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn identity_bytes(identity: Option<&crate::pb::DocumentIdentity>) -> usize {
     identity.map_or(0, prost::Message::encoded_len)
 }
 
@@ -304,9 +382,7 @@ mod tests {
     impl RowCollector {
         /// Leave only the best `k` rows.
         fn settle(&mut self) {
-            let dropped = self.best.settle();
-            let bytes = dropped.map(|row| identity_bytes(row.identity.as_deref()));
-            self.identity_bytes -= bytes.sum::<usize>();
+            self.select(true);
         }
     }
 
@@ -387,7 +463,7 @@ mod tests {
             assert_eq!(shown.len(), want.len(), "round {round}, k {k}");
             let scores = want.iter().map(|hit| hit.score);
             assert!(shown.iter().map(|row| row.1).eq(scores), "round {round}");
-            let got = rows.finish();
+            let got = rows.finish().unwrap();
             assert_eq!(got.len(), want.len(), "round {round}, k {k}");
             for (got, want) in got.iter().zip(&want) {
                 assert_eq!(cmp_hits(&got.hit, want), std::cmp::Ordering::Equal);

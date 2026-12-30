@@ -191,8 +191,10 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<Option<(CollapseStreamResult, u32)>, Status> {
-        let ranges = self.product_label_ranges(QueryStage::Dense).await?;
         let mask = self.clustered_mask(request_id, filters);
+        let ranges = self
+            .product_label_ranges(mask.as_ref(), QueryStage::Dense)
+            .await?;
         let mut stream = self
             .open_clustered_stream(
                 request_id,

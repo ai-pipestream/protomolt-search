@@ -338,3 +338,34 @@ pub(crate) fn history_request(history_id: Vec<u8>) -> ReadAcceptedDocumentsReque
         history_id,
     }
 }
+
+/// Wait until `sequence` is durable. The first write of a test is the second
+/// one: the fixture's document has sequence 1.
+pub(crate) async fn wait_for_accepted_sequence(
+    host: &RaftHost,
+    catalog: &ActiveManagedCatalog,
+    history_id: Vec<u8>,
+    sequence: u64,
+) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let request = history_request(history_id.clone());
+            let history = host
+                .with_admission("alice", |admission| {
+                    catalog.read_accepted(admission, &request)
+                })
+                .await
+                .unwrap();
+            if history
+                .documents
+                .iter()
+                .any(|document| document.accepted_sequence == sequence)
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}

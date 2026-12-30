@@ -33,6 +33,20 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--result-memory-mib` (512) is what one coordinator or relay process keeps in
+  memory for the document identities and texts of the rows that its streamed
+  vector searches collect. One search may hold up to 256 MiB of each. All
+  searches of the process share this limit, from the moment the coordinator
+  reads the rows until the request is answered, and one that finds no room is
+  refused with RESOURCE_EXHAUSTED, naming the flag, and the address when it is
+  a relay that has no room. The first MiB of each vector search is not counted,
+  so ordinary searches are answered even while large ones hold it all. A
+  request with several vector parts gets one free MiB for each. Not counted: messages that are still arriving, answers on
+  their way to the client, and searches that get one answer per shard. Bytes
+  are counted as they are encoded. In memory a row with a short document key
+  takes some 60 bytes for its identity where about 25 are counted. The
+  `turbovec_result_memory_*` metrics show the limit, what is held and how many
+  searches were refused.
 - `--stream-backlog-mib` (256) is what one node process keeps in memory for
   results that clients have not read yet. A scan never waits for its client,
   because it holds its shard's lock and every write would wait with it. What
@@ -76,6 +90,11 @@ Useful settings:
   delayed or skipped raise only defers pruning.
 - `--block-max` (default true) enables lexical pruning; `false` forces the
   exhaustive scorer for an A/B. Results are identical either way.
+- `--stream-search` (default true) has shards stream the rows above a shared
+  cutoff for single vector searches; `false` asks each shard for one answer.
+  Results are identical.
+- `--stream-hnsw` (default false) does the same for searches that walk an HNSW
+  graph, where streaming measured slower. It needs `--stream-search`.
 - `--bm25-stream` (default true) uses the coordinator-owned lexical candidate
   stream; `false` is the exact unary A/B route.
 - `--max-message-mib` (default 256) caps gRPC messages in both directions.
@@ -299,6 +318,18 @@ differ by at least 15 percentage points of disk use.
 
 Lease credentials are returned only to the node that registered; they are not
 part of a published plan.
+
+Run one control service at a time. Each control state has an identity, and a
+node follows one state: after it has taken a plan of a new one, it takes no plan
+of the old one again, also after a restart (it keeps the identities in
+`control-states.toml` under its collection's root). So turn the old service off
+before a new one starts. A state file restored from a backup keeps its identity
+but is behind what the nodes have seen: they refuse its plans, and each shard's
+health says why in `plan_refused`, until their agents start again. Start every
+node again after a restore. The primary copy of a shard refuses an image laid
+over it by hand with `InstallSnapshotFrom`; drain its node or force another copy
+to be the primary first. See `docs/cluster-control.md`, "Which copy takes
+writes".
 
 ## The console
 

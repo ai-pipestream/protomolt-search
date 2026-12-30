@@ -368,8 +368,7 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
         alone: &AskedAlone,
     ) -> Result<ShardDispatch, Status> {
-        let filters = ask.filters;
-        let n_nodes = self.node_addrs.len();
+        let (filters, n_nodes) = (ask.filters, self.node_addrs.len());
         if n_nodes == 0 {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
@@ -385,6 +384,7 @@ impl CoordinatorServiceImpl {
             vector_field: Arc::from(self.vector_field()?),
             embedding_model: Arc::from(self.embedding_model()?),
             admission: self.vector_read_barrier()?,
+            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
             request_id: Arc::from(ask.request_id),
             vector: Arc::new(ask.vector.to_vec()),
             k: ask.k,

@@ -24,14 +24,14 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
-            return clustered_vector_rescore(clustered, vector, by_shard).await;
+            let ids: Vec<u64> = by_shard.values().flatten().copied().collect();
+            return self
+                .clustered_vector_scores(clustered, vector, &ids, "vector rescore")
+                .await;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
@@ -163,6 +163,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 vector: vector.to_vec(),
                 candidate_ids: ids,
                 left_out: self.left_out(shard as usize),
@@ -227,57 +228,53 @@ impl CoordinatorServiceImpl {
         }
         Ok(tasks)
     }
+
+    /// Score `ids` on the clustered provider, which owns every vector. A row
+    /// that the provider does not have, or knows under another id, has no
+    /// score. `stage` names the read when it is refused.
+    #[cfg(feature = "net")]
+    pub(super) async fn clustered_vector_scores(
+        &self,
+        clustered: &ClusteredTurboVecBackend,
+        vector: &[f32],
+        ids: &[u64],
+        stage: &str,
+    ) -> Result<HashMap<u64, f32>, Status> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = self.rows_the_backend_has(ids, stage).await?;
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let count = u32::try_from(ids.len()).map_err(|_| {
+            Status::resource_exhausted(format!("the {stage} has more rows than fit in a u32"))
+        })?;
+        let allowed = Some(ClusteredLabelFilter::Labels(ids));
+        let response = clustered
+            .search(vector.to_vec(), count, allowed, None, false)
+            .await?;
+        let [result] = response.results.as_slice() else {
+            return Err(Status::internal(format!(
+                "clustered TurboVec returned {} results for one {stage}",
+                response.results.len()
+            )));
+        };
+        let labelled = result.neighbours.iter().map(|neighbour| {
+            let label = neighbour.label.ok_or_else(|| {
+                Status::failed_precondition(format!(
+                    "clustered TurboVec returned an unlabelled row for a {stage}"
+                ))
+            })?;
+            Ok((label, neighbour.score))
+        });
+        labelled.collect()
+    }
 }
 
 type VectorRescoreTask = tokio::task::JoinHandle<Result<crate::pb::VectorRescoreResponse, Status>>;
 type Bm25RescoreTask =
     tokio::task::JoinHandle<Result<(f32, crate::pb::Bm25RescoreResponse), Status>>;
-
-/// Score the candidates on the clustered provider, which owns every vector.
-#[cfg(feature = "net")]
-async fn clustered_vector_rescore(
-    clustered: &ClusteredTurboVecBackend,
-    vector: &[f32],
-    by_shard: HashMap<u32, Vec<u64>>,
-) -> Result<HashMap<u64, f32>, Status> {
-    let mut ids: Vec<u64> = by_shard.into_values().flatten().collect();
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let response = clustered
-        .search(
-            vector.to_vec(),
-            u32::try_from(ids.len()).map_err(|_| {
-                Status::resource_exhausted("clustered vector rescore candidate count exceeds u32")
-            })?,
-            Some(ClusteredLabelFilter::Labels(ids)),
-            None,
-            false,
-        )
-        .await?;
-    if response.results.len() != 1 {
-        return Err(Status::internal(format!(
-            "clustered TurboVec returned {} rescore results for one query",
-            response.results.len()
-        )));
-    }
-    response.results[0]
-        .neighbours
-        .iter()
-        .map(|neighbour| {
-            neighbour
-                .label
-                .map(|label| (label, neighbour.score))
-                .ok_or_else(|| {
-                    Status::failed_precondition(
-                        "clustered TurboVec rescore returned an unlabelled row",
-                    )
-                })
-        })
-        .collect()
-}
 
 fn merge_bm25_rescore_hits(
     scores: &mut HashMap<u64, f64>,

@@ -33,7 +33,7 @@ use pipestream_search::vector::VectorProvider;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
-use tonic::{Code, Request};
+use tonic::Request;
 
 #[path = "common/dir.rs"]
 mod dir;

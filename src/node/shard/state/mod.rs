@@ -3,9 +3,11 @@
 use crate::node::*;
 
 mod as_of;
+mod parents;
 mod reads;
 mod rows_history;
-pub(in crate::node) use self::as_of::RowsRead;
+pub(in crate::node) use self::as_of::{AsOf, RowsRead};
+pub(crate) use self::parents::{KeptParents, ParentMap};
 pub(in crate::node) use self::reads::VectorRead;
 pub(crate) use self::rows_history::RowsHistory;
 
@@ -121,8 +123,8 @@ pub(crate) struct ShardState {
     /// Write-ahead log (`<index path>.wal/`), or `None` when WAL is disabled.
     pub(crate) wal: Option<WalWriter>,
     /// Cached slot -> parent map for collapse scans (lineage parent_id
-    /// per slot), bound to the physical version that supplied the lineage.
-    pub(crate) parents: Option<ParentMap>,
+    /// per slot), bound to the version of the rows that supplied the lineage.
+    pub(crate) parents: KeptParents,
     /// RAM authority for the mapped-plan identity every mapped stream must
     /// match; loaded on attach, recorded in WAL markers, persisted at flush.
     pub(crate) mapped_binding: Option<crate::postings::StoredBinding>,
@@ -151,12 +153,6 @@ pub(crate) struct ShardState {
     /// What the rows outside every segment count for under the node's
     /// write memory.
     pub(crate) unsealed: UnsealedRows,
-}
-
-#[derive(Clone)]
-pub(crate) struct ParentMap {
-    pub(in crate::node) claim: crate::stats_identity::StatsClaim,
-    pub(in crate::node) rows: Arc<Vec<u64>>,
 }
 
 /// What an answer says of the rows it was read from: as
@@ -275,6 +271,14 @@ impl ShardState {
         Ok(RowsSeen { version, retired })
     }
 
+    /// The state of everything a read under this guard sees, appended rows
+    /// included, as `ShardLegsResponse.data_version` states it.
+    pub(crate) fn data_version(&self) -> Result<Vec<u8>, Status> {
+        let mut version = self.stats_incarnation.bytes()?;
+        version.extend_from_slice(&self.stats_epoch.to_le_bytes());
+        Ok(version)
+    }
+
     /// As [`Self::advance_stats_epoch`], for a change that leaves every row
     /// it finds live and under its id: an append, or a seal.
     pub(crate) fn advance_stats_epoch_keeping_rows(&mut self) {
@@ -297,12 +301,6 @@ impl ShardState {
         self.rows_in_the_log().is_none()
             && matches!(self.bm25.as_ref(),
                 Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
-    }
-
-    pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {
-        self.check_stats_epoch(built.claim.epoch, &built.claim.incarnation())?;
-        self.parents = Some(built.clone());
-        Ok(())
     }
 
     /// Enforce a scoring request's stats-epoch claim (see

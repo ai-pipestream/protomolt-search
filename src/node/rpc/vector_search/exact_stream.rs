@@ -9,7 +9,7 @@ use super::exact_scan::{
 use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    stamp_rows, BatchPacking, StreamScanCtx, StreamScanResult, StreamScanned,
+    stamp_rows, BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult, StreamScanned,
 };
 use super::validate_query_dim;
 
@@ -32,7 +32,7 @@ struct ExactStreamTotals {
     fp32_pages: u64,
     fp32_tasks: u32,
     stopped: bool,
-    emitted_slots: Vec<u32>,
+    emitted_rows: EmittedRows,
 }
 
 struct ChunkScratch {
@@ -86,7 +86,7 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     out.emitted += batch.slots.len() as u64;
-    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots);
+    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_rows);
     if let Some(own) = &mut scratch.own {
         own.trim(&run.ctx.scan_tx, run.packing.stride());
         out.emitted = own.kept();
@@ -138,6 +138,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
             start = end;
         }
     }
+    out.emitted_rows.settle(scratch.own.as_ref());
     Ok(out)
 }
 
@@ -193,6 +194,7 @@ fn build_exact_stream_summary(
         first_floor: 0.0,
         last_floor_micros: 0,
         scan_end_micros: 0,
+        data_version: Vec::new(),
     }
 }
 
@@ -216,20 +218,12 @@ fn check_rows_scored(scored: u64, admitted: u64) -> Result<(), Status> {
 }
 
 pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) -> StreamScanResult {
-    let parents = if ctx.start.collapse_parents {
-        let n = exact_row_span(&read_shard(&ctx.state));
-        Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
-    } else {
-        None
-    };
+    let collapse = ctx.start.collapse_parents;
     let guard = read_shard(&ctx.state);
     let rows = exact_row_span(&guard);
-    if let Some(p) = parents.as_ref() {
-        guard.check_stats_epoch(p.claim.epoch, &p.claim.incarnation())?;
-        if p.rows.len() != rows {
-            return Err(Status::aborted("shard grew between setup and scan; retry"));
-        }
-    }
+    let parents = collapse
+        .then(|| guard.parent_map(ctx.slot_offset, rows))
+        .transpose()?;
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, ctx.slot_offset, Some(rows))?;
     validate_query_dim(&ctx.start.vector, dim)?;
     let scoring_fingerprint = scoring_fingerprint_for(&guard, dim);
@@ -238,7 +232,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead::of_stream(&ctx.start),
+        VectorRead::of_stream(&ctx.start, ctx.slot_offset),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
@@ -255,15 +249,10 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         .inline_identities
         .then(|| scan_identity_snapshot(&guard))
         .transpose()?;
-    let totals = stream_exact_chunks(ExactStreamLoop {
+    let mut totals = stream_exact_chunks(ExactStreamLoop {
         ctx: &ctx,
         exact,
-        packing: BatchPacking {
-            slot_offset: ctx.slot_offset,
-            parents: parents.as_ref(),
-            identities: inline_identities.as_ref(),
-            include_rerank_candidate: ctx.start.include_rerank_candidate,
-        },
+        packing: BatchPacking::of(&ctx, parents.as_ref(), inline_identities.as_ref()),
         allow: allow.as_ref(),
         ranges: &ranges,
         lane,
@@ -281,7 +270,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
                 rows,
                 allow,
                 ctx.start.include_rerank_candidate,
-                totals.emitted_slots.clone(),
+                std::mem::take(&mut totals.emitted_rows),
             )
         })
         .transpose()?;

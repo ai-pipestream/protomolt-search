@@ -105,6 +105,7 @@ async fn read_start(
             "relay does not yet compose scoped vector read receipts",
         ));
     }
+    super::merge_lexical::refuse_as_of("StreamSearch", start.as_of.as_ref())?;
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }

@@ -154,7 +154,11 @@ fn scanned_batch(
     state.into_inner().finish(index)
 }
 
-fn chunk_rows_streamed(allow: Option<Mask<'_>>, start: usize, end: usize) -> Option<usize> {
+pub(crate) fn chunk_rows_streamed(
+    allow: Option<Mask<'_>>,
+    start: usize,
+    end: usize,
+) -> Option<usize> {
     match allow {
         None | Some(Mask::All(_)) => Some(end - start),
         Some(mask) if !mask.any_in(start, end) => None,

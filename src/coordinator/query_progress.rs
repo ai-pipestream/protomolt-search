@@ -101,7 +101,9 @@ impl CoordinatorServiceImpl {
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
         crate::query::require_dense_targets(&request)?;
         let dense = crate::query::plans_a_dense_leaf(&request);
-        let (scoped, reads) = self.pin_for_plan(dense).await?;
+        let (mut scoped, reads) = self.pin_for_plan(dense).await?;
+        scoped.reads_at_pin =
+            crate::query::reads_one_dense_leaf(&request) && scoped.names_pinned_rows();
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
         if !self.any_shard_lost() {
@@ -122,6 +124,8 @@ impl CoordinatorServiceImpl {
         }
         let result = crate::query::execute(&scoped, request, cursor.moment()).await;
         let mut response = scoped.certify_reads(result, &reads).await?;
+        #[cfg(feature = "net")]
+        self.recheck_pinned_backend_rows().await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);

@@ -173,6 +173,10 @@ pub struct VectorStreamSummary {
     pub query_count: usize,
     pub emitted: usize,
     pub units_scanned: usize,
+    /// Rows a kernel read in full to the end of the scan, as
+    /// `ScanStats::bytes_scanned` counts them: masked-out blocks are not
+    /// read. Zero for a walk, and for a scan that was stopped.
+    pub rows_scanned: usize,
     pub completed: bool,
     pub end_reason: VectorStreamEndReason,
     /// Per-part execution breakdown across searched parts.

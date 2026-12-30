@@ -351,6 +351,34 @@ fn identity_mismatches_name_the_field() {
 }
 
 #[test]
+fn a_shape_measured_for_the_request_is_nearer_than_one_measured_for_another() {
+    let mut slow = point(10, 40, 990_000);
+    slow.approximate_p50_us = slow.exhaustive_p50_us;
+    slow.approximate_p99_us = slow.exhaustive_p99_us;
+    let mut streamed = point(100, 400, 990_000);
+    streamed.shape = Shape::Streaming as i32;
+    let policy = DenseExecutionPolicy::from_document(document(vec![slow, streamed])).unwrap();
+    let measured = |k, shape| {
+        policy.measured(&RequestKey {
+            shape,
+            ..key(k, 0, UNFILTERED_PPM)
+        })
+    };
+    assert_eq!(measured(10, Shape::Unary), Measured::Request);
+    assert_eq!(measured(10, Shape::Streaming), Measured::Shape);
+    assert_eq!(measured(100, Shape::Streaming), Measured::Request);
+    assert_eq!(measured(100, Shape::Unary), Measured::Shape);
+    let document = document(vec![point(10, 40, 990_000)]);
+    let unary_only = DenseExecutionPolicy::from_document(document).unwrap();
+    let streaming = RequestKey {
+        shape: Shape::Streaming,
+        ..key(10, 0, UNFILTERED_PPM)
+    };
+    assert_eq!(unary_only.measured(&streaming), Measured::Nothing);
+    assert!(Measured::Nothing < Measured::Shape && Measured::Shape < Measured::Request);
+}
+
+#[test]
 fn qualification_binds_every_key_field_and_the_recall_target() {
     let mut fast = point(10, 20, 960_000);
     fast.mode = Mode::Fast as i32;

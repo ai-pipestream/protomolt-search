@@ -189,7 +189,8 @@ impl CoordinatorServiceImpl {
                 filters: &filters,
                 ..query
             };
-            let run = self.start_stream_run(under_cap, &known)?;
+            let mask = self.stream_mask(under_cap);
+            let run = self.start_stream_run(under_cap, mask.as_ref(), &known)?;
             let mut joined = None;
             let proven = |run: &mut StreamRun<'_>| {
                 let join = run.join(&mut seed)?;
@@ -229,7 +230,7 @@ impl CoordinatorServiceImpl {
             vector: query.vector,
             k: query.k,
             tie_complete: false,
-            collapse: query.collapse,
+            collapse: query.collect.parents(),
             filters: query.filters,
             stage: QueryStage::Dense,
             copies: CopiesAsked::Both,

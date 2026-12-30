@@ -170,7 +170,9 @@ impl<'a> Mask<'a> {
     }
 
     /// The rows of `[start, end)` as their own mask, row `start` at 0, or
-    /// `None` when the span allows nothing.
+    /// `None` when the span allows nothing. A span that allows every row says
+    /// so, and is scanned without a mask: a scan of an earlier version of a
+    /// growing shard masks only the part that grew.
     pub fn slice(&self, start: usize, end: usize) -> Option<OwnedMask> {
         let end = end.min(self.len());
         let start = start.min(end);
@@ -183,7 +185,11 @@ impl<'a> Mask<'a> {
             }
             Mask::Bits(bits) => {
                 let part = bits.slice(start, end);
-                (part.count() > 0).then_some(OwnedMask::Bits(part))
+                match part.count() as usize {
+                    0 => None,
+                    rows if rows == end - start => Some(OwnedMask::All(rows)),
+                    _ => Some(OwnedMask::Bits(part)),
+                }
             }
             Mask::All(_) => (start < end).then_some(OwnedMask::All(end - start)),
         }

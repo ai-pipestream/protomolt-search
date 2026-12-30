@@ -21,7 +21,7 @@ fn parent_row(id: u64) -> StreamSearchResponse {
     hits.extend(id.to_le_bytes());
     reply(Payload::Batch(StreamSearchBatch {
         hits,
-        identities: Vec::new(),
+        identities: vec![Default::default()],
         ..Default::default()
     }))
 }
@@ -51,7 +51,7 @@ async fn collect(
         k: 4,
         initial_floor: None,
         filters: &filters,
-        collapse,
+        collect: Collect::parents_if(collapse),
     };
     let (mut run, shards) = two_shard_run(query);
     if !collapse {

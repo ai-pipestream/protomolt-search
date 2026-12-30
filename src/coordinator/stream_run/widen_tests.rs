@@ -18,7 +18,7 @@ fn query(filters: &RequestFilters) -> StreamQuery<'_> {
         k: 2,
         initial_floor: None,
         filters,
-        collapse: false,
+        collect: Collect::Rows,
     }
 }
 
@@ -348,7 +348,7 @@ fn a_query_whose_scores_depend_on_timing_or_whose_rows_wait_does_not_widen_toget
     assert!(query(&plain).widens_together(2));
     assert!(!query(&plain).widens_together(1));
     let parents = StreamQuery {
-        collapse: true,
+        collect: Collect::Parents,
         ..query(&plain)
     };
     assert!(!parents.widens_together(2));

@@ -47,6 +47,14 @@ fn parent_bytes(rows: &[(u64, f32, u64)]) -> Vec<u8> {
         .collect()
 }
 
+fn parent_batch(rows: &[(u64, f32, u64)]) -> StreamSearchBatch {
+    StreamSearchBatch {
+        hits: parent_bytes(rows),
+        identities: Vec::new(),
+        ..Default::default()
+    }
+}
+
 #[test]
 fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
     let mut rows = RowCollector::new(2, false);
@@ -57,7 +65,7 @@ fn row_collector_keeps_negative_boundary_ties_and_deduplicates_per_shard() {
     // A duplicate cannot rewrite the score or evict a different row.
     let duplicate = rows.batch(0, row_batch(&[(4, 100.0)])).unwrap();
     assert_eq!(duplicate.kth, Some(-3.0));
-    let held = rows.finish();
+    let held = rows.finish().unwrap();
     assert!(held.iter().all(|row| row.identity.is_none()));
     assert_eq!(
         held.iter()
@@ -76,7 +84,7 @@ fn repeated_copies_of_one_row_neither_fill_the_heap_nor_publish_a_floor() {
     let mut completion = StreamCompletion::new(2, |_| None, None);
     assert!(completion.batch(spam).is_none());
     assert_eq!(completion.floors_sent, 0);
-    assert_eq!(rows.finish().len(), 1);
+    assert_eq!(rows.finish().unwrap().len(), 1);
 }
 
 #[test]
@@ -87,7 +95,7 @@ fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up()
     // A better row from another shard evicts row 9, the worst one held.
     rows.batch(0, identified_batch(&[(3, 0.9, b"doc-3")]))
         .unwrap();
-    let held = rows.finish().into_iter();
+    let held = rows.finish().unwrap().into_iter();
     let held: Vec<_> = held
         .map(|row| (row.hit.shard, row.hit.vector_id, row.identity))
         .collect();
@@ -104,7 +112,7 @@ fn a_held_row_keeps_the_identity_it_arrived_with_and_a_dropped_row_gives_it_up()
 fn a_row_without_an_imported_identity_is_held_as_having_none() {
     let mut rows = RowCollector::new(2, true);
     rows.batch(0, identified_batch(&[(5, 0.5, b"")])).unwrap();
-    let held = rows.finish();
+    let held = rows.finish().unwrap();
     assert_eq!((held.len(), &held[0].identity), (1, &None));
 }
 
@@ -181,28 +189,30 @@ fn a_shard_the_fanout_went_on_without_is_summarized_by_the_rows_kept_from_it() {
 
 #[test]
 fn parent_collector_preserves_cross_shard_chunks_and_final_floor_ties() {
-    let mut parents = ParentCollector::new(2);
+    let mut parents = ParentCollector::new(2, false);
     let first = parents
         .batch(
             0,
-            &parent_bytes(&[(5, -2.0, 100), (9, -5.0, 100), (6, -3.0, 200)]),
+            parent_batch(&[(5, -2.0, 100), (9, -5.0, 100), (6, -3.0, 200)]),
             2,
         )
         .unwrap();
     assert_eq!(first.kth, Some(-3.0));
     let second = parents
-        .batch(1, &parent_bytes(&[(2, -2.0, 100), (3, -1.0, 300)]), 2)
+        .batch(1, parent_batch(&[(2, -2.0, 100), (3, -1.0, 300)]), 2)
         .unwrap();
     assert_eq!(second.kth, Some(-2.0));
     // A duplicate chunk cannot rewrite its parent's best score or the floor.
     let duplicate = parents
-        .batch(1, &parent_bytes(&[(3, 99.0, 300)]), 2)
+        .batch(1, parent_batch(&[(3, 99.0, 300)]), 2)
         .unwrap();
     assert_eq!(duplicate.kth, None);
-    let (hits, groups, floor, seen) = parents.finish(2);
-    let mut seen: Vec<(u32, u64)> = seen.into_iter().collect();
-    seen.sort_unstable();
-    assert_eq!(seen, vec![(0, 5), (0, 6), (0, 9), (1, 2), (1, 3)]);
+    let collected = parents.finish(2);
+    let floor = collected.chunk_floor;
+    let (rows, hits) = collected.hits();
+    let rows: Vec<_> = rows.iter().map(|row| (row.shard, row.vector_id)).collect();
+    assert_eq!(rows, vec![(1, 3), (1, 2)]);
+    let groups = collected.into_groups();
     assert_eq!(floor.to_bits(), (-2.0_f32).next_down().to_bits());
     assert_eq!(
         hits.iter()
@@ -312,10 +322,13 @@ fn collectors_reject_the_other_wire_record_width() {
         identities: Vec::new(),
         ..Default::default()
     };
+    let narrow = StreamSearchBatch {
+        hits: row_bytes(&[(1, 2.0)]),
+        identities: Vec::new(),
+        ..Default::default()
+    };
     assert!(RowCollector::new(1, false).batch(0, wide).is_err());
-    assert!(ParentCollector::new(1)
-        .batch(0, &row_bytes(&[(1, 2.0)]), 1)
-        .is_err());
+    assert!(ParentCollector::new(1, false).batch(0, narrow, 1).is_err());
 }
 
 fn valid_identity_limits() -> crate::pb::StreamIdentityLimits {
@@ -387,7 +400,7 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
             ..valid
         },
         crate::pb::StreamIdentityLimits {
-            max_response_bytes: 64 * 1024 * 1024 + 1,
+            max_response_bytes: crate::query_identity::MAX_RESPONSE_BYTES + 1,
             ..valid
         },
         crate::pb::StreamIdentityLimits {
@@ -417,28 +430,164 @@ fn stream_open_refuses_invalid_identity_budgets_before_network_setup() {
     assert!(coordinator.links.lock().unwrap().is_empty());
 }
 
+fn named(key: &str) -> crate::pb::DocumentIdentity {
+    crate::pb::DocumentIdentity {
+        document_key: key.into(),
+        version: 1,
+        chunk_ordinal: None,
+    }
+}
+
+/// Every chunk keeps the identity it arrived with, whichever becomes its
+/// parent's best, also when the best one's shard is taken out and put back.
 #[test]
-fn stream_open_refuses_identity_exchange_on_collapsed_streams() {
-    let coordinator = CoordinatorServiceImpl::new(vec!["not a valid node URI".into()]);
-    let filters = RequestFilters::default();
-    let error = StreamOpen::new(
-        "invalid",
-        &[1.0],
-        None,
-        Some(1),
-        true,
-        &filters,
-        Some(valid_identity_limits()),
-    )
-    .and_then(|open| coordinator.open_stream_context(open, None))
-    .err()
-    .expect("collapse cannot opt into the row identity protocol");
-    assert_eq!(error.code(), tonic::Code::InvalidArgument);
-    assert_eq!(
-        error.message(),
-        "collapse streams do not support identity limits"
-    );
-    assert!(coordinator.links.lock().unwrap().is_empty());
+fn a_parent_collector_keeps_each_chunks_identity() {
+    let batch = |rows: &[(u64, f32, u64)], names: &[&str]| StreamSearchBatch {
+        identities: names.iter().map(|name| named(name)).collect(),
+        ..parent_batch(rows)
+    };
+    let mut parents = ParentCollector::new(1, true);
+    let unnamed = parents.batch(0, parent_batch(&[(1, 0.5, 100)]), 1);
+    assert_eq!(unnamed.err().unwrap().code(), tonic::Code::Internal);
+    parents
+        .batch(0, batch(&[(1, 0.5, 100), (2, 0.7, 100)], &["one", ""]), 1)
+        .unwrap();
+    parents
+        .batch(1, batch(&[(9, 0.9, 100)], &["nine"]), 1)
+        .unwrap();
+    let taken = parents.take_shard(1);
+    assert_eq!(taken[0].identity.as_deref(), Some(&named("nine")));
+    parents.restore(taken).unwrap();
+    let collected = parents.finish(1);
+    let (rows, hits) = collected.hits();
+    assert_eq!((rows[0].shard, rows[0].vector_id), (1, 9));
+    assert_eq!(hits[0].identity, Some(named("nine")));
+    let groups = collected.into_groups();
+    let named_as = groups[0].chunks.iter().map(|chunk| chunk.identity.clone());
+    assert_eq!(named_as.collect::<Vec<_>>(), vec![Some(named("nine"))]);
+}
+
+#[test]
+fn a_parent_collector_without_a_shard_ranks_by_the_chunks_left() {
+    let mut parents = ParentCollector::new(4, false);
+    parents
+        .batch(0, parent_batch(&[(1, 0.5, 100), (2, 0.7, 100)]), 4)
+        .unwrap();
+    parents
+        .batch(1, parent_batch(&[(9, 0.9, 100), (8, 0.8, 200)]), 4)
+        .unwrap();
+    assert_eq!(parents.take_shard(1).len(), 2);
+    let groups = parents.finish(4).into_groups();
+    assert_eq!(groups.len(), 1);
+    let ids: Vec<u64> = groups[0]
+        .chunks
+        .iter()
+        .map(|chunk| chunk.vector_id)
+        .collect();
+    assert_eq!(ids, vec![2, 1]);
+}
+
+/// Whatever order rows arrive in, and with one shard's rows taken out and
+/// put back or left out on the way, a tie-complete leg holds exactly the rows
+/// it has not seen `k` better ones for, and tells no floor above the `k`-th
+/// best score.
+#[test]
+fn a_leg_keeps_every_row_that_ties_its_last_one() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    for round in 0..400 {
+        // Above 64 a selection waits for more than one new row.
+        let k = 1 + next(if round % 2 == 0 { 12 } else { 300 }) as u32;
+        let mut leg = RowCollector::leg(k, true);
+        // Per shard, the rows it should hold: few scores, so ties are the
+        // rule.
+        let mut held: Vec<Vec<(u64, f32)>> = vec![Vec::new(); 3];
+        for batch in 0..next(60) {
+            let shard = next(3) as usize;
+            let rows: Vec<(u64, f32)> = (0..next(12))
+                .map(|row| (batch * 100 + row, next(5) as f32 / 4.0))
+                .collect();
+            let told = leg.batch(shard, row_batch(&rows)).unwrap().kth;
+            held[shard].extend(rows);
+            let mut scores: Vec<f32> = held.iter().flatten().map(|row| row.1).collect();
+            scores.sort_by(|a, b| b.total_cmp(a));
+            let kth = scores.get(k as usize - 1).copied();
+            for rows in &mut held {
+                rows.retain(|row| kth.is_none_or(|kth| row.1 >= kth));
+            }
+            assert!(told <= kth, "round {round}: a floor above the k-th row");
+            if k <= 64 {
+                assert_eq!(told, kth, "round {round}");
+            }
+            match next(10) {
+                0 => {
+                    let rows = leg.take_shard(shard);
+                    leg.restore(rows).unwrap();
+                }
+                1 => {
+                    leg.take_shard(shard);
+                    held[shard].clear();
+                }
+                _ => {}
+            }
+        }
+        let mut want: Vec<(u32, u64, f32)> = (0..3u32)
+            .zip(&held)
+            .flat_map(|(shard, rows)| rows.iter().map(move |row| (shard, row.0, row.1)))
+            .collect();
+        want.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.1.cmp(&b.1)));
+        let rows = leg.finish().unwrap();
+        let got: Vec<_> = rows
+            .iter()
+            .map(|row| (row.hit.shard, row.hit.vector_id, row.hit.score))
+            .collect();
+        assert_eq!(got, want, "round {round}, k {k}");
+    }
+}
+
+/// A tie of more rows than a leg may hold is refused once the leg is done,
+/// and forgotten when better rows end it first.
+#[test]
+fn a_leg_refuses_a_tie_only_when_it_lasts() {
+    let tied = || {
+        let mut leg = RowCollector::leg(1, true);
+        let ids: Vec<u64> = (0..fusion::MAX_LEG_TIES as u64 + 2).collect();
+        for ids in ids.chunks(1 << 16) {
+            let rows: Vec<_> = ids.iter().map(|&id| (id, 1.0)).collect();
+            leg.batch(0, row_batch(&rows)).unwrap();
+        }
+        leg
+    };
+    let refused = tied().finish().err().expect("the tie is refused");
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("vector leg"), "{refused}");
+    let mut leg = tied();
+    leg.batch(1, row_batch(&[(7, 2.0)])).unwrap();
+    let rows = leg.finish().unwrap();
+    assert_eq!((rows.len(), rows[0].hit.shard), (1, 1));
+}
+
+/// Parents rank by the best chunk that is left, not by the first one held.
+#[test]
+fn a_parent_collector_without_a_shard_ranks_its_parents_anew() {
+    let mut parents = ParentCollector::new(4, false);
+    let left = [(1, 0.5, 100), (2, 0.9, 100), (3, 0.7, 200)];
+    parents.batch(0, parent_batch(&left), 4).unwrap();
+    parents
+        .batch(1, parent_batch(&[(9, 0.95, 100)]), 4)
+        .unwrap();
+    assert_eq!(parents.take_shard(1).len(), 1);
+    let (_, hits) = parents.finish(4).hits();
+    let ranked: Vec<_> = hits
+        .iter()
+        .map(|hit| (hit.parent_id, hit.vector_id))
+        .collect();
+    assert_eq!(ranked, vec![(100, 2), (200, 3)]);
 }
 
 /// The rows of an opportunistic batch outscore everything held and still

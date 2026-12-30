@@ -296,17 +296,18 @@ async fn assert_clustered_uncertified_routes(coord: &CoordinatorServiceImpl, qve
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_candidate_set() {
-    let rows = 64usize;
-    let corpus = unit_vectors(rows, DIM, 0xC105_9901);
+    let corpus = unit_vectors(64, DIM, 0xC105_9901);
     let qvec = corpus[..DIM].to_vec();
     let (shift, scale) = fit_calibration(DIM, 4, &corpus);
     let (tv_addr, index_id, tv_h) = serve_turbovec_shard(&corpus, &shift, &scale).await;
     let table = NodeTable::new(vec![ShardConfig::with_index(tv_addr, index_id)]);
     let backend = ClusteredTurboVecBackend::in_process(CoordinatorService::new(table));
 
+    let dir = DirGuard::new("clustered");
     let cfg = NodeConfig {
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         slot_offset: 0,
+        index_path: Some(dir.0.join("shard.tv")),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         facet_fields: vec!["court".into()],
         ..Default::default()
@@ -314,6 +315,7 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
     let seeded = seeded_index(DIM, 4, &shift, &scale);
     let (prod_addr, prod_h) = start_node(seeded, cfg).await;
     append_rows(&prod_addr, &corpus, 0, "ca9").await;
+    let built_from = sealed_backend_rows_at(std::slice::from_ref(&prod_addr)).await;
 
     let coord = CoordinatorServiceImpl::new(vec![prod_addr])
         .with_bm25(
@@ -324,6 +326,7 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
             backend.clone(),
             "vector",
             pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+            built_from.clone(),
         );
 
     assert_clustered_uncertified_routes(&coord, &qvec).await;
@@ -351,12 +354,13 @@ async fn clustered_turbovec_refuses_uncertified_exhaustive_and_serves_balanced_c
         );
     }
 
-    sidecar_rows::assert_sidecar_behind_refuses(&backend, &corpus[..(rows / 2) * DIM], &qvec).await;
+    sidecar_rows::assert_sidecar_behind_refuses(&backend, &corpus[..32 * DIM], &qvec).await;
     sidecar_rows::assert_sidecar_ahead_serves_balanced_only(&backend, &corpus, &qvec).await;
     let sidecarless = CoordinatorServiceImpl::new(Vec::new()).with_clustered_turbovec(
         backend,
         "vector",
         pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        built_from.clone(),
     );
     let no_sidecar = sidecarless
         .query(Request::new(QueryRequest {

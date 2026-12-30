@@ -97,6 +97,10 @@ struct ScopeState {
     /// scores more rows for it reads these: summed again after a loss, the
     /// statistics would lack the lost shard and no score would compare.
     lexical_basis: Option<LexicalBasis>,
+    /// Which shards' rows the answer may hold under the ids the clustered
+    /// vector backend knows them by.
+    #[cfg(feature = "net")]
+    behind_backend: Vec<bool>,
 }
 
 impl ScopeState {
@@ -141,6 +145,8 @@ pub(crate) struct RequestScope {
     primaries: Vec<String>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
+    /// The memory of the rows its finished streams collected.
+    results: Mutex<Vec<super::ResultHold>>,
 }
 
 impl RequestScope {
@@ -157,6 +163,7 @@ impl RequestScope {
             query_deadline: now + policy.budget,
             primaries,
             ledger,
+            results: Mutex::default(),
             state: Mutex::new(ScopeState {
                 shards: vec![Coverage::Unplanned; shards],
                 below: vec![None; shards],
@@ -172,8 +179,31 @@ impl RequestScope {
                 every_row_needed: false,
                 coming_back: vec![None; shards],
                 lexical_basis: None,
+                #[cfg(feature = "net")]
+                behind_backend: vec![false; shards],
             }),
         }
+    }
+
+    /// Hold the rows of a finished stream until the request has its answer.
+    pub(crate) fn hold_results(&self, hold: super::ResultHold) {
+        let mut results = self.results.lock().expect("request scope poisoned");
+        results.push(hold);
+    }
+
+    /// Gives back what [`Self::hold_results`] holds when it is dropped. Tasks
+    /// that still close streams keep the scope itself for longer.
+    pub(crate) fn until_answered(&self) -> impl Drop + '_ {
+        struct Answered<'a>(&'a RequestScope);
+        impl Drop for Answered<'_> {
+            fn drop(&mut self) {
+                let results = self.0.results.lock();
+                results
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+            }
+        }
+        Answered(self)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
@@ -231,6 +261,20 @@ impl RequestScope {
             self.state().shards.get(shard),
             Some(Coverage::Partial | Coverage::Missing)
         )
+    }
+
+    /// Note whether rows of `shard` may stand in the answer under the ids
+    /// the clustered vector backend knows them by: they have to be the
+    /// shard's until the answer is complete.
+    #[cfg(feature = "net")]
+    pub(crate) fn stands_behind_backend(&self, shard: usize, stands: bool) {
+        self.state().behind_backend[shard] = stands;
+    }
+
+    /// Whether each shard was noted by [`Self::stands_behind_backend`].
+    #[cfg(feature = "net")]
+    pub(crate) fn behind_backend(&self) -> Vec<bool> {
+        self.state().behind_backend.clone()
     }
 
     /// Whether the request goes on without any shard.

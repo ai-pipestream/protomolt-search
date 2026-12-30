@@ -16,6 +16,13 @@ fn filtered_truth(corpus: &[f32], query: &[f32], court: &str, k: usize) -> Vec<u
     all.into_iter().map(|hit| hit.0).collect()
 }
 
+fn lexical_coordinator(addrs: &[String]) -> CoordinatorServiceImpl {
+    CoordinatorServiceImpl::new(addrs.to_vec()).with_bm25(
+        Some(NATIVE_ANALYSIS_BACKEND.to_string()),
+        Default::default(),
+    )
+}
+
 /// A filtered ANN query on shards larger than one
 /// scan chunk answers from one search of each shard's whole graph, on the
 /// unary route and the streaming one alike. A mask of half the rows is
@@ -29,12 +36,9 @@ async fn a_filtered_ann_query_reports_its_regime_and_keeps_recall() {
     let (fixture, addrs) = start_filtered_fixture().await;
     let queries = unit_vectors(8, DIM, 0x4A5E_0056);
     for streaming in [false, true] {
-        let coordinator = CoordinatorServiceImpl::new(addrs.clone())
-            .with_bm25(
-                Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-                Default::default(),
-            )
-            .with_stream_search(streaming);
+        let coordinator = lexical_coordinator(&addrs)
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         for (court, regimes, floor) in [
             (
                 "wide",
@@ -92,10 +96,7 @@ async fn a_filtered_ann_query_reports_its_regime_and_keeps_recall() {
     }
     // An unfiltered query has no regime to report.
     let response = query(
-        &CoordinatorServiceImpl::new(addrs).with_bm25(
-            Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-            Default::default(),
-        ),
+        &lexical_coordinator(&addrs),
         dense_request(
             queries.as_chunks::<DIM>().0[0].as_slice(),
             K as u32,

@@ -22,7 +22,7 @@ fn query(filters: &RequestFilters) -> StreamQuery<'_> {
         k: 3,
         initial_floor: None,
         filters,
-        collapse: false,
+        collect: Collect::Rows,
     }
 }
 
@@ -99,7 +99,7 @@ async fn a_replica_that_takes_over_brings_its_own_opportunistic_rows() {
     let StreamCollector::Rows(rows) = &run.collector else {
         panic!("rows are collected");
     };
-    assert_eq!(rows.held_identity_bytes(), 0, "both rows' are given back");
+    assert_eq!(rows.identity_bytes(), 0, "both rows' are given back");
     for reply in [
         (REPLICA_OF_1, Ok(Some(one_row(70, 0.9, b"doc-a")))),
         (REPLICA_OF_1, Ok(Some(tagged(one_row(80, 0.8, b"doc-b"))))),

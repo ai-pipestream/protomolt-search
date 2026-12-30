@@ -105,7 +105,9 @@ impl Shards {
             Route::RelayedUnary => (vec![relay(leaves).await], false),
             Route::RelayedStreamed => (vec![relay(leaves).await], true),
         };
-        identified_coordinator(addrs).with_stream_search(streamed)
+        identified_coordinator(addrs)
+            .with_stream_search(streamed)
+            .with_stream_hnsw(true)
     }
 
     /// Have `change` happen on shard 1 after its seed answer and before

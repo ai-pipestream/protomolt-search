@@ -43,11 +43,6 @@ impl<'a> StreamOpen<'a> {
         }
         if let Some(limits) = &identity_limits {
             crate::query_identity::validate_limits(limits)?;
-            if collapse_parents {
-                return Err(Status::invalid_argument(
-                    "collapse streams do not support identity limits",
-                ));
-            }
         }
         Ok(Self {
             request_id,
@@ -68,14 +63,9 @@ impl<'a> StreamOpen<'a> {
 
     /// Ask every shard to attach each row's identity to the batch that
     /// carries the row, so a row is whole the moment it arrives.
-    pub(crate) fn with_inline_identities(mut self) -> Result<Self, Status> {
-        if self.collapse_parents {
-            return Err(Status::invalid_argument(
-                "collapse streams do not carry inline identities",
-            ));
-        }
+    pub(crate) fn with_inline_identities(mut self) -> Self {
         self.inline_identities = true;
-        Ok(self)
+        self
     }
 
     /// Tell every shard that the caller keeps no more than `rows` rows, and
@@ -115,6 +105,7 @@ impl<'a> StreamOpen<'a> {
         &self,
         target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
+        as_of: Option<crate::pb::RowsAsOf>,
         floor_token: u64,
         asked: ShardAsk,
         allow_partial_results: bool,
@@ -126,6 +117,7 @@ impl<'a> StreamOpen<'a> {
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
+                as_of,
                 request_id: self.request_id.to_string(),
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
@@ -261,6 +253,7 @@ impl CoordinatorServiceImpl {
             scope: self.request_scope.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
+            held: self.result_memory.hold(),
             failovers,
             broke_after_scan: None,
         })
@@ -301,6 +294,7 @@ impl CoordinatorServiceImpl {
             Ok::<_, Status>(query.start(
                 self.read_target()?,
                 read_context.clone(),
+                self.pinned_rows(shard),
                 token,
                 ShardAsk {
                     left_out: self.left_out(shard),
@@ -334,6 +328,7 @@ impl CoordinatorServiceImpl {
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
             tag: super::CopyTag::first(shard),
+            addr: addr.to_string(),
             client: self.node_client(addr)?,
             requests: requests_rx,
             merged: open.merged.clone(),

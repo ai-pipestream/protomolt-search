@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::files::create_dir_durably;
+use crate::wal::MadeFrom;
 
 /// The durable record of a dynamically placed shard
 /// (`<root>/shards/<shard_id>/placed.toml`, under its [`collection_root`]):
@@ -37,11 +38,52 @@ pub struct PlacedShard {
     /// where the image was made, so a copy of that one starts with its image.
     #[serde(default)]
     pub image_of: String,
+    /// The copy is or was the primary, so it can have rows that the node of its
+    /// image lacks, and lack some that this one took since. Until it has another
+    /// image it can't go on from the cursor.
+    #[serde(default)]
+    pub leads: bool,
+    /// The copy takes rows from clients: it is the primary as far as this node
+    /// knows. Written before it is let take them, and taken back before it
+    /// follows another, so a node that starts again lets clients in only when
+    /// they were let in when it stopped. A former primary has rows of its own
+    /// (`leads`) and takes none.
+    #[serde(default)]
+    pub open: bool,
+    /// What the copy held when it began to take rows from clients, after it had
+    /// followed the node of its image: see `OpenedWith`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opened_with: Option<OpenedWith>,
+    /// The move action the copy was closed for, and 0 since it was let take
+    /// rows again. Beside the record of the move, which a restore or a lost file
+    /// can take away: a copy open for clients that neither names may not be
+    /// removed (`NodeAgent::may_go`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub closed_for_move: u64,
+    /// A plan named the copy's shard as replaced by a split or a merge
+    /// (`ClusterPlan.replaced_shards`): the copy takes no rows from clients, and
+    /// may be removed when a plan lists that. The plane never takes a replaced
+    /// shard back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
     /// The replication cursor after the last successful catch-up.
     pub cursor_generation: u64,
     pub cursor_clock: u64,
+    /// The identity of the log the cursor is in (the source's
+    /// `wal_log_id`). Empty in a record written before log identities:
+    /// such a copy states no position and is refused catch-up until it
+    /// is copied again.
+    #[serde(default)]
+    pub cursor_log: String,
+    /// The log that a compaction made that one from, as the source says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor_log_made_from: Option<MadeFrom>,
     /// Caught up within the lag bound at least once: reported ready.
     pub ready: bool,
+    /// The action for which the copy asks its source to take no more writes; 0 for
+    /// none.
+    #[serde(default)]
+    pub asks_to_close_for: u64,
     /// The generation that a ready copy had before another image went over it,
     /// until it has caught up with that one's source. It is reported with this
     /// one meanwhile: it can take over, and a primary of a later generation
@@ -57,6 +99,25 @@ pub struct PlacedShard {
     pub split_action: u64,
 }
 
+/// The log a copy followed and what it held from it as it opened.
+///
+/// The copy held a prefix of that log then. Within one log identity and
+/// generation the source only appends: every record that holds data adds a
+/// vector slot or a document slot, or deletes a live row, so each count grows
+/// with it, and a binding is logged only before the first row. So when the
+/// copy held a row, and the source still writes the same log with the same
+/// three counts, the source has nothing that the copy lacks. A compaction, a
+/// restart that cut records, a restore and a promotion each start another log
+/// identity or generation, and the counts then say nothing.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OpenedWith {
+    pub log: String,
+    pub generation: u64,
+    pub vector_slots: u64,
+    pub document_slots: u64,
+    pub deleted: u64,
+}
+
 impl PlacedShard {
     /// The generation to report. That of a primary is the one that it has.
     pub(super) fn reported_generation(&self, is_primary: bool) -> u64 {
@@ -64,8 +125,14 @@ impl PlacedShard {
         before.unwrap_or(self.source_generation)
     }
 
+    /// Whether the copy can take the log of `node_id` from the cursor on. Each
+    /// node numbers its own log.
+    pub(super) fn goes_on_from(&self, node_id: &str) -> bool {
+        self.installed && !self.leads && self.image_of == node_id
+    }
+
     /// The copy has what its primary has, up to the lag bound.
-    pub(super) fn has_caught_up(&mut self) {
+    pub(super) fn becomes_ready(&mut self) {
         self.ready = true;
         self.generation_before = None;
     }
@@ -253,7 +320,7 @@ pub(super) fn last_split(
 }
 
 /// A TOML record at `path`; `None` when there is none.
-fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
+pub(super) fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
     if !path.exists() {
         return Ok(None);
     }
@@ -266,7 +333,7 @@ fn load_toml<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
 
 /// Write `text` beside `path` in `dir`, sync it, rename it into place, and
 /// sync the directory.
-fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
+pub(super) fn publish_toml(dir: &Path, path: &Path, text: &str) -> Result<(), String> {
     use std::io::Write;
     create_dir_durably(dir)?;
     let mut tmp = path.as_os_str().to_owned();
@@ -383,6 +450,12 @@ pub(super) const REMOVED_DIR: &str = "removed-by-agent";
 /// The directory of an agent's root that names each placed shard it removed,
 /// until the plane knows.
 pub(super) const REMOVALS_DIR: &str = "removals";
+/// The marks of copies an operator gave up (give-up-copy), apart from the
+/// removal marks, which a start can write again.
+pub(super) const GIVEN_UP_DIR: &str = "given_up";
+/// The directory of an agent's root that names each shard it closed because
+/// another node takes it over.
+pub(super) const MOVES_DIR: &str = "moves";
 /// The unnamed collection's root under the data directory.
 pub(super) const UNNAMED_ROOT: &str = "unnamed";
 /// The directory of the data directory that holds named collections' roots.
@@ -404,4 +477,8 @@ pub(super) fn check_path_component(what: &str, value: &str) -> Result<(), String
         ));
     }
     Ok(())
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }

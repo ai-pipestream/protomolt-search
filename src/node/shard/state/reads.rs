@@ -11,6 +11,8 @@ pub(in crate::node) struct VectorRead<'a> {
     pub(in crate::node) field: Option<&'a str>,
     pub(in crate::node) model: &'a str,
     pub(in crate::node) context: Option<&'a crate::pb::VectorReadContext>,
+    /// The version of the rows to read; the current one when absent.
+    pub(in crate::node) as_of: Option<AsOf<'a>>,
 }
 
 impl<'a> VectorRead<'a> {
@@ -24,12 +26,33 @@ impl<'a> VectorRead<'a> {
     }
 
     /// The scan a stream search's Start asks for.
-    pub(in crate::node) fn of_stream(start: &'a crate::pb::StartStreamSearch) -> Self {
-        Self::scan(
-            &start.vector_field,
-            &start.embedding_model,
-            start.read_context.as_ref(),
-        )
+    pub(in crate::node) fn of_stream(
+        start: &'a crate::pb::StartStreamSearch,
+        slot_offset: u64,
+    ) -> Self {
+        Self {
+            as_of: AsOf::named(start.as_of.as_ref(), slot_offset),
+            ..Self::scan(
+                &start.vector_field,
+                &start.embedding_model,
+                start.read_context.as_ref(),
+            )
+        }
+    }
+
+    /// The scan a shard search's Start asks for.
+    pub(in crate::node) fn of_shard(
+        start: &'a crate::pb::StartShardSearch,
+        slot_offset: u64,
+    ) -> Self {
+        Self {
+            as_of: AsOf::named(start.as_of.as_ref(), slot_offset),
+            ..Self::scan(
+                &start.vector_field,
+                &start.embedding_model,
+                start.read_context.as_ref(),
+            )
+        }
     }
 
     /// The vector leg of a hybrid shard request.
@@ -54,6 +77,7 @@ impl<'a> VectorRead<'a> {
             field: (runs || !field.is_empty()).then_some(field),
             model,
             context,
+            as_of: None,
         }
     }
 }
@@ -220,21 +244,24 @@ impl ShardState {
         .flatten()
     }
 
-    /// Check the named field, then capture proof of the physical view before
-    /// any scan data is emitted.
+    /// Check the named field and fix the rows of the read, then capture proof
+    /// of the physical view before any scan data is emitted.
     pub(in crate::node) fn vector_read_receipt(
         &self,
         read: VectorRead<'_>,
-    ) -> Result<Option<crate::pb::VectorReadReceipt>, Status> {
+    ) -> Result<(RowsRead, Option<crate::pb::VectorReadReceipt>), Status> {
         let vector_binding = match read.field {
             Some(field) => self.vector_binding(field, read.model)?,
             None => self.stored_vector_binding()?,
         };
         let Some(context) = read.context else {
-            return Ok(None);
+            let slot_offset = read.as_of.map_or(0, |named| named.slot_offset);
+            let rows = self.rows_for(read.as_of.map(|named| named.rows), 0, &[], slot_offset)?;
+            return Ok((rows, None));
         };
         let scope = crate::visibility::VisibilityScope::new(context.visibility.as_ref())?;
-        self.check_stats_epoch(
+        let (rows, stats_epoch) = self.rows_and_epoch(
+            read.as_of,
             context.expected_stats_epoch,
             &context.expected_stats_incarnation,
         )?;
@@ -246,13 +273,14 @@ impl ShardState {
                 .as_ref()
                 .and_then(|view| view.filter.as_ref()),
         );
-        Ok(Some(crate::pb::VectorReadReceipt {
+        let receipt = crate::pb::VectorReadReceipt {
             vector_binding,
-            stats_epoch: self.stats_epoch,
+            stats_epoch,
             stats_incarnation: self.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
-        }))
+        };
+        Ok((rows, Some(receipt)))
     }
 
     pub(in crate::node) fn vector_scan_filters(
@@ -264,12 +292,16 @@ impl ShardState {
         read: VectorRead<'_>,
         prune: bool,
     ) -> Result<(ResolvedShardFilters, Option<crate::pb::VectorReadReceipt>), Status> {
-        let receipt = self.vector_read_receipt(read)?;
+        let (at, receipt) = self.vector_read_receipt(read)?;
         let visibility = read.context.and_then(|context| context.visibility.as_ref());
+        let filtered = !geo_filters.is_empty() || user.is_some();
+        if filtered && visibility.is_none() {
+            at.check_documents_beside(rows)?;
+        }
         let combined = crate::visibility::intersect_filter(visibility, user.cloned())?;
         let (filter, mut allow, stats) = resolve_shard_filters(
             self.bm25.as_ref(),
-            self.live_docs.words(),
+            at.deleted.clone(),
             rows,
             ShardFilterInputs {
                 geo: geo_filters,
@@ -282,20 +314,29 @@ impl ShardState {
         if visibility.is_some() {
             // An absent authority column is not permission to include a vector
             // with no document metadata, even for an IS MISSING predicate.
-            let documents = self
-                .bm25
-                .as_ref()
-                .map_or(0, |store| store.next_doc_id() as usize);
+            let documents = at.documents(self);
             let allow = allow.get_or_insert_with(|| crate::boolean_bits::Bits::full(rows));
             allow.clear_range(documents, rows);
+        }
+        if let Some(end) = at
+            .vector_end
+            .map(|end| end as usize)
+            .filter(|end| *end < rows)
+        {
+            match allow.as_mut() {
+                Some(allow) => allow.clear_range(end, rows),
+                None => allow = Some(crate::boolean_bits::Bits::prefix(rows, end)),
+            }
         }
         Ok(((filter, allow, stats), receipt))
     }
 
-    /// Evaluate authority predicates only for requested live slots. Candidate
+    /// Evaluate authority predicates only for requested slots of `read`, the
+    /// ones below `rows`. Candidate
     /// bookkeeping stays proportional to the request, not the whole corpus.
     pub(in crate::node) fn visible_candidate_slots(
         &self,
+        read: &RowsRead,
         visibility: Option<&crate::pb::DocumentVisibility>,
         ids: &[u64],
         offset: u64,
@@ -312,12 +353,12 @@ impl ShardState {
             },
             ..Default::default()
         };
+        let documents = read.documents(self);
         let admits = |slot: usize| -> bool {
-            !self.live_docs.is_deleted(slot)
+            !read.is_deleted(slot)
                 && (!restricted
                     || store.is_some_and(|store| {
-                        slot < store.next_doc_id() as usize
-                            && filter.passes(slot as u32, &ShardNumericRead(store))
+                        slot < documents && filter.passes(slot as u32, &ShardNumericRead(store))
                     }))
         };
         if ids.is_sorted() {

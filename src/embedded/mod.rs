@@ -104,9 +104,13 @@ impl EmbeddedSearch {
             .with_limits(config.fanout_limits)
             .with_allow_partial_results(config.allow_partial_results)
             .with_stream_search(config.stream_search)
+            .with_stream_hnsw(config.stream_hnsw)
             .with_bm25_stream(config.bm25_stream)
             .with_max_k(config.max_k)
             .with_max_rerank_bytes(config.max_rerank_bytes)
+            .with_result_memory(crate::coordinator::ResultMemory::new(
+                config.result_memory_bytes,
+            ))
             .with_topology_generation(config.topology_generation);
         if let Some(profile) = config.dense_quality_profile {
             coordinator = coordinator.with_dense_quality_profile(profile);

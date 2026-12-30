@@ -296,6 +296,7 @@ async fn policy_point_serves_patience_on_unary_and_streaming_shapes() {
             .coordinator
             .clone()
             .with_stream_search(streaming)
+            .with_stream_hnsw(true)
             .with_dense_execution_policy(policy.clone());
         let response = run_query(
             &coordinator,
@@ -428,8 +429,12 @@ async fn tombstone_replacement_and_append_fail_auto_closed_to_exhaustive() {
 
 #[path = "dense_policy_v2/composite_shapes.rs"]
 mod composite_shapes;
+#[path = "dense_policy_v2/composite_walks.rs"]
+mod composite_walks;
 #[path = "dense_policy_v2/selectivity_bitmaps.rs"]
 mod selectivity_bitmaps;
+#[path = "dense_policy_v2/selectivity_once.rs"]
+mod selectivity_once;
 #[path = "dense_policy_v2/staged_drift.rs"]
 mod staged_drift;
 #[path = "dense_policy_v2/unmeasured_routes.rs"]

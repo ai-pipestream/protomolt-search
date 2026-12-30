@@ -132,6 +132,25 @@ fn build_stream_options<'a>(
     Ok((options, floor_now))
 }
 
+/// The rows a stream sent, kept to resolve their rerank candidates.
+#[derive(Default)]
+pub(super) struct EmittedRows(Vec<(u32, f32)>);
+
+impl EmittedRows {
+    /// Leave only the rows that can still be in the answer. One that the
+    /// scan's own top ruled out after it was sent is not selected, so its
+    /// text is not read.
+    pub(super) fn settle(&mut self, own: Option<&OwnTop>) {
+        if let Some(floor) = own.and_then(OwnTop::floor) {
+            self.0.retain(|(_, score)| *score >= floor);
+        }
+    }
+
+    fn slots(self) -> impl Iterator<Item = u32> {
+        self.0.into_iter().map(|(slot, _)| slot)
+    }
+}
+
 /// What the packing of one batch reads besides the batch itself.
 pub(super) struct BatchPacking<'a> {
     pub(super) slot_offset: u64,
@@ -142,7 +161,20 @@ pub(super) struct BatchPacking<'a> {
     pub(super) include_rerank_candidate: bool,
 }
 
-impl BatchPacking<'_> {
+impl<'a> BatchPacking<'a> {
+    pub(super) fn of(
+        ctx: &StreamScanCtx,
+        parents: Option<&'a ParentMap>,
+        identities: Option<&'a crate::source_archive::IdentitySnapshot>,
+    ) -> Self {
+        Self {
+            slot_offset: ctx.slot_offset,
+            parents,
+            identities,
+            include_rerank_candidate: ctx.start.include_rerank_candidate,
+        }
+    }
+
     /// The bytes of one packed row.
     pub(super) fn stride(&self) -> usize {
         stream_stride(self.parents.is_some())
@@ -165,7 +197,7 @@ pub(super) fn stream_stride(collapse: bool) -> usize {
 fn pack_stream_batch(
     batch: &crate::vector::VectorStreamBatch<'_>,
     packing: &BatchPacking<'_>,
-    emitted_slots: &mut Vec<u32>,
+    emitted: &mut EmittedRows,
 ) -> StreamSearchBatch {
     let mut hits = Vec::with_capacity(packing.stride() * batch.slots.len());
     let mut identities = Vec::new();
@@ -174,7 +206,7 @@ fn pack_stream_batch(
             continue;
         }
         if packing.include_rerank_candidate {
-            emitted_slots.push(slot as u32);
+            emitted.0.push((slot as u32, score));
         }
         hits.extend_from_slice(&(packing.slot_offset + slot as u64).to_le_bytes());
         hits.extend_from_slice(&score.to_le_bytes());
@@ -235,10 +267,10 @@ pub(super) fn build_scan_identities(
     index_len: usize,
     allow: Option<crate::boolean_bits::Bits>,
     include_rerank_candidate: bool,
-    emitted_slots: Vec<u32>,
+    emitted: EmittedRows,
 ) -> Result<crate::query_identity::ScanIdentities, Status> {
     let rerank_candidates =
-        include_rerank_candidate.then(|| collect_rerank_candidates(guard, true, emitted_slots));
+        include_rerank_candidate.then(|| collect_rerank_candidates(guard, true, emitted.slots()));
     crate::query_identity::ScanIdentities::new(
         slot_offset,
         index_len,
@@ -249,15 +281,6 @@ pub(super) fn build_scan_identities(
 }
 
 pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
-    let parents = if ctx.start.collapse_parents {
-        let n = read_shard(&ctx.state)
-            .index
-            .as_ref()
-            .map_or(0, VectorIndex::len);
-        Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
-    } else {
-        None
-    };
     let guard = read_shard(&ctx.state);
     let index = guard.index.as_ref().ok_or_else(|| {
         Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
@@ -266,12 +289,10 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         .dim_opt()
         .ok_or_else(|| Status::failed_precondition("index has no vectors"))?;
     validate_query_dim(&ctx.start.vector, dim)?;
-    if let Some(p) = parents.as_ref() {
-        guard.check_stats_epoch(p.claim.epoch, &p.claim.incarnation())?;
-        if p.rows.len() != index.len() {
-            return Err(Status::aborted("shard grew between setup and scan; retry"));
-        }
-    }
+    let collapse = ctx.start.collapse_parents;
+    let parents = collapse
+        .then(|| guard.parent_map(ctx.slot_offset, index.len()))
+        .transpose()?;
     let scoring_fingerprint = index.descriptor().scoring_fingerprint;
     if scoring_fingerprint.is_empty() {
         return Err(Status::failed_precondition(
@@ -283,11 +304,7 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead {
-            field: Some(&ctx.start.vector_field),
-            model: &ctx.start.embedding_model,
-            context: ctx.start.read_context.as_ref(),
-        },
+        VectorRead::of_stream(&ctx.start, ctx.slot_offset),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
@@ -361,6 +378,7 @@ fn build_stream_summary(
         scan_end_micros: 0,
         widening: None,
         best_scores: Vec::new(),
+        data_version: Vec::new(),
     }
 }
 
@@ -368,9 +386,9 @@ pub(super) fn emit_stream_batch(
     batch: &crate::vector::VectorStreamBatch<'_>,
     ctx: &StreamScanCtx,
     packing: &BatchPacking<'_>,
-    emitted_slots: &mut Vec<u32>,
+    emitted: &mut EmittedRows,
 ) -> VectorStreamControl {
-    let batch = batch_response(batch, packing, emitted_slots);
+    let batch = batch_response(batch, packing, emitted);
     if ctx.scan_tx.send(batch).is_err() {
         VectorStreamControl::Stop
     } else {
@@ -381,9 +399,9 @@ pub(super) fn emit_stream_batch(
 pub(super) fn batch_response(
     batch: &crate::vector::VectorStreamBatch<'_>,
     packing: &BatchPacking<'_>,
-    emitted_slots: &mut Vec<u32>,
+    emitted: &mut EmittedRows,
 ) -> StreamSearchResponse {
-    let batch = pack_stream_batch(batch, packing, emitted_slots);
+    let batch = pack_stream_batch(batch, packing, emitted);
     StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),
     }
@@ -408,14 +426,14 @@ fn emit_own_top(
     own: Option<&mut OwnTop>,
     ctx: &StreamScanCtx,
     packing: &BatchPacking<'_>,
-    emitted_slots: &mut Vec<u32>,
+    emitted: &mut EmittedRows,
 ) -> VectorStreamControl {
     let Some(own) = own else {
-        return emit_stream_batch(batch, ctx, packing, emitted_slots);
+        return emit_stream_batch(batch, ctx, packing, emitted);
     };
     let kept = own.cut(batch);
     if !kept.slots.is_empty()
-        && emit_stream_batch(&kept, ctx, packing, emitted_slots) == VectorStreamControl::Stop
+        && emit_stream_batch(&kept, ctx, packing, emitted) == VectorStreamControl::Stop
     {
         return VectorStreamControl::Stop;
     }
@@ -467,7 +485,8 @@ impl FloorTimes {
     }
 }
 
-/// Say which rows the scan read: whose they were, and since which change.
+/// Say which rows the scan read: whose they were, since which change, and
+/// at which version of the shard's data.
 pub(super) fn stamp_rows(
     terminal: &mut StreamSearchSummary,
     guard: &ShardState,
@@ -478,6 +497,7 @@ pub(super) fn stamp_rows(
     let rows = guard.rows_read(&start.rows_since)?;
     terminal.rows_version = rows.version;
     terminal.rows_retired = rows.retired;
+    terminal.data_version = guard.data_version_read(start.as_of.as_ref())?;
     Ok(())
 }
 
@@ -488,6 +508,52 @@ type Executed = (
     Option<crate::query_identity::ScanIdentities>,
     Option<Left>,
 );
+
+/// The time a scan spends in its kernels: all of it but what the rows they
+/// emit take.
+struct KernelClock {
+    started: std::time::Instant,
+    paused: std::time::Duration,
+}
+
+impl KernelClock {
+    fn start() -> Self {
+        Self {
+            started: std::time::Instant::now(),
+            paused: std::time::Duration::ZERO,
+        }
+    }
+
+    fn pause<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        let from = std::time::Instant::now();
+        let done = work();
+        self.paused += from.elapsed();
+        done
+    }
+
+    fn nanos(&self) -> u64 {
+        let active = self.started.elapsed().saturating_sub(self.paused);
+        u64::try_from(active.as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+/// Count the scan as a unary one is counted: in the process counters, and
+/// as one sample of the node's scan rate.
+fn observe_stream(
+    index: &VectorIndex,
+    summary: &crate::vector::VectorStreamSummary,
+    raises: u64,
+    nanos: u64,
+) {
+    crate::metrics::record_scan(&ScanStats {
+        chunk_calls: summary.units_scanned as u32,
+        candidates_collected: summary.emitted as u64,
+        floor_updates_applied: raises,
+        ..Default::default()
+    });
+    let bytes = summary.rows_scanned as u64 * crate::chunked::index_row_bytes(index);
+    observe_scan(bytes, nanos);
+}
 
 fn execute_stream_scan(
     ctx: &StreamScanCtx,
@@ -503,27 +569,25 @@ fn execute_stream_scan(
     let (options, mut floor_now) =
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
     let mut times = FloorTimes::default();
-    let mut emitted_slots = Vec::new();
+    let mut emitted = EmittedRows::default();
     let inline_identities = ctx
         .start
         .inline_identities
         .then(|| scan_identity_snapshot(guard))
         .transpose()?;
-    let packing = BatchPacking {
-        slot_offset: ctx.slot_offset,
-        parents,
-        identities: inline_identities.as_ref(),
-        include_rerank_candidate: ctx.start.include_rerank_candidate,
-    };
+    let packing = BatchPacking::of(ctx, parents, inline_identities.as_ref());
     let mut own = own_top(index, &ctx.start, parents);
+    let mut clock = KernelClock::start();
     let (pass, held) = first_pass(
         index,
         ctx,
         options,
-        &mut |batch| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted_slots),
+        &mut |batch| clock.pause(|| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted)),
         &mut || times.poll(ctx, &mut floor_now),
     )
     .map_err(|e| Status::invalid_argument(e.to_string()))?;
+    observe_stream(index, &pass.summary, times.raises(), clock.nanos());
+    emitted.settle(own.as_ref());
     let identities = ctx
         .identity_enabled
         .then(|| {
@@ -533,7 +597,7 @@ fn execute_stream_scan(
                 index.len(),
                 allow,
                 ctx.start.include_rerank_candidate,
-                emitted_slots,
+                emitted,
             )
         })
         .transpose()?;

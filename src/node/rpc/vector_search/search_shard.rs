@@ -121,11 +121,7 @@ pub(super) fn prepare_exec_filters(
         &exec.start.geo_filters,
         &exec.geo_regions,
         exec.start.filter.as_ref(),
-        VectorRead {
-            field: Some(&exec.start.vector_field),
-            model: &exec.start.embedding_model,
-            context: exec.start.read_context.as_ref(),
-        },
+        VectorRead::of_shard(&exec.start, exec.slot_offset),
         exec.segment_pruning,
     )?;
     let (geo_columns_known, filter_columns_known) = filter_known_flags(
@@ -149,24 +145,12 @@ pub(super) fn prepare_exec_filters(
 }
 
 fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Status> {
-    let n = {
-        let guard = read_shard(&exec.state);
-        let index = guard.index.as_ref().ok_or_else(|| {
-            Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
-        })?;
-        NodeServiceImpl::validate_start(index, &exec.start)?;
-        index.len()
-    };
-    let parents = NodeServiceImpl::parent_map(&exec.state, exec.slot_offset, n)?;
     let guard = read_shard(&exec.state);
-    let index = guard
-        .index
-        .as_ref()
-        .ok_or_else(|| Status::failed_precondition("shard index disappeared mid-setup"))?;
-    guard.check_stats_epoch(parents.claim.epoch, &parents.claim.incarnation())?;
-    if index.len() != parents.rows.len() {
-        return Err(Status::aborted("shard grew between setup and scan; retry"));
-    }
+    let index = guard.index.as_ref().ok_or_else(|| {
+        Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
+    })?;
+    NodeServiceImpl::validate_start(index, &exec.start)?;
+    let parents = guard.parent_map(exec.slot_offset, index.len())?;
     let filters = prepare_exec_filters(&guard, index.len(), &exec)?;
     let (hits, mut stats) = chunked_topk_collapsed(
         crate::chunked::ChunkedScan {
@@ -306,6 +290,7 @@ async fn enqueue_coalesced_scan(
         vector_field: exec.start.vector_field,
         embedding_model: exec.start.embedding_model,
         read_context: exec.start.read_context,
+        as_of: (exec.start.as_of, exec.slot_offset),
         ready_tx: exec.ready_tx,
         vector: exec.start.vector,
         k: exec.start.k as usize,

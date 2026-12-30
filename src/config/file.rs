@@ -103,10 +103,12 @@ pub(super) struct FileConfig {
     pub(super) max_search_message_mib: Option<usize>,
     pub(super) max_concurrent_streams: Option<u32>,
     pub(super) stream_backlog_mib: Option<u64>,
+    pub(super) result_memory_mib: Option<u64>,
     pub(super) http2_keepalive_ms: Option<u32>,
     pub(super) http2_keepalive_timeout_ms: Option<u32>,
     pub(super) demo_query: Option<bool>,
     pub(super) stream_search: Option<bool>,
+    pub(super) stream_hnsw: Option<bool>,
     pub(super) relay: Option<bool>,
     pub(super) bm25_stream: Option<bool>,
     pub(super) max_k: Option<u32>,
@@ -186,6 +188,7 @@ pub(super) struct FileClusteredTurboVec {
     pub(super) nodes: Option<Vec<String>>,
     pub(super) state: Option<String>,
     pub(super) allow_ephemeral: Option<bool>,
+    pub(super) built_from: Option<Vec<String>>,
 }
 
 /// One `[[shards]]` table in the TOML file.

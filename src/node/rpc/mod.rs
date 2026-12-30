@@ -1,6 +1,7 @@
 //! [`NodeService`] gRPC trait implementation delegating to domain handlers.
 
 mod admin_ingest;
+mod backend_rows;
 mod boolean_agg;
 mod browse_values;
 mod lexical;
@@ -59,6 +60,17 @@ impl NodeService for NodeServiceImpl {
         beside(
             self.rows_coming_back(),
             self.handle_resolve_filter_bitmap(request),
+        )
+        .await
+    }
+
+    async fn check_backend_rows(
+        &self,
+        request: Request<crate::pb::CheckBackendRowsRequest>,
+    ) -> Result<Response<crate::pb::CheckBackendRowsResponse>, Status> {
+        beside(
+            self.rows_coming_back(),
+            self.handle_check_backend_rows(request),
         )
         .await
     }

@@ -2,6 +2,7 @@
 
 use super::CopyRole;
 use super::*;
+use crate::stats_identity::stale_stats_epoch_status;
 
 /// One open `StreamSearch` fan-out: a merged inbound lane plus the
 /// per-shard signal lanes (authoritative stream sender + optional UDP token).
@@ -38,6 +39,8 @@ pub(crate) struct StreamFanout {
     pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
     /// Per shard, the copies it opened and the one answering (`copy_tag.rs`).
     pub(in crate::coordinator) copies: Vec<super::ShardCopies>,
+    /// The memory of the rows collected from it.
+    pub(in crate::coordinator) held: crate::coordinator::ResultHold,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -371,8 +374,11 @@ impl StreamFanout {
 
 /// The error a shard's failure ends the query with. It keeps the code the
 /// failure counts under, so a query that fails is reported for what
-/// stopped it.
+/// stopped it, and says so when the shard's data had moved on.
 pub(crate) fn shard_failure(shard: usize, error: &Status) -> Status {
+    if is_stale_stats(error) {
+        return stale_stats_epoch_status(format_args!("shard {shard} failed: {}", error.message()));
+    }
     let code = crate::query_status::shard_code(error);
     Status::new(code, format!("shard {shard} failed: {error}"))
 }

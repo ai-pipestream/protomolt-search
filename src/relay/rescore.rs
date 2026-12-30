@@ -46,6 +46,7 @@ impl RelayService {
         crate::metrics::timed(Route::VectorRescore, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("VectorRescore", req.as_of.as_ref())?;
             let claim = (
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation[..],
@@ -71,6 +72,7 @@ impl RelayService {
                     expected_stats_epoch: claim.epoch,
                     expected_stats_incarnation: claim.incarnation(),
                     left_out: req.left_out.clone(),
+                    as_of: None,
                 }
             });
             let shares = fan_out(
@@ -114,6 +116,7 @@ impl RelayService {
         crate::metrics::timed(Route::ExactVectorRescore, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("ExactVectorRescore", req.as_of.as_ref())?;
             // The root sends every candidate to every shard and each
             // shard answers for the ids it owns; only a child that owns
             // some is asked for them.
@@ -151,6 +154,7 @@ impl RelayService {
                     expected_stats_epoch: claim.epoch,
                     expected_stats_incarnation: claim.incarnation(),
                     left_out: req.left_out.clone(),
+                    as_of: None,
                     max_logical_bytes: req.max_logical_bytes,
                 }
             });

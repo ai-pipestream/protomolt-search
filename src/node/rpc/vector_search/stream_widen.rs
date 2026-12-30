@@ -12,7 +12,7 @@ use std::sync::Weak;
 
 use tokio::sync::{oneshot, watch};
 
-use super::stream_scan::{batch_response, BatchPacking, FloorTimes, StreamScanCtx};
+use super::stream_scan::{batch_response, BatchPacking, EmittedRows, FloorTimes, StreamScanCtx};
 use crate::hnsw::Resumed;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamUnsettled, StreamWidenBar, StreamWidening};
@@ -308,7 +308,7 @@ impl Waiting {
             include_rerank_candidate: false,
         };
         let mut send = |batch: &VectorStreamBatch<'_>| {
-            let batch = batch_response(batch, &packing, &mut Vec::new());
+            let batch = batch_response(batch, &packing, &mut EmittedRows::default());
             send_queued(&ctx.scan_tx, batch)
         };
         let went = scan

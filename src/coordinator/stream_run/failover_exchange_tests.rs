@@ -17,7 +17,7 @@ fn query(filters: &RequestFilters, k: u32) -> StreamQuery<'_> {
         k,
         initial_floor: None,
         filters,
-        collapse: false,
+        collect: Collect::Rows,
     }
 }
 

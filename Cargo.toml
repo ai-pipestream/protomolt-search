@@ -102,6 +102,11 @@ trial-knobs = []
 # test build of this crate through the dev-dependency on itself below;
 # never on in a serving binary.
 fork-guard = []
+# `NodeAgent::report_disk`, which fixes the disk numbers a node reports: test
+# nodes share one disk, so the plane's choice of target follows whatever else
+# writes there. On in every test build through the dev-dependency on itself
+# below; never on in a serving binary.
+test-disk = []
 # A panic the serving binary can be led to on purpose, for
 # tests/panic_policy.rs: with this feature on, opening a shard panics while
 # PIPESTREAM_PANIC_PROBE is set in the environment. On in every test build
@@ -195,12 +200,12 @@ turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "5a
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
 protomolt-embedder = { path = "crates/protomolt-embedder" }
-# Turns `fork-guard`, `panic-probe` and `trial-knobs` on for the test targets of this
+# Turns `fork-guard`, `panic-probe`, `test-disk` and `trial-knobs` on for the test targets of this
 # crate and for no other build: cargo unifies a self dev-dependency's
 # features into the library the tests link, and `cargo build` of the
 # binaries does not see it. A build that names examples, tests or benches
 # next to a binary in one command does: keep those apart.
-pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "trial-knobs"] }
+pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "test-disk", "trial-knobs"] }
 tokio = { version = "1.49", features = ["macros", "rt-multi-thread", "test-util"] }
 bzip2 = "0.6"
 csv = "1"

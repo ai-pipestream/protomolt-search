@@ -85,8 +85,12 @@ mod stream_single;
 mod stream_top_rows;
 #[path = "hnsw/stream_walk_cost.rs"]
 mod stream_walk_cost;
+#[path = "hnsw/stream_walks.rs"]
+mod stream_walks;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/walks_remembered.rs"]
+mod walks_remembered;
 #[path = "hnsw/widen_replicas.rs"]
 mod widen_replicas;
 #[path = "hnsw/widen_together.rs"]

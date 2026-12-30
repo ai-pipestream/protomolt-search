@@ -52,6 +52,16 @@ pub(super) fn summed_tail_enumerated_rows(summaries: &[StreamSearchSummary]) -> 
     })
 }
 
+/// Sealed segments across the shards that answered, and those skipped.
+pub(super) fn summed_segments(summaries: &[StreamSearchSummary]) -> (u32, u32) {
+    summaries.iter().fold((0, 0), |(total, skipped), summary| {
+        (
+            u32::saturating_add(total, summary.segments_total),
+            u32::saturating_add(skipped, summary.segments_skipped),
+        )
+    })
+}
+
 pub(super) fn summed_patience_stopped(summaries: &[StreamSearchSummary]) -> u32 {
     summaries.iter().fold(0u32, |acc, summary| {
         acc.saturating_add(summary.patience_stopped)

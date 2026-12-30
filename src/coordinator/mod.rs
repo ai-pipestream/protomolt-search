@@ -40,6 +40,8 @@ mod lexical_round;
 mod lexical_round_tests;
 mod lexical_stats;
 mod lexical_stream;
+#[cfg(test)]
+mod lexical_stream_tests;
 mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
@@ -57,6 +59,7 @@ mod request_scope;
 pub(crate) use request_scope::RequestScope;
 mod rerank_candidates;
 mod rescore;
+mod result_memory;
 mod results;
 mod row_hash;
 mod rpc;
@@ -97,6 +100,8 @@ pub(crate) use leaf_clause::{Expansions, LeafClause};
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
+pub(crate) use result_memory::ResultHold;
+pub use result_memory::{ResultMemory, ResultMemoryUse, DEFAULT_RESULT_MEMORY_BYTES};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]
@@ -171,9 +176,12 @@ pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
 pub(crate) use dense_execution::ExactRerankScores;
-pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
-    clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
+    clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
+    DenseScanExecution, DenseTransport,
+};
+pub use dense_execution::{
+    FleetVectorIdentity, BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT,
 };
 pub(crate) use expand_parents::ExpandMerge;
 pub use expand_parents::{ExpandedDocument, ExpandedPage};
@@ -211,6 +219,7 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
+use results::summed_segments;
 use results::{beam_doublings, summed_patience_stopped, widenings_skipped, widest_beam};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
@@ -332,6 +341,8 @@ pub struct CoordinatorServiceImpl {
     /// Serve `SearchService.Search` over the streaming protocol
     /// (`fanout_stream_search`) instead of the per-shard top-k fan-out.
     stream_search: bool,
+    /// Under `stream_search`, stream searches that walk an HNSW graph too.
+    stream_hnsw: bool,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.
@@ -341,6 +352,8 @@ pub struct CoordinatorServiceImpl {
     knobs: Arc<crate::diagnostics::Knobs>,
     /// Hard request-wide logical FP32 row-byte bound for reranking.
     max_rerank_bytes: u64,
+    /// What the streamed searches of this process hold for their rows.
+    result_memory: ResultMemory,
     /// One reusable channel per address, created on first use.
     links: Arc<Mutex<HashMap<String, crate::link::NodeLink>>>,
     /// Whether a channel cache miss may create a network connection. The
@@ -366,6 +379,9 @@ pub struct CoordinatorServiceImpl {
     /// delegate. Final disclosure verifies them again; value fetches require
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
+    /// Every read of the request names the rows of its pinned versions, or
+    /// is refused when they moved: nothing is left to validate at the end.
+    reads_at_pin: bool,
     /// What the shards said of their vector backends at those versions, for
     /// a query that asked beside the version reads.
     backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,
@@ -378,6 +394,9 @@ pub struct CoordinatorServiceImpl {
     clustered_vectors: Option<ClusteredTurboVecBackend>,
     /// The name the clustered collection's vectors are read as.
     clustered_vector_field: String,
+    /// The product shards' rows the clustered backend was built from.
+    #[cfg(feature = "net")]
+    clustered_built_from: Arc<crate::pb::BackendRows>,
     /// The embedding the clustered collection's vectors came from. No
     /// shard sees a clustered read, so the coordinator checks the model.
     clustered_embedding: Option<crate::pb::VectorEmbedding>,

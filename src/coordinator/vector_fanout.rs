@@ -60,6 +60,8 @@ pub(super) struct ShardQueryCtx {
     pub(super) vector_field: Arc<str>,
     pub(super) embedding_model: Arc<str>,
     pub(super) admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
+    /// Per shard, the version of its rows an admitted request reads.
+    pub(super) as_of: Arc<Vec<Option<crate::pb::RowsAsOf>>>,
     pub(super) request_id: Arc<str>,
     pub(super) vector: Arc<Vec<f32>>,
     pub(super) k: u32,
@@ -124,6 +126,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
                 .as_ref()
                 .map(|barrier| barrier.context(shard as usize))
                 .transpose()?,
+            as_of: ctx.as_of.get(shard as usize).cloned().flatten(),
             request_id: ctx.request_id.to_string(),
             k: ctx.k,
             vector: ctx.vector.as_ref().clone(),
@@ -389,11 +392,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<FanoutResult, Status> {
         self.check_vector_scan(filters, false)?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_search(request_id, vector, k, tie_complete, filters)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.fanout_search(request_id, vector, k, tie_complete, filters))
+                .await;
         }
         let ask = VectorAsk {
             request_id,

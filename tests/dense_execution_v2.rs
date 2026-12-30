@@ -11,7 +11,7 @@ use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::exact_vectors::dot;
-use pipestream_search::harness::seeded_index;
+use pipestream_search::harness::{sealed_backend_rows_at, seeded_index};
 use pipestream_search::hnsw::{HnswConfig, HnswIndex, HNSW};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
