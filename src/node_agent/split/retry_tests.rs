@@ -129,12 +129,17 @@ pub(in crate::node_agent) async fn copied(
 
 /// Give the shard at `addr` the image of the one at `from`, as an operator does.
 pub(in crate::node_agent) async fn install_from(addr: &str, from: &str) {
+    try_to_install(addr, from).await.unwrap();
+}
+
+pub(in crate::node_agent) async fn try_to_install(addr: &str, from: &str) -> Result<(), Status> {
     let request = InstallSnapshotFromRequest {
         source: Some(Source::PeerAddr(from.to_string())),
         ..Default::default()
     };
-    let mut client = client_of(addr).await.unwrap();
-    client.install_snapshot_from(request).await.unwrap();
+    let mut client = client_of(addr).await?;
+    client.install_snapshot_from(request).await?;
+    Ok(())
 }
 
 /// Give the shard at `addr` the rows of `s0`, all on disk.

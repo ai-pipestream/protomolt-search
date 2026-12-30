@@ -1,6 +1,11 @@
 //! Inbound repository snapshot staging, validation, and segment catalog cutover.
 
+#[cfg(feature = "net")]
+use crate::node::GivenBy;
 use crate::node::*;
+#[cfg(feature = "net")]
+use crate::pb::install_snapshot_from_request::Source;
+use crate::pb::InstallSnapshotFromRequest;
 
 #[path = "segment_cutover.rs"]
 mod segment_cutover;
@@ -14,25 +19,55 @@ pub(in crate::node) use swap::end_interrupted_install;
 use segment_prepare::{PreparedSegments, SegmentPaths};
 
 /// What the shard is once it has the rows of an image.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) enum Becomes {
     /// A copy of the shard that the image is from.
     #[cfg(feature = "net")]
     ACopy,
-    /// The shard that it was, with the rows that somebody wants it to have from now
-    /// on, unless it had none: then it is that of the image, as after a disk was
-    /// lost and the image is its backup.
-    TheSame,
+    /// The shard that it was, with the rows that an operator wants it to have from now
+    /// on ([`NodeServiceImpl::first_log_with`]).
+    TheSame(#[cfg(feature = "net")] GivenBy),
 }
 
 impl Becomes {
+    /// What an operator wants with `request`.
+    pub(in crate::node) fn with(request: &InstallSnapshotFromRequest) -> Self {
+        #[cfg(not(feature = "net"))]
+        let _ = request;
+        Becomes::TheSame(
+            #[cfg(feature = "net")]
+            GivenBy {
+                peer: match &request.source {
+                    Some(Source::PeerAddr(peer)) => Some(peer.clone()),
+                    _ => None,
+                },
+                accepts_loss: request.accept_record_loss,
+            },
+        )
+    }
+
+    /// [`Self::TheSame`] with an image of which nobody says more.
+    fn the_same() -> Self {
+        Becomes::TheSame(
+            #[cfg(feature = "net")]
+            GivenBy::default(),
+        )
+    }
+
     /// The first log that the shard names from now on (`WalManifest::first_log_id`).
-    fn first_log_id(self, guard: &ShardState, image: &RepositoryManifest) -> String {
-        match (self, guard.wal.as_ref()) {
-            (Becomes::TheSame, Some(wal)) if physical_rows(guard) > 0 => {
-                wal.first_log_id().to_string()
-            }
-            _ => image.wal_first_log_id.clone(),
+    fn first_log_id(
+        &self,
+        node: &NodeServiceImpl,
+        guard: &ShardState,
+        image: &RepositoryManifest,
+    ) -> Result<String, Status> {
+        match self {
+            #[cfg(feature = "net")]
+            Becomes::ACopy => Ok(image.wal_first_log_id.clone()),
+            #[cfg(feature = "net")]
+            Becomes::TheSame(given) => node.first_log_with(guard, image, given),
+            #[cfg(not(feature = "net"))]
+            Becomes::TheSame() => node.first_log_with(guard, image),
         }
     }
 }
@@ -94,7 +129,7 @@ impl NodeServiceImpl {
         manifest: &RepositoryManifest,
     ) -> Result<InstallSnapshotResponse, Status> {
         self.check_staged_repository(tmp_dir, manifest)?;
-        self.apply_segment_snapshot(tmp_dir, manifest, Becomes::TheSame)
+        self.apply_segment_snapshot(tmp_dir, manifest, Becomes::the_same())
     }
 
     /// Refuse a staged repository with a size or digest mismatch, or one of
@@ -168,7 +203,7 @@ impl NodeServiceImpl {
         check_pending_compaction(&guard)?;
         self.check_no_stranded_marker(&guard)?;
         prepared.check_provider(&guard)?;
-        let first_log_id = becomes.first_log_id(&guard, manifest);
+        let first_log_id = becomes.first_log_id(self, &guard, manifest)?;
         let root = segments_root(path);
         let (num_vectors, num_documents) =
             crate::segments::SegmentCatalog::with_generation_lock(&root, || {

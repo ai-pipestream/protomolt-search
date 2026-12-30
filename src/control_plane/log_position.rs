@@ -6,6 +6,12 @@ use serde::{Deserialize, Serialize};
 use crate::pb::LogPosition;
 use crate::wal::MadeFrom;
 
+/// Whether a copy at `position` has every record that one at `other` has, as far as
+/// the two positions tell.
+pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
+    StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
+}
+
 /// A WAL position: comparable only within one log, named by its random
 /// identity, and with the log that a compaction made that one from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -17,9 +23,6 @@ pub(super) struct StoredLogPosition {
     /// The log that a compaction made this one from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) made_from: Option<MadeFrom>,
-    /// The first log of the shard, or nothing if nobody knows it.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub(super) first_log_id: String,
 }
 
 impl StoredLogPosition {
@@ -86,7 +89,6 @@ impl From<LogPosition> for StoredLogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.and_then(MadeFrom::stated),
-            first_log_id: position.first_log_id,
         }
     }
 }
@@ -98,7 +100,6 @@ impl From<StoredLogPosition> for LogPosition {
             wal_generation: position.wal_generation,
             clock: position.clock,
             made_from: position.made_from.map(Into::into),
-            first_log_id: position.first_log_id,
         }
     }
 }

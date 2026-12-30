@@ -330,7 +330,7 @@ A node opens a configured shard with what is on its disk. When the disk is new,
 or not mounted, that is nothing, and the shard begins anew. It must not stand
 for the one that the cluster has: searches would find nothing, and the good
 copies would take their rows from it. So every shard names the first log that
-it ever had (`wal_first_log_id` in health, `LogPosition.first_log_id` in a
+it ever had (`wal_first_log_id` in health, `ShardReplicaState.first_log_id` in a
 report), which a restart and a compaction leave as it is and which a copy takes
 over with the image.
 
@@ -340,22 +340,39 @@ over with the image.
   with `FAILED_PRECONDITION`. The rules above hold: a primary stays the primary,
   because its files can be on a disk that is not mounted. Searches go to a copy
   on another node, and writes fail.
+- A new shard is one of which the plane has no copy at all. It opens with the first
+  report, without an operator. Until then it is closed, and takes no image either.
+- The plane can have lost its records together with the disk. That it knows the new
+  shard then proves nothing: as soon as a copy with rows and another first log is
+  reported by another node, the shard closes, and `refused_actions` asks for
+  `ForcePromoteReplica`. A copy whose node is slow to report leaves a time in which
+  the new shard is open, because nothing tells it from the first one of a new
+  cluster. Rows that it takes until then stay on its disk, and the operator decides
+  which of the two copies counts.
 - A copy refuses the image of a shard that began with another log than its own.
 
 If the disk was not mounted, mount it and start the node again. If the files are
-lost, there are two ways:
+lost, there are three ways:
 
-- Call `InstallSnapshotFrom` on the closed shard with another copy or a backup. The
-  image brings the name of the first log with it, and the shard opens with the next
-  report.
+- Call `InstallSnapshotFrom` on the closed shard with another copy or a backup, also
+  while it is the primary. The image must have every record that the plane knows of:
+  it is that of a ready copy which has read as far as every other one, or it is from
+  the log that the primary last reported and reaches that place. The shard opens with
+  the next report. Any other image is refused with what it lacks. With
+  `accept_record_loss` the shard takes that one as well, unless another node has a
+  copy.
+- Make a copy on another node the primary with `ForcePromoteReplica`. The shard here
+  stays closed until it gets the image of that one.
 - Run `give-up-copy` for it on its node. A copy on another node that has every row
   takes over, and the shard here stays closed until it gets an image. When no other
-  node has a copy, it goes on as an empty shard.
+  node has a copy, it goes on as an empty shard. That one is open and takes no image.
+  If a backup turns up later, stop the node, move the files of the empty shard away,
+  start it, and install the backup with `accept_record_loss`.
 
 A shard that had rows before its first log, like one that was built from files,
 names none. When such a shard comes back without its files it does name one, and
 is closed as well. A node cannot tell when only the log of a shard is lost, or when
-an old backup is in its place.
+an older copy of its files is in its place.
 
 ### Upgrade order
 
@@ -551,7 +568,9 @@ turn (`follow_turn`).
 An image goes over a copy that follows, in its present turn, or by hand. One that
 leads refuses `InstallSnapshotFrom`: its rows can be the only copy of what clients
 wrote. Drain the node, or make another copy the primary with
-`ForcePromoteReplica`, and install the image on this one after it follows.
+`ForcePromoteReplica`, and install the image on this one after it follows. A shard
+that is closed because its node lost the files has no such rows and takes an image
+that brings them back (see "A configured shard that begins anew").
 
 When the opening cuts a catch-up off, the cursor can stay behind what the copy has
 applied. The agent writes down the log the copy followed (its identity and

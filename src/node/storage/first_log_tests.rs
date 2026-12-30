@@ -28,6 +28,29 @@ fn names(source: &NodeServiceImpl, rows: u64, becomes: Becomes) -> (String, Stri
     (before, after)
 }
 
+/// Without rows, too, a shard that its node knows to be the right one is still that.
+#[test]
+fn a_new_shard_that_is_the_right_one_keeps_its_first_log() {
+    let config = shard_config("first-log-of-another", 0);
+    let source = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let own = shard_config("first-log-known", 0);
+    let node = NodeServiceImpl::open(own.clone(), None).unwrap();
+    let becomes_another = || node.becomes_that_of_an_image(&read_shard(&node.state));
+    assert!(becomes_another());
+    // The name that somebody read before an image came.
+    assert!(!node.is_the_one(&source.first_log_id()) && becomes_another());
+    assert!(node.is_the_one(&node.first_log_id()) && !becomes_another());
+    node.close_for(None);
+    assert!(!becomes_another());
+    // Closed as one that began anew.
+    node.close_for(Some("it has no files".into()));
+    node.close_for(None);
+    assert!(becomes_another());
+    drop((source, node));
+    remove_shard(&config);
+    remove_shard(&own);
+}
+
 /// A copy is the shard whose rows it has. Rows that somebody gives a shard do not make
 /// it another one, or its good copies would refuse them. But a shard without rows,
 /// like one whose disk was lost, is that of the image.
@@ -39,13 +62,14 @@ fn a_shard_names_the_first_log_of_its_image() {
     source.flush_index().unwrap();
     let of_the_image = source.first_log_id();
     assert!(!of_the_image.is_empty());
+    let the_same = || Becomes::TheSame(Default::default());
     for (rows, becomes, takes_it) in [
         (0, Becomes::ACopy, true),
         (2, Becomes::ACopy, true),
-        (0, Becomes::TheSame, true),
-        (2, Becomes::TheSame, false),
+        (0, the_same(), true),
+        (2, the_same(), false),
     ] {
-        let (before, after) = names(&source, rows, becomes);
+        let (before, after) = names(&source, rows, becomes.clone());
         assert!(!before.is_empty() && before != of_the_image);
         let expected = if takes_it { &of_the_image } else { &before };
         assert_eq!(&after, expected, "{rows} {becomes:?}");

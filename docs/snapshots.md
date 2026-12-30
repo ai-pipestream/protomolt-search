@@ -39,8 +39,8 @@ format 1) records:
   identity of the log that clock counts in (empty exactly when
   `wal_clocked` is false);
 - `wal_first_log_id`, when it is known: the first log of the exported shard.
-  A shard without rows that gets the image names it from then on, and one that
-  has rows keeps its own;
+  A shard without rows that gets the image names it from then on, unless the
+  control plane knows it already. That one, and one that has rows, keeps its own;
 - `unsealed_rows`, when there are any: how many rows of the shard the image
   lacks, because one of them has a document and still waits for its vector;
 - `artifacts`: each file's repository-relative path, byte size, and
@@ -82,7 +82,7 @@ is specific to a filesystem, which is what the HTTP source is for.
 ## Installing from a repository
 
 `NodeService.InstallSnapshotFrom(source, expected_manifest_sha256?,
-bearer_token?)` takes one of three sources:
+bearer_token?, accept_record_loss?)` takes one of three sources:
 
 | source | what the node does |
 |---|---|

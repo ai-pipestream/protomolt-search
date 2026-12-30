@@ -168,6 +168,7 @@ fn wanted_copies<'a>(
             closed_for: 0,
             asks_to_close_for: 0,
             removed: false,
+            first_log_id: String::new(),
             ..primary.clone()
         })
     };

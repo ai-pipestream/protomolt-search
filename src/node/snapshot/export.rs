@@ -169,6 +169,12 @@ fn copy_sources(
     Ok((artifacts, bytes))
 }
 
+/// Whether the shard has no row and an empty log, which is its first one.
+pub(in crate::node) fn has_only_begun(guard: &ShardState) -> bool {
+    let begins = |wal: &WalWriter| !wal.first_log_id().is_empty() && wal.high_watermark() == 0;
+    guard.wal.as_ref().is_some_and(begins) && physical_rows(guard) == 0
+}
+
 impl NodeServiceImpl {
     /// The analyzer that the rows name for each text field, in field-table
     /// order: `None` for a field that has text and no name for its analyzer,
@@ -211,9 +217,7 @@ impl NodeServiceImpl {
 
     /// Whether the shard has only just begun, without a row and with an empty log.
     pub fn is_new(&self) -> bool {
-        let guard = read_shard(&self.state);
-        let begins = |wal: &WalWriter| !wal.first_log_id().is_empty() && wal.high_watermark() == 0;
-        guard.wal.as_ref().is_some_and(begins) && physical_rows(&guard) == 0
+        has_only_begun(&read_shard(&self.state))
     }
 
     /// Export a consistent snapshot: flush, copy the sealed rows into

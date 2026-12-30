@@ -90,7 +90,6 @@ fn replica_state(
             clock: rows,
             log_id: "log-a".into(),
             made_from: None,
-            first_log_id: String::new(),
         }),
         ..Default::default()
     }
@@ -225,7 +224,6 @@ fn action_output(
             clock: rows,
             log_id: format!("log-{shard_id}"),
             made_from: None,
-            first_log_id: String::new(),
         }),
         ..Default::default()
     }

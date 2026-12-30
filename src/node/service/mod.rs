@@ -9,6 +9,8 @@ mod closed;
 mod fence;
 mod grants;
 mod hand_over;
+#[cfg(feature = "net")]
+mod lacks;
 mod layout_diagnostics;
 mod open;
 
@@ -16,6 +18,8 @@ pub use self::closed::WhileOpen;
 pub(in crate::node) use self::fence::Brings;
 pub use self::grants::{HostTime, WriteGrants};
 pub use self::hand_over::Closing;
+#[cfg(feature = "net")]
+pub(crate) use self::lacks::{GivenBy, Lacks};
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]

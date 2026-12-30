@@ -49,6 +49,8 @@ pub use self::scan::{
     SCAN_WINDOW_MS, SCAN_WINDOW_SAMPLES,
 };
 pub use self::service::{Closing, NodeServiceImpl, WhileOpen};
+#[cfg(feature = "net")]
+pub(crate) use self::service::{GivenBy, Lacks};
 pub use self::service::{HostTime, WriteGrants};
 pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;

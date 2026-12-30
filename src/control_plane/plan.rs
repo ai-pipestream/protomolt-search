@@ -146,6 +146,7 @@ impl DurableControlPlane {
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
                 log_position: replica.log_position.clone().map(Into::into),
+                first_log_id: replica.first_log_id.clone(),
                 closed: replica.closed.clone(),
                 closed_for: replica.closed_for,
                 asks_to_close_for: replica.asks_to_close_for,

@@ -147,6 +147,9 @@ pub(super) struct StoredReplica {
     /// copy stated no position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) log_position: Option<StoredLogPosition>,
+    /// The first log of the shard that this is a copy of; empty when nobody knows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) first_log_id: String,
     /// Whether the node has reported or made the copy since it registered last,
     /// and since a removal of it was last called off. Before that, the node can
     /// have another disk, or have removed the copy.

@@ -99,8 +99,10 @@ impl NodeServiceImpl {
         request: Request<InstallSnapshotFromRequest>,
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
-            let image = self.stage_image(request.into_inner()).await?;
-            let installed = self.install_image(image, Becomes::TheSame, None).await;
+            let request = request.into_inner();
+            let becomes = Becomes::with(&request);
+            let image = self.stage_image(request).await?;
+            let installed = self.install_image(image, becomes, None).await;
             installed.map(Response::new)
         })
         .await

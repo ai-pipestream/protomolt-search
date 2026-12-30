@@ -8,7 +8,8 @@ use tonic::Code;
 use super::lifecycle_tests::channel_to;
 use super::moves_tests::lose;
 use super::split::retry_tests::{
-    add_rows, agent_with, directory, filled, install_from, load, shard_config, ROWS,
+    add_rows, agent_with, directory, empty, filled, install_from, load, shard_config,
+    try_to_install, ROWS,
 };
 use super::{closed_tests::over, host::node_health, wait_for_the_plan, NodeAgent, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
@@ -16,23 +17,28 @@ use crate::node::NodeServiceImpl;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    AddDocumentsRequest, ClusterPlan, CompactShardRequest, HealthResponse, LogPosition,
-    ReconcileClusterRequest, ReportShardRequest, ShardReplicaRole, ShardReplicaState,
+    AddDocumentsRequest, ClusterPlan, CompactShardRequest, HealthResponse, ReconcileClusterRequest,
+    ReportShardRequest, ShardReplicaRole, ShardReplicaState,
 };
 
-const CLOSED: &str = "began it anew, without the rows that the control plane knows of";
+const CLOSED: &str = "without the rows that the control plane knows of";
 
 /// `a` has the shard, and `c` its copy if there is one.
-struct Pair {
-    dir: PathBuf,
-    plane: Channel,
-    clock: DurableControlPlane,
-    a: NodeAgent,
-    c: NodeAgent,
+pub(super) struct Pair {
+    pub(super) dir: PathBuf,
+    pub(super) plane: Channel,
+    pub(super) clock: DurableControlPlane,
+    pub(super) a: NodeAgent,
+    pub(super) c: NodeAgent,
 }
 
 /// `node`, which has the shard from its configuration, at `addr`.
-fn configured(dir: PathBuf, plane: &Channel, node: NodeServiceImpl, addr: String) -> NodeAgent {
+pub(super) fn configured(
+    dir: PathBuf,
+    plane: &Channel,
+    node: NodeServiceImpl,
+    addr: String,
+) -> NodeAgent {
     let shard = ServedShard::configured("s0", node, addr, Some((0, u64::MAX)));
     let a = agent_with(&dir, "a", "http://plane", vec![shard]);
     *a.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane.clone()));
@@ -41,8 +47,20 @@ fn configured(dir: PathBuf, plane: &Channel, node: NodeServiceImpl, addr: String
 
 impl Pair {
     /// `copies` counts that of `a`.
-    async fn new(name: &str, copies: usize) -> Self {
+    pub(super) async fn new(name: &str, copies: usize) -> Self {
         let dir = directory(&format!("empty-start-{name}"));
+        let (node, addr, _) = filled(dir.join("source")).await;
+        Self::of(dir, copies, node, addr, ROWS).await
+    }
+
+    /// With the shard `node` at `addr`, which has `rows` rows.
+    async fn of(
+        dir: PathBuf,
+        copies: usize,
+        node: NodeServiceImpl,
+        addr: String,
+        rows: u64,
+    ) -> Self {
         let clock = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: copies,
             split_rows: u64::MAX,
@@ -52,7 +70,6 @@ impl Pair {
         })
         .with_a_still_clock();
         let plane = channel_to(ClusterControlService::new(clock.clone()).into_server(1 << 20));
-        let (node, addr, _) = filled(dir.join("source")).await;
         let a = configured(dir.join("a"), &plane, node, addr);
         let c = agent_with(&dir.join("c"), "c", "http://plane", Vec::new());
         let c = over(plane.clone(), c.inner.config.clone());
@@ -72,7 +89,7 @@ impl Pair {
         it.a.report_all().await.unwrap();
         if copies > 1 {
             it.c.run_once().await.unwrap();
-            assert_eq!(it.rows_of_c().await, ROWS);
+            assert_eq!(it.rows_of_c().await, rows);
         }
         it
     }
@@ -85,7 +102,7 @@ impl Pair {
     }
 
     /// `a` starts again with the files of the shard at `index`.
-    async fn starts_again(&self, index: &str) -> NodeAgent {
+    pub(super) async fn starts_again(&self, index: &str) -> NodeAgent {
         let config = shard_config(Some(self.dir.join(index)));
         let node = NodeServiceImpl::open(config, None).unwrap();
         let (addr, _) = crate::harness::serve_node(node.clone()).await;
@@ -95,7 +112,7 @@ impl Pair {
         a
     }
 
-    async fn rows_of_c(&self) -> u64 {
+    pub(super) async fn rows_of_c(&self) -> u64 {
         let addr = self.c.shard_addr("s0").unwrap();
         node_health(&addr, Default::default())
             .await
@@ -103,24 +120,24 @@ impl Pair {
             .bm25_docs
     }
 
-    async fn record_of(&self, node_id: &str) -> ShardReplicaState {
+    pub(super) async fn record_of(&self, node_id: &str) -> ShardReplicaState {
         let copies = self.c.plan().await.unwrap().replicas;
         let copy = copies.into_iter().find(|copy| copy.node_id == node_id);
         copy.unwrap()
     }
 
-    fn end(self) {
+    pub(super) fn end(self) {
         self.c.stop();
         std::fs::remove_dir_all(&self.dir).unwrap();
     }
 }
 
-async fn writes_to(a: &NodeAgent, row: &str) -> Result<(), tonic::Status> {
+pub(super) async fn writes_to(a: &NodeAgent, row: &str) -> Result<(), tonic::Status> {
     load(&a.shard_addr("s0").unwrap(), &[row.to_string()]).await
 }
 
 /// No call gets an answer that looks like that of an empty shard.
-async fn assert_closed(a: &NodeAgent) {
+pub(super) async fn assert_closed(a: &NodeAgent) {
     let refused = writes_to(a, "of a client").await.unwrap_err();
     let health = node_health(&a.shard_addr("s0").unwrap(), Default::default())
         .await
@@ -175,7 +192,7 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     let mut report = again.replica_state(&empty, &as_new).await.unwrap().unwrap();
     assert!(report.ready && report.rows == 1, "{report:?}");
     // One that does not know which log it began with.
-    report.log_position.as_mut().unwrap().first_log_id.clear();
+    report.first_log_id.clear();
     let report = ReportShardRequest {
         node_id: "a".into(),
         lease_token: again.lease().unwrap().lease_token,
@@ -214,25 +231,45 @@ async fn a_shard_with_its_files_goes_on() {
     it.end();
 }
 
-/// The operator brings the rows back, from the copy or from a backup.
+/// An operator loads a new shard with a backup of another one before its node has read
+/// that it leads. The plane knows the shard already, and so does its copy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_image_opens_a_shard_that_began_anew() {
-    let it = Pair::new("repaired", 2).await;
-    let again = it.starts_again("empty").await;
-    again.report_all().await.unwrap();
-    assert_closed(&again).await;
-    let addr = again.shard_addr("s0").unwrap();
-    install_from(&addr, &it.c.shard_addr("s0").unwrap()).await;
-    again.report_all().await.unwrap();
-    let a = it.record_of("a").await;
-    assert!(a.ready && a.closed.is_empty(), "{a:?}");
-    assert_eq!(
-        node_health(&addr, Default::default())
-            .await
-            .unwrap()
-            .bm25_docs,
-        ROWS
-    );
+async fn a_new_shard_that_gets_a_backup_goes_on() {
+    for copies in [1, 2] {
+        let dir = directory(&format!("empty-start-loaded-{copies}"));
+        let (_, backup, _other) = filled(dir.join("other")).await;
+        let (node, addr, _) = empty(dir.join("source")).await;
+        let first_log_id = node.first_log_id();
+        let it = Pair::of(dir, copies, node.clone(), addr.clone(), 0).await;
+        for _ in 0..2 {
+            install_from(&addr, &backup).await;
+            for _ in 0..2 {
+                it.a.report_all().await.unwrap();
+                let a = it.record_of("a").await;
+                assert!(a.ready && a.closed.is_empty() && a.rows == ROWS, "{a:?}");
+                if copies > 1 {
+                    it.c.run_once().await.unwrap();
+                    assert_eq!(it.rows_of_c().await, ROWS);
+                }
+            }
+            assert_eq!(node.first_log_id(), first_log_id);
+        }
+        it.end();
+    }
+}
+
+/// An operator gives the copy a backup, and it goes on as the copy that it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_without_rows_keeps_its_name_when_it_gets_a_backup() {
+    let dir = directory("empty-start-placed");
+    let (_, backup, _other) = filled(dir.join("other")).await;
+    let (node, addr, _) = empty(dir.join("source")).await;
+    let first_log_id = node.first_log_id();
+    let it = Pair::of(dir, 2, node, addr, 0).await;
+    it.c.report_all().await.unwrap();
+    install_from(&it.c.shard_addr("s0").unwrap(), &backup).await;
+    let copy = it.c.served("s0").unwrap();
+    assert_eq!(copy.node.first_log_id(), first_log_id);
     it.end();
 }
 
@@ -293,10 +330,7 @@ async fn a_shard_that_is_well_again_is_not_given_up_any_more() {
     let copy_on = |node_id: &str| ShardReplicaState {
         shard_id: "s0".into(),
         node_id: node_id.into(),
-        log_position: Some(LogPosition {
-            first_log_id: first_log_id.clone(),
-            ..Default::default()
-        }),
+        first_log_id: first_log_id.clone(),
         ..Default::default()
     };
     let health = HealthResponse {
@@ -321,9 +355,7 @@ async fn a_shard_that_is_well_again_is_not_given_up_any_more() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_a_copy_with_other_rows_closes_a_shard() {
     let dir = directory("other-rows");
-    let (node, addr, _server) = filled(dir.join("source")).await;
     let a = agent_with(&dir, "a", "http://plane", Vec::new());
-    let shard = ServedShard::configured("s0", node.clone(), addr, None);
     for (own, known, removed, is_closed) in [
         ("one", "one", false, false),
         ("one", "another", false, true),
@@ -336,24 +368,17 @@ async fn only_a_copy_with_other_rows_closes_a_shard() {
             shard_id: "s0".into(),
             node_id: "c".into(),
             removed,
-            log_position: Some(LogPosition {
-                first_log_id: known.into(),
-                ..Default::default()
-            }),
+            first_log_id: known.into(),
+            rows: ROWS,
             ..Default::default()
         };
         let plan = ClusterPlan {
             replicas: vec![copy],
             ..Default::default()
         };
-        let health = HealthResponse {
-            wal_first_log_id: own.into(),
-            ..Default::default()
-        };
+        let lacks = a.begun_anew("s0", &plan, own).unwrap();
         let case = format!("{own:?} beside {known:?}, removed: {removed}");
-        let closed = a.close_if_begun_anew(&shard, &plan, &health).unwrap();
-        assert_eq!(closed, is_closed, "{case}");
-        assert_eq!(node.closed_for().is_some(), is_closed, "{case}");
+        assert_eq!(lacks.is_some(), is_closed, "{case}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -408,6 +433,7 @@ async fn a_new_shard_waits_for_the_plan() {
         wait_for_the_plan("s0", range, &node);
         node
     };
+    let source = it.a.shard_addr("s0").unwrap();
     let whole = Some((0, u64::MAX));
     assert_eq!(opened("source", whole).closed_for(), None, "it has rows");
     // The plane does not know such a shard.
@@ -420,6 +446,10 @@ async fn a_new_shard_waits_for_the_plan() {
             .await
             .unwrap_err()
             .contains(why));
+        // Whether the shard would be that of the image depends on the answer.
+        let refused = try_to_install(&addr, &source).await.unwrap_err();
+        assert_eq!(refused.code(), Code::Unavailable);
+        assert!(refused.message().contains(why), "{refused}");
         let dir = it.dir.join(format!("agent-{index}"));
         let a = configured(dir, plane, node.clone(), addr);
         a.register().await.unwrap();

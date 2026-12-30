@@ -5,6 +5,8 @@ use std::sync::RwLockWriteGuard;
 
 use super::grants::WriteGrants;
 use super::hand_over::HandsOver;
+#[cfg(feature = "net")]
+use crate::node::snapshot::has_only_begun;
 use crate::node::*;
 use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
 
@@ -121,6 +123,12 @@ impl IngestFences {
     /// stream and hands on what it brings. Nobody does that for a replica, and
     /// its primary never gets the rows.
     fn check_as_copy(&self, brings: Brings) -> Result<(), Status> {
+        // Nothing of a client is lost with the rows of a closed shard, and only an image
+        // of an operator brings them back, whatever role it has.
+        let is_closed = |fence: &IngestFence| matches!(fence.lets_in, LetsIn::Image);
+        if matches!(brings, Brings::Image(None)) && self.raised.as_ref().is_some_and(is_closed) {
+            return Ok(());
+        }
         let follows = match brings {
             Brings::OwnLog => return Ok(()),
             Brings::Replay(turn) => return self.role.check_replay(turn),
@@ -404,6 +412,20 @@ impl NodeServiceImpl {
         let raised = fences.raised.map(|fence| fence.reason);
         let moves = fences.hands_over.map(|it| it.reason().clone());
         raised.or(fences.copy.into_iter().next()).or(moves)
+    }
+
+    /// Refuse an image for a closed shard that leads and has taken anything since it
+    /// began.
+    #[cfg(feature = "net")]
+    pub(in crate::node) fn check_no_row_of_clients(
+        &self,
+        guard: &ShardState,
+    ) -> Result<(), Status> {
+        let role = self.ingest_fence.borrow().role;
+        match role {
+            Role::Leads(_) if !has_only_begun(guard) => role.check_image(None),
+            _ => Ok(()),
+        }
     }
 
     /// Refuse to rewrite a fenced shard.

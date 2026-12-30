@@ -2650,6 +2650,12 @@ message InstallSnapshotFromRequest {
   // Sent as `Authorization: Bearer <token>` on every request of the
   // `url` source; ignored by the other sources.
   string bearer_token = 5;
+  // Only for a shard that is closed because its node lost the files. Such a shard
+  // takes an image that has all that the control plane knows of its rows. Any other
+  // is refused with what it lacks, unless this gives those records up, as in
+  // ForcePromoteReplicaRequest. It is refused all the same while another node has a
+  // copy.
+  bool accept_record_loss = 6;
 }
 
 // Client-facing search request.
@@ -8164,6 +8170,11 @@ message ShardReplicaState {
   // for never sets it. Only a given-up primary lets the furthest replica in its
   // log take over without ForcePromoteReplica.
   bool given_up = 24;
+  // The first log of the shard that the copy is one of (HealthResponse
+  // wal_first_log_id). Empty while the copy waits for its first image, and when
+  // nobody knows it. Two copies that name different ones are not of one shard: a
+  // node lost its disk and began the shard anew.
+  string first_log_id = 25;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only
@@ -8184,8 +8195,6 @@ message LogPosition {
   // wal_made_from). With it a position in the one shows whether it lacks a
   // row that a position in the other has.
   LogOrigin made_from = 4;
-  // The first log of the shard (HealthResponse wal_first_log_id).
-  string first_log_id = 5;
 }
 
 message ReportShardRequest {

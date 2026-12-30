@@ -188,6 +188,7 @@ impl NodeAgent {
             tombstones: health.deleted_docs,
             collection: self.inner.config.collection.clone(),
             log_position,
+            first_log_id: first_log_id_of(shard, &health),
             closed: String::new(),
             closed_for: self.closed_for(shard),
             asks_to_close_for: shard
@@ -217,6 +218,14 @@ impl NodeAgent {
     }
 }
 
+/// Which shard the copy is one of. Before its first image it is one of none.
+fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> String {
+    match &shard.placed {
+        Some(placed) if !placed.installed => String::new(),
+        _ => health.wal_first_log_id.clone(),
+    }
+}
+
 /// How far the copy's log reaches. A primary states its own log tip; a
 /// placed replica the primary position its catch-up has applied through. A
 /// configured copy the plane made a replica follows no primary yet, so it
@@ -234,7 +243,6 @@ pub(super) fn log_position_of(
             clock: health.wal_high_watermark,
             log_id: health.wal_log_id.clone(),
             made_from: health.wal_made_from.clone(),
-            first_log_id: health.wal_first_log_id.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
@@ -243,6 +251,5 @@ pub(super) fn log_position_of(
         clock: placed.cursor_clock,
         log_id: placed.cursor_log.clone(),
         made_from: placed.cursor_log_made_from.clone().map(Into::into),
-        first_log_id: health.wal_first_log_id.clone(),
     })
 }

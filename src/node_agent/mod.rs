@@ -73,6 +73,8 @@ mod lease;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod lost_rows_tests;
 pub(crate) mod moves;
 #[cfg(test)]
 mod moves_given_up_tests;
