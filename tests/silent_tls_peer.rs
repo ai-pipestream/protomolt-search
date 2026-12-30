@@ -94,7 +94,7 @@ impl Gate {
                 let late = Duration::from_millis(late.load(Ordering::SeqCst));
                 let less = |left: usize| left.checked_sub(1);
                 if left
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, less)
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, less)
                     .is_ok()
                 {
                     held.push(from);

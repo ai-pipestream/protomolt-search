@@ -105,7 +105,11 @@ pub(super) fn none_caught_up(
 }
 
 /// One replica's position against the primary's last reported one.
-fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_rows: u64) -> String {
+pub(super) fn describe_lag(
+    replica: &StoredReplica,
+    target: &StoredLogPosition,
+    primary_rows: u64,
+) -> String {
     let node = &replica.node_id;
     let compacted = |position| Some((position, target.compaction_of(position)?));
     if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
@@ -119,7 +123,7 @@ fn describe_lag(replica: &StoredReplica, target: &StoredLogPosition, primary_row
     }
     match &replica.log_position {
         None => format!("node {node:?} stated no position"),
-        Some(position) if !position.same_log(target) => format!(
+        Some(position) if !position.same_clocks(target) => format!(
             "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
              generation {}: not comparable",
             position.log_id, position.wal_generation, target.log_id, target.wal_generation

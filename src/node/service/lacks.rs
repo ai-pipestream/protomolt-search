@@ -213,6 +213,15 @@ fn lacks_of(image: &RepositoryManifest, copy: &ShardReplicaState) -> Option<Stri
         clock: image.wal_high_watermark,
         log_id: image.wal_log_id.clone(),
         made_from: None,
+        // The image stands in its log under the names it had before restarts,
+        // and has every record of the logs its source had taken in.
+        earlier: image
+            .wal_earlier_logs
+            .iter()
+            .cloned()
+            .map(Into::into)
+            .collect(),
+        took_in: image.wal_took_in.iter().cloned().map(Into::into).collect(),
     };
     let known = copy.log_position.as_ref();
     let had = format!(

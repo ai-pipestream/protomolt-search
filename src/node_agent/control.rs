@@ -245,6 +245,8 @@ pub(super) fn log_position_of(
             clock: health.wal_high_watermark,
             log_id: health.wal_log_id.clone(),
             made_from: health.wal_made_from.clone(),
+            earlier: health.wal_earlier_logs.clone(),
+            took_in: health.wal_took_in.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;

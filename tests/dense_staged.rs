@@ -5,6 +5,8 @@
 //! exhaustive fallback, and a streaming coordinator runs staged selection
 //! over the unary route, the only one it has.
 
+#[path = "dense_staged/appends.rs"]
+mod appends;
 #[path = "dense_staged/as_of.rs"]
 mod as_of;
 mod common;

@@ -75,6 +75,13 @@ pub struct RepositoryManifest {
     /// when `wal_clocked` is false.
     #[serde(default)]
     pub wal_log_id: String,
+    /// The identities that log wrote under before its restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_earlier_logs: Vec<crate::wal::EarlierLog>,
+    /// The logs other than `wal_log_id` that the shard had every record of, each up
+    /// to its end (`WalManifest::passed_through`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_took_in: Vec<crate::wal::EarlierLog>,
     /// The first log of the shard (`WalManifest::first_log_id`), or nothing if
     /// nobody knows it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -171,6 +178,13 @@ impl RepositoryManifest {
             wal_high_watermark: self.wal_high_watermark,
             wal_clocked: self.wal_clocked,
             wal_log_id: self.wal_log_id.clone(),
+            wal_earlier_logs: (self.wal_earlier_logs.iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            wal_took_in: self.wal_took_in.iter().cloned().map(Into::into).collect(),
             wal_first_log_id: self.wal_first_log_id.clone(),
             artifacts: self
                 .artifacts
@@ -202,6 +216,18 @@ impl RepositoryManifest {
             wal_high_watermark: manifest.wal_high_watermark,
             wal_clocked: manifest.wal_clocked,
             wal_log_id: manifest.wal_log_id.clone(),
+            wal_earlier_logs: (manifest.wal_earlier_logs.iter())
+                .map(|it| crate::wal::EarlierLog {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            wal_took_in: manifest
+                .wal_took_in
+                .iter()
+                .cloned()
+                .map(Into::into)
+                .collect(),
             wal_first_log_id: manifest.wal_first_log_id.clone(),
             artifacts: manifest
                 .artifacts

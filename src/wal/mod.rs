@@ -70,7 +70,7 @@ pub use manifest::{
     check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
     WalManifest,
 };
-pub use origin::MadeFrom;
+pub use origin::{MadeFrom, TakenIn};
 pub use recover::durable_clock;
 #[cfg(test)]
 pub(crate) use tail::LARGEST_READ;

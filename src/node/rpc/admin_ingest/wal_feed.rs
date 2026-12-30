@@ -61,6 +61,7 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 pub(crate) struct WalPrefix {
     generation: u64,
     log_id: String,
+    earlier: Vec<crate::pb::LogEnd>,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,
@@ -73,6 +74,7 @@ fn spawn_wal_feed(
     let WalPrefix {
         generation,
         log_id,
+        earlier,
         high_watermark,
         records,
         health,
@@ -107,6 +109,7 @@ fn spawn_wal_feed(
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
                 log_id,
+                earlier,
             }))
             .await;
     });
@@ -171,6 +174,7 @@ impl NodeServiceImpl {
         Ok(WalPrefix {
             generation: wal.generation(),
             log_id: wal.log_id().to_string(),
+            earlier: super::earlier_logs(wal),
             high_watermark: wal.durable_clock(),
             records,
             health: PrefixHealth::of_sealed_rows(&guard, self.config.slot_offset),
