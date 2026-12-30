@@ -157,6 +157,35 @@ async fn a_shard_with_one_copy_takes_writes_without_the_plane() {
     it.ended();
 }
 
+/// `c` has a ready copy, and `a` had the only one until then. One renewal of `a` is all
+/// that it takes: from then on `a` stops with its lease, and `c` takes over. If `a` is
+/// cut off before that, it goes on, and `c` waits. A report of `a` does it as well, since
+/// the node renews at once when the plan has another copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_right_to_go_on_alone_ends_with_the_next_renewal() {
+    for renews in [false, true] {
+        let it = Move::alone(&format!("next-renewal-{renews}")).await;
+        it.c.register().await.unwrap();
+        it.reconcile().await;
+        it.c.run_once().await.unwrap();
+        let copies = it.plan().await.replicas;
+        assert!(
+            copies.len() == 2 && copies.iter().all(|copy| copy.ready),
+            "{copies:?}"
+        );
+        if renews {
+            it.a.renew().await.unwrap();
+        }
+        it.let_pass(LEASE_OVER);
+        comes_back(&it.c).await;
+        let new = primary_after_a_look(&it).await;
+        assert_eq!(new, if renews { "c" } else { "a" });
+        assert_eq!(write_to(&it.a).await.is_ok(), !renews);
+        it.a.stop();
+        it.ended();
+    }
+}
+
 /// Another node can have the shard since this one stopped.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_node_takes_no_writes_before_it_has_a_lease() {

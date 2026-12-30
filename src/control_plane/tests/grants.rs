@@ -216,6 +216,27 @@ fn a_copy_takes_over_once_that_of_the_old_node_is_given_up() {
     assert_eq!(pair.primary(ended), "b");
 }
 
+/// Nor does anybody have to wait for that: the operator says that the node is gone, and
+/// what only it had.
+#[test]
+fn a_copy_is_forced_in_for_a_node_that_had_the_only_one_and_is_gone() {
+    let pair = Pair::new();
+    pair.renewed(&pair.a, NOW);
+    pair.b_has_a_copy(NOW);
+    pair.renewed(&pair.b, NOW + LEASE / 2);
+    let refused = pair.force_b(NOW + LEASE - 1).unwrap_err();
+    assert!(refused.message().contains("holds a lease"), "{refused}");
+    let ended = NOW + LEASE;
+    assert_eq!(pair.primary(ended), "a");
+    let why = pair.refusal();
+    assert!(why.contains("ForcePromoteReplica"), "{why}");
+    pair.force_b(ended).unwrap();
+    assert_eq!(
+        (pair.primary(ended).as_str(), pair.refusal().as_str()),
+        ("b", "")
+    );
+}
+
 /// `a` is there, but its copy broke. It can take a write for as long as it has not
 /// heard that it is not to.
 #[test]
