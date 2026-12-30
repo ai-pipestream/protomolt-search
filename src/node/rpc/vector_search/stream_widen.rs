@@ -355,6 +355,7 @@ fn count_resumed(summary: &mut StreamSearchSummary, went: Resumed) {
     summary.blocks_scanned += went.scored as u64;
     summary.widest_beam = (summary.widest_beam).max(u32::try_from(went.beam).unwrap_or(u32::MAX));
     summary.beam_doublings = summary.beam_doublings.max(went.doublings);
+    summary.entry_restarts = summary.entry_restarts.saturating_add(went.restarts);
     if let Some(widening) = &mut summary.widening {
         widening.went_on = u32::from(went.doublings > 0);
     }

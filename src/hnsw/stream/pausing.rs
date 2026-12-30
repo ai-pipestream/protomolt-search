@@ -43,6 +43,8 @@ pub(crate) struct Resumed {
     /// How often the whole walk doubled its beam, and the beam after that.
     pub(crate) doublings: u32,
     pub(crate) beam: usize,
+    /// How often going on set out again from the graph's entry.
+    pub(crate) restarts: u32,
     /// The control stopped it before it ended.
     pub(crate) stopped: bool,
 }
@@ -54,6 +56,7 @@ impl Resumed {
         self.scored += part.scored;
         self.doublings = self.doublings.max(part.doublings);
         self.beam = self.beam.max(part.beam);
+        self.restarts = self.restarts.saturating_add(part.restarts);
         self.stopped |= part.stopped;
     }
 
@@ -64,6 +67,7 @@ impl Resumed {
         let beam = u32::try_from(self.beam).unwrap_or(u32::MAX);
         summary.parts.widest_beam = summary.parts.widest_beam.max(beam);
         summary.parts.beam_doublings = summary.parts.beam_doublings.max(self.doublings);
+        summary.parts.entry_restarts = summary.parts.entry_restarts.saturating_add(self.restarts);
         if self.stopped {
             summary.completed = false;
             summary.end_reason = VectorStreamEndReason::Abandoned;
@@ -224,6 +228,7 @@ impl HnswIndex {
                 scored: stats.scored as usize,
                 doublings: stats.doublings,
                 beam: ef.saturating_mul(1 << stats.doublings),
+                restarts: stats.restarts,
                 stopped: hook.stopped,
             }
         }))

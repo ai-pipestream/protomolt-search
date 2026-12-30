@@ -181,6 +181,7 @@ impl VectorProvider for HnswIndex {
         let mut graph_rows_scored = 0u64;
         let mut enumerated_part = false;
         let mut doublings = 0;
+        let mut restarts = 0u32;
         let mut opportunistic = Vec::with_capacity(query_count);
         with_scratch(|scratch| {
             for query in queries.chunks_exact(self.dim) {
@@ -195,6 +196,7 @@ impl VectorProvider for HnswIndex {
                 );
                 enumerated_part |= answer.enumerated_part;
                 doublings = doublings.max(answer.stats.doublings);
+                restarts = restarts.saturating_add(answer.stats.restarts);
                 tail_enumerated_rows =
                     tail_enumerated_rows.saturating_add(answer.tail_enumerated_rows);
                 patience_stopped += u32::from(answer.patience_stopped);
@@ -213,7 +215,9 @@ impl VectorProvider for HnswIndex {
                 }
             }
         });
-        let parts = self.part_summary(query_count, true, (&plan, ef, doublings), enumerated_part);
+        let mut parts =
+            self.part_summary(query_count, true, (&plan, ef, doublings), enumerated_part);
+        parts.entry_restarts = restarts;
         Ok(VectorSearchResults {
             scores,
             slots,

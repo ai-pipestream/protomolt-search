@@ -170,6 +170,12 @@ pub(super) fn add_scan_stats(
         child,
         "floor pruned count",
     )?;
+    add_count32(
+        &mut acc.entry_restarts,
+        share.entry_restarts,
+        child,
+        "entry restart count",
+    )?;
     add_part_and_fp32_stats(acc, &share, child)
 }
 

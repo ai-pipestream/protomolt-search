@@ -134,14 +134,16 @@ fn a_walk_that_lands_in_a_pocket_finds_the_rows_outside_it() {
     } = pocketed();
     let options = || VectorSearchOptions::new().with_candidate_depth(K);
     let truth = exact_top(&vectors, DIM, &query, K);
-    let (hits, _) = index.search_with_stats(&query, K, K, options()).unwrap();
+    let (hits, answer) = index.search_with_stats(&query, K, K, options()).unwrap();
     let rows: Vec<u32> = hits.iter().map(|hit| hit.0).collect();
     assert_nearly_exact(&rows, &truth, "at once");
+    assert_eq!(answer.stats.restarts, 1, "the walk set out again once");
 
     let streamed = stream(&index, &query, options().with_top_rows(K), None);
     assert!(streamed.summary.completed);
     let rows: Vec<u32> = streamed.emitted.keys().map(|row| *row as u32).collect();
     assert_nearly_exact(&rows, &truth, "streamed");
+    assert_eq!(streamed.summary.parts.entry_restarts, 1);
 
     let allow: Vec<bool> = (0..ROWS).map(|row| row % 3 != 1).collect();
     let truth: Vec<u32> = exact_top_masked(&vectors, DIM, &query, &allow, K)
@@ -177,12 +179,14 @@ fn a_walk_that_fills_its_beam_in_a_closed_group_finds_the_rows_outside_it() {
         let options = VectorSearchOptions::new()
             .with_candidate_depth(K)
             .with_patience(patience);
-        let (hits, _) = index.search_with_stats(&query, K, K, options).unwrap();
+        let (hits, answer) = index.search_with_stats(&query, K, K, options).unwrap();
         let rows: Vec<u32> = hits.iter().map(|hit| hit.0).collect();
         assert_nearly_exact(&rows, &truth, "at once");
+        assert_eq!(answer.stats.restarts, 1, "the walk set out again once");
         let streamed = stream(&index, &query, options.with_top_rows(K), None);
         let rows: Vec<u32> = streamed.emitted.keys().map(|row| *row as u32).collect();
         assert_nearly_exact(&rows, &truth, "streamed");
+        assert_eq!(streamed.summary.parts.entry_restarts, 1);
     }
 }
 
@@ -215,6 +219,7 @@ fn only_a_walk_that_no_floor_ended_starts_over() {
 
     let (hits, answer) = index.search_with_stats(&query, K, K, at(ended)).unwrap();
     assert!(answer.floor_pruned && hits.len() <= POCKET);
+    assert_eq!(answer.stats.restarts, 0, "a floor that ended the walk");
     let (hits, _) = index.search_with_stats(&query, K, K, at(open)).unwrap();
     let rows: Vec<u32> = hits.iter().map(|hit| hit.0).collect();
     assert_nearly_exact(&rows, &truth, "under a floor");

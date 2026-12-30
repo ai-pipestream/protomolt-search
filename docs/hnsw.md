@@ -141,6 +141,12 @@ consider.
   (withheld on document-scoped responses). It is 0 when no graph was walked.
   `beam_doublings` beside it is how often that walk doubled its beam: the most
   over the shards, 0 when none widened.
+- Links are one-way, so a group of rows can link only to each other. A plain
+  walk that runs out of links, or goes a while without finding new ones,
+  before it has reached the graph's entry sets out again from the entry,
+  once, keeping the rows it found and skipping those it has scored.
+  `entry_restarts`, beside `beam_doublings` in the same messages, is how often
+  that happened, summed over the queries, parts and shards.
 - Streaming (`search_streaming_controlled`) has no `k`, so the depth must
   arrive in `VectorSearchOptions::candidate_depth`. The coordinator sends
   the request's depth in `StartStreamSearch.candidate_depth`, the node

@@ -17,6 +17,9 @@ pub struct PartCounts {
     /// The most often a graph walk doubled its beam because it had not
     /// settled, over the parts walked.
     pub beam_doublings: u32,
+    /// How often a graph walk set out again from the graph's entry, summed
+    /// over the queries and parts walked.
+    pub entry_restarts: u32,
 }
 
 impl PartCounts {
@@ -29,6 +32,7 @@ impl PartCounts {
         self.staged = self.staged.saturating_add(other.staged);
         self.widest_beam = self.widest_beam.max(other.widest_beam);
         self.beam_doublings = self.beam_doublings.max(other.beam_doublings);
+        self.entry_restarts = self.entry_restarts.saturating_add(other.entry_restarts);
     }
 }
 

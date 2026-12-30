@@ -78,6 +78,11 @@ pub(super) fn beam_doublings(summaries: &[StreamSearchSummary]) -> u32 {
     doublings.max().unwrap_or(0)
 }
 
+pub(super) fn entry_restarts(summaries: &[StreamSearchSummary]) -> u32 {
+    let restarts = summaries.iter().map(|summary| summary.entry_restarts);
+    restarts.fold(0, u32::saturating_add)
+}
+
 /// The shards that paused to widen together and were never told to go on.
 pub(super) fn widenings_skipped(summaries: &[StreamSearchSummary]) -> u32 {
     let widenings = summaries.iter().filter_map(|it| it.widening.as_ref());

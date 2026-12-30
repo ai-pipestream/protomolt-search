@@ -143,7 +143,10 @@ async fn a_search_without_hnsw_settings_streams_walks_and_widens_them() {
     let shape = (receipt.shape(), receipt.unary_reason());
     assert_eq!(
         shape,
-        (DenseExecutionShape::Streaming, DenseUnaryReason::Unspecified)
+        (
+            DenseExecutionShape::Streaming,
+            DenseUnaryReason::Unspecified
+        )
     );
 
     let single = identified_coordinator(addrs).with_stream_search(false);

@@ -167,6 +167,8 @@ pub struct SearchStats {
     pub doublings: u32,
     /// Rows the far probe looked at (links and mask only, never scored).
     pub probed: u64,
+    /// How often the walk set out again from the graph's entry.
+    pub restarts: u32,
 }
 
 #[cfg(test)]

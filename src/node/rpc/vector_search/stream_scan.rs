@@ -357,6 +357,7 @@ fn build_stream_summary(
         patience_stopped: summary.patience_stopped,
         widest_beam: summary.parts.widest_beam,
         beam_doublings: summary.parts.beam_doublings,
+        entry_restarts: summary.parts.entry_restarts,
         end_reason,
         floor_pruned: summary.floor_pruned,
         parts_total: summary.parts.total,

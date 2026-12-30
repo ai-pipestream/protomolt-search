@@ -282,7 +282,10 @@ async fn a_seed_without_a_cap_does_not_stand_on_a_run_left_short_by_dropped_rows
         let delivery = run.fanout.next_delivery().await.unwrap();
         run.inbound(&coordinator, delivery).unwrap();
     }
-    assert_eq!(run.completion.floors_sent, 1, "the primary's rows raised the floor");
+    assert_eq!(
+        run.completion.floors_sent, 1,
+        "the primary's rows raised the floor"
+    );
     run.fanout.answer_with_replica(1);
     run.set_rows_aside(1, &Status::unavailable("primary went away"));
     for (tag, reply) in [
@@ -294,10 +297,7 @@ async fn a_seed_without_a_cap_does_not_stand_on_a_run_left_short_by_dropped_rows
         shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
     }
     run.collect(&coordinator).await.unwrap();
-    let mut seed = Seed::of_replies(
-        None,
-        vec![seed_rows(0, b"rows-0", &[(1, 0.85, b"doc-0")])],
-    );
+    let mut seed = Seed::of_replies(None, vec![seed_rows(0, b"rows-0", &[(1, 0.85, b"doc-0")])]);
     let joined = run.join(&mut seed).unwrap();
     assert!(matches!(joined, Joined::Unaccounted));
 }

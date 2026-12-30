@@ -173,6 +173,7 @@ fn build_exact_stream_summary(
         patience_stopped: 0,
         widest_beam: 0,
         beam_doublings: 0,
+        entry_restarts: 0,
         widening: None,
         best_scores: Vec::new(),
         end_reason,

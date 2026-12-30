@@ -36,6 +36,8 @@ struct QueryOutcome {
     enumerated_part: bool,
     /// How often the walk doubled its beam.
     doublings: u32,
+    /// How often the walk set out again from the graph's entry.
+    restarts: u32,
 }
 
 impl QueryOutcome {
@@ -50,6 +52,7 @@ impl QueryOutcome {
             budget_handoff: false,
             enumerated_part: true,
             doublings: 0,
+            restarts: 0,
         }
     }
 }
@@ -65,6 +68,7 @@ struct StreamTotals {
     floor_pruned: u32,
     enumerated_part: bool,
     doublings: u32,
+    restarts: u32,
 }
 
 impl StreamTotals {
@@ -72,6 +76,7 @@ impl StreamTotals {
     fn absorb(&mut self, outcome: &QueryOutcome, emitted: usize) {
         self.enumerated_part |= outcome.enumerated_part;
         self.doublings = self.doublings.max(outcome.doublings);
+        self.restarts = self.restarts.saturating_add(outcome.restarts);
         if outcome.budget_handoff {
             self.regimes.count_budget_handoff();
         } else if let Some(regime) = outcome.answered {
@@ -269,6 +274,7 @@ impl HnswIndex {
         };
         QueryOutcome {
             doublings: stats.doublings,
+            restarts: stats.restarts,
             ..self.walk_outcome((walk, stats.scored as usize), plan, hook, scratch, totals)
         }
     }
@@ -320,6 +326,7 @@ impl HnswIndex {
                     budget_handoff: false,
                     enumerated_part: false,
                     doublings: 0,
+                    restarts: 0,
                 }
             }
         }
@@ -489,12 +496,13 @@ impl HnswIndex {
         if !stopped && end_reason == VectorStreamEndReason::Unspecified {
             end_reason = VectorStreamEndReason::Exhausted;
         }
-        let parts = self.part_summary(
+        let mut parts = self.part_summary(
             query_count,
             !stopped,
             (&plan, ef, totals.doublings),
             totals.enumerated_part,
         );
+        parts.entry_restarts = totals.restarts;
         Ok(totals.into_summary(query_count, (!stopped, end_reason), parts, local_kth))
     }
 

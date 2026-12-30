@@ -225,6 +225,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             node: self.entry,
         };
         stats.scored += 1;
+        stats.restarts += 1;
         beam.climb();
         self.seed_beam(beam, &[entry], search.allow, scratch, hook);
         true

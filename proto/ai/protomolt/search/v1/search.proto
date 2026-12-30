@@ -1966,6 +1966,10 @@ message ShardScanStats {
   // still finding many of its best rows when the beam was done; `widest_beam`
   // is the beam after that. Zero when no walk widened.
   uint32 beam_doublings = 24;
+  // How often a graph walk of this shard set out again from the graph's
+  // entry, because it ran out of links or closed a group of rows larger than
+  // its beam; summed over the queries and parts walked.
+  uint32 entry_restarts = 25;
 }
 
 // Inline candidate payload captured under the Stage-1 shard read lock so
@@ -2441,6 +2445,9 @@ message StreamSearchSummary {
   // As `ShardScanStats.beam_doublings`; on a relay's summary, the most of its
   // children.
   uint32 beam_doublings = 32;
+  // As `ShardScanStats.entry_restarts`; on a relay's summary, the sum over
+  // its children.
+  uint32 entry_restarts = 33;
   // Set when the Start supplies `widen_together` and the scan walks graphs.
   StreamWidening widening = 44;
   // The scores `StreamWidenOffer.best_scores` asks for, best first: those of
@@ -3048,6 +3055,9 @@ message SearchResponse {
   // Shards that would have searched further for this query but could not be
   // told to: their first answer stands (docs/hnsw.md, "Widening together").
   uint32 widenings_skipped = 22;
+  // How often a graph walk set out again from the graph's entry, summed
+  // over the shards (`ShardScanStats.entry_restarts`).
+  uint32 entry_restarts = 23;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -7273,6 +7283,8 @@ message DenseExecutionOutcome {
   uint32 beam_doublings = 32;
   // As `SearchResponse.widenings_skipped`. Withheld with `widest_beam`.
   uint32 widenings_skipped = 33;
+  // As `SearchResponse.entry_restarts`. Withheld with `widest_beam`.
+  uint32 entry_restarts = 34;
   // The transport the dense selection ran over: STREAMING (shards emit
   // rows above a floor the coordinator shares) or UNARY (each shard
   // answers once).

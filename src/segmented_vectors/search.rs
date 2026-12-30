@@ -306,6 +306,10 @@ impl StreamState {
         self.parts.staged = self.parts.staged.saturating_add(summary.parts.staged);
         self.parts.widest_beam = self.parts.widest_beam.max(summary.parts.widest_beam);
         self.parts.beam_doublings = self.parts.beam_doublings.max(summary.parts.beam_doublings);
+        self.parts.entry_restarts = self
+            .parts
+            .entry_restarts
+            .saturating_add(summary.parts.entry_restarts);
         self.regimes.add(summary.regimes);
         self.tail_enumerated_rows = self
             .tail_enumerated_rows

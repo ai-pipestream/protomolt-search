@@ -53,6 +53,7 @@ pub(super) struct StreamTotals {
     patience_stopped: u32,
     widest_beam: u32,
     beam_doublings: u32,
+    entry_restarts: u32,
     floor_pruned: u32,
     parts_total: u32,
     parts_skipped: u32,
@@ -94,6 +95,7 @@ impl StreamTotals {
             .saturating_add(summary.tail_enumerated_rows);
         self.widest_beam = self.widest_beam.max(summary.widest_beam);
         self.beam_doublings = self.beam_doublings.max(summary.beam_doublings);
+        self.entry_restarts = self.entry_restarts.saturating_add(summary.entry_restarts);
         self.patience_stopped = self
             .patience_stopped
             .saturating_add(summary.patience_stopped);
@@ -317,6 +319,7 @@ impl ForwardState {
             patience_stopped: t.patience_stopped,
             widest_beam: t.widest_beam,
             beam_doublings: t.beam_doublings,
+            entry_restarts: t.entry_restarts,
             end_reason,
             floor_pruned: t.floor_pruned,
             parts_total: if keep_parts { t.parts_total } else { 0 },
