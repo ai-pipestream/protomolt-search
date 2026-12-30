@@ -152,6 +152,8 @@ pub(crate) mod highlight;
 mod integer_map;
 pub(crate) mod interleave;
 mod lineage;
+#[cfg(feature = "net")]
+mod listener;
 pub(crate) mod ltr;
 mod mapped_analysis;
 pub(crate) mod merge;

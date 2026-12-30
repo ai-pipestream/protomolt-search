@@ -145,7 +145,7 @@ impl ResultHold {
         } else {
             let more = bytes - self.counted;
             let room = |used: u64| used.checked_add(more).filter(|used| used <= limit);
-            let taken = used.fetch_update(Ordering::Relaxed, Ordering::Relaxed, room);
+            let taken = used.try_update(Ordering::Relaxed, Ordering::Relaxed, room);
             taken.map_err(|used| {
                 refused.fetch_add(1, Ordering::Relaxed);
                 let holder = self.memory.holder;

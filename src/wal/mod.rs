@@ -19,7 +19,7 @@
 //!   id, so they get their own small file instead of fanning out to every
 //!   bucket).
 //! - `kept-rows.toml` — only after an orderly stop that left rows unsealed;
-//!   see [`kept`].
+//!   see `kept`.
 //! - `sources.wal` — descriptor and original-source blobs shared
 //!   by the generation's document records. Readers resolve their addresses
 //!   before replay or replication; Flush syncs sources before row logs.

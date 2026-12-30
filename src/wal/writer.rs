@@ -52,7 +52,7 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 /// Open a shard's WAL the way a starting node does: resume the newest
 /// generation, cut back to the last durable point of a catalog that
 /// seals `sealed_rows` rows (buffered appends that outlived a crash go,
-/// from every file; what an orderly stop kept stays, see [`super::kept`])
+/// from every file; what an orderly stop kept stays, see `super::kept`)
 /// or, when no log exists, create generation 0 from `fresh`.
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
