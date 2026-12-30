@@ -148,6 +148,19 @@ fn a_copy_that_leads_takes_rows_from_clients_and_none_from_another_log() {
     assert!(!node.lead());
 }
 
+/// A copy that has led since does not send clients to the primary from before that.
+#[test]
+fn a_copy_that_led_forgets_the_primary_before_it() {
+    let (node, _) = node("forgets");
+    node.follow_a_primary(Some("http://c"));
+    node.lead();
+    node.follow_a_primary(None);
+    let refused = node.check_fence_for(Brings::Other).unwrap_err();
+    let why = refused.message();
+    assert!(why.contains("another node has the primary"), "{why}");
+    assert!(!why.contains("http://c"), "{why}");
+}
+
 /// A copy that follows again takes only what the catch-up of its new turn sends.
 /// One that began before is refused, and so is one that names no turn.
 #[test]

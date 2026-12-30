@@ -143,181 +143,153 @@ async fn clocked_wal_catches_a_replica_up_idempotently_and_preserves_the_binding
     std::fs::remove_dir_all(&root).ok();
 }
 
+const SPLIT: u64 = u64::MAX / 2;
+const FIRST_IDS: [u64; 2] = [0, 1_000];
+
+/// Two shards that halve the hash space, behind a served coordinator at
+/// topology generation 10.
+struct RoutedPair {
+    nodes: Vec<String>,
+    coordinator: CoordinatorServiceImpl,
+    client: SearchServiceClient<tonic::transport::Channel>,
+}
+
+impl RoutedPair {
+    async fn start() -> Self {
+        let (analysis, _mock) = start_mock_analysis().await;
+        let mut nodes = Vec::new();
+        for slot_offset in FIRST_IDS {
+            let (addr, _server) = start_empty_node(NodeConfig {
+                slot_offset,
+                ..case_node_config(analysis.clone())
+            })
+            .await;
+            seed_calibration(&addr).await;
+            nodes.push(addr);
+        }
+        let coordinator = CoordinatorServiceImpl::new(nodes.clone())
+            .with_topology_generation(10)
+            .with_bm25(Some(analysis), Default::default())
+            .with_slot_offsets(FIRST_IDS.map(Some).to_vec())
+            .unwrap()
+            .with_hot_topology(vec![Some((0, SPLIT)), Some((SPLIT + 1, u64::MAX))])
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(CoordinatorServiceImpl::into_server(
+                    coordinator.clone(),
+                    pipestream_search::MAX_MESSAGE_BYTES,
+                ))
+                .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
+        );
+        Self {
+            nodes,
+            coordinator,
+            client: SearchServiceClient::connect(addr).await.unwrap(),
+        }
+    }
+}
+
+/// The opening message of a routed write.
+fn routed_bind(generation: u64, bind: MappedBind) -> RoutedIngestMappedRequest {
+    RoutedIngestMappedRequest {
+        payload: Some(routed_ingest_mapped_request::Payload::Bind(
+            RoutedMappedBind {
+                collection: String::new(),
+                required_topology_generation: generation,
+                bind: Some(bind),
+            },
+        )),
+    }
+}
+
 #[tokio::test]
 async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
-    let (analysis, _mock) = start_mock_analysis().await;
-    let split = u64::MAX / 2;
-    let mut nodes = Vec::new();
-    let mut handles = Vec::new();
-    for offset in [0, 1_000] {
-        let (addr, handle) = start_empty_node(NodeConfig {
-            slot_offset: offset,
-            ..case_node_config(analysis.clone())
-        })
-        .await;
-        seed_calibration(&addr).await;
-        nodes.push(addr);
-        handles.push(handle);
-    }
-    let coordinator = CoordinatorServiceImpl::new(nodes.clone())
-        .with_topology_generation(10)
-        .with_bm25(Some(analysis), Default::default())
-        .with_hot_topology(vec![Some((0, split)), Some((split + 1, u64::MAX))])
-        .unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let coordinator_addr = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(CoordinatorServiceImpl::into_server(
-                coordinator.clone(),
-                pipestream_search::MAX_MESSAGE_BYTES,
-            ))
-            .serve_with_incoming(pipestream_search::harness::nodelay_incoming(listener)),
-    );
-
+    let mut pair = RoutedPair::start().await;
     let mut keys: [Option<Vec<u8>>; 2] = [None, None];
     for candidate in 0..10_000u64 {
         let key = format!("law.v1.Case/case-{candidate}").into_bytes();
-        let shard = usize::from(pipestream_search::coordinator::stable_routing_hash(&key) > split);
+        let shard = usize::from(pipestream_search::coordinator::stable_routing_hash(&key) > SPLIT);
         keys[shard].get_or_insert(key);
         if keys.iter().all(Option::is_some) {
             break;
         }
     }
-    let mut client = SearchServiceClient::connect(coordinator_addr)
-        .await
-        .unwrap();
-    let stream = vec![
-        RoutedIngestMappedRequest {
-            payload: Some(routed_ingest_mapped_request::Payload::Bind(
-                RoutedMappedBind {
-                    collection: String::new(),
-                    required_topology_generation: 10,
-                    bind: Some(bind()),
-                },
-            )),
-        },
-        RoutedIngestMappedRequest {
-            payload: Some(routed_ingest_mapped_request::Payload::Document(
-                RoutedMappedDocument {
-                    stable_key: keys[0].clone().unwrap(),
-                    document: doc(0).encode(),
-                },
-            )),
-        },
-        RoutedIngestMappedRequest {
-            payload: Some(routed_ingest_mapped_request::Payload::Document(
-                RoutedMappedDocument {
-                    stable_key: keys[1].clone().unwrap(),
-                    document: doc(1).encode(),
-                },
-            )),
-        },
-    ];
-    let response = client
-        .routed_ingest_mapped(tokio_stream::iter(stream))
-        .await
-        .unwrap()
-        .into_inner();
+    let document = |(i, key): (usize, Option<Vec<u8>>)| RoutedIngestMappedRequest {
+        payload: Some(routed_ingest_mapped_request::Payload::Document(
+            RoutedMappedDocument {
+                stable_key: key.unwrap(),
+                document: doc(i).encode(),
+            },
+        )),
+    };
+    let mut stream = vec![routed_bind(10, bind())];
+    stream.extend(keys.into_iter().enumerate().map(document));
+    let written = pair.client.routed_ingest_mapped(tokio_stream::iter(stream));
+    let response = written.await.unwrap().into_inner();
     assert_eq!(response.served_topology_generation, 10);
     assert_eq!(response.added, 2);
     assert_eq!(response.shards.len(), 2);
     assert!(response.shards.iter().all(|shard| shard.added == 1));
-    for addr in &nodes {
-        let health = NodeServiceClient::connect(addr.clone())
-            .await
-            .unwrap()
-            .health(HealthRequest {})
-            .await
-            .unwrap()
-            .into_inner();
+    for addr in &pair.nodes {
+        let mut node = NodeServiceClient::connect(addr.clone()).await.unwrap();
+        let health = node.health(HealthRequest {}).await.unwrap().into_inner();
         assert_eq!(health.num_vectors, 1);
         assert_eq!(health.document_slots, 1);
     }
 
     // A routed bind states its embedding even when it routes no document.
-    let unstated = RoutedMappedBind {
-        collection: String::new(),
-        required_topology_generation: 10,
-        bind: Some(MappedBind {
-            vector_embedding: None,
-            ..bind()
-        }),
+    let unstated = MappedBind {
+        vector_embedding: None,
+        ..bind()
     };
-    let error = client
-        .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
-            payload: Some(routed_ingest_mapped_request::Payload::Bind(unstated)),
-        }]))
-        .await
-        .unwrap_err();
+    let stream = tokio_stream::iter([routed_bind(10, unstated)]);
+    let refused = pair.client.routed_ingest_mapped(stream).await;
+    let error = refused.unwrap_err();
     assert_eq!(error.code(), tonic::Code::InvalidArgument);
     assert!(error.message().contains("vector_embedding is required"));
 
-    let error = client
-        .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
-            payload: Some(routed_ingest_mapped_request::Payload::Bind(
-                RoutedMappedBind {
-                    collection: String::new(),
-                    required_topology_generation: 9,
-                    bind: Some(bind()),
-                },
-            )),
-        }]))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+    let stream = tokio_stream::iter([routed_bind(9, bind())]);
+    let refused = pair.client.routed_ingest_mapped(stream).await;
+    assert_eq!(refused.unwrap_err().code(), tonic::Code::FailedPrecondition);
+}
 
-    let frozen = SearchService::freeze_topology_writes(
-        &coordinator,
-        Request::new(FreezeTopologyWritesRequest {
-            collection: String::new(),
-            required_topology_generation: 10,
-        }),
-    )
-    .await
-    .unwrap()
-    .into_inner();
-    let mut waiting_client = client.clone();
+#[tokio::test]
+async fn a_routed_write_waits_for_a_frozen_topology_and_does_not_cross_into_the_next() {
+    let pair = RoutedPair::start().await;
+    let freeze = FreezeTopologyWritesRequest {
+        collection: String::new(),
+        required_topology_generation: 10,
+    };
+    let frozen = SearchService::freeze_topology_writes(&pair.coordinator, Request::new(freeze));
+    let cutover_token = frozen.await.unwrap().into_inner().cutover_token;
+    let mut waiting_client = pair.client.clone();
     let waiting = tokio::spawn(async move {
-        waiting_client
-            .routed_ingest_mapped(tokio_stream::iter([RoutedIngestMappedRequest {
-                payload: Some(routed_ingest_mapped_request::Payload::Bind(
-                    RoutedMappedBind {
-                        collection: String::new(),
-                        required_topology_generation: 10,
-                        bind: Some(bind()),
-                    },
-                )),
-            }]))
-            .await
+        let stream = tokio_stream::iter([routed_bind(10, bind())]);
+        waiting_client.routed_ingest_mapped(stream).await
     });
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     assert!(!waiting.is_finished(), "routed write crossed the freeze");
+    let ranges = [(0, SPLIT), (SPLIT + 1, u64::MAX)];
+    let shard = |shard: usize| PublishedTopologyShard {
+        addr: pair.nodes[shard].clone(),
+        replica: String::new(),
+        hash_lo: ranges[shard].0,
+        hash_hi: ranges[shard].1,
+        has_placement: false,
+        placement: 0,
+        slot_offset: Some(FIRST_IDS[shard]),
+    };
     SearchService::publish_topology(
-        &coordinator,
+        &pair.coordinator,
         Request::new(PublishTopologyRequest {
             collection: String::new(),
             placement: None,
-            cutover_token: frozen.cutover_token,
+            cutover_token,
             generation: 11,
-            shards: vec![
-                PublishedTopologyShard {
-                    addr: nodes[0].clone(),
-                    replica: String::new(),
-                    hash_lo: 0,
-                    hash_hi: split,
-                    has_placement: false,
-                    placement: 0,
-                },
-                PublishedTopologyShard {
-                    addr: nodes[1].clone(),
-                    replica: String::new(),
-                    hash_lo: split + 1,
-                    hash_hi: u64::MAX,
-                    has_placement: false,
-                    placement: 0,
-                },
-            ],
+            shards: vec![shard(0), shard(1)],
         }),
     )
     .await
@@ -325,11 +297,6 @@ async fn routed_mapped_ingest_uses_stable_keys_and_requires_one_generation() {
     let error = waiting.await.unwrap().unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     assert!(error.message().contains("generation 11"));
-
-    server.abort();
-    for handle in handles {
-        handle.abort();
-    }
 }
 
 #[tokio::test]

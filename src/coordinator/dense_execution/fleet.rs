@@ -3,7 +3,9 @@
 use super::provider::is_configured_ann;
 use super::*;
 use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
-use crate::pb::QueryStage;
+use crate::coordinator::written_shards::write_failed;
+use crate::pb::{QueryStage, ShardIdentity};
+use crate::shard_name;
 
 /// A shard's vector backend, with the primary's error when its replica
 /// answered for it.
@@ -57,6 +59,25 @@ async fn read_backend(
             &replica_error,
         )),
     }
+}
+
+/// Read the vector backend of a shard a write goes to, by its name. A node
+/// that is another shard refuses the call, and one that does not confirm the
+/// name is refused here: it would take a write meant for any shard.
+async fn read_written_backend(
+    shard: usize,
+    addr: &str,
+    mut primary: crate::link::NodeLink,
+    meant: &ShardIdentity,
+    request: crate::pb::GetVectorBackendRequest,
+) -> Result<BackendAnswer, Status> {
+    let request = shard_name::meant_for(meant, request);
+    let read = async {
+        let backend = primary.get_vector_backend(request).await?.into_inner();
+        shard_name::confirm(backend.shard.as_ref(), meant).map_err(Status::failed_precondition)?;
+        Ok((backend, None))
+    };
+    read.await.map_err(|error| write_failed(shard, addr, error))
 }
 
 /// The provider state the shards read so far agree on.
@@ -138,24 +159,35 @@ impl CoordinatorServiceImpl {
     /// configured. A replica answers for a primary that fails, as it does
     /// in the search's own fan-out, unary or streamed.
     pub(crate) async fn search_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
-        self.fleet_vector_identity(true, true).await
+        self.fleet_vector_identity(None).await
     }
 
-    /// The fleet's vector identity for a routed write, which lands on
-    /// primaries: an unconfigured shard is skipped and no replica is read.
-    pub(crate) async fn ingest_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
-        self.fleet_vector_identity(false, false).await
+    /// The fleet's vector identity for a routed write to `shards`, one per
+    /// address. It lands on primaries: no replica is read, an unconfigured
+    /// shard is skipped, and every primary must confirm that it is the shard
+    /// named for it.
+    pub(crate) async fn ingest_vector_identity(
+        &self,
+        shards: &[ShardIdentity],
+    ) -> Result<FleetVectorIdentity, Status> {
+        self.fleet_vector_identity(Some(shards)).await
     }
 
+    /// Verify uniform vector provider kind, scoring fingerprint, and dimension
+    /// across reachable shards, for a write to `written` or for a search. A
+    /// search fails on an unconfigured shard, takes a replica's answer for a
+    /// primary that fails on its own, and, if it accepts a partial answer,
+    /// goes on without a shard that cannot be read.
     async fn fleet_vector_identity(
         &self,
-        require_configured: bool,
-        replicas: bool,
+        written: Option<&[ShardIdentity]>,
     ) -> Result<FleetVectorIdentity, Status> {
+        let all = 0..self.node_addrs.len();
+        let deadline = self.request_deadline();
         let reads = self
-            .read_backends(replicas, self.request_deadline())
+            .read_backends_of(all, written, written.is_none(), deadline)
             .await?;
-        self.agreed_identity(reads, require_configured)
+        self.agreed_identity(reads, written.is_none())
     }
 
     /// What every shard the request still asks says of its vector backend by
@@ -167,18 +199,20 @@ impl CoordinatorServiceImpl {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Vec<ShardRead>, Status> {
         let all = 0..self.node_addrs.len();
-        self.read_backends_of(all, replicas, deadline).await
+        self.read_backends_of(all, None, replicas, deadline).await
     }
 
-    /// As [`Self::read_backends`], of `shards` alone.
+    /// As [`Self::read_backends`], of `shards` alone, and with `written` of the
+    /// primaries named there.
     async fn read_backends_of(
         &self,
         shards: impl Iterator<Item = usize>,
+        written: Option<&[ShardIdentity]>,
         replicas: bool,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Vec<ShardRead>, Status> {
         let mut reads = Vec::new();
-        for (shard, task) in self.spawn_backend_reads(shards, replicas, deadline)? {
+        for (shard, task) in self.spawn_backend_reads(shards, written, replicas, deadline)? {
             let (elapsed, backend) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
@@ -221,7 +255,7 @@ impl CoordinatorServiceImpl {
             .collect();
         let deadline = self.request_deadline();
         for fresh in self
-            .read_backends_of(again.into_iter(), true, deadline)
+            .read_backends_of(again.into_iter(), None, true, deadline)
             .await?
         {
             let old = reads.iter_mut().find(|read| read.shard == fresh.shard);
@@ -295,11 +329,13 @@ impl CoordinatorServiceImpl {
     }
 
     /// One backend read per shard of `shards` the request still asks, each
-    /// bounded by `deadline`. With `replicas`, a replica answers for a primary that
-    /// fails on its own.
+    /// bounded by `deadline`: of the primaries named in `written`, or for a
+    /// read where, with `replicas`, a replica answers for a primary that fails
+    /// on its own.
     fn spawn_backend_reads(
         &self,
         shards: impl Iterator<Item = usize>,
+        written: Option<&[ShardIdentity]>,
         replicas: bool,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Vec<(usize, BackendRead)>, Status> {
@@ -314,15 +350,23 @@ impl CoordinatorServiceImpl {
                 .replica_addrs
                 .get(shard)
                 .and_then(Option::as_deref)
-                .filter(|_| replicas)
+                .filter(|_| replicas && written.is_none())
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
             let request = self.backend_request_of(shard);
+            let meant = written.map(|shards| (addr.clone(), shards[shard].clone()));
             let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let failed = FailedCopy::default();
-                let read = read_backend((shard, &failed), primary, replica, request);
+                let read = async {
+                    match &meant {
+                        Some((addr, meant)) => {
+                            read_written_backend(shard, addr, primary, meant, request).await
+                        }
+                        None => read_backend((shard, &failed), primary, replica, request).await,
+                    }
+                };
                 let late = || failed.timed_out(shard as u32, backend_read_timed_out());
                 let read = match deadline {
                     Some(deadline) => by_deadline(deadline, read, late).await,

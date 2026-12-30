@@ -6,6 +6,7 @@ mod memory;
 mod option;
 mod raft;
 mod roles;
+mod shard_first_ids;
 
 /// The arguments of one test plus `--allow-plaintext`, a vector field name
 /// and a vector embedding: these tests bind the non-loopback defaults and

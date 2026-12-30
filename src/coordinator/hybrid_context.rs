@@ -351,6 +351,7 @@ impl<'a> HybridRound<'a> {
             as_of: self.claims[shard].as_of(),
             // Told by the fan-out that sends it.
             caller_timeout_ms: None,
+            ask_every_child: false,
         }
     }
 }

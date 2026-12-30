@@ -7,10 +7,10 @@
 use prost::Message;
 
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors, LoggedBinding, WalRecord};
-use crate::pb::{ReadWalRequest, ReadWalResponse};
+use crate::pb::{HealthResponse, ReadWalRequest, ReadWalResponse, ShardIdentity};
 
 use super::child_tail::ChildTail;
-use super::{client, from_source_model, health_of, vector_row, LiveChild, LiveReshardState};
+use super::{from_source_model, health_of, shard_client, vector_row, LiveChild, LiveReshardState};
 
 #[cfg(test)]
 #[path = "live_tests.rs"]
@@ -40,6 +40,7 @@ pub async fn initialize_live_reshard(
         source: source.addr,
         source_hash_lo: source.hash_lo,
         source_hash_hi: source.hash_hi,
+        source_slot_offset: None,
         source_wal_generation: source_cutoff.generation,
         source_clock: source_cutoff.high_watermark,
         source_log_id: source_cutoff.log_id.clone(),
@@ -65,20 +66,45 @@ pub async fn initialize_live_reshard(
             source_health.wal_high_watermark
         ));
     }
+    let shard = source_shard(&state, &source_health)?;
+    state.source_slot_offset = Some(shard.slot_offset);
     for child in &mut state.children {
-        let health = health_of(&child.addr, "child", keepalive).await?;
-        if health.slot_offset != child.slot_offset {
+        if child.slot_offset == shard.slot_offset {
             return Err(format!(
-                "child {} slot offset is {}, expected {}",
-                child.addr, health.slot_offset, child.slot_offset
+                "child {} would start at id {}, where the source {} starts; the source stays up \
+                 after the cutover, and nothing could tell the two apart, so give the children \
+                 first ids of their own",
+                child.addr, child.slot_offset, state.source
             ));
         }
+        let health = health_of(&child.addr, "child", keepalive).await?;
+        let own = ShardIdentity {
+            slot_offset: child.slot_offset,
+            ..shard.clone()
+        };
+        crate::shard_name::confirm(health.shard.as_ref(), &own)
+            .map_err(|error| format!("child {}: {error}", child.addr))?;
         child.base_vectors = health.num_vectors;
         child.base_document_slots = health.document_slots;
         child.applied_vectors = 0;
         child.applied_documents = 0;
     }
     Ok(state)
+}
+
+/// The shard that answers at the source's address, held to the one the state
+/// was recorded for.
+fn source_shard(
+    state: &LiveReshardState,
+    health: &HealthResponse,
+) -> Result<ShardIdentity, String> {
+    let shard = ShardIdentity {
+        collection: health.collection.clone(),
+        slot_offset: state.source_slot_offset.unwrap_or(health.slot_offset),
+    };
+    crate::shard_name::confirm(health.shard.as_ref(), &shard)
+        .map_err(|error| format!("source {}: {error}", state.source))?;
+    Ok(shard)
 }
 
 /// The source's counts at the end of the exported prefix.
@@ -119,6 +145,7 @@ pub async fn catch_up_children_once_within(
 ) -> Result<LiveReshardState, String> {
     state.validate_child_ranges()?;
     let source_health = health_of(&state.source, "source", keepalive).await?;
+    let shard = source_shard(state, &source_health)?;
     if source_health.wal_generation != state.source_wal_generation {
         return Err(format!(
             "source WAL moved from generation {} to {}; install a new baseline",
@@ -132,8 +159,8 @@ pub async fn catch_up_children_once_within(
         );
     }
     let embedding = source_health.vector_embedding.clone();
-    let mut tail = LiveTail::open(state, embedding, keepalive).await?;
-    let stream = client(&state.source, keepalive)?
+    let mut tail = LiveTail::open(state, &shard, embedding, keepalive).await?;
+    let stream = shard_client(&state.source, &source_health, &shard, keepalive)?
         .read_wal(ReadWalRequest {
             generation: state.source_wal_generation,
             after_clock: state.source_clock,
@@ -175,15 +202,18 @@ async fn verify_documents(
 impl LiveTail {
     async fn open(
         state: &LiveReshardState,
+        shard: &ShardIdentity,
         source: Option<crate::pb::VectorEmbedding>,
         keepalive: crate::http2::Keepalive,
     ) -> Result<Self, String> {
         let mut children = Vec::with_capacity(state.children.len());
         for child in &state.children {
-            children.push(ChildTail::open(child, keepalive).await?);
+            children.push(ChildTail::open(child, &shard.collection, keepalive).await?);
         }
+        let mut updated = state.clone();
+        updated.source_slot_offset = Some(shard.slot_offset);
         Ok(Self {
-            updated: state.clone(),
+            updated,
             source,
             children,
         })

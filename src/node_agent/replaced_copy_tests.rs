@@ -122,6 +122,12 @@ async fn a_copy_left_out_of_a_split(restarts: bool) {
         .await
         .expect("c takes rows that no search reads");
     assert!(why.contains(REPLACED), "{why}");
+    // A plan that no longer names the copy, and has it as a replica, opens nothing.
+    let forgotten = ClusterPlan {
+        replaced_shards: Vec::new(),
+        ..it.plan().await
+    };
+    c.keep_out_replaced(&forgotten).await.unwrap();
     assert!(c.placed("s0").unwrap().replaced);
     let c = match restarts {
         true => started_again(&it, &c).await,

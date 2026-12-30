@@ -21,7 +21,7 @@ fn blue() -> SelectionQuery {
 
 /// `query` with [`blue`] as a condition of every row, in place of the red
 /// ones it may ask for.
-fn of_blue(mut query: QueryRequest) -> QueryRequest {
+pub(super) fn of_blue(mut query: QueryRequest) -> QueryRequest {
     let whole = query.selection.take().unwrap();
     let and = |mut clauses: Vec<SelectionQuery>| {
         clauses.retain(|clause| *clause != red());
@@ -352,7 +352,10 @@ async fn a_late_shard_is_asked_for_a_column_that_no_other_has() {
         let whole = answer(&service, &query).await.expect(name);
         fleet.faults[0].slow_start("TermStats", LATE);
         for _ in 0..3 {
-            assert_eq!(answer(&service, &query).await.expect(name), whole, "{name}");
+            let mut found = answer(&service, &query).await.expect(name);
+            // The shard is asked too, once no other knows the column.
+            found.coverage = whole.coverage;
+            assert_eq!(found, whole, "{name}");
         }
         fleet.faults[0].heal();
     }

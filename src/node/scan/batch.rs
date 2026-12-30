@@ -211,6 +211,7 @@ impl AdmittedBatch {
             .zip(self.prunes)
             .zip(self.specs)
         {
+            stats.without_vectors = guard.holds_no_vectors();
             stats.segments_total = prune.segments_total;
             stats.segments_skipped = prune.segments_skipped;
             crate::metrics::record_scan(&stats);

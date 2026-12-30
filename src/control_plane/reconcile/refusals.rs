@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use crate::control_plane::state::{
-    replica_key, StoredNodeState, StoredRefusal, StoredReplica, StoredState,
+    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredState,
 };
 use crate::control_plane::DurableControlPlane;
 use crate::pb::PlacementActionKind;
@@ -61,5 +61,78 @@ impl DurableControlPlane {
             kind: PlacementActionKind::CopyReplica as i32,
             reason,
         })
+    }
+}
+
+/// Why no copy of `shard` can take over from `primary`, whose last reported
+/// position is `target`: where each candidate stands, and the way out.
+pub(super) fn none_caught_up(
+    shard: &str,
+    primary: &StoredReplica,
+    target: &StoredLogPosition,
+    candidates: &[&StoredReplica],
+) -> String {
+    let positions: Vec<String> = candidates
+        .iter()
+        .map(|replica| describe_lag(replica, target, primary.rows))
+        .collect();
+    // A copy the plan made primary while its removal was queued may be gone.
+    let way_out = match primary.removed {
+        true => format!(
+            "node {:?} has removed that copy, so only ForcePromoteReplica, which gives up the \
+             records the replica lacks, can choose one",
+            primary.node_id
+        ),
+        false => format!(
+            "bring node {:?} back, or force a replica with ForcePromoteReplica, which gives up \
+             the records it lacks",
+            primary.node_id
+        ),
+    };
+    format!(
+        "shard {shard:?} has no primary: the primary on node {:?} last reported log generation \
+         {} clock {} with {} rows, and no ready replica on an active node has applied through \
+         it ({}); {way_out}",
+        primary.node_id,
+        target.wal_generation,
+        target.clock,
+        primary.rows,
+        positions.join("; "),
+    )
+}
+
+/// One replica's position against the primary's last reported one.
+pub(super) fn describe_lag(
+    replica: &StoredReplica,
+    target: &StoredLogPosition,
+    primary_rows: u64,
+) -> String {
+    let node = &replica.node_id;
+    let compacted = |position| Some((position, target.compaction_of(position)?));
+    if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
+        return format!(
+            "node {node:?} is at clock {} of the log before the primary's compaction, {} records \
+             before its end, and lacks what the primary wrote in {} records after it",
+            position.clock,
+            from.end_clock.saturating_sub(position.clock),
+            target.clock.saturating_sub(from.clock)
+        );
+    }
+    match &replica.log_position {
+        None => format!("node {node:?} stated no position"),
+        Some(position) if !position.same_clocks(target) => format!(
+            "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
+             generation {}: not comparable",
+            position.log_id, position.wal_generation, target.log_id, target.wal_generation
+        ),
+        Some(position) if position.clock < target.clock => format!(
+            "node {node:?} is at clock {}, {} records behind",
+            position.clock,
+            target.clock - position.clock
+        ),
+        Some(position) => format!(
+            "node {node:?} is at clock {} but holds {} rows, fewer than the primary's {primary_rows}",
+            position.clock, replica.rows
+        ),
     }
 }

@@ -106,6 +106,18 @@ impl ShardState {
         indexed.max(exact) as u32
     }
 
+    /// Whether no row of the shard has a vector. `vector_rows` counts the
+    /// rows of a sealed segment that holds documents only.
+    pub(in crate::node) fn holds_no_vectors(&self) -> bool {
+        match &self.index {
+            Some(index) => index.vector_rows().iter().all(|(_, rows)| *rows == 0),
+            None => self
+                .exact_vectors
+                .as_ref()
+                .is_none_or(ExactVectorStore::is_empty),
+        }
+    }
+
     /// The rows a call reads that answers with the statistics version of what
     /// it read, and that version: the one `as_of` names under the claim it
     /// came with, or this state's.

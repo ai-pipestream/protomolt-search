@@ -22,7 +22,7 @@ pub(super) fn unplaced_copies(
     let copies: Vec<&&StoredReplica> = candidates.iter().filter(unplaced).collect();
     let nodes: Vec<&str> = copies.iter().map(|copy| copy.node_id.as_str()).collect();
     let positions: Vec<String> = (copies.iter())
-        .map(|copy| super::placement::describe_lag(copy, target, primary.rows))
+        .map(|copy| super::refusals::describe_lag(copy, target, primary.rows))
         .collect();
     (!nodes.is_empty()).then(|| {
         format!(

@@ -207,6 +207,7 @@ pub(super) fn run_exact_fp32_shard_scan(
             )));
         }
     }
+    acc.stats.without_vectors = guard.holds_no_vectors();
     acc.stats.segments_total = filters.prune.segments_total;
     acc.stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&acc.stats);
