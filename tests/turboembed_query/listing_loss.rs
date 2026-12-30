@@ -38,8 +38,7 @@ impl Fleet {
 
     /// The root over the shards, and the root over the first shard and a
     /// relay over the other two. Each comes with the shards that are left
-    /// when the last one fails: a relay that cannot list all its rows lists
-    /// none.
+    /// when the last one fails, where a relay needs every child.
     async fn roots(&self) -> [(&'static str, CoordinatorServiceImpl, usize); 2] {
         let over = |addrs| reading_filters(CoordinatorServiceImpl::new(addrs));
         let (relay, _, _) = start_relay(self.shards[1..].to_vec()).await;
@@ -148,7 +147,7 @@ async fn each_listing_without_a_shard(stream: bool, lexical: &'static str) {
                 let strict = ask(&root, &request, Some(false)).await;
                 fleet.faults.heal();
                 let partial = partial.unwrap_or_else(|error| panic!("{case}: {error}"));
-                assert_eq!(ids(&partial), of_shards(&whole, left), "{case}");
+                assert_eq!(ids(&partial), of_shards(&whole, 2), "{case}");
                 assert_eq!(partial.executed, route, "{case}");
                 assert_the_last_shard_is_missing(&case, &partial, left, stage);
                 let error = strict.expect_err("no partial answer was accepted");
@@ -158,8 +157,8 @@ async fn each_listing_without_a_shard(stream: bool, lexical: &'static str) {
     }
 }
 
-/// A WARN answer that counts what stands behind the root's last address as
-/// missing and names it once, at `stage`.
+/// A WARN answer of the first two shards of the three, which says at `stage`
+/// that the last one, at or below the root's address `left`, is lost.
 fn assert_the_last_shard_is_missing(
     case: &str,
     answer: &QueryResponse,
@@ -169,21 +168,19 @@ fn assert_the_last_shard_is_missing(
     assert_eq!(answer.status, QueryStatus::Warn as i32, "{case}");
     assert!(answer.next_cursor.is_empty(), "{case}");
     let coverage = QueryCoverage {
-        shards_planned: left as u32 + 1,
-        shards_complete: left as u32,
+        shards_planned: 3,
+        shards_complete: 2,
         shards_missing: 1,
         ..Default::default()
     };
     assert_eq!(answer.coverage, Some(coverage), "{case}");
-    assert_eq!(answer.issues.len(), 1, "{case}: {:?}", answer.issues);
-    let issue = &answer.issues[0];
+    let told = answer.issues.iter();
+    let told: Vec<_> = told.map(|it| (it.reason(), it.stage(), it.shard)).collect();
+    let reason = QueryIssueReason::ShardUnavailable;
     assert_eq!(
-        (issue.reason, issue.stage, issue.shard),
-        (
-            QueryIssueReason::ShardUnavailable as i32,
-            stage as i32,
-            Some(left as u32)
-        ),
-        "{case}: {issue:?}"
+        told,
+        [(reason, stage, Some(left as u32))],
+        "{case}: {:?}",
+        answer.issues
     );
 }

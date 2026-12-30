@@ -5,7 +5,7 @@ use tonic::Status;
 
 use super::{Coverage, RequestScope, ScopeState};
 use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
-use crate::query_status::{is_of_both_copies, is_shard_loss, replica_may_answer};
+use crate::query_status::{is_of_both_copies, is_shard_loss, replica_may_answer, shard_reason};
 
 /// The copies a run of the request reads, and those that failed it.
 pub(super) struct CopiesRead {
@@ -101,6 +101,24 @@ impl RequestScope {
         self.state().copies.read = copies.to_vec();
     }
 
+    /// Mark the health of a shard whose failure fails the request. Nothing
+    /// of the request changes: no answer goes on without the shard. A request with no
+    /// limit but its caller's deadline says nothing about a shard when that ends it.
+    pub(crate) fn failed(&self, shard: usize, error: &Status) {
+        self.state().copies.ended_by(shard, error);
+        self.mark_health(shard, error);
+    }
+
+    fn mark_health(&self, shard: usize, error: &Status) {
+        let reason = shard_reason(error);
+        let ended_by_its_caller = self.policy.without_query_timeout
+            && reason == QueryIssueReason::ShardTimeout
+            && self.ends_the_budget(tokio::time::Instant::now());
+        if !ended_by_its_caller {
+            self.ledger.issue(&self.primaries[shard], reason);
+        }
+    }
+
     /// `shard` failed a call whose answer the request does without. That ends no
     /// run, so it does not stand in the way of another one either.
     pub(in crate::coordinator) fn did_without(&self, shard: usize, error: &Status) {
@@ -185,11 +203,16 @@ impl RequestScope {
         for other in others {
             state.copies.read[other.shard] = other.address.clone();
         }
+        let mut copied = self.copied.clone();
+        for other in others {
+            copied[other.shard] = false;
+        }
         let scope = Self {
             policy: self.policy,
             fanout_deadline: self.fanout_deadline,
             query_deadline: self.query_deadline,
             primaries: self.primaries.clone(),
+            copied,
             ledger: std::sync::Arc::clone(&self.ledger),
             state: std::sync::Mutex::new(state),
             results: std::sync::Mutex::default(),

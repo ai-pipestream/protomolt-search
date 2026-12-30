@@ -1,8 +1,12 @@
 //! The nodes below a relay that a request already goes on without.
 
 use super::{Coverage, RequestScope, ScopeState};
+use std::sync::Arc;
+
+use tonic::Status;
+
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
+use crate::pb::{QueryCoverage, QueryIssue, QueryIssueReason, QueryStage, QueryStatus};
 use crate::query_status::is_shard_loss;
 
 impl ScopeState {
@@ -28,6 +32,15 @@ impl ScopeState {
 }
 
 impl RequestScope {
+    /// The scope of a request whose shards have these `replicas`. A reader that is
+    /// pinned to one copy of each shard no longer names them.
+    pub(crate) fn beside(mut self, replicas: &[Option<String>]) -> Self {
+        for (copied, replica) in self.copied.iter_mut().zip(replicas) {
+            *copied = replica.is_some();
+        }
+        self
+    }
+
     /// A fan-out of this request asks fewer shards than there are, by its filter.
     pub(crate) fn rules_shards_out(&self) {
         self.state().ruled_shards_out = true;
@@ -77,6 +90,96 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// The nodes below the relay `shard` that this request goes on without, for a
+    /// call that takes the names without a version: the first reads and the scans.
+    /// Those of [`Self::left_out`], and outside a pinned query also what the relay
+    /// itself lost to an earlier call. An older relay takes no name for a first
+    /// read, and is sent none that it did not say in one.
+    pub(crate) fn known_left_out(&self, shard: usize) -> Vec<String> {
+        let mut out = self.left_out(shard);
+        if let (Some(scope), None) = (&self.request_scope, &self.query_read_versions) {
+            let state = scope.state();
+            if state.says_what_it_lacks[shard] {
+                let lost = state.left_out(shard).into_iter();
+                out.extend(lost.filter(|name| !state.told_left_out.contains(name)));
+            }
+        }
+        out
+    }
+
+    /// [`Self::known_left_out`] of every shard.
+    pub(crate) fn left_out_by_shard(&self) -> Vec<Vec<String>> {
+        let shards = 0..self.node_addrs.len();
+        shards.map(|shard| self.known_left_out(shard)).collect()
+    }
+
+    /// Whether the relay `shard` told this request before of every node whose loss
+    /// is among `issues`.
+    pub(crate) fn lost_below(&self, shard: usize, issues: &[QueryIssue]) -> bool {
+        let known = |target: &str| {
+            self.request_scope.as_ref().is_some_and(|scope| {
+                let told = &scope.state().relayed[shard];
+                let mut told = told.iter().filter(|issue| is_shard_loss(issue));
+                told.any(|issue| issue.target == target)
+            })
+        };
+        let mut losses = issues.iter().filter(|issue| is_shard_loss(issue));
+        losses.all(|issue| known(&issue.target))
+    }
+
+    /// Whether a first read or a scoring round of `shard` may come back without a node
+    /// below it. Not when the shard has a replica: that one may answer for all of
+    /// them, in a second run when this reader is pinned to the primary. Nor when
+    /// rows of the relay may be in the answer already: they may be of the node it
+    /// loses now, and only the relay knows which.
+    pub(crate) fn may_read_partly(&self, shard: usize) -> bool {
+        self.may_list_partly(shard) && !self.gave_rows(shard)
+    }
+
+    /// As [`Self::may_read_partly`], for a listing: the route that adds listed rows
+    /// to rows it has already begins again when this loses a node.
+    pub(crate) fn may_list_partly(&self, shard: usize) -> bool {
+        let allows = |scope: &Arc<RequestScope>| scope.allows_partial() && !scope.copied[shard];
+        self.request_scope.as_ref().is_some_and(allows)
+    }
+
+    /// Whether `shard` is a relay that said in this request what it lacks.
+    pub(crate) fn tells_of_losses(&self, shard: usize) -> bool {
+        let scope = self.request_scope.as_ref();
+        scope.is_some_and(|scope| scope.state().says_what_it_lacks[shard])
+    }
+
+    /// Whether `shard` answered a scan or a scoring round of this run.
+    fn gave_rows(&self, shard: usize) -> bool {
+        let gave = |scope: &Arc<RequestScope>| {
+            matches!(
+                scope.state().shards[shard],
+                Coverage::Complete | Coverage::Partial
+            )
+        };
+        self.request_scope.as_ref().is_some_and(gave)
+    }
+
+    /// Take over what the relay `shard` says its first read or scoring round lacks. It has to be
+    /// told before anything of the answer is kept for later requests. A node says
+    /// nothing, and neither does an older relay, which answers for all.
+    pub(crate) fn first_read_told(
+        &self,
+        shard: usize,
+        coverage: Option<QueryCoverage>,
+        issues: Vec<QueryIssue>,
+    ) -> Result<(), Status> {
+        if let (Some(scope), Some(coverage)) = (&self.request_scope, &coverage) {
+            scope.state().says_what_it_lacks[shard] = true;
+            let addr = &self.node_addrs[shard];
+            self.keep_leaf_shards(addr, coverage.shards_planned, issues.is_empty());
+        }
+        if issues.is_empty() {
+            return Ok(());
+        }
+        self.shard_reported(shard, QueryStatus::Warn as i32, coverage, issues)
+    }
+
     /// This relay scan without the children at `targets`.
     pub(crate) fn leaving_out(self, targets: &[String]) -> Self {
         if let Some(scope) = &self.request_scope {
@@ -88,13 +191,10 @@ impl CoordinatorServiceImpl {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::coordinator::health_ledger::HealthLedger;
     use crate::coordinator::request_policy::{RequestAsks, RequestPolicy};
     use crate::coordinator::FanoutLimits;
-    use crate::pb::QueryStatus;
 
     fn scope() -> RequestScope {
         let limits = FanoutLimits::default();
@@ -162,5 +262,67 @@ mod tests {
         assert_eq!(outcome.issues.len(), 1, "{:?}", outcome.issues);
         assert_eq!(outcome.issues[0].target, "http://b");
         assert_eq!(outcome.coverage.shards_missing, 1);
+    }
+    fn short_of_b() -> (QueryCoverage, Vec<QueryIssue>) {
+        let coverage = QueryCoverage {
+            shards_planned: 2,
+            shards_complete: 1,
+            shards_missing: 1,
+            ..Default::default()
+        };
+        let lost = issue(QueryIssueReason::ShardUnavailable, "http://b1", 0);
+        (coverage, vec![lost])
+    }
+
+    fn above_a_relay(leaves: u32) -> CoordinatorServiceImpl {
+        let above = CoordinatorServiceImpl::new(vec!["http://relay".into()]);
+        above.health.leaves_reported("http://relay", leaves);
+        above
+    }
+
+    /// The relay may have started again since, and count the node it lost as one
+    /// shard where it is a relay over more.
+    #[test]
+    fn an_answer_without_a_node_never_lowers_the_shards_known_below_a_relay() {
+        for (known, kept) in [(1, 2), (2, 2), (5, 5)] {
+            let above = above_a_relay(known);
+            let (coverage, issues) = short_of_b();
+            let request = above.relaying(true, None);
+            request.first_read_told(0, Some(coverage), issues).unwrap();
+            assert_eq!(above.leaf_shards_below(), kept);
+            let whole = QueryCoverage {
+                shards_planned: 2,
+                shards_complete: 2,
+                ..Default::default()
+            };
+            request.first_read_told(0, Some(whole), Vec::new()).unwrap();
+            assert_eq!(above.leaf_shards_below(), 2);
+        }
+    }
+
+    /// Without a pinned version the node is named to the calls that take a name
+    /// without one, and an older relay, which takes none, is not sent any.
+    #[test]
+    fn a_node_lost_to_a_first_read_is_left_out_of_the_scans_that_follow() {
+        let above = above_a_relay(2);
+        let request = above.relaying(true, None);
+        let (coverage, issues) = short_of_b();
+        let warn = QueryStatus::Warn as i32;
+        request
+            .shard_reported(0, warn, Some(coverage), issues.clone())
+            .unwrap();
+        assert!(request.known_left_out(0).is_empty(), "only a scan said so");
+        request
+            .first_read_told(0, Some(coverage), issues.clone())
+            .unwrap();
+        assert_eq!(request.known_left_out(0), ["http://b1"]);
+        assert!(request.left_out(0).is_empty(), "a rescore needs a version");
+        assert!(request.lost_below(0, &issues));
+        let other = issue(QueryIssueReason::ShardTimeout, "http://b2", 0);
+        assert!(!request.lost_below(0, &[other]));
+        // It is missing also when the relay is not asked for rows after that.
+        let outcome = request.request_outcome().unwrap();
+        assert_eq!(outcome.coverage.shards_missing, 1);
+        assert_eq!(outcome.issues.len(), 1);
     }
 }

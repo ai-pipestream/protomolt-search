@@ -197,6 +197,18 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// As [`Self::every_shard_answered`], for a relay's first read: every child
+    /// that was not lost to it answered.
+    pub(crate) fn every_child_answered(&self) {
+        self.every_shard_answered(None);
+    }
+
+    /// The issues recorded so far, for a relay to say which children failed it.
+    pub(crate) fn lost_children(&self) -> Vec<crate::pb::QueryIssue> {
+        let scope = self.request_scope.as_ref();
+        scope.map_or_else(Vec::new, |scope| scope.outcome().issues)
+    }
+
     /// Hold this request to the shards it still asks, from here on. A stage
     /// that reads from the shards once the answer's rows are merged calls
     /// this first: a shard that then fails cannot be left out of an answer
@@ -239,6 +251,24 @@ impl CoordinatorServiceImpl {
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
     {
+        self.ask_shards_naming(stage, what, shards, call, |_, error| error)
+            .await
+    }
+
+    /// As [`Self::ask_shards`], with each shard's error as `named` gives it: a
+    /// relay's parent has to be told which child failed.
+    pub(crate) async fn ask_shards_naming<T, Fut>(
+        &self,
+        stage: QueryStage,
+        what: &'static str,
+        shards: impl IntoIterator<Item = usize>,
+        call: impl Fn(usize, crate::link::NodeLink) -> Fut,
+        named: impl Fn(usize, Status) -> Status,
+    ) -> Result<Vec<(usize, T)>, Status>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
+    {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::new();
         for shard in shards {
@@ -259,7 +289,7 @@ impl CoordinatorServiceImpl {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("{what} task failed: {error}")))?;
-            match answer {
+            match answer.map_err(|error| named(shard, error)) {
                 Ok(answer) => answers.push((shard, answer)),
                 Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
                 Err(error) => return Err(error),

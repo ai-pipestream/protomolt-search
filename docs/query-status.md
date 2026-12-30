@@ -799,65 +799,86 @@ answer have the sum of the rows and of the shards they are of. The relay
 itself refuses only a scan whose parent refuses a partial answer. For every
 other route the parent decides.
 
-A relay sends its coverage only with a vector search (`SearchShard` and
-`StreamSearch`), which a cascade hybrid query's vector leg also is. A relay
-the parent loses as a whole sends none, and neither does one that answers
-any other route, such as a lexical, browse or boolean query or a hybrid
-query other than a cascade, so the parent counts such a relay as the leaf
-shards it last reported with its vector backend:
-`GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's
-sum from a relay, through relays of relays, and a relay refuses a child that
-reports 0. The parent keeps the count by the shard's primary address and
-takes it again from every vector backend read it makes of the shard: the
-reads before a `Search`, a dense `Query` (one for its plan, one for the
-fleet's identity), a query under a quality profile and a routed write; a
-relay's own `GetVectorBackend`, which reads every child; and the row-count
-probe any coordinator makes before a vector scan, a hybrid query's vector
-leg among them, until it knows the shard's rows. Each of these reads refuses
-a count of 0 but the probe, which skips it. A parent that has read no
-backend from the relay, such as one that has served only lexical queries or
-one whose first read already failed, counts it as one shard: a lexical query
-over two relays of two leaves each counts two shards on a new root, and four
-once that root has read their backends, as any `Search`, dense `Query` or
-hybrid query with a vector leg does, so a hybrid query counts a relay's
-leaves even on a new root. The count is every leaf the relay reported,
-including leaves its own filter would have left out of the search. A relay
-counts a child relay it loses the same way, in the coverage it sends up.
+A relay sends its coverage with a vector search (`SearchShard` and
+`StreamSearch`), with a search for words, with a listing (`BrowseShard`) and with
+the reads a request begins with (`TermStats` and `GetVectorBackend`). A relay the
+parent loses as a whole sends none, and neither does one that answers any other
+route, such as a hybrid or boolean query, so the parent counts such a relay as the leaf shards
+it last reported with one of those reads:
+`GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's sum
+from a relay, through relays of relays, and a relay refuses a child that
+reports 0. The parent keeps the count by the shard's primary address and takes
+it again from every such read it makes of the shard: the version reads of a
+`Query`, the statistics, the vector backend, and the row-count probe any
+coordinator makes before a vector scan, until it knows the shard's rows. The
+backend reads refuse a count of 0 but for the probe, which skips it. An answer
+without a node counts as many shards below that node as the relay last heard
+of, which may be too few, so it never lowers the count. A parent whose first
+read of a relay already failed counts it as one shard. The count is every leaf
+the relay reported, including leaves its own filter would have left out of the
+search. A relay counts a child relay it loses the same way, in the coverage it
+sends up.
 
-A relay answers without a child only on `SearchShard`, and on a
-`StreamSearch` that asks for no identities: a relay asked for identities
-holds its children to the exchange, so in a streamed row search with rerank
-candidates one failed leaf costs its parent the whole relay. Its other
-routes go on without a child only when the request names it, as below. A child
-that is already down when a query starts therefore takes its whole relay out at
-admission, and coverage counts that relay's leaves as missing, as above. A child that fails or times out during the search
-itself is left out alone on such a `StreamSearch`, and on `SearchShard`
-unless its floor had counted (see the unary vector route above).
+When the parent accepts a partial answer, a relay goes on without a child that
+is away, too busy or silent:
+
+- in the reads a request begins with: `TermStats` and `GetVectorBackend`. So a
+  child that is down when a query starts is missing alone, as it is with no relay
+  above it. The version the relay gives then marks that child as left out, and a
+  call under that version has to name it in `left_out`, or the relay refuses it
+  with `UNAVAILABLE`: the child may be back, with rows that no count holds;
+- in a listing, on `BrowseShard`;
+- in a search for words, on `Bm25Query`, `Bm25PhraseQuery` and `Bm25QueryStream`.
+  Once candidates or a floor of the child went up in a stream, other shards may
+  have been pruned by them. The relay then ends the stream with WARN, no rows and
+  an issue that names the child, and the parent runs the round again without it;
+- in a vector search, on `SearchShard` unless the child's floor had counted (see
+  the unary vector route above), and on a `StreamSearch` that asks for no
+  identities: a relay asked for identities holds its children to the exchange, so
+  in a streamed row search with rerank candidates one failed leaf costs its parent
+  the whole relay.
+
+Once the relay has given rows in a run of the query, its reads and scoring rounds
+need every child again: some of those rows may be the child's, and only the relay
+knows which. A listing that adds rows to scored ones, as for a text that filters
+stand for in part, may lose a child, and the text is then scored again without it.
+
+The hybrid legs do not go on without a child yet: there the parent loses the relay
+as a whole, also when only its first reads lack the child. When every child of a relay failed, its error names them all, and the
+parent goes on without the relay. A shard whose copies are two relays is read
+whole or not at all in the first reads: the other relay may have what the first
+one lacks.
+
+The parent says with each of these calls how long it waits
+(`caller_timeout_ms`). A relay gives its children that long less an eighth, and
+less a second at most, or its own shard timeout when that is shorter, so that a
+child that stands still is given up while the parent still listens. For a
+`StreamSearch` with identities only the relay's own shard timeout applies. A
+`grpc-timeout` counts in the same way, and a scan fails when it runs out. A
+relay reads its children's deliveries before it checks the time, so a child
+that keeps sending can hold it past it. A relay of an older version does not
+know the field: a silent child there costs the parent the whole relay, and the
+answer says so. A relay that reads past the names in a keyword call's `left_out`
+could give rows of a child that is back. An answer therefore states
+`left_out_heeded`, and the parent loses a relay whose answer does not.
 
 Before any shard is searched the coordinator asks each for its vector
-backend. That probe waits the shard timeout, so a relay child that accepts
-connections but never answers holds the query for that long.
+backend, or for its version, and a child that accepts connections but never
+answers holds the query for that long, once. A relay does not know the filter
+at that point, so this is so for a child that the filter rules out too, and the
+answer then says that it lacks that child. With no relay above it such a shard
+costs neither, once the coordinator knows its version.
 
-The coordinator sends no deadline with `SearchShard` or `StreamSearch`, so a
-relay does not learn how long its parent will wait. A relay does honour a
-`grpc-timeout` when a caller sets one, by failing its own scan when it runs
-out. On `SearchShard` it also passes it to its children; on `StreamSearch`
-it opens its child streams without one. It bounds each child by its own
-shard timeout, so it leaves a hung child out only when that timeout is
-shorter than its parent's. Otherwise the parent times the whole relay out
-first. A relay reads its children's deliveries before it checks that
-timeout, so a child that keeps sending can hold it past it.
-
-A child a relay left out of a search stays out for the rest of the query, as
-a shard the coordinator asks itself does. Every later request of the query to
+A child a relay left out of a search stays out for the rest of the query, as a
+shard the coordinator asks itself does. Every later request of the query to
 that relay names the child in `left_out`, by the address its issue gave: a
-second scan, the vector backend, the statistics, a value or lineage read, a
-rescore, a document's chunks, and the version check that closes the query. The
-relay asks the other children, hands the list on to the relays below it, and
-answers over the rest, so the child's statistics and rows are in no part of
-the answer, also when it is back before the query ends. The rest of the answer
-is still held to one version: the relay reads the version of every child it
-asks, keeps the one the query pinned for the child left out, and its own
+second scan, a listing, the vector backend, the statistics, a value or lineage
+read, a rescore, a document's chunks, and the version check that closes the
+query. The relay asks the other children, hands the list on to the relays below
+it, and answers over the rest, so the child's statistics and rows are in no
+part of the answer, also when it is back before the query ends. The rest of the
+answer is still held to one version: the relay reads the version of every child
+it asks, keeps the one the query pinned for the child left out, and its own
 version stays the same only when none of the others moved.
 
 A read of rows, statistics or versions fails the query when a child fails in
@@ -881,6 +902,13 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   failing without one; a membership read waiting no longer than
   the shard timeout; a variant comparison failing without a shard whatever
   its arms accept.
+- `tests/query_api/behind_relays.rs`: a shard that is down, frozen, or fails or
+  hangs only for the scan, behind no relay, one, two, and one beside a plain
+  shard: the same rows, coverage and named shard every way, for vector searches
+  and listings, on a coordinator that has heard of its shards and one that has not;
+  a shard that is back in the middle; an older relay.
+  `tests/relay/first_reads_without_a_child.rs`: what the version of such a read
+  stands for, and that a relay answers before its parent stops waiting.
 - `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
   shard minting no cursor, the page after a cursor failing, an aggregation
   naming the shard, and shard statistics.

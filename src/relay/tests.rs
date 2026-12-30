@@ -292,6 +292,8 @@ async fn reads_of_one_childs_version_are_not_forwarded() {
 
 fn share(doc_count: u64, dfs: &[u32], known: bool, positions: bool) -> TermStatsResponse {
     TermStatsResponse {
+        coverage: None,
+        issues: Vec::new(),
         rows: None,
         prefix_matches: Vec::new(),
         version_only: false,

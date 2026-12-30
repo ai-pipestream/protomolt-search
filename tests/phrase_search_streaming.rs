@@ -13,7 +13,7 @@ use pipestream_search::pb::bm25_query_stream_response::Payload as Up;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
-    AddDocumentsRequest, Bm25FieldLeg, Bm25PhraseQueryRequest, Bm25QueryRequest,
+    AddDocumentsRequest, Bm25FieldLeg, Bm25PhraseQueryRequest, Bm25QueryRequest, Bm25QueryResponse,
     Bm25QueryStreamRequest, Bm25SearchRequest, Bm25SearchResponse, Bm25StreamCompletion,
     FieldTerms, FloorUpdate, FlushRequest, PhraseSearchOptions, PhraseSearchRequest,
     TermStatsRequest,
@@ -224,7 +224,14 @@ async fn a_phrase_stream_certifies_its_scores_and_refuses_a_malformed_start() {
         let done = open(&mut client, Down::PhraseStart(phrase.clone())).await;
         let done = done.unwrap();
         assert!(done.certified());
-        assert_eq!(done.response, Some(unary.into_inner()));
+        // In a stream the certificate says which shards stand behind it.
+        let unary = unary.into_inner();
+        assert_eq!(done.coverage, unary.coverage);
+        let scored = Bm25QueryResponse {
+            coverage: None,
+            ..unary
+        };
+        assert_eq!(done.response, Some(scored));
 
         // Another weighting is another score space, and so is no phrase.
         let fingerprint = done.scoring_fingerprint;

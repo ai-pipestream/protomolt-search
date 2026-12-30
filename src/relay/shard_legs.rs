@@ -53,9 +53,12 @@ impl RelayService {
                 .map(|context| {
                     crate::visibility::VisibilityScope::new(context.visibility.as_ref())?;
                     self.child_claims(
-                        context.expected_stats_epoch,
-                        &context.expected_stats_incarnation,
-                        opened.children.len(),
+                        (
+                            context.expected_stats_epoch,
+                            &context.expected_stats_incarnation,
+                        ),
+                        &opened.children,
+                        &[],
                     )
                 })
                 .transpose()?;

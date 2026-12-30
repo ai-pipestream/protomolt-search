@@ -23,8 +23,8 @@ impl CoordinatorServiceImpl {
     /// vector backends when the coordinator knows them all, and after it
     /// otherwise. It runs again when a shard's primary did not answer that
     /// read, as what the read says of such a shard decides who is asked, and
-    /// when the read names another transport than the shards did before. A
-    /// relay that refused is asked once more without the nodes below it that
+    /// when the read names another transport than the shards did before, or lacks
+    /// a node below a relay that the scan had rows of. A relay that refused is asked once more without the nodes below it that
     /// `scan` lost.
     pub(in crate::coordinator) async fn scan_checked<T, S>(
         &self,
@@ -58,10 +58,16 @@ impl CoordinatorServiceImpl {
             }
             reads = self.read_without_lost_nodes(reads).await?;
         }
+        // A relay may have answered without a node that is away. The scan goes with
+        // that answer only if it took no row of the node either.
+        if found.is_none() && reads.iter().any(|read| !read.lacks().is_empty()) {
+            found = Some(early.as_mut().await);
+        }
+        let of_the_same = reads.iter().all(|read| self.scanned_without(read));
         // Without a failure, judging the answers records nothing that a
         // dropped run would take with it.
         let by_primaries = reads.iter().all(ShardRead::by_primary);
-        if !by_primaries {
+        if !by_primaries || !of_the_same {
             drop(early);
             self.forget_dropped_run();
             let fleet = self.agreed_identity(reads, true)?;

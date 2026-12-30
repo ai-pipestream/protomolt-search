@@ -22,6 +22,8 @@ mod pruned_columns;
 mod queries;
 #[path = "vector_as_of/query_ruled_out.rs"]
 mod query_ruled_out;
+#[path = "vector_as_of/ruled_out_below.rs"]
+mod ruled_out_below;
 #[path = "vector_as_of/ruled_out_down.rs"]
 mod ruled_out_down;
 #[path = "vector_as_of/ruled_out_restart.rs"]

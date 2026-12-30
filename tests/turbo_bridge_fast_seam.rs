@@ -271,6 +271,7 @@ mod remote {
                     }),
                     ..Default::default()
                 }],
+                model_version: self.0.revision.load(Ordering::SeqCst).to_string(),
                 ..Default::default()
             }))
         }

@@ -267,13 +267,15 @@ async fn stop_during_capability_probe_returns_zero_work_abandoned_summary() {
 /// The time a call has in the tests of deadlines. Its probe has begun long
 /// before that also on a busy machine.
 const DEADLINE: Duration = Duration::from_secs(60);
+/// When the relay gives up on its children, with a second left to say so.
+const GIVES_UP: Duration = DEADLINE.saturating_sub(Duration::from_secs(1));
 
 #[tokio::test]
 async fn deadline_during_capability_probe_releases_the_rpc() {
     let peer = Peer::start("GetVectorBackend").await;
     let began = tokio::time::Instant::now();
     let (_tx, mut inbound, server) = pending_stream(&peer, Some(DEADLINE)).await;
-    let refused = runs_out(DEADLINE, began, inbound.message())
+    let refused = runs_out(GIVES_UP, began, inbound.message())
         .await
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);
@@ -406,7 +408,7 @@ async fn search_shard_deadline_during_capability_probe_releases_the_rpc() {
     let peer = Peer::start("GetVectorBackend").await;
     let began = tokio::time::Instant::now();
     let (_tx, mut inbound, server) = pending_shard(&peer, Some(DEADLINE)).await;
-    let refused = runs_out(DEADLINE, began, inbound.message())
+    let refused = runs_out(GIVES_UP, began, inbound.message())
         .await
         .unwrap_err();
     assert_eq!(refused.code(), tonic::Code::DeadlineExceeded);

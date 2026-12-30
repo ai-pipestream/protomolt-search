@@ -35,9 +35,13 @@ mod cluster;
 mod dir;
 use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
+#[path = "query_api/copied_relays.rs"]
+mod copied_relays;
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;
+#[path = "query_api/behind_relays.rs"]
+mod behind_relays;
 #[path = "query_api/boolean_selection.rs"]
 mod boolean_selection;
 #[path = "query_api/clustered_ahead.rs"]
@@ -86,6 +90,8 @@ mod hedged_replica;
 mod hybrid_stream_loss;
 #[path = "query_api/identity_exchange_loss.rs"]
 mod identity_exchange_loss;
+#[path = "query_api/keywords_without_a_child.rs"]
+mod keywords_without_a_child;
 #[path = "query_api/late_loss.rs"]
 mod late_loss;
 #[path = "query_api/leaves_and_dense_modes.rs"]
@@ -116,3 +122,5 @@ mod stack_depth;
 mod streamed_failover;
 #[path = "query_api/streamed_hedge.rs"]
 mod streamed_hedge;
+#[path = "query_api/sums_without_a_shard.rs"]
+mod sums_without_a_shard;

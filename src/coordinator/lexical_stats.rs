@@ -179,7 +179,7 @@ impl CoordinatorServiceImpl {
     /// cache may hold them: not when the request goes on without the shard,
     /// or without a node below it.
     fn stats_are_shared(&self, shard: usize) -> bool {
-        !self.shard_lost(shard) && self.left_out(shard).is_empty()
+        !self.shard_lost(shard) && self.known_left_out(shard).is_empty()
     }
 
     /// The claim of cached statistics as this request may use it: its pinned
@@ -200,7 +200,8 @@ impl CoordinatorServiceImpl {
         shard: usize,
         mut request: TermStatsRequest,
     ) -> TermStatsRequest {
-        request.left_out = self.left_out(shard);
+        request.left_out = self.known_left_out(shard);
+        request.caller_timeout_ms = Some(self.fanout_timeout_ms());
         if let Some(claims) = self
             .query_read_versions
             .as_ref()
@@ -223,6 +224,15 @@ impl CoordinatorServiceImpl {
         let ask = |shard, mut client: crate::link::NodeLink| {
             self.stats_cache.note_fetch();
             let mut request = self.stats_request_of(shard, request.clone());
+            let pinned = self.query_read_versions.as_ref();
+            request.allow_partial_results =
+                self.may_read_partly(shard) && (pinned.is_none() || self.tells_of_losses(shard));
+            if let Some(claims) = pinned.filter(|_| request.allow_partial_results) {
+                // A relay that loses a node keeps the version it is told for it, so
+                // the answer is still of the pinned one.
+                request.expected_stats_epoch = claims[shard].epoch;
+                request.expected_stats_incarnation = claims[shard].incarnation();
+            }
             if let Some((claim, rows)) = self.pinned_version(shard) {
                 request.expected_stats_epoch = claim.epoch;
                 request.expected_stats_incarnation = claim.incarnation();
@@ -231,9 +241,13 @@ impl CoordinatorServiceImpl {
             async move { client.term_stats(request).await }
         };
         let shards = shards.iter().copied();
-        let read = self
+        let mut read = self
             .ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
             .await?;
+        for (shard, stats) in &mut read {
+            let issues = std::mem::take(&mut stats.issues);
+            self.first_read_told(*shard, stats.coverage.take(), issues)?;
+        }
         let Some(pinned) = self.query_read_versions.as_ref() else {
             return Ok(read);
         };

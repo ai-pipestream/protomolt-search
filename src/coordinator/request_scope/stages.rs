@@ -39,8 +39,8 @@ impl RequestScope {
     /// is not asked again, and is missing from the answer, since the rows
     /// kept from it went with the run. The same goes for a node below a
     /// relay that the relay went on without. What the shards still asked
-    /// reported (their statistics, a replica that answered for its primary,
-    /// and a relay's coverage) goes too: the next run asks them again. A
+    /// reported (that they answered, their statistics, a replica that answered
+    /// for its primary, and a relay's coverage) goes too: the next run asks them again. A
     /// replica that stood in at admission stays told: the request reads that
     /// copy in every run. So does that the search started over. That a shard
     /// lacks rows stays too: what this run read of it may outlive the run.
@@ -59,9 +59,12 @@ impl RequestScope {
         }
         let mut lost = Vec::with_capacity(state.shards.len());
         for coverage in &mut state.shards {
-            if *coverage == Coverage::Partial {
-                *coverage = Coverage::Missing;
-            }
+            *coverage = match *coverage {
+                Coverage::Partial => Coverage::Missing,
+                // Its rows went with the run.
+                Coverage::Complete => Coverage::Unplanned,
+                stands => stands,
+            };
             lost.push(*coverage == Coverage::Missing);
         }
         let admission = QueryStage::Admission as i32;

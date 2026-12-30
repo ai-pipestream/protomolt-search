@@ -94,6 +94,8 @@ fn empty_term_stats(request: &TermStatsRequest) -> TermStatsResponse {
         // own: its callers score under the statistics claim.
         rows: None,
         prefix_matches: Vec::new(),
+        coverage: None,
+        issues: Vec::new(),
     }
 }
 
@@ -385,6 +387,7 @@ pub fn merge_bm25_responses(
     let mut hits = Vec::new();
     let mut facet_shares = Vec::new();
     let mut known = Bm25Known::default();
+    let heeded = !req.left_out.is_empty() && shares.iter().all(|share| share.left_out_heeded);
     let mut projection_types = vec![crate::pb::ScalarValueType::Unspecified; req.projections.len()];
     for (shard, share) in shares.into_iter().enumerate() {
         known.add(shard, &share)?;
@@ -430,5 +433,8 @@ pub fn merge_bm25_responses(
         projection_types: projection_types.into_iter().map(|ty| ty as i32).collect(),
         segments_total: known.segments_total,
         segments_skipped: known.segments_skipped,
+        coverage: None,
+        issues: Vec::new(),
+        left_out_heeded: heeded,
     })
 }
