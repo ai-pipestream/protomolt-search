@@ -8,7 +8,7 @@ use crate::pb::ClusterPlan;
 /// `copy`, of the shard that began with the log `first`.
 fn begun(first: &str, copy: ShardReplicaState) -> ShardReplicaState {
     ShardReplicaState {
-        first_log_id: first.into(),
+        first_log_id: Some(first.into()),
         ..copy
     }
 }
@@ -327,4 +327,55 @@ fn a_replaced_copy_stays_beside_one_of_another_shard() {
     register(&plane, "b", "http://b", "b", 100);
     of_before(&plane);
     assert_eq!(drops_of(&plane, "parent"), vec![]);
+}
+
+/// A copy from before the first log had a name states none. It is no copy of a primary
+/// that has one, whichever of the two is there first.
+#[test]
+fn a_copy_from_before_the_names_is_not_mixed_with_a_shard_that_has_one() {
+    for (first, second) in [("new", ""), ("", "new")] {
+        let (plane, [a, b]) = planning(splitting());
+        report_replica(&plane, &a, begun(first, parent(PRIMARY)), 100);
+        let aa = register(&plane, "aa", "http://aa", "aa", 100);
+        report_replica(&plane, &aa, begun(second, parent(REPLICA)), 100);
+        let plan = plan_of(&plane);
+        assert_eq!(plan.topology[0].replica, "", "{first:?}");
+        let copy = action_of(&plane, PlacementActionKind::CopyReplica);
+        let copied = vec![begun(first, parent(REPLICA))];
+        complete(&plane, &b, copy, copied, 100).unwrap();
+        let plan = plan_of(&plane);
+        assert_eq!(plan.topology[0].replica, "http://b", "{first:?}");
+        assert_eq!(reasons_with(&plan, NAMED), 1, "{first:?}");
+        // It keeps its rows, and the shard is not split without them.
+        assert_eq!(plan.actions, vec![], "{first:?}");
+    }
+}
+
+/// The machines get the version with the names one after the other, before the plane or
+/// after it. A copy whose node does not know the names stays in the route meanwhile, beside
+/// a primary with a name and beside one from before them.
+#[test]
+fn an_upgrade_takes_no_copy_out_of_the_route() {
+    let unsaid = |copy: ShardReplicaState| ShardReplicaState {
+        first_log_id: None,
+        ..copy
+    };
+    for name in ["new", ""] {
+        for primary_is_first in [true, false] {
+            let (plane, [a, b]) = planning(splitting());
+            report_replica(&plane, &a, unsaid(parent(PRIMARY)), 100);
+            report_replica(&plane, &b, unsaid(parent(REPLICA)), 100);
+            let routed = || plan_of(&plane).topology[0].replica.clone();
+            assert_eq!(routed(), "http://b");
+            let named = |role| begun(name, parent(role));
+            let mut steps = [(&a, named(PRIMARY)), (&b, named(REPLICA))];
+            if !primary_is_first {
+                steps.reverse();
+            }
+            for (node, copy) in steps {
+                report_replica(&plane, node, copy, 100);
+                assert_eq!(routed(), "http://b", "{name:?}, {primary_is_first}");
+            }
+        }
+    }
 }

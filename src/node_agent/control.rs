@@ -131,6 +131,7 @@ impl NodeAgent {
             self.log_unranged(shard);
             return Ok(None);
         };
+        self.name_by_its_log(shard, plan)?;
         // From this report on the plane can give the shard to another node.
         shard.node.go_by_grants(&shard.shard_id, &self.inner.grants);
         let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
@@ -219,12 +220,12 @@ impl NodeAgent {
     }
 }
 
-/// Which shard the copy is one of. Before its first image it is one of none.
-fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> String {
-    match &shard.placed {
-        Some(placed) if !placed.installed => String::new(),
-        _ => health.wal_first_log_id.clone(),
-    }
+/// Which shard the copy is one of. Before its first image it is one of none, and without a
+/// log nobody can say.
+fn first_log_id_of(shard: &ServedShard, health: &HealthResponse) -> Option<String> {
+    let waits = shard.placed.as_ref().is_some_and(|it| !it.installed);
+    let is_known = !waits && !health.wal_log_id.is_empty();
+    is_known.then(|| health.wal_first_log_id.clone())
 }
 
 /// How far the copy's log reaches. A primary states its own log tip; a
@@ -247,10 +248,5 @@ pub(super) fn log_position_of(
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
-    placed.filter(known).map(|placed| LogPosition {
-        wal_generation: placed.cursor_generation,
-        clock: placed.cursor_clock,
-        log_id: placed.cursor_log.clone(),
-        made_from: placed.cursor_log_made_from.clone().map(Into::into),
-    })
+    placed.filter(known).map(PlacedShard::cursor)
 }

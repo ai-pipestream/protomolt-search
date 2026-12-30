@@ -78,6 +78,25 @@ impl WalWriter {
         &self.manifest.first_log_id
     }
 
+    /// Name the first log of the shard, if this one names none. On disk when it returns.
+    pub(crate) fn take_name(&mut self, first_log_id: &str) -> io::Result<()> {
+        if !self.manifest.first_log_id.is_empty() {
+            return Ok(());
+        }
+        let mut manifest = self.manifest.clone();
+        manifest.first_log_id = first_log_id.into();
+        write_manifest(&self.dir, &manifest)?;
+        self.manifest = manifest;
+        Ok(())
+    }
+
+    /// As a version before the names leaves it.
+    #[cfg(test)]
+    pub(crate) fn forget_name(&mut self) {
+        self.manifest.first_log_id.clear();
+        write_manifest(&self.dir, &self.manifest).unwrap();
+    }
+
     /// Where a log that takes over from this one at `end_clock` comes from. While
     /// this one has the rows of the one before it, that is the one before: a copy
     /// may have read that to its end, and has everything then.

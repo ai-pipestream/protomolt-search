@@ -152,6 +152,33 @@ impl NodeAgent {
         }
     }
 
+    /// Give the copy the name of its shard, if it has none and `plan` has one with a name
+    /// that is in the same log. A node of a version before the names has made such a copy
+    /// from an image that had one.
+    pub(super) fn name_by_its_log(
+        &self,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        let Some(placed) = shard.placed.as_ref().filter(|it| it.installed) else {
+            return Ok(());
+        };
+        if !shard.node.first_log_id().is_empty() {
+            return Ok(());
+        }
+        let own = placed.cursor();
+        let is_beside = |it: &&ShardReplicaState| {
+            let position = it.log_position.as_ref();
+            it.shard_id == shard.shard_id
+                && !it.first_log_id().is_empty()
+                && position.is_some_and(|it| crate::control_plane::are_of_one_shard(&own, it))
+        };
+        match plan.replicas.iter().find(is_beside) {
+            Some(it) => shard.node.take_name(it.first_log_id()),
+            None => Ok(()),
+        }
+    }
+
     /// Without a copy on record this is a new shard. That the plane has a record of the
     /// one here proves nothing while another node has rows of another one: the plane can
     /// have lost its records, and this node can have reported first. An operator can say
@@ -166,9 +193,9 @@ impl NodeAgent {
         let node_id = &self.inner.config.node_id;
         let is_given_up = self.is_given_up(shard_id);
         let is_here = |copy: &&ShardReplicaState| &copy.node_id == node_id;
-        let is_same = |copy: &&ShardReplicaState| !is_another(first_log_id, &copy.first_log_id);
+        let is_same = |copy: &&ShardReplicaState| !is_another(first_log_id, copy.first_log_id());
         // A copy that waits for its first image has no rows and names nothing.
-        let is_one = |copy: &&ShardReplicaState| copy.rows > 0 || !copy.first_log_id.is_empty();
+        let is_one = |copy: &&ShardReplicaState| copy.rows > 0 || !copy.first_log_id().is_empty();
         let counts = |copy: &&ShardReplicaState| {
             !copy.removed && is_one(copy) && !(is_given_up && is_here(copy))
         };
@@ -178,8 +205,15 @@ impl NodeAgent {
         let has_rows_elsewhere = |copy: &ShardReplicaState| !is_here(&copy) && copy.rows > 0;
         // Another node has rows of this very shard, so a third one can't close it.
         let is_copied = (copies.clone()).any(|it| is_same(&it) && has_rows_elsewhere(it));
-        let has_other_rows =
-            |copy: &&ShardReplicaState| has_rows_elsewhere(copy) && !copy.first_log_id.is_empty();
+        // A copy without a name is older than the names. It can be one of the shard here
+        // that got its image from a node of an earlier version, so it closes only a shard
+        // that has no rows to lose.
+        let is_empty_here = !copies.clone().any(|it| is_here(&it) && it.rows > 0);
+        let is_other = |copy: &ShardReplicaState| match &copy.first_log_id {
+            Some(name) => !name.is_empty() || is_empty_here,
+            None => false,
+        };
+        let has_other_rows = |copy: &&ShardReplicaState| has_rows_elsewhere(copy) && is_other(copy);
         let is_primary = |copy: &&ShardReplicaState| copy.role() == ShardReplicaRole::Primary;
         let primary = copies.clone().find(is_primary);
         let others = copies.filter(|it| !is_same(it)).filter(counts);

@@ -14,9 +14,11 @@ use super::state::{
 };
 use super::DurableControlPlane;
 
-/// Whether two shards are known to have begun with different logs.
-fn differ(one: &str, other: &str) -> bool {
-    !one.is_empty() && !other.is_empty() && one != other
+/// Whether two shards are known to have begun with different logs. One that states none
+/// is older than the names, so it is no copy of one that has a name: a copy gets that with
+/// its image.
+fn differ(one: &Option<String>, other: &Option<String>) -> bool {
+    one.is_some() && other.is_some() && one != other
 }
 
 impl StoredReplica {
@@ -67,7 +69,13 @@ impl DurableControlPlane {
                     && it.first_log_id == primary.first_log_id
             })
         };
-        primary.configured && Self::shares_its_name(state, primary) && !is_copied()
+        // One without a name began with rows.
+        let has_name = primary
+            .first_log_id
+            .as_ref()
+            .is_some_and(|it| !it.is_empty());
+        let can_be_new = primary.configured && has_name;
+        can_be_new && Self::shares_its_name(state, primary) && !is_copied()
     }
 
     /// Whether `copy` is no copy of the shard that `primary` is. When that one is closed

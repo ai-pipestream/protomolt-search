@@ -397,9 +397,12 @@ that one.
   start it, and install the backup with `accept_record_loss`.
 
 A shard that had rows before its first log, like one that was built from files,
-names none. When such a shard comes back without its files it does name one, and
-is closed as well. A node cannot tell when only the log of a shard is lost, or when
-an older copy of its files is in its place.
+names none, and neither does one from a version before the names. When such a shard
+comes back without its files it does name one, and is closed as well. A copy that
+states no name is no copy of a shard that has one, so the two are not mixed either.
+Only a new shard that has rows already stays open beside such a copy. A node
+cannot tell when only the log of a shard is lost, or when an older copy of its
+files is in its place.
 
 ### Upgrade order
 
@@ -422,6 +425,12 @@ leases stated it sends none. Against such a plane:
   follows is granted and not taken: the node keeps a token the plane
   refuses, so its reports and action completions fail, while the plane
   holds it as active.
+
+Machines can be upgraded one after the other. One that does not know the first log of
+its copy yet says nothing of it, and the plane goes on as if it were the right one: the
+copy stays in the route. After its upgrade the copy takes the name of the shard over
+from the plan, if it is in the same log. An older copy of another shard is told apart
+only once its machine is upgraded, too.
 
 ### Moving from the shared layout
 

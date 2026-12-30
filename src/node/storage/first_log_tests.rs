@@ -2,6 +2,14 @@
 
 use super::*;
 
+impl NodeServiceImpl {
+    /// Leave the shard as a version before the names does.
+    pub(crate) fn forget_name(&self) {
+        let mut shard = crate::node::write_shard(&self.state);
+        shard.wal.as_mut().unwrap().forget_name();
+    }
+}
+
 /// The image of `source`, installed on a shard with `rows` rows of its own. Returns
 /// what that shard named before and names now, also after another start.
 fn names(source: &NodeServiceImpl, rows: u64, becomes: Becomes) -> (String, String) {

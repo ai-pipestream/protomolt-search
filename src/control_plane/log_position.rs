@@ -13,6 +13,23 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
+/// Whether the logs of the two positions are one, or a compaction made one from the other,
+/// or both from a third. The rows in them are then of one shard.
+#[cfg(feature = "net")]
+pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
+    let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
+    let origin = |it: &StoredLogPosition| {
+        let from = it.made_from.as_ref();
+        from.map(|from| (from.log_id.clone(), from.wal_generation))
+    };
+    !one.log_id.is_empty()
+        && !other.log_id.is_empty()
+        && (one.same_log(&other)
+            || one.compaction_of(&other).is_some()
+            || other.compaction_of(&one).is_some()
+            || origin(&one).is_some_and(|from| Some(from) == origin(&other)))
+}
+
 /// A WAL position: comparable only within one log, named by its random
 /// identity, and with the log that a compaction made that one from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

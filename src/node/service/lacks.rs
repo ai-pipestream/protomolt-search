@@ -56,17 +56,17 @@ impl Lacks {
         let counts = |primary: &&ShardReplicaState| {
             copies.iter().any(|it| {
                 is_elsewhere(it)
-                    && it.first_log_id == primary.first_log_id
+                    && it.first_log_id() == primary.first_log_id()
                     && (it.rows > 0 || it.node_id == primary.node_id)
             })
         };
-        let decided = primary.filter(counts).map(|it| it.first_log_id.clone());
+        let decided = primary.filter(counts);
+        let decided = decided.map(|it| it.first_log_id().to_string());
         if let Some(counting) = &decided {
-            // One without a name can have the same rows, unlike one with another name.
-            copies.retain(|it| it.first_log_id.is_empty() || &it.first_log_id == counting);
+            copies.retain(|it| can_be_of(it, counting));
         }
-        let first = copies.first().map(|it| it.first_log_id.clone());
-        let only = first.filter(|first| copies.iter().all(|it| &it.first_log_id == first));
+        let first = copies.first().map(|it| it.first_log_id().to_string());
+        let only = first.filter(|first| copies.iter().all(|it| it.first_log_id() == first));
         Self {
             node_id: node_id.into(),
             first_log_id: decided.or(only),
@@ -78,7 +78,7 @@ impl Lacks {
     pub(in crate::node) fn can_be(&self, first_log_id: &str) -> bool {
         match &self.first_log_id {
             Some(known) => known == first_log_id,
-            None => (self.copies.iter()).any(|it| it.first_log_id == first_log_id),
+            None => (self.copies.iter()).any(|it| it.first_log_id() == first_log_id),
         }
     }
 
@@ -97,9 +97,8 @@ impl Lacks {
                 self.elsewhere()
             )));
         }
-        let may_be_of_it = |it: &&ShardReplicaState| {
-            it.node_id == self.node_id || it.first_log_id.is_empty() || &it.first_log_id == named
-        };
+        let may_be_of_it =
+            |it: &&ShardReplicaState| it.node_id == self.node_id || can_be_of(it, named);
         let copies = self.copies.iter().filter(may_be_of_it).cloned().collect();
         let of_it = Self {
             node_id: self.node_id.clone(),
@@ -129,8 +128,17 @@ impl Lacks {
         let Some(why) = missing.why_not(image, given) else {
             return Ok(first_log_id);
         };
-        let elsewhere = self.copies.iter().find(|it| it.node_id != self.node_id);
-        let way_out = match elsewhere {
+        let is_elsewhere = |it: &&ShardReplicaState| it.node_id != self.node_id;
+        let of_it = missing.copies.iter().find(is_elsewhere);
+        let way_out = match of_it.or_else(|| self.copies.iter().find(is_elsewhere)) {
+            // Making that one the primary would drop the shard that the image is of.
+            Some(copy) if of_it.is_none() => format!(
+                "No other node has a copy of this shard. Node {:?} has {} rows of another one with \
+                 the same name. Find out first which of the two counts. If it is that \
+                 one, install its image instead. If it is this one, run give-up-copy for the \
+                 shard there, and repeat the call with accept_record_loss",
+                copy.node_id, copy.rows
+            ),
             Some(copy) => format!(
                 "Node {:?} has a copy. Install the image of a copy that has every record, or make \
                  one of them the primary with ForcePromoteReplica. {}",
@@ -182,6 +190,13 @@ impl Lacks {
             && copy.ready
             && (is_primary || others.all(|other| has_no_record(other) || has_all_of(other)))
     }
+}
+
+/// Whether `copy` can have rows of the shard that names `first_log_id`. One whose node did
+/// not say can, unlike one that states another name or none.
+fn can_be_of(copy: &ShardReplicaState, first_log_id: &str) -> bool {
+    let stated = copy.first_log_id.as_ref();
+    stated.is_none_or(|name| name == first_log_id)
 }
 
 fn has_no_record(copy: &ShardReplicaState) -> bool {

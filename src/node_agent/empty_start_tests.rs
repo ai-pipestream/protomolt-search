@@ -111,7 +111,7 @@ impl Pair {
         }
     }
 
-    async fn compact(&self) {
+    pub(super) async fn compact(&self) {
         let addr = self.a.shard_addr("s0").unwrap();
         let mut client = NodeServiceClient::connect(addr).await.unwrap();
         let compact = CompactShardRequest::default();
@@ -217,7 +217,7 @@ async fn a_copy_refuses_the_image_of_a_shard_that_began_anew() {
     let mut report = again.replica_state(&empty, &as_new).await.unwrap().unwrap();
     assert!(report.ready && report.rows == 1, "{report:?}");
     // One that does not know which log it began with.
-    report.first_log_id.clear();
+    report.first_log_id = None;
     let report = ReportShardRequest {
         node_id: "a".into(),
         lease_token: again.lease().unwrap().lease_token,
@@ -287,11 +287,11 @@ async fn a_new_shard_that_gets_a_backup_goes_on() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_that_waits_for_its_first_image_names_no_first_log() {
     let it = Pair::new("waits", 2).await;
-    assert!(!it.record_of("c").await.first_log_id.is_empty());
+    assert!(!it.record_of("c").await.first_log_id().is_empty());
     it.c.update_placed("s0", |placed| placed.installed = false)
         .unwrap();
     it.c.report_all().await.unwrap();
-    assert_eq!(it.record_of("c").await.first_log_id, "");
+    assert_eq!(it.record_of("c").await.first_log_id, None);
     it.end();
 }
 
@@ -367,7 +367,7 @@ async fn a_shard_that_is_well_again_is_not_given_up_any_more() {
     let copy_on = |node_id: &str| ShardReplicaState {
         shard_id: "s0".into(),
         node_id: node_id.into(),
-        first_log_id: first_log_id.clone(),
+        first_log_id: Some(first_log_id.clone()),
         ..Default::default()
     };
     let health = HealthResponse {
@@ -390,7 +390,7 @@ async fn a_shard_that_is_well_again_is_not_given_up_any_more() {
         };
         let mut plan = plan;
         for copy in &mut plan.replicas {
-            copy.first_log_id = "before the image".into();
+            copy.first_log_id = Some("before the image".into());
         }
         assert!(a.close_if_begun_anew(&shard, &plan, &before).is_err());
     }
@@ -415,7 +415,7 @@ async fn only_a_copy_with_other_rows_closes_a_shard() {
             shard_id: "s0".into(),
             node_id: "c".into(),
             removed,
-            first_log_id: known.into(),
+            first_log_id: Some(known.into()),
             rows: ROWS,
             ..Default::default()
         };
@@ -440,7 +440,7 @@ async fn a_shard_with_a_good_copy_is_not_closed_for_a_third_one() {
     let copy = |node_id: &str, first_log_id: &str, rows| ShardReplicaState {
         shard_id: "s0".into(),
         node_id: node_id.into(),
-        first_log_id: first_log_id.into(),
+        first_log_id: Some(first_log_id.into()),
         rows,
         ..Default::default()
     };
@@ -466,6 +466,13 @@ async fn a_shard_with_a_good_copy_is_not_closed_for_a_third_one() {
     };
     // `c` had rows before its first log, so it can be a copy of the one on record.
     assert_eq!(lacks(vec![copy("a", "one", 1), copy("c", "", 1)]), None);
+    // An empty shard has nothing to lose, unless the node of `c` doesn't say what it has.
+    assert!(lacks(vec![copy("a", "one", 0), copy("c", "", 1)]).is_some());
+    let unsaid = ShardReplicaState {
+        first_log_id: None,
+        ..copy("c", "", 1)
+    };
+    assert_eq!(lacks(vec![copy("a", "one", 0), unsaid]), None);
     // It waits for its first image.
     assert_eq!(lacks(vec![copy("c", "", 0)]), None);
     // That the shard here is lost for good is over once it can go on.

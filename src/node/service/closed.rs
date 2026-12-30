@@ -10,7 +10,7 @@ use tonic::server::NamedService;
 use tonic::Status;
 
 use crate::node::snapshot::has_only_begun;
-use crate::node::{read_shard, NodeServiceImpl, RepositoryManifest, ShardState};
+use crate::node::{read_shard, write_shard, NodeServiceImpl, RepositoryManifest, ShardState};
 
 type Answer = Response<tonic::body::Body>;
 
@@ -164,6 +164,17 @@ impl NodeServiceImpl {
             state.is_the_one = true;
         }
         still
+    }
+
+    /// Name `first_log_id` as the first log of the shard, which names none
+    /// ([`crate::wal::WalManifest::first_log_id`]).
+    pub fn take_name(&self, first_log_id: &str) -> Result<(), String> {
+        let mut guard = write_shard(&self.state);
+        let Some(wal) = guard.wal.as_mut() else {
+            return Ok(());
+        };
+        wal.take_name(first_log_id)
+            .map_err(|error| format!("name the first log of the shard: {error}"))
     }
 
     /// The first log that the shard of `guard` names once an operator has installed

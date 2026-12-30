@@ -105,11 +105,15 @@ fn an_image_without_clocks_is_not_known_to_be_whole() {
 #[test]
 fn a_shard_lacks_the_rows_of_the_one_that_counts() {
     let of = |node_id: &str, rows, first_log_id: &str| ShardReplicaState {
-        first_log_id: first_log_id.into(),
+        first_log_id: Some(first_log_id.into()),
         ..copy(node_id, rows, rows)
     };
     let (lost, before, good) = (of("a", 9, "new"), of("b", 8, "old"), of("c", 9, "new"));
     let nameless = of("d", 5, "");
+    let unsaid = ShardReplicaState {
+        first_log_id: None,
+        ..nameless.clone()
+    };
     let empty = of("c", 0, "new");
     type Case<'a> = (
         &'a [&'a ShardReplicaState],
@@ -117,12 +121,14 @@ fn a_shard_lacks_the_rows_of_the_one_that_counts() {
         Option<&'a str>,
         &'a str,
     );
-    let cases: [Case; 9] = [
+    let cases: [Case; 10] = [
         (&[&lost, &before, &good], Some(&lost), Some("new"), "ac"),
         (&[&before, &good], Some(&good), Some("new"), "c"),
         (&[&before, &good], Some(&before), Some("old"), "b"),
         (&[&before, &empty], Some(&empty), Some("new"), "c"),
-        (&[&before, &good, &nameless], Some(&good), Some("new"), "cd"),
+        (&[&before, &good, &nameless], Some(&good), Some("new"), "c"),
+        // Its node is of a version that names nothing, and it can be a copy.
+        (&[&before, &good, &unsaid], Some(&good), Some("new"), "cd"),
         (&[&before, &nameless], Some(&nameless), Some(""), "d"),
         // The lost one may have begun anew itself, and an empty copy proves nothing.
         (&[&lost, &before], Some(&lost), None, "ab"),
@@ -149,7 +155,7 @@ fn a_shard_lacks_the_rows_of_the_one_that_counts() {
 #[test]
 fn an_image_says_which_shard_it_is_of() {
     let of = |node_id: &str, clock, first_log_id: &str| ShardReplicaState {
-        first_log_id: first_log_id.into(),
+        first_log_id: Some(first_log_id.into()),
         ..copy(node_id, clock, clock)
     };
     let image = |first_log_id: &str| RepositoryManifest {

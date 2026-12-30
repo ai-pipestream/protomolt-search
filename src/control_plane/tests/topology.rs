@@ -119,7 +119,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
     let action_output = |shard_id, generation, lo, hi, rows, child: usize| ShardReplicaState {
         slot_offset: RESERVED[child].0,
         slot_limit: Some(RESERVED[child].1),
-        first_log_id: format!("the first of {shard_id}"),
+        first_log_id: Some(format!("the first of {shard_id}")),
         ..action_output(shard_id, generation, lo, hi, rows)
     };
     let invalid = CompletePlacementActionRequest {
@@ -164,7 +164,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         .replicas
         .iter()
         .all(|replica| replica.shard_id != "parent"));
-    let is_named = |it: &ShardReplicaState| it.first_log_id.ends_with(&it.shard_id);
+    let is_named = |it: &ShardReplicaState| it.first_log_id().ends_with(&it.shard_id);
     assert!(published.replicas.iter().all(is_named));
 }
 

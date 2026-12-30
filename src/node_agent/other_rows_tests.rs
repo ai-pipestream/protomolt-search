@@ -213,3 +213,39 @@ async fn a_copy_refuses_an_image_that_names_no_shard() {
     drop(copy);
     it.end();
 }
+
+/// `c` got its copy while its machine still ran a version before the names, so its files
+/// name no first log. It is in the log of the primary, and that one has a name: `c` takes
+/// that, stays in the route and takes the next image.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_that_an_older_version_made_takes_the_name_of_its_primary() {
+    let it = Pair::new("other-rows-upgraded", 2).await;
+    let copy = it.c.served("s0").unwrap().node;
+    let name = copy.first_log_id();
+    assert!(!name.is_empty());
+    // A compaction in the meantime hides nothing.
+    for compactions in 0..2 {
+        for _ in 0..compactions {
+            it.compact().await;
+            it.a.report_all().await.unwrap();
+        }
+        copy.forget_name();
+        it.c.report_all().await.unwrap();
+        assert_eq!(copy.first_log_id(), name);
+        assert_eq!(it.record_of("c").await.first_log_id(), name);
+        assert_eq!(check_same_shard("s0", &copy, &name), Ok(()));
+    }
+    // One whose log is not that of the primary keeps its rows without a name.
+    copy.forget_name();
+    let another = |placed: &mut super::PlacedShard| {
+        placed.cursor_log = "of somebody else".into();
+        placed.cursor_log_made_from = None;
+    };
+    it.c.update_placed("s0", another).unwrap();
+    it.c.report_all().await.unwrap();
+    assert_eq!(it.record_of("c").await.first_log_id.as_deref(), Some(""));
+    let refused = check_same_shard("s0", &copy, &name).unwrap_err();
+    assert!(refused.contains("began anew"), "{refused}");
+    drop(copy);
+    it.end();
+}
