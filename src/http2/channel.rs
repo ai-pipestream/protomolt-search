@@ -17,6 +17,7 @@ use tonic::transport::{self, Endpoint};
 use tonic::{ConnectError, Status};
 
 use super::tcp::Within;
+use crate::write_calls::Writer;
 
 mod body;
 mod dials;
@@ -51,6 +52,7 @@ const TIME_LIMIT: &str = "grpc-timeout";
 pub struct Channel {
     calls: transport::Channel,
     dials: Arc<Dials>,
+    writer: Arc<Writer>,
 }
 
 impl Channel {
@@ -63,8 +65,13 @@ impl Channel {
         C::Error: Into<StdError>,
     {
         let dials = Arc::new(Dials::new());
+        let writer = Writer::to(endpoint.uri());
         let calls = endpoint.connect_with_connector_lazy(dials.counting(connector));
-        Self { calls, dials }
+        Self {
+            calls,
+            dials,
+            writer,
+        }
     }
 
     /// Is connected when this returns, or an error.
@@ -74,8 +81,13 @@ impl Channel {
     ) -> Result<Self, transport::Error> {
         let dials = Arc::new(Dials::new());
         let connector = dials.counting(connector);
+        let writer = Writer::to(endpoint.uri());
         let calls = endpoint.connect_with_connector(connector).await?;
-        Ok(Self { calls, dials })
+        Ok(Self {
+            calls,
+            dials,
+            writer,
+        })
     }
 }
 
@@ -99,7 +111,7 @@ impl Service<Request<Body>> for Channel {
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let (mut head, body) = request.into_parts();
         let ends = end_of(&head);
-        let write = crate::write_calls::sent(&mut head);
+        let write = self.writer.name(&mut head);
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {

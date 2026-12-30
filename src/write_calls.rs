@@ -5,19 +5,23 @@
 //! which keeps every other one out. Nothing on the connection tells the node soon and for
 //! sure that the writer is gone. The writer knows which of its calls are over, and says so.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::time::Duration;
 
 use prost::Message;
 use tokio::sync::watch;
+use tokio::time::Instant;
 use tonic::metadata::MetadataMap;
 use tonic::Status;
 
+use crate::http2::Keepalive;
 use crate::pb::WriteCall;
 
 #[cfg(feature = "net")]
 mod sent;
 #[cfg(feature = "net")]
-pub(crate) use sent::sent;
+pub(crate) use sent::Writer;
 
 /// Binary metadata entry with the [`WriteCall`] that a call is.
 pub const WRITE_CALL_METADATA: &str = "x-protomolt-write-call-bin";
@@ -29,9 +33,21 @@ impl WriteCall {
     }
 }
 
-/// The write calls of a node that have a name.
-#[derive(Clone, Default)]
-pub(crate) struct OpenWrites(Arc<Mutex<Vec<Weak<OpenWrite>>>>);
+/// The write calls of a node that have a name, by their writer.
+#[derive(Clone)]
+pub(crate) struct OpenWrites {
+    writers: Arc<Mutex<HashMap<Vec<u8>, KnownWriter>>>,
+    /// How long a call that its writer gave up can still arrive.
+    late: Duration,
+}
+
+struct KnownWriter {
+    /// The name with the highest number so far.
+    latest: WriteCall,
+    /// When a call of the writer came last.
+    seen: Instant,
+    open: Vec<Weak<OpenWrite>>,
+}
 
 /// A write call with a name. It is gone once nothing holds it any more, so whatever works for
 /// the call has to: what it has begun to store is stored then.
@@ -41,6 +57,16 @@ pub(crate) struct OpenWrite {
 }
 
 impl OpenWrites {
+    /// For a node whose listeners have this `keepalive`. A call that its writer gave up can
+    /// only come over a connection that the node still has, and it closes a silent one within
+    /// that time. Twice as long leaves room for the call itself.
+    pub(crate) fn behind(keepalive: Keepalive) -> Self {
+        Self {
+            writers: Arc::default(),
+            late: 2 * (keepalive.interval + keepalive.timeout),
+        }
+    }
+
     /// Begins the call with this `metadata`. The older ones of its sender that the sender says
     /// are over end first, and all that they still store is stored when this returns.
     pub(crate) async fn begin(
@@ -59,24 +85,30 @@ impl OpenWrites {
     }
 
     fn enter(&self, name: WriteCall) -> Result<Entered, Status> {
-        let mut open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        open.retain(|call| call.strong_count() > 0);
-        let of_sender: Vec<_> = open
-            .iter()
-            .filter_map(Weak::upgrade)
-            .filter(|call| call.name.writer == name.writer)
-            .collect();
-        let is_later = |call: &&Arc<OpenWrite>| call.name.number > name.number;
-        if of_sender
-            .iter()
-            .filter(is_later)
-            .any(|call| call.name.says_is_over(&name))
-        {
+        let mut writers = self.writers.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = Instant::now();
+        writers.retain(|_, writer| {
+            writer.open.retain(|call| call.strong_count() > 0);
+            !writer.open.is_empty() || now < writer.seen + self.late
+        });
+        let known = writers.entry(name.writer.clone());
+        let writer = known.or_insert_with(|| KnownWriter {
+            latest: name.clone(),
+            seen: now,
+            open: Vec::new(),
+        });
+        writer.seen = now;
+        if writer.latest.number > name.number && writer.latest.says_is_over(&name) {
             // It was on its way for longer than the one after it.
             return Err(over());
         }
-        let older = of_sender
+        if name.number >= writer.latest.number {
+            writer.latest = name.clone();
+        }
+        let older = writer
+            .open
             .iter()
+            .filter_map(Weak::upgrade)
             .filter(|call| name.says_is_over(&call.name))
             .map(|call| {
                 call.is_over.send_replace(true);
@@ -87,7 +119,7 @@ impl OpenWrites {
             name,
             is_over: watch::Sender::new(false),
         });
-        open.push(Arc::downgrade(&call));
+        writer.open.push(Arc::downgrade(&call));
         Ok((call, older))
     }
 }

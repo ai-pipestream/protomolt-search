@@ -108,11 +108,8 @@ async fn line_to(
     Ok(TokioIo::new(near))
 }
 
-/// The network of a writer goes away in the middle of its call. The writer gives the call up
-/// and begins the next one over another connection, which goes through at once. The node has
-/// noticed nothing, so another writer is still kept out before that.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_writer_that_comes_back_gets_past_its_dead_call() {
+/// A node that takes rows, and its server.
+async fn writable_node() -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let node = NodeServiceImpl::new(
@@ -122,11 +119,18 @@ async fn a_writer_that_comes_back_gets_past_its_dead_call() {
             ..NodeConfig::default()
         },
     );
-    let server = tokio::spawn(
-        tonic::transport::Server::builder()
-            .add_service(NodeServiceImpl::into_server(node, 1 << 20))
-            .serve_with_incoming(nodelay_incoming(listener)),
-    );
+    let server = tonic::transport::Server::builder()
+        .add_service(NodeServiceImpl::into_server(node, 1 << 20))
+        .serve_with_incoming(nodelay_incoming(listener));
+    (addr, tokio::spawn(async move { server.await.unwrap() }))
+}
+
+/// The network of a writer goes away in the middle of its call. The writer gives the call up
+/// and begins the next one over another connection, which goes through at once. The node has
+/// noticed nothing, so another writer is still kept out before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_that_comes_back_gets_past_its_dead_call() {
+    let (addr, server) = writable_node().await;
     let endpoint = || Endpoint::from_shared(format!("http://{addr}")).unwrap();
     let mut stranger = NodeServiceClient::new(endpoint().connect_lazy());
 
@@ -160,5 +164,71 @@ async fn a_writer_that_comes_back_gets_past_its_dead_call() {
     assert_eq!(written.unwrap().get_ref().total, 2);
     stranger.add_documents(write()).await.unwrap();
     drop(rows);
+    server.abort();
+}
+
+/// A stream of `method` without rows, which stays open if it `waits`.
+async fn stream(mut client: NodeServiceClient<Channel>, method: &str, waits: bool) -> Code {
+    let answer = match method {
+        "AddVectors" => {
+            let (open, sent) = mpsc::channel(1);
+            let _open = waits.then_some(open);
+            client
+                .add_vectors(ReceiverStream::new(sent))
+                .await
+                .map(drop)
+        }
+        "AddDocuments" => {
+            let (open, sent) = mpsc::channel(1);
+            let _open = waits.then_some(open);
+            client
+                .add_documents(ReceiverStream::new(sent))
+                .await
+                .map(drop)
+        }
+        _ => {
+            let (open, sent) = mpsc::channel(1);
+            let _open = waits.then_some(open);
+            client
+                .ingest_mapped(ReceiverStream::new(sent))
+                .await
+                .map(drop)
+        }
+    };
+    answer.map_or_else(|refusal| refusal.code(), |()| Code::Ok)
+}
+
+/// Two calls of one process to a shard: the second is refused while the first is waited for,
+/// and doesn't end it. Once the first is given up, the next one gets past it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_writer_ends_no_call_that_it_waits_for() {
+    let (addr, server) = writable_node().await;
+    let endpoint = || Endpoint::from_shared(format!("http://{addr}")).unwrap();
+    for method in ["AddVectors", "AddDocuments", "IngestMapped"] {
+        let (cut, is_cut) = tokio::sync::watch::channel(false);
+        let line = tower::service_fn(move |_: Uri| line_to(addr, is_cut.clone()));
+        let held = NodeServiceClient::new(Channel::over(endpoint(), line));
+        let call = tokio::spawn(stream(held, method, true));
+        let mut stranger = NodeServiceClient::new(endpoint().connect_lazy());
+        let is_held = async {
+            let empty = || tokio_stream::iter([]);
+            while stranger.add_vectors(empty()).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let is_held = tokio::time::timeout(Duration::from_secs(60), is_held).await;
+        is_held.expect("the shard has the call");
+
+        let channel = crate::http2::dialing(endpoint(), Duration::from_secs(20));
+        let next = || stream(NodeServiceClient::new(channel.clone()), method, false);
+        for _ in 0..2 {
+            assert_eq!(next().await, Code::Aborted, "{method}");
+            assert!(!call.is_finished(), "{method}");
+        }
+        cut.send(true).unwrap();
+        call.abort();
+        assert!(call.await.unwrap_err().is_cancelled());
+        assert_ne!(next().await, Code::Aborted, "{method}");
+    }
     server.abort();
 }

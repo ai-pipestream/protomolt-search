@@ -192,7 +192,7 @@ impl NodeServiceImpl {
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
             closed: closed::Closed::default(),
             stream_brings: fence::Brings::Other,
-            open_writes: crate::write_calls::OpenWrites::default(),
+            open_writes: crate::write_calls::OpenWrites::behind(config.keepalive),
             write_call: None,
             seal_lock: Arc::clone(&sealer.seal_lock),
             sealer,

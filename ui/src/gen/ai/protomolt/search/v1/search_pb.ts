@@ -5075,7 +5075,7 @@ export const ConfigureVectorBackendResponseSchema: GenMessage<ConfigureVectorBac
 export type WriteCall = Message<"ai.protomolt.search.v1.WriteCall"> & {
   /**
    * REQUIRED: 16 random bytes that the writer keeps for as long as it runs. Only who knows
-   * them can end its calls.
+   * them can end its calls. A process can be one writer for each address that it writes to.
    *
    * @generated from field: bytes writer = 1;
    */
@@ -5089,8 +5089,9 @@ export type WriteCall = Message<"ai.protomolt.search.v1.WriteCall"> & {
   number: bigint;
 
   /**
-   * The earlier calls, to any node, whose answers the writer still waits for. All the
-   * others up to `number` are over.
+   * The earlier calls whose answers the writer still waits for. All the others up to
+   * `number` are over. Metadata has little room, so a writer with very many of them sends
+   * no WriteCall.
    *
    * @generated from field: repeated uint64 still_open = 3;
    */

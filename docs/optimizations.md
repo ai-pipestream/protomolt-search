@@ -117,7 +117,9 @@ so any partition of the ranges reproduces the same cluster. A writer whose conne
 died gets past its own dead call: its next one says that the earlier is over
 (`WriteCall` in the metadata), and the node ends that one first. Our own clients do so
 by themselves. What had arrived of the earlier call is stored, so a writer that sends
-its rows again has to look at the shard's counts first.
+its rows again has to look at the shard's counts first. A call that was given up can
+arrive late. The shard refuses it if the writer has begun another one there since; if not,
+it is stored.
 
 ## Coordination
 
