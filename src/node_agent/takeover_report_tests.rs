@@ -47,7 +47,7 @@ async fn a_new_primary_lost_early_leaves_the_copy_made_of_it(reports: bool) {
     };
     lead.lead_once().await.unwrap();
     let row = "the confirmed one".to_string();
-    add_rows(&lead.shard_addr("s0").unwrap(), &[row.clone()])
+    add_rows(&lead.shard_addr("s0").unwrap(), std::slice::from_ref(&row))
         .await
         .unwrap();
     if reports {
