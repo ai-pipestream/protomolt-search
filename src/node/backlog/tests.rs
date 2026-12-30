@@ -406,3 +406,23 @@ async fn waiting_until_something_can_be_read_takes_nothing() {
     rx.ready().await;
     assert!(rx.next().await.is_none());
 }
+
+/// The task of the scan may not run again for a while. Its client has the last
+/// message by then, and the stream is over for it.
+#[tokio::test(start_paused = true)]
+async fn a_stream_ends_with_its_last_message() {
+    for last in [Ok(batch(0)), Err(Status::internal("the end"))] {
+        let (tx, rx) = backlog(&StreamBacklog::default());
+        fill(&tx, 2);
+        let failed = last.is_err();
+        tx.finish(last).unwrap();
+        let read = tokio::time::timeout(STOPPED, drain(rx)).await;
+        let (batches, error) = read.expect("the end waits for nobody");
+        assert_eq!((batches, error.is_some()), (3 - u64::from(failed), failed));
+        assert_eq!(tx.read_out().await, Ok(()), "it left with everything");
+    }
+    let (tx, rx) = backlog::<StreamSearchResponse>(&StreamBacklog::default());
+    tx.finish(Ok(batch(0))).unwrap();
+    drop(rx);
+    assert_eq!(tx.read_out().await, Err(Refused::Closed));
+}
