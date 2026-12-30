@@ -30,7 +30,7 @@ use pipestream_search::pb::{
     stream_search_response, AddDocumentsRequest, AddVectorsRequest, Bm25QueryRequest,
     Bm25QueryStreamRequest, Bm25SearchRequest, FacetValue, FieldTerms, FusionMode, HealthRequest,
     PhraseMatch, ScoredHit, StartStreamSearch, StopBm25Query, StopStreamSearch,
-    StreamSearchRequest, TermStatsRequest, TermStatsResponse,
+    StreamSearchRequest, StreamSearchResponse, TermStatsRequest, TermStatsResponse,
 };
 use pipestream_search::pb::{Bm25Hit, HybridHit};
 use pipestream_search::vector::{VectorIndex, EMBEDDED_TURBOVEC};
@@ -147,6 +147,8 @@ mod lost_child_version;
 mod map_moves_and_route_health;
 #[path = "relay/placed_hybrid.rs"]
 mod placed_hybrid;
+#[path = "relay/rows_behind_a_vector.rs"]
+mod rows_behind_a_vector;
 #[path = "relay/rows_without_certificate.rs"]
 mod rows_without_certificate;
 #[path = "relay/unary_cascade_and_boolean.rs"]

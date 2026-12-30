@@ -29,6 +29,7 @@ async fn copy_beside_a_split(dir: &std::path::Path) -> (Fleet, NodeAgent) {
         ..agent_config(dir, &fleet.control_addr, "http://127.0.0.1:1")
     };
     let other = NodeAgent::new(config, Vec::new());
+    crate::common::fixed_disk(&other);
     for agent in [&fleet.agent, &other] {
         agent.register().await.unwrap();
         agent.report_all().await.unwrap();

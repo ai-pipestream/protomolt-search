@@ -178,6 +178,19 @@ handshake and returns the shape a consulted fleet returns. The filter
 leaves that excluded a shard count as resolved for the typo rule,
 because the leaf predicate that excluded it named the same column.
 
+A skipped shard may still be the only one with some column the request
+names: a branch of the filter, a score stage, a value, an aggregation, a
+sort. When no consulted shard knows such a column, a `Query`, `Search`,
+`Bm25Search` or `HybridSearch` runs once more, under the same versions
+where it had pinned them, with every shard asked. Only a column that no
+shard has is refused as misspelled. The second run counts the shards it
+asked, so its coverage and `shards_skipped` name them, and it needs the
+answer of a shard the first run could do without: when that one is away,
+the search fails with its error, or counts the column as unknown where
+partial results are allowed. A relay rules children out as well and can't
+tell whether a shard beside it has the column. So it asks them only in the
+second run, which then says so (`ask_every_child`).
+
 `--shard-pruning` (`PIPESTREAM_SEARCH_SHARD_PRUNING`, default on) is the
 A/B switch, live afterwards as the coordinator's `shard_pruning` knob
 (`docs/diagnostics.md`). A streaming search and its relay hop read the

@@ -70,7 +70,7 @@ pub(super) async fn serve_relay(
          {} documents)",
         relay.children().len(),
         health.slot_offset,
-        health.slot_offset + health.num_vectors.max(health.bm25_docs),
+        health.slot_offset + health.num_vectors.max(health.document_slots),
         health.num_vectors,
         health.bm25_docs
     );

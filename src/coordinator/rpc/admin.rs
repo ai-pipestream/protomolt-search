@@ -81,13 +81,25 @@ impl CoordinatorServiceImpl {
                 ))
                 .await;
             }
+            let grpc_budget = crate::relay::grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
-            let compiled = compile_aggregations(&req)?;
-            self.on_every_row()
-                .fanout_aggregate(&filters, &compiled, None)
-                .await
-                .map(Response::new)
+            // An exact count takes every shard, with all its rows. Percentiles take up to
+            // 64 rounds over them: the shard timeout bounds each one, and the query timeout
+            // is for searches. The caller's own deadline ends a count too.
+            let asks = request_policy::RequestAsks {
+                allow_partial_results: Some(false),
+                without_query_timeout: true,
+                ..Default::default()
+            };
+            self.serve_request(asks, grpc_budget, |scoped| async move {
+                let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
+                let compiled = compile_aggregations(&req)?;
+                let mut response = scoped.fanout_aggregate(&filters, &compiled, None).await?;
+                let outcome = scoped.disclosed_outcome()?;
+                (response.status, response.issues) = (outcome.status as i32, outcome.issues);
+                Ok(Response::new(response))
+            })
+            .await
         })
         .await
     }

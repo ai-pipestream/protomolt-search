@@ -157,7 +157,7 @@ impl<T: Message> BacklogTx<T> {
         #[cfg(test)]
         self.keep_pace();
         let bytes = message.encoded_len() as u64;
-        self.push(Ok(message), bytes)
+        self.push(Ok(message), bytes, false)
     }
 
     /// Queue a message that a later one replaces, such as a floor. It goes
@@ -167,10 +167,13 @@ impl<T: Message> BacklogTx<T> {
     }
 
     /// Queue the stream's last message: its result, or the error it ended
-    /// with. There is one a stream.
+    /// with. There is one a stream, and the stream ends with it: whoever reads
+    /// it learns so at once, not when the scan's task has run on and let go.
+    /// A client hangs up once it has the last message, and on a busy machine
+    /// it would do so before the end, which cancels a call that is complete.
     pub(in crate::node) fn finish(&self, last: Result<T, Status>) -> Result<(), Refused> {
         let bytes = last.as_ref().map_or(0, |last| last.encoded_len() as u64);
-        self.push(last, bytes)
+        self.push(last, bytes, true)
     }
 
     /// Go through the unread messages when many bytes of them wait. `keep`
@@ -242,9 +245,19 @@ impl<T: Message> BacklogTx<T> {
         tokio::select! {
             biased;
             // Of a client that left, nothing is unread either.
-            () = self.closed() => Err(Refused::Closed),
+            () = self.closed() => self.left(),
             () = self.all_read() => Ok(()),
             () = self.stopped_reading() => Err(Refused::LetGo),
+        }
+    }
+
+    /// How a client that is gone left. After the last message it has read
+    /// everything.
+    fn left(&self) -> Result<(), Refused> {
+        let unread = self.shared.unread();
+        match unread.finished && !unread.let_go {
+            true => Ok(()),
+            false => Err(Refused::Closed),
         }
     }
 
@@ -297,12 +310,13 @@ impl<T: Message> BacklogTx<T> {
             unread.clear();
             unread.let_go = true;
             unread.queue(Err(reason), 0);
+            unread.finished = true;
             let _ = self.notes.send(());
             true
         })
     }
 
-    fn push(&self, message: Result<T, Status>, bytes: u64) -> Result<(), Refused> {
+    fn push(&self, message: Result<T, Status>, bytes: u64, last: bool) -> Result<(), Refused> {
         self.shared.change(|unread| {
             if unread.let_go {
                 return Err(Refused::LetGo);
@@ -311,7 +325,9 @@ impl<T: Message> BacklogTx<T> {
             self.notes.send(()).map_err(|_| {
                 unread.clear();
                 Refused::Closed
-            })
+            })?;
+            unread.finished = last;
+            Ok(())
         })
     }
 
@@ -357,6 +373,12 @@ impl<T> BacklogRx<T> {
         })
     }
 
+    /// Whether the client has taken the last message.
+    fn is_over(&self) -> bool {
+        let unread = self.shared.unread();
+        unread.finished && unread.messages.is_empty()
+    }
+
     #[cfg(test)]
     pub(in crate::node) async fn recv(&mut self) -> Option<Result<T, Status>> {
         tokio_stream::StreamExt::next(self).await
@@ -379,7 +401,7 @@ impl<T> tokio_stream::Stream for BacklogRx<T> {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         while std::mem::take(&mut self.noted)
-            || std::task::ready!(self.notes.poll_recv(cx)).is_some()
+            || !self.is_over() && std::task::ready!(self.notes.poll_recv(cx)).is_some()
         {
             if let Some(message) = self.take() {
                 return Poll::Ready(Some(message));
@@ -392,6 +414,9 @@ impl<T> tokio_stream::Stream for BacklogRx<T> {
 impl<T> Drop for BacklogRx<T> {
     fn drop(&mut self) {
         self.notes.close();
-        self.shared.change(Unread::clear);
+        self.shared.change(|unread| {
+            unread.finished &= unread.messages.is_empty();
+            unread.clear();
+        });
     }
 }

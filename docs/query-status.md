@@ -8,7 +8,8 @@ from the end of a stream.
 `QueryResponse` carry the same four fields, defined in
 `proto/ai/protomolt/search/v1/query_status.proto`. `QueryStreamCompletion`
 carries `status` and `issues` itself, and the `QueryResponse` nested in it
-carries all four:
+carries all four. `AggregateResponse` carries `status` and `issues`: it counts
+every shard, or the call fails:
 
 | Field | Meaning |
 | --- | --- |
@@ -25,8 +26,8 @@ carries all four:
   filter, below).
 - **WARN.** The rows are valid and correctly ranked among themselves, but
   the answer is not the whole one: a shard is missing or its scan did not
-  finish, a replica answered because its primary failed, or the reranker did
-  not run for some or all rows. `issues` names each cause.
+  finish, a replica answered in place of its primary, or the reranker did not
+  run for some or all rows. `issues` names each cause.
 - **FAILED.** There is no usable answer. A unary RPC reports a failed query as
   a gRPC error, so as the status of a query this value appears only on the
   terminal message of `QueryStream`, next to the error code and message and
@@ -51,7 +52,8 @@ BM25 rounds fail.
 | `SHARD_TIMEOUT` | yes | A shard did not finish inside the shard timeout. |
 | `SHARD_UNAVAILABLE` | yes | A shard could not be reached, refused the call as unavailable, or the call broke on its way: a reset stream or a connection that closed, as when a node dies in the middle of a call. |
 | `RESOURCE_EXHAUSTED` | yes | A shard refused the call for lack of capacity. |
-| `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. No row is missing on that account. |
+| `REPLICA_FAILOVER` | yes | A shard's primary failed and its replica answered for it. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
+| `REPLICA_ANSWERED` | yes | A shard's replica answered before its primary, which was slower than the hedge delay. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
 | `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when this happened in the first pass and again in the one that replaced it, and the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
@@ -97,7 +99,7 @@ Such a refusal fails the query without the replica being asked, so a refusal
 of the caller or of the request never becomes a WARN. Every other failure is
 that copy's own: it is away, slow, out of capacity, broke off in the middle
 of the call, or reports a fault such as `ABORTED`, `INTERNAL` or
-`DATA_LOSS`. The replica holds the same rows and is asked while the shard
+`DATA_LOSS`. The replica is asked while the shard
 timeout the two copies share lasts. Its answer stands for the shard and
 carries `REPLICA_FAILOVER` with the primary's error.
 
@@ -232,7 +234,26 @@ unasked.
 
 A replica that answers first in a hedge race is not a failover, whether its
 primary was slow or would never have answered: no error of the primary had
-arrived, so the answer is SUCCESS and carries no issue.
+arrived. The answer carries `REPLICA_ANSWERED`.
+
+## Answers of a replica
+
+A replica takes its primary's rows in passes, one per `--node-reconcile-ms` or
+`--replica-sync-ms`. Between two of them, and for as long as they fail, it lacks the rows
+that the primary has taken since. The coordinator can't tell how many, so each answer to
+which a replica gave a part is WARN and names the shard: with
+`REPLICA_FAILOVER` when the primary failed, and with `REPLICA_ANSWERED` when it
+was only slower. That one comes once for each shard, at the first
+stage that the replica answered, and not beside a `REPLICA_FAILOVER` of the same shard. An
+answer that the primaries gave alone has neither, whether the replicas were asked
+or not. That includes a seeded vector search that left out the seed of a replica and ran
+again on the primary.
+
+Neither is a missing shard: `coverage` counts the shard as complete, and a request
+that refuses a partial answer gets the rows, too. A `Query` whose only issues are
+`REPLICA_ANSWERED` gets its cursor. The cursor names the versions of the
+copies that were read, and no two copies have the same, so the next page is refused when
+another copy answers it.
 
 ## Accepting a partial answer
 
@@ -313,6 +334,9 @@ Each takes 1 to 3600000 ms; a value outside that range is refused by name.
 - The query timeout bounds the whole request. A caller's shorter gRPC
   deadline replaces it. On `QueryStream` it runs from acceptance of the
   stream through the terminal message.
+- `Aggregate` is not bound by the query timeout. Percentiles take up to 64
+  rounds over every matching row, each within the shard timeout. The caller's
+  gRPC deadline ends a count, and so does an hour, the longest any request has.
 - The fan-outs stop a little before the request's budget ends, so the
   response can still be assembled: a tenth of the budget, at most 500 ms.
 
@@ -550,8 +574,8 @@ without the message lacks none.
   included, fails with `UNAVAILABLE` and the same words.
 - So does a route that needs every shard ([next section](#routes-that-need-every-shard)),
   whatever the request accepts.
-- `Aggregate`, `Suggest` and `TermSuggest` run outside a request and carry no
-  status, so they fail with `UNAVAILABLE` too.
+- `Aggregate` needs every shard too. `Suggest` and `TermSuggest` run outside a
+  request and carry no status, so they fail with `UNAVAILABLE` as well.
 
 A shard the filter rules out says it as well, when a version read or a
 statistics round asks it. The query then reports it, as it does a shard that
@@ -577,7 +601,8 @@ percentiles, suggest, rescore, candidate fetch for reranking, membership
 reads, the quality-profile preflight of a dense query, and each arm of a
 `VariantSearch`. An arm is held to every shard whatever it asks: the
 comparison carries no status, and a ranking over part of the fleet would
-read as a difference between arms.
+read as a difference between arms. A replica that answers for a shard of an
+`Aggregate` is named in its `issues`, with WARN.
 
 A browse is no such route: it lists rows, and the rows of the shards that
 answered stand in their order without the rest. It goes on without a shard
@@ -691,7 +716,8 @@ What a mark does not say:
 - That the shard was slow by the operator's measure. A wait on a shard ends
   with the request's budget when that is shorter than the shard timeout
   (see the safety timeouts), so a caller's short deadline can time out, and
-  mark, a healthy shard.
+  mark, a healthy shard. A count is the exception: the caller's deadline is
+  the only limit on it as a whole, and marks no shard.
 - Which shard failed first under admission. When one shard fails a scan
   that reads under admission and the request may not go on without it, the
   read barrier closes for every shard, and the error reaches the
@@ -713,9 +739,8 @@ What a mark does not say:
   changes nothing (see the rows kept from a shard that timed out) and
   leaves no mark.
 
-The suggest routes and the `Aggregate` RPC run outside a request: they
-report no status and leave no mark. They fail while a shard is bringing back
-rows.
+The suggest routes run outside a request: they report no status and leave no
+mark. They fail while a shard is bringing back rows.
 
 ## Relays
 

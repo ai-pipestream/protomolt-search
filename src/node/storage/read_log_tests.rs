@@ -144,3 +144,50 @@ async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
     let (read, _) = read_log(&fixture.node, after_clock).await;
     assert_eq!(read, ["third", "fourth"]);
 }
+
+/// What a call to `ReadWal` with `request`, meant for `shard`, is refused for.
+async fn refusal(
+    node: &NodeServiceImpl,
+    shard: &crate::pb::ShardIdentity,
+    request: ReadWalRequest,
+) -> Option<tonic::Status> {
+    let call = crate::shard_name::meant_for(shard, request);
+    node.read_wal(call).await.err()
+}
+
+/// The log check and the shard check of a reader stand apart: each refuses a
+/// reader that only the other one would let through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_is_refused_for_another_log_and_for_another_shard() {
+    let fixture = Fixture::new();
+    append_row(&fixture.node, "first".into(), Some(fixture.vector.clone()));
+    let own = fixture.node.shard_identity();
+    let other = crate::pb::ShardIdentity {
+        slot_offset: own.slot_offset + 1,
+        ..own.clone()
+    };
+    let at = |log_id: String| ReadWalRequest {
+        generation: 0,
+        after_clock: 0,
+        log_id,
+    };
+
+    let another_log = refusal(&fixture.node, &own, at("another log".into())).await;
+    let another_log = another_log.expect("a reader of another log is refused");
+    assert_eq!(another_log.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        another_log.message().contains("WAL log mismatch"),
+        "{another_log:?}"
+    );
+
+    let another_shard = refusal(&fixture.node, &other, at(log_of(&fixture.node))).await;
+    let another_shard = another_shard.expect("a reader meant for another shard is refused");
+    assert_eq!(another_shard.code(), tonic::Code::Unavailable);
+    assert!(
+        another_shard.message().contains("the call is meant for"),
+        "{another_shard:?}"
+    );
+
+    let own_log = refusal(&fixture.node, &own, at(log_of(&fixture.node))).await;
+    assert!(own_log.is_none(), "{own_log:?}");
+}

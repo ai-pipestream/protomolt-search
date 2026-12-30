@@ -8,7 +8,12 @@
 //! # Split one shard 1 -> N (N a power of two):
 //! reshard --log=/data/shard-0.vector.wal --split=2 --out-dir=/data/split \
 //!     --slot-base=0 --slot-stride=25000000 --analysis-addr=http://localhost:50051
-//!     --stable-routing
+//!
+//! # The same while the shard goes on serving (docs/resharding.md, "Hitless
+//! # split runbook"). The children start at ids no shard in use has:
+//! reshard --log=/data/shard-0.vector.wal --split=2 --stable-routing \
+//!     --out-dir=/data/split --slot-base=25000000 --slot-stride=25000000 \
+//!     --analysis-addr=http://localhost:50051
 //!
 //! # Split one shard by the placement code its rows carry (docs/placement.md):
 //! reshard --log=/data/shard-0.vector.wal --placement-column=placement \

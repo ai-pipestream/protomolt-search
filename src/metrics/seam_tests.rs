@@ -190,3 +190,32 @@ async fn streaming_phases_record_first_response_and_completion() {
     );
     assert_eq!(err4[0], err3[0] + 1);
 }
+
+/// A client that has the last message may let go before the stream ends.
+#[tokio::test]
+async fn a_stream_let_go_after_its_last_message_is_finished() {
+    if reexecuted_alone(
+        "PSEARCH_TEST_ISOLATED_LAST_MESSAGE",
+        "metrics::seam_tests::a_stream_let_go_after_its_last_message_is_finished",
+        "last message metrics",
+    ) {
+        return;
+    }
+
+    let route = Route::QueryStream;
+    let (_, _, done, _, errors) = snapshot(route);
+    let items: Vec<Result<u32, Status>> = vec![Ok(1), Ok(0)];
+    let mut stream = timed_stream(route, Request::new(()), |_| async move {
+        Ok(Response::new(tokio_stream::iter(items)))
+    })
+    .await
+    .unwrap()
+    .into_inner();
+    stream.next().await.unwrap().unwrap();
+    assert_eq!(snapshot(route).1, 1, "one more is to come");
+    stream.next().await.unwrap().unwrap();
+    drop(stream);
+    let (_, in_flight, now_done, _, now_errors) = snapshot(route);
+    assert_eq!((in_flight, now_done), (0, done + 1));
+    assert_eq!(now_errors, errors);
+}
