@@ -42,9 +42,9 @@ impl CoordinatorServiceImpl {
         move |answer| {
             let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
             if let Some(now) = now.ok().filter(|now| *now != claim) {
-                cache.outdated(shard, claim);
-                if whole {
-                    cache.note_version(shard, now);
+                match whole {
+                    true => cache.told_late(shard, claim, now),
+                    false => cache.outdated(shard, claim),
                 }
             }
         }

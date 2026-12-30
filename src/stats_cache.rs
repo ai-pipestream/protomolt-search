@@ -310,6 +310,17 @@ impl StatsCache {
         }
     }
 
+    /// Forget `claim` of `node`, as [`Self::outdated`] does, for `now`, which a
+    /// read made while `claim` was held told late. A version noted since is
+    /// kept: `now` may be older, and after a compaction neither says so.
+    pub(crate) fn told_late(&self, node: usize, claim: StatsClaim, now: StatsClaim) {
+        self.outdated(node, claim);
+        let mut guard = self.versions.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.get_or_insert(now);
+        }
+    }
+
     /// Drop every node's share.
     pub fn invalidate_all(&self) {
         let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
@@ -397,6 +408,24 @@ mod scope_tests {
         ] {
             cache.note_version(0, noted);
             assert_eq!(cache.last_version(0), Some(last));
+        }
+    }
+
+    /// A compaction gives the shard another lifetime, so an answer from before
+    /// it does not tell that it is the older one.
+    #[test]
+    fn a_version_told_late_is_noted_in_place_of_the_one_it_was_asked_against() {
+        let version = |lifetime: u8, epoch| StatsClaim::required(epoch, &[lifetime; 32]).unwrap();
+        let (asked, before, compacted) = (version(1, 4), version(1, 5), version(2, 1));
+        let cache = StatsCache::new(1);
+        for (noted, last) in [
+            (Some(asked), before),
+            (Some(compacted), compacted),
+            (None, before),
+        ] {
+            cache.versions.lock().unwrap()[0] = noted;
+            cache.told_late(0, asked, before);
+            assert_eq!(cache.last_version(0), Some(last), "{noted:?}");
         }
     }
 
