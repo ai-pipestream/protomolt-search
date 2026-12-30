@@ -152,6 +152,8 @@ fn snapshot_of(map: &PublishedMap) -> Result<MapSnapshot, Status> {
                 replica: route.replica.clone(),
                 hash_range: Some((route.hash_lo, route.hash_hi)),
                 placement,
+                // The published map states none, and a relay takes no writes.
+                slot_offset: None,
             })
         })
         .collect::<Result<Vec<_>, Status>>()?;

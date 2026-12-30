@@ -1,5 +1,6 @@
 //! Mapped document ingestion under topology and write barriers.
 
+use super::written_shards::write_failed;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -47,9 +48,12 @@ impl CoordinatorServiceImpl {
             ));
         }
         self.require_topology_generation(bind.required_topology_generation)?;
-        // Ingest lands rows on shards that must score alike: a fleet that
-        // already scores in two spaces is refused before a row moves.
-        self.ingest_vector_identity().await?;
+        let shards = self.shards_to_write()?;
+        // Ingest lands rows on shards that must score alike, and each on the
+        // shard its key belongs to: a fleet that already scores in two
+        // spaces, or holds a node of another shard, is refused before a row
+        // moves.
+        self.ingest_vector_identity(&shards).await?;
         let mapped_bind = bind
             .bind
             .ok_or_else(|| Status::invalid_argument("routed mapped bind is missing bind"))?;
@@ -67,7 +71,7 @@ impl CoordinatorServiceImpl {
         let batches = self
             .route_mapped_documents(&mapped_bind, placer.as_ref(), &mut inbound)
             .await?;
-        self.send_routed_batches(batches).await
+        self.send_routed_batches(&shards, batches).await
     }
 
     /// Route every document of the stream to its shard's batch, each batch
@@ -126,10 +130,11 @@ impl CoordinatorServiceImpl {
         Ok(batches)
     }
 
-    /// Send each non-empty batch to its shard and total the answers in shard
-    /// order.
+    /// Send each non-empty batch to its shard, by name, and total the answers
+    /// in shard order.
     async fn send_routed_batches(
         &self,
+        shards: &[crate::pb::ShardIdentity],
         batches: Vec<Vec<crate::pb::IngestMappedRequest>>,
     ) -> Result<RoutedIngestMappedResponse, Status> {
         let mut tasks = tokio::task::JoinSet::new();
@@ -139,10 +144,12 @@ impl CoordinatorServiceImpl {
             }
             let addr = self.node_addrs[shard].clone();
             let mut client = self.node_client(&addr)?;
+            let batch = crate::shard_name::meant_for(&shards[shard], tokio_stream::iter(batch));
             tasks.spawn(async move {
                 let response = client
-                    .ingest_mapped(tokio_stream::iter(batch))
-                    .await?
+                    .ingest_mapped(batch)
+                    .await
+                    .map_err(|error| write_failed(shard, &addr, error))?
                     .into_inner();
                 Ok::<_, Status>((shard, addr, response))
             });

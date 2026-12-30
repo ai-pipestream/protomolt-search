@@ -201,6 +201,7 @@ async fn a_replica_bootstraps_from_the_primary_and_takes_over() {
             Some((0, u64::MAX)),
         )],
     );
+    common::fixed_disk(&agent_a);
     agent_a.register().await.unwrap();
     assert_eq!(agent_a.report_all().await.unwrap(), 1);
     let a_heartbeat = Heartbeat::start(&agent_a);

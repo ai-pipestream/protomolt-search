@@ -133,6 +133,7 @@ impl NodeServiceImpl {
             wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
             wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
             document_slots,
+            shard: Some(self.shard_identity()),
             open_rows,
             plan_refused: self.plan_refused().unwrap_or_default(),
             follow_turn: self.follow_turn().unwrap_or(0),
@@ -167,6 +168,7 @@ impl NodeServiceImpl {
                 stats_incarnation,
                 leaf_shards: 1,
                 vector_embedding,
+                shard: Some(self.shard_identity()),
             }));
         };
         let config = index
@@ -186,6 +188,7 @@ impl NodeServiceImpl {
             stats_incarnation,
             leaf_shards: 1,
             vector_embedding,
+            shard: Some(self.shard_identity()),
         }))
     }
 

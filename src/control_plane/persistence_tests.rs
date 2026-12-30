@@ -11,9 +11,9 @@ use super::state::{StoredState, StoredTopology};
 use super::*;
 use std::time::Duration;
 
-struct Directory(PathBuf);
+pub(super) struct Directory(PathBuf);
 impl Directory {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "control-persistence-{name}-{}-{}",
             std::process::id(),
@@ -23,7 +23,7 @@ impl Directory {
         Self(path)
     }
 
-    fn state(&self) -> PathBuf {
+    pub(super) fn state(&self) -> PathBuf {
         self.0.join("state.json")
     }
 
