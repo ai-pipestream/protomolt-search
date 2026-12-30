@@ -104,11 +104,12 @@ impl DataVersions {
         self.0.insert(child, version);
     }
 
-    /// The combined version: equal in two answers only when the same
-    /// children gave equal ones to both. Empty, which proves nothing, when
-    /// any child was `left_out` or gave none.
-    pub(super) fn combined(&self, left_out: &[bool]) -> Vec<u8> {
-        if left_out.contains(&true) || self.0.values().any(Vec::is_empty) {
+    /// The combined version of the children that answered: equal in two
+    /// answers only when the same children gave equal ones to both. A child
+    /// that did not answer is not in it, and one that gave none leaves it
+    /// empty, which proves nothing.
+    pub(super) fn of_those_that_answered(&self) -> Vec<u8> {
+        if self.0.values().any(Vec::is_empty) {
             return Vec::new();
         }
         let mut digest = Sha256::new();
@@ -233,11 +234,10 @@ mod data_version_tests {
 
     #[test]
     fn a_combined_version_moves_with_any_child() {
-        let all = [false; 3];
-        let base = of(&[(0, b"a"), (1, b"b")]).combined(&all);
+        let base = of(&[(0, b"a"), (1, b"b")]).of_those_that_answered();
         assert!(!base.is_empty());
         // Arrival order says nothing.
-        assert_eq!(of(&[(1, b"b"), (0, b"a")]).combined(&all), base);
+        assert_eq!(of(&[(1, b"b"), (0, b"a")]).of_those_that_answered(), base);
         for other in [
             of(&[(0, b"a"), (1, b"c")]),
             of(&[(0, b"b"), (1, b"a")]),
@@ -245,13 +245,15 @@ mod data_version_tests {
             of(&[(0, b"a")]),
             of(&[(0, b"a"), (1, b"b"), (2, b"c")]),
         ] {
-            assert_ne!(other.combined(&all), base);
+            assert_ne!(other.of_those_that_answered(), base);
         }
     }
 
     #[test]
     fn a_child_without_a_version_leaves_the_relay_without_one() {
-        assert!(of(&[(0, b"a"), (1, b"")]).combined(&[false; 2]).is_empty());
-        assert!(of(&[(0, b"a")]).combined(&[false, true]).is_empty());
+        assert!(of(&[(0, b"a"), (1, b"")])
+            .of_those_that_answered()
+            .is_empty());
+        assert!(!of(&[(0, b"a")]).of_those_that_answered().is_empty());
     }
 }

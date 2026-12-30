@@ -419,6 +419,7 @@ async fn run_shard_search(args: ShardArgs) {
     let mut probe = args.coordinator.shard_vector_row_probe();
     let tx = args.tx.clone();
     let deadline = args.deadline;
+    let relaying = args.coordinator.clone();
     let result = {
         let work = relay_shard_search(args, &mut probe);
         tokio::select! {
@@ -430,6 +431,7 @@ async fn run_shard_search(args: ShardArgs) {
     };
     probe.shutdown().await;
     if let Err(status) = result {
+        let status = super::shards_left::after_a_scan(&relaying, status).await;
         // The parent reads the error or closes its response; either ends
         // the wait, and no clock drops the error first.
         let _ = tx.send(Err(status)).await;

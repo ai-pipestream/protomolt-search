@@ -2,6 +2,8 @@
 //! answer to which it gave a part says so, on every route, and changes in nothing
 //! else. An answer of the primaries alone says nothing.
 
+use super::behind_relays::{each_by_its_own_clock, Search, SEARCHES, TIMEOUT};
+use super::copied_relays::over_copied_relays;
 use super::replica_failover::{ask_of, dense_page, health, ROUTES};
 use super::*;
 use common::in_process_node::after;
@@ -156,4 +158,54 @@ async fn an_aggregate_names_the_replica_that_counted_for_a_shard() {
     fleet.steady_calls.take_down(tonic::Code::Unavailable);
     let error = count(&fleet.replicated()).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
+}
+
+/// The primary is slow at first, so the replica is read, which then goes down. That is
+/// its failure and not the primary's, which has every row: the answer is whole.
+#[test]
+fn a_replica_that_goes_down_after_a_hedge_leaves_the_search_to_its_primary() {
+    // A keyword search hedges none of its calls.
+    let hedges = |search: &Search| !matches!(search, Search::Bm25);
+    let searches = || SEARCHES.into_iter().chain([Search::Decomposed]);
+    let searches = || searches().filter(hedges);
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = ways.map(|way| searches().map(move |search| (search, way)));
+    let cells: Vec<_> = cells.into_iter().flatten().collect();
+    each_by_its_own_clock(&cells, |(search, way)| down_after_a_hedge(search, way));
+}
+
+async fn down_after_a_hedge(search: Search, (relays, stream): (bool, bool)) {
+    let fleet = FaultyFleet::start().await;
+    for calls in 0.. {
+        let case = format!("{search:?}, relays {relays}, stream {stream}, after {calls} calls");
+        let over = match relays {
+            true => over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], stream),
+            false => (fleet.replicated())
+                .with_stream_search(stream)
+                .with_bm25_stream(stream),
+        };
+        let over = over.with_limits(FanoutLimits {
+            shard_timeout: TIMEOUT,
+            hedge_delay: Some(Duration::from_millis(HEDGE_MS.into())),
+            ..Default::default()
+        });
+        for rpc in ["TermStats", "GetVectorBackend"] {
+            fleet.faults.slow_start(rpc, Duration::from_millis(60));
+        }
+        let steady = fleet.steady_calls.clone();
+        let down = async move { steady.take_down(tonic::Code::Unavailable) };
+        fleet.steady_calls.change_after_any(calls, down);
+        let answer = search.ask(&over, &fleet.qvec, true).await.expect(&case);
+        let went_down = fleet.steady_calls.changed();
+        fleet.faults.heal();
+        fleet.steady_calls.heal();
+        let whole = ((2, 0), search.rows_of(2));
+        assert_eq!((answer.shards, answer.rows.len()), whole, "{case}");
+        if !went_down {
+            // Over nodes these hedge a scan alone, which is not slow here.
+            let scans_alone = !relays && matches!(search, Search::Vector | Search::Cascade);
+            assert!(calls > 0 || scans_alone, "{case}: the replica was not read");
+            break;
+        }
+    }
 }

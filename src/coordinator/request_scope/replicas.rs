@@ -7,6 +7,11 @@ use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
 use crate::query_status::is_by_replica;
 
 impl RequestScope {
+    /// The primary of `shard`, whichever copy the request reads.
+    pub(crate) fn primary(&self, shard: usize) -> &String {
+        &self.primaries[shard]
+    }
+
     /// Record that a shard's replica answered because its primary failed.
     /// The shard is not missing, so this is recorded whatever the request
     /// allows. Several calls of one stage may each find the primary gone:
@@ -18,7 +23,7 @@ impl RequestScope {
         };
         let mut state = self.state();
         let primary = &self.primaries[shard];
-        state.copies.primary_failed(shard, primary, primary_error);
+        state.copies.failed(shard, primary, primary_error);
         state.issues.retain(|issue| !told(issue));
         drop(state);
         self.tell_once(

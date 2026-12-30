@@ -1,4 +1,4 @@
-//! A search that starts over, once, when a copy of a shard fails under it and
+//! A search that starts over when a copy of a shard fails under it and
 //! the shard has another.
 
 use std::future::Future;
@@ -17,6 +17,11 @@ impl CoordinatorServiceImpl {
     /// whole search runs a second time with that one, in what is left of the
     /// request's time. The first run's rows are dropped, never mixed in.
     ///
+    /// A relay that lost a node below it says how many shards it has left. When its
+    /// other copy, asked for all of them, lost one too, the search runs once more and
+    /// takes the part of the one that has more. A run that a relay refused has ended
+    /// before its scan.
+    ///
     /// The answer tells of it. When the second run fails too, the caller gets
     /// what the first one had: its partial answer, or its error.
     pub(super) async fn serve_search<T, Fut>(
@@ -34,41 +39,48 @@ impl CoordinatorServiceImpl {
         };
         let until = entered.entered()?.query_deadline();
         let work = Box::pin(body(entered.clone()));
-        let first = entered.answer_by(until, work).await;
+        let mut answer = entered.answer_by(until, work).await;
         // A page is read at the versions its cursor names, and those are of
         // the copies the page before it was read from.
         if asks.has_cursor {
-            return first;
+            return answer;
         }
-        let Some((others, second)) = entered.with_other_copies(first.as_ref().err())? else {
-            return first;
-        };
-        // A partial answer in hand has to reach the caller in time.
-        let left = until.saturating_duration_since(Instant::now());
-        let until = match &first {
-            Ok(_) => until - left / 10,
-            Err(_) => until,
-        };
-        let work = Box::pin(body(second.clone()));
-        let answer = second.answer_by(until, work).await;
-        match answer {
+        let mut ended_by = answer.as_ref().err().cloned();
+        let mut replicas = entered.replica_addrs.clone();
+        let mut run = entered;
+        while let Some((others, next)) = run.with_other_copies(ended_by.as_ref(), &replicas)? {
+            // A partial answer in hand has to reach the caller in time.
+            let left = until.saturating_duration_since(Instant::now());
+            let until = match &answer {
+                Ok(_) => until - left / 10,
+                Err(_) => until,
+            };
+            let work = Box::pin(body(next.clone()));
+            let ended = next.answer_by(until, work).await;
+            ended_by = ended.as_ref().err().cloned();
             // Every shard was heard: the request itself is at fault.
-            Err(refused)
-                if refused.code() == tonic::Code::InvalidArgument
-                    && !second.entered()?.any_lost() =>
-            {
-                Err(refused)
+            let refused = |error: &Status| error.code() == tonic::Code::InvalidArgument;
+            if ended_by.as_ref().is_some_and(refused) && !next.entered()?.any_lost() {
+                return ended;
             }
-            answer => self.better_of(first, answer, &others),
+            answer = self.better_of(answer, ended, &others);
+            let whole = |shard| others.iter().any(|it| it.shard == shard && it.whole);
+            for (shard, replica) in replicas.iter_mut().enumerate() {
+                replica.take_if(|_| !whole(shard));
+            }
+            run = next;
         }
+        answer
     }
 
     /// This request on the other copies of the shards that failed it, and those
     /// copies. None when no copy failed, when no other is left, or when `error`,
-    /// which ended the first run, has nothing to do with it.
+    /// which ended the run, has nothing to do with it. `replicas` has the other copy of
+    /// each shard that may be read in another run.
     fn with_other_copies(
         &self,
         error: Option<&Status>,
+        replicas: &[Option<String>],
     ) -> Result<Option<(Vec<OtherCopy>, Self)>, Status> {
         let scope = self.entered()?;
         // A run that went on without a shard has a partial answer, or refused a
@@ -88,7 +100,7 @@ impl CoordinatorServiceImpl {
         if !may_help || shown || Instant::now() >= scope.query_deadline() {
             return Ok(None);
         }
-        let others = scope.other_copies(&self.replica_addrs);
+        let others = scope.other_copies(replicas);
         if !scope.gains_from(&others, !went_on) {
             return Ok(None);
         }
@@ -106,7 +118,8 @@ impl CoordinatorServiceImpl {
     }
 
     /// The answer of a search that ran twice: the second run's, unless it
-    /// failed or lacks more shards than the first.
+    /// failed or has fewer shards than the first. What each lacks says less: a
+    /// relay that was never heard from counts as one shard there.
     fn better_of<T: StatesOutcome>(
         &self,
         first: Result<T, Status>,
@@ -116,7 +129,7 @@ impl CoordinatorServiceImpl {
         match (first, second) {
             (Err(first), Err(second)) => Err(both_runs_failed(first, &second)),
             (Ok(mut first), second) => match second {
-                Ok(second) if second.shards_short() <= first.shards_short() => Ok(second),
+                Ok(second) if second.shards_complete() >= first.shards_complete() => Ok(second),
                 _ => {
                     let mut told: Vec<_> = others.iter().map(OtherCopy::issue).collect();
                     if self.document_visibility.is_some() || self.field_permissions.is_some() {

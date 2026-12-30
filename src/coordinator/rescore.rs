@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use super::lexical_leg::LexicalLeg;
 use super::*;
+use crate::pb::QueryStage;
 
 impl CoordinatorServiceImpl {
     /// Candidate-scoped vector scoring fan-out: `VectorRescore` on
@@ -100,7 +101,24 @@ impl CoordinatorServiceImpl {
         claims: &[StatsClaim],
         by_shard: &HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
-    ) -> Result<(HashMap<u64, f64>, HashMap<u32, (f32, u32)>), Status> {
+    ) -> Result<RescoredRows, Status> {
+        let scored = self.bm25_rescore_or_loss(lexical, claims, by_shard, score_stages, None);
+        let lost = || Status::internal("a BM25 rescore that needs every shard went on without one");
+        scored.await?.ok_or_else(lost)
+    }
+
+    /// As [`Self::bm25_rescore_round`], for a route that can begin again when it
+    /// names the filters of its `pool`. A shard that fails, or a node below a relay
+    /// that does, is then lost to the request when that allows it, and the answer is
+    /// None: the rows to score may be of the one that is gone.
+    pub(super) async fn bm25_rescore_or_loss(
+        &self,
+        lexical: &LexicalLeg,
+        claims: &[StatsClaim],
+        by_shard: &HashMap<u32, Vec<u64>>,
+        score_stages: &[crate::pb::ScoreStage],
+        pool: Option<&RequestFilters>,
+    ) -> Result<Option<RescoredRows>, Status> {
         if let Some(fields) = &self.field_permissions {
             fields.lexical_scores(score_stages)?;
         }
@@ -121,22 +139,27 @@ impl CoordinatorServiceImpl {
                 by_shard.entry(shard as u32).or_default();
             }
         }
-        let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
-        let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
+        let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages, pool)?;
+        let scored = self.collect_bm25_rescores(tasks, claims, score_stages, pool.is_some());
         let unasked = self.check_unasked_shards(ruled_out, claims);
-        let ((found, known, away), ()) = tokio::try_join!(scored, unasked)?;
-        self.known_without(known.map(|()| found), away)
+        let (scored, ()) = tokio::try_join!(scored, unasked)?;
+        let Some((found, known, away)) = scored else {
+            return Ok(None);
+        };
+        self.known_without(known.map(|()| found), away).map(Some)
     }
 
     /// The candidates' scores with each asked shard's time and scored rows, and
     /// whether the shards know the columns of `score_stages`, beside the error
-    /// of one this request goes on without.
+    /// of one this request goes on without. None when `partly` and one was lost.
     async fn collect_bm25_rescores(
         &self,
         tasks: Vec<(u32, HashSet<u64>, Bm25RescoreTask)>,
         claims: &[StatsClaim],
         score_stages: &[crate::pb::ScoreStage],
-    ) -> Result<(RescoredRows, Result<(), Status>, Option<Status>), Status> {
+        partly: bool,
+    ) -> Result<Option<(RescoredRows, Result<(), Status>, Option<Status>)>, Status> {
+        let losses = self.losses();
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut scores = HashMap::new();
@@ -144,13 +167,25 @@ impl CoordinatorServiceImpl {
         let mut stage_known = vec![false; score_stages.len()];
         let mut away = None;
         for (shard, requested, task) in tasks {
-            let answer = task
+            let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
-            let answer = self.wanted_answer(shard as usize, answer, &mut away)?;
-            let Some((rpc_ms, response)) = answer else {
-                continue;
+            let mut response = match self.wanted_answer(shard as usize, answer, &mut away) {
+                Ok(Some(response)) => response,
+                Ok(None) => continue,
+                Err(error)
+                    if partly
+                        && self.lose_shard(shard as usize, QueryStage::Hybrid, &error, elapsed) =>
+                {
+                    continue
+                }
+                Err(error) => return Err(error),
             };
+            let told = (
+                response.coverage.take(),
+                std::mem::take(&mut response.issues),
+            );
+            self.round_told(shard as usize, told.0, told.1)?;
             let claim =
                 self.check_read_view(shard as usize, &scope, &response, &mut visibility_known)?;
             if claim != claims[shard as usize] {
@@ -166,12 +201,16 @@ impl CoordinatorServiceImpl {
             for (held, present) in stage_known.iter_mut().zip(&response.stage_columns_known) {
                 *held |= present;
             }
+            let rpc_ms = elapsed.as_secs_f32() * 1e3;
             debug.insert(shard, (rpc_ms, response.hits.len() as u32));
             merge_bm25_rescore_hits(&mut scores, &requested, response.hits)?;
         }
+        if partly && self.losses() != losses {
+            return Ok(None);
+        }
         self.check_visibility_columns(&visibility_known)?;
         let known = refuse_unknown_stage_columns(score_stages, stage_known);
-        Ok(((scores, debug), known, away))
+        Ok(Some(((scores, debug), known, away)))
     }
 
     fn spawn_vector_rescores(
@@ -218,7 +257,9 @@ impl CoordinatorServiceImpl {
         claims: &[StatsClaim],
         by_shard: HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
+        pool: Option<&RequestFilters>,
     ) -> Result<Vec<(u32, HashSet<u64>, Bm25RescoreTask)>, Status> {
+        let ruled_out = self.ruled_out.as_deref();
         let mut tasks = Vec::with_capacity(by_shard.len());
         let deadline = self.fanout_deadline();
         for (shard, ids) in by_shard {
@@ -242,7 +283,16 @@ impl CoordinatorServiceImpl {
                 as_of: claims[shard as usize].as_of(),
                 score_stages: score_stages.to_vec(),
                 visibility: self.document_visibility.clone(),
-                left_out: self.left_out(shard as usize),
+                left_out: self.scan_left_out(shard as usize),
+                // The pool of a clustered provider has rows of every shard, those
+                // below a relay among them, so there the relay answers for all.
+                allow_partial_results: pool.is_some()
+                    && !self.has_clustered_vectors()
+                    && self.may_list_partly(shard as usize),
+                caller_timeout_ms: Some(self.fanout_timeout_ms()),
+                filter: pool.and_then(|filters| {
+                    Self::shard_filter_tree(filters, ruled_out, shard as usize)
+                }),
             };
             let mut client = self.node_client(node)?;
             let shard = shard as usize;
@@ -253,8 +303,8 @@ impl CoordinatorServiceImpl {
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
                     let call = client.bm25_rescore(request);
-                    let response = asked.answer("BM25 rescore", call).await?;
-                    Ok((started.elapsed().as_secs_f32() * 1e3, response))
+                    let answer = asked.answer("BM25 rescore", call).await;
+                    (started.elapsed(), answer)
                 }),
             ));
         }
@@ -306,9 +356,10 @@ impl CoordinatorServiceImpl {
 
 type VectorRescoreTask = tokio::task::JoinHandle<Result<crate::pb::VectorRescoreResponse, Status>>;
 /// The scores of candidates, and each asked shard's time and scored rows.
-type RescoredRows = (HashMap<u64, f64>, HashMap<u32, (f32, u32)>);
+pub(super) type RescoredRows = (HashMap<u64, f64>, HashMap<u32, (f32, u32)>);
+/// How long a shard took, and its answer.
 type Bm25RescoreTask =
-    tokio::task::JoinHandle<Result<(f32, crate::pb::Bm25RescoreResponse), Status>>;
+    tokio::task::JoinHandle<(Duration, Result<crate::pb::Bm25RescoreResponse, Status>)>;
 
 fn merge_bm25_rescore_hits(
     scores: &mut HashMap<u64, f64>,

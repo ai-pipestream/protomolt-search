@@ -92,7 +92,7 @@ async fn the_second_run_reads_the_other_copy_alone_in_what_is_left_of_the_time()
     for asks in [partial(), strict()] {
         let (answer, runs) = serve(&fleet(), asks, &[lose_first, whole]).await;
         let answer = answer.unwrap();
-        assert_eq!(answer.shards_short(), 0);
+        assert_eq!(answer.shards_complete(), 3);
         let told = [(Some(0), ReplicaFailover), (Some(0), StartedOver)];
         let mut found = reasons(&answer);
         found.sort_by_key(|(_, reason)| *reason as i32);
@@ -186,14 +186,14 @@ async fn of_two_partial_answers_the_caller_gets_the_one_that_lacks_less() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[lose_first, worse]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = [(Some(0), ShardUnavailable), (Some(0), StartedOver)];
     assert_eq!(reasons(&answer), told, "the first run's, and the word");
 
     // Lacking as much, the second's is as good, and the copy is known to answer.
     let (answer, _) = serve(&fleet(), partial(), &[lose_first, lose_last]).await;
     let answer = answer.unwrap();
-    assert_eq!(answer.shards_short(), 1);
+    assert_eq!(answer.shards_complete(), 2);
     assert!(reasons(&answer).contains(&(Some(2), ShardUnavailable)));
 }
 
@@ -226,7 +226,7 @@ async fn a_second_run_that_does_not_end_leaves_time_for_the_first_answer() {
     let asked = Instant::now();
     let (answer, runs) = serve(&fleet(), asks, &[lose_first]).await;
     assert!(asked.elapsed() < limit, "{:?}", asked.elapsed());
-    assert_eq!((runs.len(), answer.unwrap().shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.unwrap().shards_complete()), (2, 2));
 }
 
 #[tokio::test]
@@ -243,7 +243,7 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
     };
     let (answer, runs) = serve(&fleet(), partial(), &[both, second]).await;
     let answer = answer.unwrap();
-    assert_eq!((runs.len(), answer.shards_short()), (2, 1));
+    assert_eq!((runs.len(), answer.shards_complete()), (2, 2));
     let told = reasons(&answer);
     assert!(told.contains(&(Some(2), ShardTimeout)), "{told:?}");
     assert!(told.contains(&(Some(0), StartedOver)), "{told:?}");
@@ -254,9 +254,9 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
 #[tokio::test]
 async fn the_other_copy_is_the_one_the_run_did_not_read() {
     let on_replica: Run = |run| {
-        let copies = ["http://a2", "http://b", "http://c"].map(String::from);
-        run.entered()?.reads_copies(&copies);
-        lose_first(run)
+        let mut on_replica = run.clone();
+        on_replica.node_addrs[0] = "http://a2".into();
+        lose_first(&on_replica)
     };
     let (answer, runs) = serve(&fleet(), strict(), &[on_replica, whole]).await;
     assert_eq!(reasons(&answer.unwrap()), [(Some(0), StartedOver)]);
@@ -323,8 +323,8 @@ async fn one_shard_with_another_copy_is_enough_for_a_partial_answer() {
         let (answer, runs) = serve(&fleet(), asks, &[both, lose_last]).await;
         assert_eq!(runs.len(), count);
         assert_eq!(
-            answer.ok().map(|it| it.shards_short()),
-            (count == 2).then_some(1)
+            answer.ok().map(|it| it.shards_complete()),
+            (count == 2).then_some(2)
         );
     }
 }

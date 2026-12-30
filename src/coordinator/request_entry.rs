@@ -379,7 +379,7 @@ impl CoordinatorServiceImpl {
             return false;
         };
         if !scope.may_lose(error) {
-            scope.failed(shard, error);
+            scope.failed(shard, &self.node_addrs[shard], error);
             return false;
         }
         scope.lose(ShardLoss {

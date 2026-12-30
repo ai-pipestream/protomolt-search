@@ -293,10 +293,19 @@ impl StreamRun<'_> {
             self.stand(coordinator, shard)?;
         }
         for shard in self.mark_late(coordinator, &error, None) {
-            let error = self.copy_error(shard, &error);
+            let error = self.late_error(shard, &error);
             self.go_on_without(coordinator, shard, error)?;
         }
         Ok(())
+    }
+
+    /// As [`Self::copy_error`], for a timeout: when both copies were still raced, it
+    /// is the timeout of both.
+    fn late_error(&self, shard: usize, timeout: &Status) -> Status {
+        match &self.fanout.races[shard] {
+            Some(_) => crate::query_status::both_failed(shard as u32, timeout, timeout),
+            None => self.copy_error(shard, timeout),
+        }
     }
 
     /// Mark every shard still scanning, apart from `ended`, whose own
@@ -311,7 +320,7 @@ impl StreamRun<'_> {
             .filter(|shard| Some(*shard) != ended && self.completion.scanning(*shard))
             .collect();
         for shard in &late {
-            coordinator.shard_failed(*shard, &self.copy_error(*shard, error));
+            coordinator.shard_failed(*shard, &self.late_error(*shard, error));
         }
         late
     }

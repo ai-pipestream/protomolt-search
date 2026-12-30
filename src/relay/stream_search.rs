@@ -274,6 +274,7 @@ async fn run_stream(args: StreamArgs, registry: SignalRegistry, token: Option<u6
     let mut probe: ShardVectorRowProbe = args.coordinator.shard_vector_row_probe();
     let tx = args.tx.clone();
     let deadline = args.deadline;
+    let relaying = args.coordinator.clone();
     let input_abort = args.input.abort_handle();
     let result = {
         let work = relay_stream(args, &mut probe);
@@ -293,6 +294,7 @@ async fn run_stream(args: StreamArgs, registry: SignalRegistry, token: Option<u6
             .remove(&token);
     }
     if let Err(status) = result {
+        let status = super::shards_left::after_a_scan(&relaying, status).await;
         // The parent reads the error or closes its response; either ends
         // the wait, and no clock drops the error first.
         let _ = tx.send(Err(status)).await;

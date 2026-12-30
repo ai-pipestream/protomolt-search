@@ -254,6 +254,7 @@ impl CoordinatorServiceImpl {
             udp_key: self.udp_hmac_key.clone(),
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: self.request_scope.clone(),
+            addresses: self.node_addrs.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
             held: self.result_memory.hold(),
@@ -300,7 +301,7 @@ impl CoordinatorServiceImpl {
                 self.pinned_rows(shard),
                 token,
                 ShardAsk {
-                    left_out: self.known_left_out(shard),
+                    left_out: self.scan_left_out(shard),
                     every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),

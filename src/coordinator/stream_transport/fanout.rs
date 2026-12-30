@@ -29,6 +29,8 @@ pub(crate) struct StreamFanout {
     /// The request in whose health record a shard that fails or times out
     /// on this fan-out is marked.
     pub(in crate::coordinator) scope: Option<Arc<crate::coordinator::request_scope::RequestScope>>,
+    /// Per shard, the copy that is asked first.
+    pub(in crate::coordinator) addresses: Vec<String>,
     /// Per shard, the copy to ask when the answering one fails, until the
     /// fan-out asks it or no longer needs it (`failover.rs`).
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
@@ -306,7 +308,7 @@ impl StreamFanout {
     /// Mark the health of a shard that failed or timed out on this fan-out.
     pub(in crate::coordinator) fn mark_failed(&self, shard: usize, error: &Status) {
         if let Some(scope) = &self.scope {
-            scope.failed(shard, error);
+            scope.failed(shard, &self.addresses[shard], error);
         }
     }
 

@@ -74,6 +74,11 @@ impl RequestScope {
                 |shard: u32| lost[shard as usize] || issue.stage == admission || started_over;
             issue.shard.is_some_and(stands)
         });
+        // Two calls of the run may have lost the same shard.
+        let mut told = std::collections::HashSet::new();
+        state.issues.retain(|issue| {
+            !is_shard_loss(issue) || told.insert((issue.shard, issue.target.clone()))
+        });
         state.stats.retain(|stats| lost[stats.shard as usize]);
         for stats in &mut state.stats {
             stats.status = QueryStatus::Failed as i32;
@@ -82,6 +87,8 @@ impl RequestScope {
         for (relayed, timed_out) in state.relayed.iter_mut().zip(&mut state.relay_timed_out) {
             relayed.retain(|issue| is_shard_loss(issue) && !issue.target.is_empty());
             relayed.iter_mut().for_each(|issue| issue.rows_retained = 0);
+            // A node whose rows were kept is told again by the next call that lost it.
+            relayed.retain(|issue| told.insert((None, issue.target.clone())));
             let timeout = QueryIssueReason::ShardTimeout as i32;
             *timed_out = relayed.iter().any(|issue| issue.reason == timeout);
         }

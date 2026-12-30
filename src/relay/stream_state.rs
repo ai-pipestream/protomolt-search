@@ -339,7 +339,7 @@ impl ForwardState {
             parents_colocated: self.colocation.proven(),
             rows_version: self.rows_versions.version(&self.left_out),
             rows_retired: self.rows_versions.retired(&self.left_out),
-            data_version: self.data_versions.combined(&self.left_out),
+            data_version: self.data_versions.of_those_that_answered(),
             first_floor_micros: 0,
             first_floor: 0.0,
             last_floor_micros: 0,
