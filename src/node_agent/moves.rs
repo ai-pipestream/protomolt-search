@@ -234,10 +234,19 @@ impl NodeAgent {
     ) -> Result<bool, String> {
         shard.node.let_new_rows_in();
         let reopened = shard.node.keeps_clients_out(MOVES);
+        let mut turn = self.turn().await;
         if reopened {
-            self.open_again(shard, plan).await?;
+            // open_again has told the plane, as the primary in its own log. The
+            // turn covers the lead too: a report between the two, with a plan
+            // from before, would place the copy in the log it followed.
+            self.open_again(&mut turn, shard, plan).await?;
+            #[cfg(test)]
+            self.at_point(super::TestPoint::BeforeTheReopenedLeads)
+                .await;
+            self.lead(shard).await?;
+            return Ok(true);
         }
-        Ok(self.lead(shard).await? || reopened)
+        self.lead_reported(&mut turn, shard, plan).await
     }
 
     /// Whether the primary is closed for clients now. While a row lacks its vector
@@ -268,11 +277,27 @@ impl NodeAgent {
         }
     }
 
+    /// [`Self::lead`], after the plane has heard the copy as the primary in its
+    /// own log ([`Self::report_before_leading`]). Every way a copy here comes
+    /// to lead goes through this: a promotion, a forced one, a move's hand-over
+    /// and a split's children. A copy that leads already reports nothing new,
+    /// and one that a move had closed has reported in `open_again`.
+    pub(super) async fn lead_reported(
+        &self,
+        turn: &mut super::reports::Turn<'_>,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<bool, String> {
+        self.report_before_leading(turn, shard, plan).await?;
+        self.lead(shard).await
+    }
+
     /// The copy here is the primary one. From now on it can have rows that no other
     /// has, so its node writes that down before it lets clients in; what an image
     /// or a catch-up writes after that does not say otherwise, because it goes by
     /// the turn that this ends. Whether the copy followed another before. The
-    /// caller holds the shard's [`super::roles::Role`].
+    /// caller holds the shard's [`super::roles::Role`]. Production paths call it
+    /// through [`Self::lead_reported`]; a test opens a copy without a plane.
     pub(super) async fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
         let placed = self.placed(&shard.shard_id);
         let followed = placed
@@ -319,8 +344,12 @@ impl NodeAgent {
 
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
     /// can be older than that.
-    async fn open_again(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
-        let mut turn = self.turn().await;
+    async fn open_again(
+        &self,
+        turn: &mut Turn<'_>,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         let opened = || async {
             let replica = self.replica_state(shard, plan).await?;
             Ok(replica.map(|replica| ShardReplicaState {
@@ -328,13 +357,13 @@ impl NodeAgent {
                 ..replica
             }))
         };
-        self.send_report(&mut turn, opened).await?;
+        self.send_report(turn, opened).await?;
         self.lift(turn, shard)
     }
 
-    /// The turn ends after it, so the next one who tells the plane of the shard
-    /// finds it open.
-    fn lift(&self, _turn: Turn<'_>, shard: &ServedShard) -> Result<(), String> {
+    /// Under the turn, so the next one who tells the plane of the shard finds it
+    /// open.
+    fn lift(&self, _turn: &Turn<'_>, shard: &ServedShard) -> Result<(), String> {
         if self.placed(&shard.shard_id).is_some() {
             self.update_placed(&shard.shard_id, |placed| placed.closed_for_move = 0)?;
         }
@@ -451,6 +480,7 @@ impl NodeAgent {
             wal_generation: placed.cursor_generation,
             clock: placed.cursor_clock,
             log_id: placed.cursor_log.clone(),
+            log_earlier: Vec::new(),
         };
         // The old primary is asked before the role is taken: it may answer late
         // or not at all, and the lead loop waits for no one's role.
