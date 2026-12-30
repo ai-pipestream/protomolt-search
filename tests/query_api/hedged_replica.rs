@@ -136,9 +136,9 @@ async fn an_aggregate_names_the_replica_that_counted_for_a_shard() {
     let hurried = after(HEDGE_MS, count(&coordinator)).await.unwrap();
     same(&hurried);
     by_the_replica(&hurried.issues, &fleet, QueryStage::Admission, "slow");
-    // Without the hedge the primary counts, however late. Its version is read before
-    // the count and after it.
-    let patient = after(2 * 60, count(&fleet.replicated())).await.unwrap();
+    // Without the hedge the primary counts, however late. Its version is read once: the
+    // count names the rows of that version, so a write meanwhile is not in it.
+    let patient = after(60, count(&fleet.replicated())).await.unwrap();
     assert_eq!(patient, well);
     fleet.faults.heal();
 
