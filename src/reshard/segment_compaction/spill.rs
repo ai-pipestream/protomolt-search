@@ -129,6 +129,7 @@ pub(super) fn spill_manifest(
         vector_field: shape.vector_field.clone(),
         log_id: String::new(),
         earlier: Vec::new(),
+        took_in: Vec::new(),
         made_from: None,
     };
     manifest.set_backend_config(shape.backend_config.clone());

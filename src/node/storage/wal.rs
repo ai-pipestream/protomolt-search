@@ -89,6 +89,7 @@ pub(crate) fn wal_manifest(
         generation,
         log_id: String::new(),
         earlier: Vec::new(),
+        took_in: Vec::new(),
         made_from: None,
         bucket_bits: config.wal_buckets.trailing_zeros(),
         bucket_count: config.wal_buckets,
