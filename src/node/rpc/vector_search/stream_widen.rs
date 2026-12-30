@@ -33,7 +33,14 @@ pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status>
     let asked = [
         (start.collapse_parents, "collapse_parents"),
         (start.identity_limits.is_some(), "identity_limits"),
-        (start.floor_prune == Some(true), "floor_prune"),
+        (
+            crate::vector::FloorPruneSpec::asked(
+                start.floor_prune,
+                start.floor_greediness_ppm,
+                start.floor_clamp_min,
+            ),
+            "floor pruning",
+        ),
         (
             start.max_opportunistic_hops.is_some(),
             "max_opportunistic_hops",

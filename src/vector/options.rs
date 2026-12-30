@@ -97,6 +97,18 @@ impl Default for FloorPruneSpec {
 }
 
 impl FloorPruneSpec {
+    /// Whether a request's floor controls turn pruning on: `floor_prune =
+    /// true`, or a greediness or a clamp with `floor_prune` absent. Every
+    /// layer asks this, so the two spellings prune alike.
+    pub fn asked(
+        floor_prune: Option<bool>,
+        greediness: Option<u32>,
+        clamp_min: Option<u32>,
+    ) -> bool {
+        let tuned = greediness.is_some() || clamp_min.is_some();
+        floor_prune == Some(true) || (floor_prune.is_none() && tuned)
+    }
+
     pub const OFF: Self = Self {
         enabled: false,
         floor_k: 0,

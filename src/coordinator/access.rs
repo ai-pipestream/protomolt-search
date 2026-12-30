@@ -196,12 +196,7 @@ impl CoordinatorServiceImpl {
                 )));
             }
         }
-        if self.has_clustered_vectors()
-            && (filters.floor_prune == Some(true)
-                || (filters.floor_prune.is_none()
-                    && (filters.floor_greediness_ppm.is_some()
-                        || filters.floor_clamp_min.is_some())))
-        {
+        if self.has_clustered_vectors() && filters.prunes() {
             return Err(Status::failed_precondition(
                 "vector backend \"clustered-turbovec\" does not support graph floor pruning \
                  (it does not advertise floor_pruning)",

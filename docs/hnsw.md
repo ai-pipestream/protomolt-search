@@ -846,8 +846,11 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   search computes it from every part's hits before any live floor filters
   them, and a stream from each walk's `local_kth`; the live floor filters
   once, at the shard's edge.
-- **Seeded cap across shards (`floor_prune_mode = SEEDED_CAP`).** By default
-  (`LOCAL_ONLY`) a shard's walk prunes only on what the shard itself found,
+- **Seeded cap across shards (`floor_prune_mode = SEEDED_CAP`).** A request
+  that turns pruning on without naming a mode runs `SEEDED_CAP`, or
+  `LOCAL_ONLY` where a seeded cap cannot run; the answer names the mode and
+  why (`floor_prune_mode_choice`, table below). Under `LOCAL_ONLY` a shard's
+  walk prunes only on what the shard itself found,
   so a shard whose rows all score below the global `k`-th still walks to its
   own end. `SEEDED_CAP` first asks every shard for its best `gateK(k, p)` rows
   (`p` the largest share any shard holds) with floor pruning off and no floor
@@ -890,8 +893,20 @@ always be recovered from a response (`BOUNDED_SHARED` below).
   passes over the same rows: a cap measured without a lost shard's rows can
   differ, and the request then answers with a WARN status (or fails when
   partial results are not allowed) rather than claiming the same answer. The
-  cap is a row floor: `SEEDED_CAP` needs `floor_prune = true` and refuses
-  `collapse_parents` and an exact fp32 scan.
+  cap is a row floor: named, `SEEDED_CAP` needs `floor_prune = true` and
+  refuses `collapse_parents` and an exact fp32 scan.
+
+  | The `Search` request | Runs | `floor_prune_mode_choice` |
+  |---|---|---|
+  | no `floor_prune`, greediness or clamp, or `floor_prune = false` | no pruning | `UNSPECIFIED` |
+  | `floor_prune = true`, or a greediness or clamp with `floor_prune` absent, no mode | `SEEDED_CAP` | `DEFAULT` |
+  | the same with `collapse_parents` | `LOCAL_ONLY` | `LOCAL_FOR_COLLAPSE` |
+  | the same on an exact fp32 scan | `LOCAL_ONLY` | `LOCAL_FOR_EXACT_SCAN` |
+  | a named mode | that mode, with its refusals | `NAMED` |
+  | a `HybridSearch` with `floor_prune = true` (no mode field) | `LOCAL_ONLY` on its dense leg | not reported |
+
+  A seeded cap that is dropped reports `LOCAL_ONLY` with
+  `seeded_cap_dropped` and keeps its choice.
 
   **The seed's depth decides the recall.** The cap lies above most of what
   the seed looked at, so the main pass adds few rows where the shards hold

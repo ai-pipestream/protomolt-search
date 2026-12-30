@@ -1,5 +1,6 @@
 //! Query RPC admission, execution, and response assembly.
 
+use super::floor_mode::{check_floor_mode, choose_floor_mode, floor_mode_run, prunes};
 use super::*;
 use crate::pb::FloorPruneMode;
 
@@ -124,6 +125,7 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let mut filters = search_filters(&req, k)?;
+        let floor_choice = choose_floor_mode(&req, &mut filters, exact_fp32_scan);
         check_floor_mode(&filters, exact_fp32_scan)?;
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
@@ -142,9 +144,10 @@ impl CoordinatorServiceImpl {
         let (mut response, exec) = self
             .search_fleet(request_id, &req, k, &filters, raw_transport)
             .await?;
-        if req.floor_prune == Some(true) {
+        if prunes(&req) {
             let ran = floor_mode_run(filters.floor_prune_mode, response.seeded_cap_dropped);
             response.set_floor_prune_mode(ran);
+            response.set_floor_prune_mode_choice(floor_choice);
         }
 
         if req.enumerate_all {
@@ -382,9 +385,9 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
                 "shard_beam_multiple must be finite and above zero",
             ));
         }
-        if req.floor_prune == Some(true) {
+        if prunes(req) {
             return Err(Status::invalid_argument(
-                "shard_beam_multiple runs with no cutoff; leave floor_prune unset or false",
+                "shard_beam_multiple runs with no cutoff; leave floor pruning off",
             ));
         }
     }
@@ -396,37 +399,6 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.max_opportunistic_hops = req.max_opportunistic_hops;
     filters.include_rerank_candidate = req.include_rerank_candidate;
     Ok(filters)
-}
-
-/// Refuse a floor mode where the scan does not prune, or does not carry
-/// what the request asks for.
-fn check_floor_mode(filters: &RequestFilters, exact_fp32_scan: bool) -> Result<(), Status> {
-    if exact_fp32_scan && filters.measures_cap() {
-        let name = match filters.floor_prune_mode {
-            FloorPruneMode::BoundedShared => "BOUNDED_SHARED",
-            _ => "SEEDED_CAP",
-        };
-        return Err(Status::invalid_argument(format!(
-            "floor_prune_mode {name} prunes a walk and cannot be combined with an exact fp32 scan"
-        )));
-    }
-    if filters.include_rerank_candidate && filters.max_opportunistic_hops.is_some() {
-        return Err(Status::invalid_argument(
-            "floor_prune_mode BOUNDED_SHARED returns rows without rerank candidates and \
-             cannot be combined with include_rerank_candidate",
-        ));
-    }
-    Ok(())
-}
-
-/// The mode the rows of a pruning request were found under. The look past
-/// each walk's end runs with a cap and without.
-fn floor_mode_run(asked: FloorPruneMode, cap_dropped: bool) -> FloorPruneMode {
-    match asked {
-        FloorPruneMode::BoundedShared => FloorPruneMode::BoundedShared,
-        FloorPruneMode::SeededCap if !cap_dropped => FloorPruneMode::SeededCap,
-        _ => FloorPruneMode::LocalOnly,
-    }
 }
 
 /// A response's `hits`: the top k, and under `BOUNDED_SHARED` its ranks and
@@ -589,7 +561,3 @@ impl CoordinatorServiceImpl {
         })
     }
 }
-
-#[cfg(test)]
-#[path = "rpc_query_tests.rs"]
-mod tests;

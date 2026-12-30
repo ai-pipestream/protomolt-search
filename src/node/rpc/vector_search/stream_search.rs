@@ -152,14 +152,19 @@ async fn read_validated_stream_start(
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
+    let prunes = crate::vector::FloorPruneSpec::asked(
+        start.floor_prune,
+        start.floor_greediness_ppm,
+        start.floor_clamp_min,
+    );
     check_prune_floor(
         start.prune_floor,
-        start.floor_prune,
+        prunes,
         (start.collapse_parents, start.exact_fp32_scan),
     )?;
     check_opportunistic_hops(
         start.max_opportunistic_hops,
-        start.floor_prune,
+        prunes,
         start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
     )?;
     check_kept(&start)?;

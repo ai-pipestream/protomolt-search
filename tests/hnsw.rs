@@ -28,6 +28,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
 
+#[path = "hnsw/default_floor_mode.rs"]
+mod default_floor_mode;
 #[path = "hnsw/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;

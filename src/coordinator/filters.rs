@@ -122,6 +122,13 @@ impl RequestFilters {
         since.cloned().unwrap_or_default()
     }
 
+    /// Whether the fan-out prunes walks against a floor
+    /// ([`crate::vector::FloorPruneSpec::asked`]).
+    pub(crate) fn prunes(&self) -> bool {
+        let (on, greediness) = (self.floor_prune, self.floor_greediness_ppm);
+        crate::vector::FloorPruneSpec::asked(on, greediness, self.floor_clamp_min)
+    }
+
     /// Whether a seed pass measures a cap for this fan-out.
     pub(super) fn measures_cap(&self) -> bool {
         use crate::pb::FloorPruneMode::{BoundedShared, SeededCap};

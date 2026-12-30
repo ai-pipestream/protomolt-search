@@ -384,14 +384,19 @@ impl NodeServiceImpl {
         if start.shard_beam == Some(0) {
             return Err(Status::invalid_argument("shard_beam must be at least 1"));
         }
+        let prunes = crate::vector::FloorPruneSpec::asked(
+            start.floor_prune,
+            start.floor_greediness_ppm,
+            start.floor_clamp_min,
+        );
         check_prune_floor(
             start.prune_floor,
-            start.floor_prune,
+            prunes,
             (start.collapse_parents, start.exact_fp32_scan),
         )?;
         check_opportunistic_hops(
             start.max_opportunistic_hops,
-            start.floor_prune,
+            prunes,
             start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
         )?;
         Ok(())

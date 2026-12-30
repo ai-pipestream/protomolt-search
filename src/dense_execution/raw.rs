@@ -74,9 +74,7 @@ pub(crate) fn validate_raw_controls(
     let approx_controls = strategy != Strategy::Default
         || raw.enumerate_max_rows.is_some()
         || raw.patience_saturation_ppm.is_some()
-        || raw.floor_prune == Some(true)
-        || raw.floor_greediness_ppm.is_some()
-        || raw.floor_clamp_min.is_some();
+        || floor_asked(raw);
     if raw.enumerate_all && (approx_controls || raw.staged_selection) {
         return Err(DenseExecutionError::InvalidRequest(
             "enumerate_all pins exhaustive enumeration and cannot be combined with \
@@ -101,6 +99,12 @@ pub(crate) fn validate_raw_controls(
 /// on a floor-pruning walk over rows, not parents; a seed depth only for such
 /// a mode; and a bound on opportunistic work with `BOUNDED_SHARED` and
 /// nothing else.
+/// Whether the raw controls turn floor pruning on.
+fn floor_asked(raw: &RawDenseControls) -> bool {
+    let (on, greediness) = (raw.floor_prune, raw.floor_greediness_ppm);
+    crate::vector::FloorPruneSpec::asked(on, greediness, raw.floor_clamp_min)
+}
+
 fn check_floor_prune_mode(raw: &RawDenseControls) -> Result<(), DenseExecutionError> {
     let refuse = |message: String| Err(DenseExecutionError::InvalidRequest(message));
     let Ok(mode) = FloorPruneMode::try_from(raw.floor_prune_mode) else {
@@ -195,9 +199,7 @@ fn check_raw_caps(
             caps.provider
         )));
     }
-    let floor_requested = raw.floor_prune == Some(true)
-        || raw.floor_greediness_ppm.is_some()
-        || raw.floor_clamp_min.is_some();
+    let floor_requested = floor_asked(raw);
     if floor_requested && !caps.floor_pruning {
         return Err(DenseExecutionError::FailedPrecondition(format!(
             "provider {} does not advertise floor_pruning",

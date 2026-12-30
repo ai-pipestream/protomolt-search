@@ -16,7 +16,7 @@ impl StreamQuery<'_> {
             && !filters.widen_alone
             && self.collect == Collect::Rows
             && !filters.include_rerank_candidate
-            && filters.floor_prune != Some(true)
+            && !filters.prunes()
             && filters.share_first_lambda.is_none()
             && filters.max_opportunistic_hops.is_none()
             && !filters.exact_fp32_scan

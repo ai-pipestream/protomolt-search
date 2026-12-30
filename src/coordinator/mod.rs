@@ -18,6 +18,7 @@ mod dense_optimize;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
+mod floor_mode;
 #[cfg(all(test, feature = "net"))]
 mod hanging_shard_tests;
 mod health_ledger;

@@ -2820,7 +2820,9 @@ message InstallSnapshotFromRequest {
 // deterministic end, so the same request returns the same rows on every run,
 // apart from rows tagged `opportunistic`.
 enum FloorPruneMode {
-  // The same as FLOOR_PRUNE_MODE_LOCAL_ONLY.
+  // No mode named. A request that turns pruning on runs SEEDED_CAP, or
+  // LOCAL_ONLY where SEEDED_CAP cannot run (`collapse_parents`, an exact
+  // fp32 scan); `SearchResponse.floor_prune_mode_choice` says which and why.
   FLOOR_PRUNE_MODE_UNSPECIFIED = 0;
   // Each shard prunes against its own floor: the local `k`-th best of the
   // segments it has already searched. No extra round trip.
@@ -2835,8 +2837,8 @@ enum FloorPruneMode {
   // rows proves no cap, and the main pass runs as LOCAL_ONLY. A shard the
   // request goes on without during the seed pass is reported under
   // `QUERY_STAGE_DENSE_SEED` and makes the answer WARN, or fails it when
-  // partial results are not allowed. The cap is a row floor: refused with
-  // `collapse_parents` and with an exact fp32 scan.
+  // partial results are not allowed. The cap is a row floor: named, it is
+  // refused with `collapse_parents` and with an exact fp32 scan.
   FLOOR_PRUNE_MODE_SEEDED_CAP = 2;
   // SEEDED_CAP, then a bounded look past each walk's deterministic end for
   // rows the pruning skipped. `hits` holds exactly the SEEDED_CAP rows,
@@ -2904,7 +2906,10 @@ message SearchRequest {
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
   // Which deterministic floor a pruning walk may cut against. Requires
-  // `floor_prune = true` unless it is UNSPECIFIED.
+  // `floor_prune = true` unless it is UNSPECIFIED. Pruning is on with
+  // `floor_prune = true`, or with `floor_greediness_ppm` or `floor_clamp_min`
+  // and `floor_prune` absent; UNSPECIFIED then runs SEEDED_CAP where it can
+  // (FloorPruneMode).
   FloorPruneMode floor_prune_mode = 26;
   // How deep the SEEDED_CAP seed pass looks in each shard, in percent of the
   // rows a shard is expected to give the answer with a wide margin (`gateK`),
@@ -2954,7 +2959,7 @@ message SearchRequest {
   // the rows of that final beam, never more than k. Where that beam is
   // narrower than k, a shard holding more of the best k than its beam loses
   // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
-  // Refused with floor_prune = true. Runs on the unary route, which the
+  // Refused when pruning is on. Runs on the unary route, which the
   // receipt names (DENSE_UNARY_REASON_SHARD_BEAM).
   optional float shard_beam_multiple = 42;
   // Each shard decides alone whether a graph walk that is still finding good
@@ -3030,8 +3035,8 @@ message SearchResponse {
   repeated QueryIssue issues = 15;
   // Present when the request set `include_shard_stats`.
   repeated ShardQueryStats shard_stats = 16;
-  // The mode the returned rows were found under, for a request with
-  // `floor_prune = true`; UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
+  // The mode the returned rows were found under, for a request that turned
+  // pruning on (`SearchRequest.floor_prune_mode`); UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
   // a SEEDED_CAP request was dropped (below). A BOUNDED_SHARED request keeps
   // its name then: it still looks past the end of each walk. SEEDED_CAP says
   // the seed pass ran, not that it found the `k` rows a cap needs.
@@ -3063,6 +3068,24 @@ message SearchResponse {
   // How often a graph walk set out again from the graph's entry, summed
   // over the shards (`ShardScanStats.entry_restarts`).
   uint32 entry_restarts = 23;
+  // Why `floor_prune_mode` is the mode it is; UNSPECIFIED when the request
+  // did not prune.
+  FloorPruneModeChoice floor_prune_mode_choice = 24;
+}
+
+// Why a pruning search ran under its mode.
+enum FloorPruneModeChoice {
+  FLOOR_PRUNE_MODE_CHOICE_UNSPECIFIED = 0;
+  // The request named the mode.
+  FLOOR_PRUNE_MODE_CHOICE_NAMED = 1;
+  // The request named none, and SEEDED_CAP is the default.
+  FLOOR_PRUNE_MODE_CHOICE_DEFAULT = 2;
+  // The request named none, and LOCAL_ONLY ran because a seeded cap is a
+  // row floor and the request collapses rows to parents.
+  FLOOR_PRUNE_MODE_CHOICE_LOCAL_FOR_COLLAPSE = 3;
+  // The request named none, and LOCAL_ONLY ran because a seeded cap prunes
+  // a walk and the request runs an exact fp32 scan.
+  FLOOR_PRUNE_MODE_CHOICE_LOCAL_FOR_EXACT_SCAN = 4;
 }
 
 // One parent document's chunks in a document-mode search response.
