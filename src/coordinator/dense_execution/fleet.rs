@@ -305,7 +305,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<Vec<(usize, BackendRead)>, Status> {
         let mut tasks = Vec::new();
         for shard in shards {
-            if self.shard_lost(shard) {
+            if self.shard_lost(shard) || self.leaves_alone(shard) {
                 continue;
             }
             let addr = &self.node_addrs[shard];

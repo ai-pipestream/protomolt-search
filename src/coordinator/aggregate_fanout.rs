@@ -61,7 +61,7 @@ impl CoordinatorServiceImpl {
                 restrict_doc_ids: doc_ids.is_some(),
             };
             let client = self.node_client(node);
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {

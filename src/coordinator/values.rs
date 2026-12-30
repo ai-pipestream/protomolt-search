@@ -188,7 +188,7 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard),
             };
             let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.spawn(async move {
                 let call = client.fetch_values(request);
                 (shard, asked.answer("value fetch", call).await)

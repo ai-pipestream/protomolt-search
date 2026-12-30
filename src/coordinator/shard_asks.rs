@@ -89,6 +89,8 @@ impl FailedCopy {
 pub(in crate::coordinator) struct ShardCall {
     mark: ShardMark,
     deadline: tokio::time::Instant,
+    /// The request leaves the shard alone, so the call is not made.
+    left_alone: bool,
 }
 
 impl ShardCall {
@@ -106,6 +108,11 @@ impl ShardCall {
         what: &str,
         call: impl Future<Output = Result<Response<T>, Status>>,
     ) -> Result<T, Status> {
+        if self.left_alone {
+            return Err(Status::unavailable(format!(
+                "{what}: the shard did not say in time at which version it stands"
+            )));
+        }
         let answer = match tokio::time::timeout_at(self.deadline, call).await {
             Ok(answer) => answer.map(Response::into_inner),
             Err(_) => Err(Status::deadline_exceeded(format!(
@@ -138,6 +145,20 @@ impl CoordinatorServiceImpl {
         ShardCall {
             mark: self.shard_mark(shard),
             deadline,
+            left_alone: false,
+        }
+    }
+
+    /// As [`Self::shard_call`], for a call whose answer this request does
+    /// without when the shard is away: see [`Self::wanted_answer`].
+    pub(in crate::coordinator) fn shard_call_if_heard(
+        &self,
+        shard: usize,
+        deadline: tokio::time::Instant,
+    ) -> ShardCall {
+        ShardCall {
+            left_alone: self.leaves_alone(shard),
+            ..self.shard_call(shard, self.deadline_of(shard, deadline))
         }
     }
 

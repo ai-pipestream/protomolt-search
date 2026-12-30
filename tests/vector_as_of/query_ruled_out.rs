@@ -111,6 +111,47 @@ async fn does_without(relay: bool) {
     }
 }
 
+/// A shard that says nothing at the pin is asked nothing more: each call would
+/// wait for it anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_ruled_out_shard_is_waited_for_once() {
+    let fleet = sorted_fleet().await;
+    let later = || {
+        let rpcs = [
+            "AggregateShard",
+            "QuantileCounts",
+            "VectorRescore",
+            "Bm25Rescore",
+            "ResolveParents",
+            "FetchValues",
+        ];
+        rpcs.map(|rpc| fleet.faults[0].calls(rpc))
+    };
+    let check = Duration::from_millis(500);
+    let mut needed = 0;
+    for (name, query) in shapes() {
+        let limits = FanoutLimits {
+            version_check_timeout: check,
+            ..Default::default()
+        };
+        let service = placed_over(&fleet.links).with_limits(limits);
+        let before = later();
+        let whole = answer(&service, &query).await.expect(name);
+        needed += usize::from(later() != before);
+        fleet.faults[0].freeze();
+        let (before, asked) = (later(), std::time::Instant::now());
+        let found = answer(&service, &query).await.expect(name);
+        assert_eq!(found, whole, "{name}");
+        assert_eq!(later(), before, "{name}");
+        assert!(asked.elapsed() < check * 2, "{name}: {:?}", asked.elapsed());
+        fleet.faults[0].heal();
+    }
+    assert!(
+        needed > 10,
+        "{needed} shapes ask the shard once it is heard"
+    );
+}
+
 /// What a ruled-out shard is still needed for, and a shard that is wanted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_query_that_needs_the_shard_that_is_down_is_refused() {

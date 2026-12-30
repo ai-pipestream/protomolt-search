@@ -200,7 +200,7 @@ impl CoordinatorServiceImpl {
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
             let shard = shard as usize;
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard,
                 requested,
@@ -247,7 +247,7 @@ impl CoordinatorServiceImpl {
             };
             let mut client = self.node_client(node)?;
             let shard = shard as usize;
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard as u32,
                 requested,

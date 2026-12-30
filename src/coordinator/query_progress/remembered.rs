@@ -4,6 +4,13 @@
 use super::*;
 
 impl CoordinatorServiceImpl {
+    /// Whether this request asks `shard` nothing it can do without: its filter
+    /// rules the shard out, and the shard was silent or away at the pin. Each
+    /// call would wait for it anew.
+    pub(in crate::coordinator) fn leaves_alone(&self, shard: usize) -> bool {
+        self.rules_out(shard) && self.unheard.as_ref().is_some_and(|unheard| unheard[shard])
+    }
+
     /// For each shard that `mask` rules out, the version of the statistics
     /// remembered of it, or else the last one read: that serves a request which
     /// takes no statistics.
