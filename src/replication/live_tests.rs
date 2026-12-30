@@ -116,6 +116,19 @@ async fn a_round_is_recorded_only_where_every_child_has_whole_rows() {
     assert_eq!((rows(&state), state.source_clock), (vec![1, 1], 4));
 }
 
+/// A child that no control plane placed has no turn, and can be closed for clients all
+/// the same. What the split sends it are records of the source's log, and say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_closed_for_clients_takes_the_rows_of_its_source() {
+    let mut child = Shard::start("closed-for-clients").await;
+    child.node.fence_clients("the split goes on".to_string());
+    let state = empty_reshard("unused", &[&child.addr]);
+    let whole = vec![add_document(0), add_vector(0), sealed(1)];
+    let state = round(&state, whole, 1).await.unwrap();
+    assert_eq!(recorded(&state), (1, 1, 3));
+    assert_eq!(child.slot_of_vector(0).await, Some(0));
+}
+
 /// The two parts of a row have one id on the source and one key, so they
 /// have one child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
