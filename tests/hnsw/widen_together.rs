@@ -20,6 +20,8 @@ use tonic::Streaming;
 
 #[path = "widen_bar_rule.rs"]
 mod bar_rule;
+#[path = "widen_relay.rs"]
+mod relay_children;
 #[path = "widen_segments.rs"]
 mod segments;
 
@@ -197,16 +199,16 @@ async fn widening_query(addr: &str, from: u64) -> u64 {
 }
 
 /// The counters that say what a scan did, without its timings.
-fn work(summary: &StreamSearchSummary) -> (i32, u64, u64, u32, u32) {
+fn work(summary: &StreamSearchSummary) -> (i32, u64, u64, u32, u32, u32) {
     let s = summary;
     let beam = (s.beam_doublings, s.widest_beam);
-    (s.status, s.emitted, s.blocks_scanned, beam.0, beam.1)
+    (s.status, s.emitted, s.blocks_scanned, beam.0, beam.1, s.entry_restarts)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_paused_scan_goes_on_to_the_answer_of_a_shard_alone() {
     let shard = shard("goes_on", 0, None).await;
-    let mut went_on = 0;
+    let (mut went_on, mut restarted_later) = (0, 0);
     for q in 0..12 {
         let (rows, whole) = alone(&shard.addr, q).await;
         let mut talk = Talk::open(&shard.addr, start(q, offer(60_000))).await;
@@ -230,8 +232,10 @@ async fn a_paused_scan_goes_on_to_the_answer_of_a_shard_alone() {
         assert_eq!(summary.widening.unwrap().went_on, 1);
         assert_eq!(summary.widening.unwrap().skipped(), 0);
         went_on += 1;
+        restarted_later += u32::from(summary.entry_restarts > paused.entry_restarts);
     }
-    assert!(went_on > 0);
+    // The restarts of the walk that went on count too.
+    assert!(went_on > 0 && restarted_later > 0, "{went_on} {restarted_later}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -20,6 +20,9 @@ use tonic::codegen::{http, Service};
 use tonic::{Code, Status};
 
 mod answers;
+mod paused;
+pub use paused::FAILED_AFTER_PAUSE;
+use paused::{after_pause, AfterPause};
 use answers::{
     broken_answer, failed_after_rows, failed_at_end, opening_start, rows_then_failed, slow_answer,
     stalled_after_rows, Cut,
@@ -47,6 +50,8 @@ enum Fault {
     /// Pass a streamed call's rows on and fail it at the cut: at what certifies
     /// them, or right after a scan says its candidates are ready.
     RowsThenFail(Cut, Code),
+    /// Pass a `StreamSearch` answer on until its scan pauses, then go wrong.
+    AfterPause(AfterPause),
     /// Pass the call to the node this long after it arrives.
     SlowStart(std::time::Duration),
     /// Pass the call to the node and hold its answer back this long once
@@ -319,6 +324,21 @@ impl Faults {
         self.plan().by_rpc.insert("StreamSearch", fault);
     }
 
+    /// Pass every `StreamSearch` answer on until the node pauses its scan,
+    /// then fail the call with `code`, until [`Faults::heal`].
+    pub fn pause_then_fail(&self, code: Code) {
+        let fault = Fault::AfterPause(AfterPause::Fail(code));
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
+    /// Pass every `StreamSearch` answer on until the node pauses its scan,
+    /// then send its last batch of rows again, though nobody told it to go
+    /// on, until [`Faults::heal`].
+    pub fn rows_after_pause(&self) {
+        let fault = Fault::AfterPause(AfterPause::RowsAgain);
+        self.plan().by_rpc.insert("StreamSearch", fault);
+    }
+
     /// [`Faults::rows_then_fail`] for every `Bm25QueryStream` call.
     pub fn bm25_rows_then_fail(&self, code: Code) {
         let fault = Fault::RowsThenFail(Cut::BeforeSummary, code);
@@ -512,6 +532,10 @@ where
             Some(Fault::RowsThenFail(cut, code)) => {
                 let answer = self.clone().pass(request);
                 Box::pin(async move { Ok(rows_then_failed((rpc, cut), answer.await?, code)) })
+            }
+            Some(Fault::AfterPause(then)) => {
+                let answer = self.clone().pass(request);
+                Box::pin(async move { Ok(after_pause(answer.await?, then)) })
             }
             Some(Fault::SlowStart(delay)) => {
                 let answer = self.clone().pass(request);

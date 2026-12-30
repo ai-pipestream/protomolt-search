@@ -46,7 +46,9 @@ impl StreamRun<'_> {
             return Ok(());
         }
         // Every row that is out counts towards the floor the wider walks
-        // start from.
+        // start from. This only saves work: the bar below decides which
+        // rows can still come, and a walk that starts under a lower floor
+        // scores more rows on its way to the same answer.
         self.share_held_floor(coordinator);
         let bar = self
             .together
