@@ -71,6 +71,7 @@ mod rpc_query_stream;
 mod scoped_fold_tests;
 mod shard_asks;
 mod signals;
+mod start_over;
 #[cfg(test)]
 mod stream_cancel_tests;
 mod stream_collapse;

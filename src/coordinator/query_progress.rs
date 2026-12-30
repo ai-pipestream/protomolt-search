@@ -28,9 +28,28 @@ pub(super) struct QueryProgress {
 
 pub(super) struct QueryProgressPublisher {
     pub(super) sender: watch::Sender<Option<QueryProgress>>,
-    // Set before selection. This reader has no progress publisher, so the
-    // retained read context cannot form a cycle through the watch channel.
-    pub(super) reader: std::sync::OnceLock<Arc<CoordinatorServiceImpl>>,
+    // Set before selection, and again when the search starts over. This reader
+    // has no progress publisher, so the retained read context cannot form a
+    // cycle through the watch channel.
+    reader: std::sync::Mutex<Option<Arc<CoordinatorServiceImpl>>>,
+}
+
+impl QueryProgressPublisher {
+    /// Whether rows were handed on that a client may have been shown.
+    pub(super) fn has_shown(&self) -> bool {
+        self.sender.borrow().is_some()
+    }
+
+    fn reads_with(&self, reader: CoordinatorServiceImpl) {
+        *self.reader.lock().expect("progress reader poisoned") = Some(Arc::new(reader));
+    }
+
+    fn reader(&self) -> Option<Arc<CoordinatorServiceImpl>> {
+        self.reader
+            .lock()
+            .expect("progress reader poisoned")
+            .clone()
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -40,7 +59,7 @@ impl CoordinatorServiceImpl {
     ) -> Self {
         self.query_progress = Some(Arc::new(QueryProgressPublisher {
             sender: progress,
-            reader: std::sync::OnceLock::new(),
+            reader: std::sync::Mutex::default(),
         }));
         self
     }
@@ -78,8 +97,9 @@ impl CoordinatorServiceImpl {
         grpc_budget: Option<Duration>,
     ) -> Result<crate::pb::QueryResponse, Status> {
         let asks = request_policy::RequestAsks::from(&request);
-        self.serve_request(asks, grpc_budget, |scoped| async move {
-            scoped.query_in_scope(request, access).await
+        self.serve_search(asks, grpc_budget, |scoped| {
+            let request = request.clone();
+            async move { scoped.query_in_scope(request, access).await }
         })
         .await
     }
@@ -126,10 +146,7 @@ impl CoordinatorServiceImpl {
         if let Some(publisher) = &self.query_progress {
             let mut reader = scoped.clone();
             reader.query_progress = None;
-            publisher
-                .reader
-                .set(Arc::new(reader))
-                .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
+            publisher.reads_with(reader);
         }
         let moment = cursor.moment();
         let search = |reader: Self| {
@@ -252,7 +269,7 @@ impl CoordinatorServiceImpl {
         let reader = self
             .query_progress
             .as_ref()
-            .and_then(|publisher| publisher.reader.get())
+            .and_then(|publisher| publisher.reader())
             .ok_or_else(|| {
                 Status::failed_precondition("query progress has no admitted read context")
             })?;
