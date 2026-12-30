@@ -35,6 +35,8 @@ mod cluster;
 mod dir;
 use cluster::{load_linked_shard, start_shard, ShardGuard, ShardSpec};
 
+#[path = "query_api/copied_relays.rs"]
+mod copied_relays;
 #[path = "query_api/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;

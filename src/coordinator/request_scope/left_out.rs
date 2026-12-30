@@ -32,6 +32,15 @@ impl ScopeState {
 }
 
 impl RequestScope {
+    /// The scope of a request whose shards have these `replicas`. A reader that is
+    /// pinned to one copy of each shard no longer names them.
+    pub(crate) fn beside(mut self, replicas: &[Option<String>]) -> Self {
+        for (copied, replica) in self.copied.iter_mut().zip(replicas) {
+            *copied = replica.is_some();
+        }
+        self
+    }
+
     /// A fan-out of this request asks fewer shards than there are, by its filter.
     pub(crate) fn rules_shards_out(&self) {
         self.state().ruled_shards_out = true;
@@ -119,14 +128,13 @@ impl CoordinatorServiceImpl {
     }
 
     /// Whether a first read of `shard` may come back without a node below it. Not
-    /// when the shard has a replica: that one may answer for all of them. Nor when
+    /// when the shard has a replica: that one may answer for all of them, in a
+    /// second run when this reader is pinned to the primary. Nor when
     /// rows of the relay may be in the answer already: they may be of the node it
     /// loses now, and only the relay knows which.
     pub(crate) fn may_read_partly(&self, shard: usize) -> bool {
-        let replica = self.replica_addrs.get(shard).and_then(Option::as_ref);
-        let allows = |scope: &Arc<RequestScope>| scope.allows_partial();
-        let allowed = self.request_scope.as_ref().is_some_and(allows);
-        allowed && replica.is_none() && !self.gave_rows(shard)
+        let allows = |scope: &Arc<RequestScope>| scope.allows_partial() && !scope.copied[shard];
+        self.request_scope.as_ref().is_some_and(allows) && !self.gave_rows(shard)
     }
 
     /// Whether `shard` answered a scan or a scoring round of this run.

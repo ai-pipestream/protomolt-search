@@ -34,7 +34,7 @@ fn beside(
 }
 
 /// Every coordinator and relay has the same shard timeout, as by default.
-fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+pub(super) fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
     let limits = pipestream_search::coordinator::FanoutLimits {
         shard_timeout: TIMEOUT,
         ..Default::default()
@@ -63,7 +63,7 @@ fn ways(fleet: &FaultyFleet, stream: bool) -> [(&'static str, CoordinatorService
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Search {
+pub(super) enum Search {
     Vector,
     Dense,
     Filtered,
@@ -72,7 +72,7 @@ enum Search {
     Sorted,
 }
 
-const SEARCHES: [Search; 6] = [
+pub(super) const SEARCHES: [Search; 6] = [
     Search::Vector,
     Search::Dense,
     Search::Filtered,
@@ -83,17 +83,17 @@ const SEARCHES: [Search; 6] = [
 
 /// What an answer has to say whichever way it came.
 #[derive(Debug, PartialEq)]
-struct Answer {
-    rows: Vec<(u64, u32)>,
+pub(super) struct Answer {
+    pub(super) rows: Vec<(u64, u32)>,
     status: i32,
     /// The shards that answered, and those that did not.
-    shards: (u32, u32),
+    pub(super) shards: (u32, u32),
     /// The nodes it names as lost.
     lost: Vec<String>,
 }
 
 impl Search {
-    async fn ask(
+    pub(super) async fn ask(
         self,
         over: &CoordinatorServiceImpl,
         vector: &[f32],

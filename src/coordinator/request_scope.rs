@@ -178,6 +178,8 @@ pub(crate) struct RequestScope {
     query_deadline: Instant,
     /// Each shard's primary address, in fan-out order.
     primaries: Vec<String>,
+    /// Whether each shard has another copy that this run was not told to read.
+    copied: Vec<bool>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
     /// The memory of the rows its finished streams collected.
@@ -198,6 +200,7 @@ impl RequestScope {
             ledger,
             results: Mutex::default(),
             state: Mutex::new(ScopeState::new(&primaries)),
+            copied: vec![false; primaries.len()],
             primaries,
         }
     }
