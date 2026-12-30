@@ -62,6 +62,30 @@ async fn a_complete_copy_takes_over_after_two_compactions_in_a_row() {
     scene.end();
 }
 
+/// Each compaction names, in the log it writes, the live log up to its end and
+/// each log that one had passed through. So the first log is still named after
+/// the second compaction, which replaces the note of where the log came from.
+#[tokio::test]
+async fn a_second_compaction_still_names_the_first_log() {
+    let scene = Scene::begun("names-the-first", nothing).await;
+    scene.is_copied().await;
+    let health = || node_health(&scene.a_addr, Default::default());
+    let first = health().await.unwrap();
+    scene.compact().await;
+    add(&scene.a_addr, LATER).await;
+    let second = health().await.unwrap();
+    scene.compact().await;
+    let third = health().await.unwrap();
+    let end = |log: &str| {
+        let named = third.wal_took_in.iter().find(|it| it.log_id == log);
+        named.map(|it| it.end_clock)
+    };
+    assert_ne!(first.wal_log_id, second.wal_log_id);
+    assert_eq!(end(&first.wal_log_id), Some(first.wal_high_watermark));
+    assert_eq!(end(&second.wal_log_id), Some(second.wal_high_watermark));
+    scene.end();
+}
+
 /// The copy is made from a log that the plane has never heard of, because its
 /// node was lost before it could say so.
 #[tokio::test]

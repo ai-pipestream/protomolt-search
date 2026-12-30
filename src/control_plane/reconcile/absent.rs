@@ -1,37 +1,38 @@
-//! Copies on expired nodes that reported further than the copy the plane
-//! would promote.
+//! Copies that the plane cannot choose now but that reported further than the
+//! copy it would promote.
 
 use crate::control_plane::state::{
     StoredLogPosition, StoredNodeState, StoredReplica, StoredRole, StoredState,
 };
 
-/// Whether `copy` can hold the shard back from a node that has expired: a
-/// ready replica that its node reported since it registered last, neither
-/// removed nor given up.
-fn can_hold_back(state: &StoredState, copy: &StoredReplica, shard_id: &str) -> bool {
-    let expired = state
-        .nodes
-        .get(&copy.node_id)
-        .is_some_and(|node| node.state == StoredNodeState::Expired);
+/// Whether `copy` of `shard_id` can hold the shard back: a ready replica,
+/// neither removed nor given up, whatever its node's state. The plane keeps
+/// its last report when its node expires or signs on again, so that report
+/// still says what the copy had.
+fn can_hold_back(copy: &StoredReplica, shard_id: &str) -> bool {
     copy.shard_id == shard_id
         && copy.role == StoredRole::Replica
-        && copy.is_sure()
+        && copy.ready
         && !copy.removed
         && !copy.given_up
-        && expired
 }
 
-/// `chosen` unless a ready copy on an expired node reported every record of
-/// the primary's last report and more than `chosen` has. Its node can come
-/// back with records that the primary confirmed and no copy on an active node
-/// holds, so the plane promotes none: the refusal names the copy, the rows at
-/// stake as far as the plane knows, and when its node expired. Once that node
-/// registers and reports again its copy is a candidate like the others, and
-/// the furthest one takes over without an operator. A copy in a log that the
-/// primary's report does not place through it never holds the shard back, nor
-/// does one that only has as much as `chosen`.
+/// `chosen` unless a ready copy that the plane could not choose reported every
+/// record of the primary's last report and more than `chosen` has: its node
+/// expired, signed on again without a report since, or is being emptied. Such
+/// a copy can hold records that the primary confirmed and `chosen` lacks.
+///
+/// When each of them is on a node being emptied that has reported it since it
+/// signed on, and one of them has all that the others have, that one takes
+/// over: it is there, and the emptying moves the shard on afterwards.
+/// Otherwise the plane promotes none, and the refusal names each copy, the
+/// records at stake as far as the plane knows, and why it cannot be chosen
+/// now. Once its node reports it as a candidate, the furthest copy takes over
+/// without an operator. A copy in a log that the primary's report does not
+/// place through it never holds the shard back, nor does one that only has as
+/// much as `chosen`.
 pub(super) fn unless_held_back<'a>(
-    state: &StoredState,
+    state: &'a StoredState,
     primary: Option<&StoredReplica>,
     chosen: Result<&'a StoredReplica, String>,
 ) -> Result<&'a StoredReplica, String> {
@@ -50,10 +51,21 @@ pub(super) fn unless_held_back<'a>(
         })
     };
     let copies = state.replicas.values();
-    let copies = copies.filter(|it| can_hold_back(state, it, shard));
-    let held: Vec<&StoredReplica> = copies.filter(further).collect();
+    let copies = copies.filter(|it| can_hold_back(it, shard));
+    let held: Vec<&'a StoredReplica> = copies.filter(further).collect();
     if held.is_empty() {
         return Ok(chosen);
+    }
+    let can_take_over = |copy: &&&'a StoredReplica| {
+        let has_rows = copy.log_position.as_ref().is_some_and(|position| {
+            copy.rows >= primary.rows || position.can_have_fewer_rows(target)
+        });
+        copy.is_sure() && has_rows && held.iter().all(|other| all_of(copy, other))
+    };
+    if held.iter().all(|copy| is_emptied(state, copy)) {
+        if let Some(copy) = held.iter().find(can_take_over) {
+            return Ok(copy);
+        }
     }
     let described: Vec<String> = held
         .iter()
@@ -61,17 +73,29 @@ pub(super) fn unless_held_back<'a>(
         .collect();
     Err(format!(
         "shard {shard:?} has no primary: the copy on node {:?} has every record the primary on \
-         node {:?} last reported, but {}; the plane waits for that node to come back and report, \
-         or force one with ForcePromoteReplica, which gives up those records",
+         node {:?} last reported, but {}; the plane waits for a report that makes the further \
+         copy a candidate, or force one with ForcePromoteReplica, which gives up those records",
         chosen.node_id,
         primary.node_id,
         described.join("; ")
     ))
 }
 
-/// Where `copy` stands past `chosen`, and since when its node is gone.
+fn is_emptied(state: &StoredState, copy: &StoredReplica) -> bool {
+    let node = state.nodes.get(&copy.node_id);
+    node.is_some_and(|node| node.state == StoredNodeState::Draining)
+}
+
+/// Where `copy` stands past `chosen`, and why the plane cannot choose it now.
 fn describe(state: &StoredState, copy: &StoredReplica, chosen: &StoredReplica) -> String {
-    let expired = state.nodes.get(&copy.node_id).map(|it| it.expires_unix_ms);
+    let node = state.nodes.get(&copy.node_id);
+    let why = match node.map(|it| (it.state, it.expires_unix_ms)) {
+        Some((StoredNodeState::Expired, at)) => format!("expired at unix ms {at}"),
+        _ if !copy.confirmed => "signed on again and not reported since".to_string(),
+        Some((StoredNodeState::Draining, _)) => "on a node being emptied".to_string(),
+        Some((StoredNodeState::Active, _)) => "not a candidate now".to_string(),
+        None => "on a node the plane no longer has".to_string(),
+    };
     let records = match (&copy.log_position, &chosen.log_position) {
         (Some(one), Some(other)) if one.same_clocks(other) => {
             format!("{} records", one.clock.saturating_sub(other.clock))
@@ -79,10 +103,8 @@ fn describe(state: &StoredState, copy: &StoredReplica, chosen: &StoredReplica) -
         _ => "records in another log".to_string(),
     };
     format!(
-        "the copy on node {:?}, expired at unix ms {}, reported {records} and {} rows past it \
-         ({} rows against {})",
+        "the copy on node {:?}, {why}, reported {records} and {} rows past it ({} rows against {})",
         copy.node_id,
-        expired.unwrap_or_default(),
         copy.rows.saturating_sub(chosen.rows),
         copy.rows,
         chosen.rows

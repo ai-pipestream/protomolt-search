@@ -132,3 +132,67 @@ fn a_lost_copy_in_another_log_holds_nothing_back() {
     assert_eq!(primary_of(&plan), "c");
     assert_eq!(promote_refusal(&plan), None);
 }
+
+/// d's node signs on again, and a round comes before its first report: the
+/// plane keeps d's last report, so it still promotes no one. After the report
+/// d takes over.
+#[test]
+fn a_copy_signed_on_again_holds_back_until_it_reports() {
+    let replica = ShardReplicaRole::Replica;
+    let (plane, _) = lost_with(copy(replica, 15, "log-a"), copy(replica, 20, "log-a"));
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    assert!(
+        reason.contains("node \"d\", signed on again and not reported since"),
+        "{reason}"
+    );
+    report_replica(&plane, &d, copy(replica, 20, "log-a"), 11_100);
+    let (plan, _) = plane.reconcile(false, 11_100).unwrap();
+    assert_eq!(primary_of(&plan), "d");
+}
+
+/// d's node signs on again and is lost once more before it reports: c still
+/// does not take over.
+#[test]
+fn a_copy_lost_again_before_its_report_still_holds_back() {
+    let replica = ShardReplicaRole::Replica;
+    let (plane, _) = lost_with(copy(replica, 15, "log-a"), copy(replica, 20, "log-a"));
+    let c = register(&plane, "c", "http://c", "c", 11_000);
+    report_replica(&plane, &c, copy(replica, 15, "log-a"), 11_000);
+    register(&plane, "d", "http://d", "d", 11_000);
+    renew(&plane, &c, 20_000);
+    let (plan, _) = plane.reconcile(false, 21_500).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    assert!(reason.contains("node \"d\", expired at"), "{reason}");
+}
+
+/// d is there and further, and its node is being emptied: d takes over, and
+/// the emptying then moves the shard on.
+#[test]
+fn a_further_copy_on_a_node_being_emptied_takes_over() {
+    let replica = ShardReplicaRole::Replica;
+    let plane = plane();
+    let [a, nc, nd] =
+        ["a", "c", "d"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+    report_replica(&plane, &nc, copy(replica, 15, "log-a"), 0);
+    report_replica(&plane, &nd, copy(replica, 20, "log-a"), 0);
+    renew(&plane, &nc, 5_000);
+    renew(&plane, &nd, 5_000);
+    let drain = crate::pb::DrainNodeRequest {
+        node_id: "d".into(),
+        lease_token: nd.lease_token,
+        ..Default::default()
+    };
+    plane.drain(drain, 5_000).unwrap();
+    let (plan, _) = plane.reconcile(false, AFTER_THE_LEASES).unwrap();
+    assert_eq!(primary_of(&plan), "d");
+    assert_eq!(promote_refusal(&plan), None);
+    let moves_on = plan.actions.iter().any(|it| {
+        it.kind == PlacementActionKind::CopyReplica as i32 && it.reason == "graceful drain"
+    });
+    assert!(moves_on, "{:?}", plan.actions);
+}

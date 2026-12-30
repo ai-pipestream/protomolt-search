@@ -1102,24 +1102,29 @@ lack. The plane then promotes none of them and names that copy, until a
 report places it or an operator forces one. A copy that states no position is
 left out, as before.
 
-A ready copy on a node whose lease has ended still counts when it last
+A ready copy that the plane cannot choose now still counts when it last
 reported every record of the primary's last report and more than the copy
-the plane would promote. Its node can come back with records the primary
-confirmed that no copy on an active node holds, so the plane promotes none
-and names that copy, the records and rows at stake as far as its reports
-tell, and when its node expired. When that node registers and reports
-again, its copy is a candidate like the others and the furthest one takes
-over with no operator. ForcePromoteReplica is the way out when the node is
-gone for good, and gives up those records. A copy that was removed or
-given up, one in a log that the primary's last report does not place, and
-one that has no more than the chosen copy hold nothing back. When only the
-primary is lost and the copies are level, one takes over at once, as
-before.
+the plane would promote: its node expired, signed on again and has not
+reported since, or is being emptied. The plane keeps that last report, so
+the copy can hold records the primary confirmed that the chosen copy lacks.
+When each such copy is on a node being emptied that has reported it since
+signing on, the furthest of them takes over: it is there, and the emptying
+moves the shard on afterwards. Otherwise the plane promotes none and names
+each copy, the records and rows at stake as far as its reports tell, and
+why it cannot be chosen now (when its node expired, for one). Once its
+node reports it as a candidate, the furthest copy takes over with no
+operator. ForcePromoteReplica is the way out when the node is gone for
+good, and gives up those records. A copy that was removed or given up, one
+in a log that the primary's last report does not place, and one that has
+no more than the chosen copy hold nothing back. When only the primary is
+lost and the copies are level, one takes over at once, as before.
 
-A copy is placed across one compaction (its log's note names the log it
-was made from). After two compactions in a row on the primary, a copy from
-before the first one is not placed: the plane refuses to promote it, and
-never takes it for further along than it is.
+A compaction names, in the log it writes, the live log up to its end and
+each log that one had passed through (its own earlier identities and the
+logs it had taken in), next to `made_from`. So after two or more
+compactions in a row, a copy still in a log from before the first one is
+placed behind the primary's report, and a copy that stands where the
+primary last reported takes over.
 
 A log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
 followed by a record adds one, and a new generation starts with none.

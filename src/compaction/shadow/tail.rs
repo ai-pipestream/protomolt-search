@@ -352,7 +352,8 @@ impl NodeServiceImpl {
     }
 
     /// Note in the shadow's log that it holds the rows of the live one up to
-    /// `watermark`. The cutover does not happen when that one has gone on since.
+    /// `watermark`, and of the logs that one has passed through. The cutover
+    /// does not happen when that one has gone on since.
     pub(in crate::compaction) fn note_log_before(
         &self,
         pre: &Preflight,
@@ -364,7 +365,16 @@ impl NodeServiceImpl {
             let guard = crate::node::read_shard(&self.state);
             let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
             still_compacted(wal, pre)?;
-            (wal.origin_at(watermark), wal.took_in())
+            // The new log has every record of the live one up to `watermark`,
+            // and of each log that one passed through: naming them all keeps
+            // a copy from before an earlier compaction comparable after the
+            // next one, which overwrites `made_from`.
+            let mut took_in = wal.manifest().passed_through();
+            took_in.push(crate::wal::EarlierLog {
+                log_id: wal.log_id().to_string(),
+                end_clock: watermark,
+            });
+            (wal.origin_at(watermark), took_in)
         };
         let (origin, took_in) = origin;
         let wal = shadow.state.wal.as_mut();
