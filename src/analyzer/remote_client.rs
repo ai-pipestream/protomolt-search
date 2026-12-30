@@ -2,14 +2,14 @@
 //!
 //! `turbo_client::RemoteClient` dials by itself and gives a server that takes a connection
 //! and then says nothing as long as it likes. This one makes the same calls over the pooled
-//! channels of this process, or over the one its caller names, each of which ends such a dial and begins another one
-//! ([`crate::http2::dialing`]).
+//! channels of this process, or over the one its caller names, each of which ends such a dial
+//! and begins another one ([`crate::http2::watching`]).
 
 use std::collections::HashMap;
 use std::error::Error;
 use std::time::Duration;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::{Request, Status};
 use turbo_client::proto::grpc_inference_service_client::GrpcInferenceServiceClient;
 use turbo_client::proto::infer_parameter::ParameterChoice;
@@ -26,6 +26,10 @@ use turbo_client::{BundleScoringSpec, ClientError, RemoteEndpointConfig, RemoteP
 use super::pool;
 use super::status::client_err_to_status;
 use crate::turbo_bridge::embed::EmbedRole;
+
+/// The largest answer that is taken from a model: rows of numbers, or the passages of one
+/// request. An analysis can be longer, and has the limit of the other calls.
+const MAX_ANSWER_BYTES: usize = 64 << 20;
 
 /// How to reach one endpoint, and the calls it takes. Cheap to make: the connections are
 /// the pool's.
@@ -70,7 +74,7 @@ impl RemoteClient {
 
     pub(crate) fn vocabulary(&self) -> Result<TurboVocabularyServiceClient<Channel>, Status> {
         let client = TurboVocabularyServiceClient::new(self.channel()?);
-        Ok(client.max_decoding_message_size(crate::MAX_MESSAGE_BYTES))
+        Ok(client.max_decoding_message_size(MAX_ANSWER_BYTES))
     }
 
     pub(crate) async fn rerank_and_highlight(
@@ -80,7 +84,9 @@ impl RemoteClient {
     ) -> Result<RerankAndHighlightResponse, ClientError> {
         let interactive = Some(RemotePriority::Interactive);
         let request = self.prepare_request(request, interactive, timeout)?;
-        let answer = self.analysis()?.rerank_and_highlight(request).await?;
+        let client = AnalysisServiceClient::new(self.channel()?);
+        let mut client = client.max_decoding_message_size(MAX_ANSWER_BYTES);
+        let answer = client.rerank_and_highlight(request).await?;
         Ok(answer.into_inner())
     }
 
@@ -144,7 +150,7 @@ pub(super) struct Embeddings {
 }
 
 fn inference(channel: Channel) -> GrpcInferenceServiceClient<Channel> {
-    GrpcInferenceServiceClient::new(channel).max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
+    GrpcInferenceServiceClient::new(channel).max_decoding_message_size(MAX_ANSWER_BYTES)
 }
 
 /// Why a call to an embedding server got nothing.

@@ -4,11 +4,16 @@
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use tonic::transport::{Channel, Endpoint, Server};
+use tonic::transport::{Endpoint, Server};
 
 #[cfg(feature = "net")]
+mod channel;
+#[cfg(feature = "net")]
 mod tcp;
-
+#[cfg(feature = "net")]
+mod watch;
+#[cfg(feature = "net")]
+pub use channel::Channel;
 #[cfg(feature = "net")]
 pub use tcp::OnlyConnection;
 
@@ -20,8 +25,8 @@ pub use tcp::OnlyConnection;
 /// The server pings each connection every `interval` and closes it when a
 /// ping is not answered within `timeout`. The client's HTTP/2 stack answers
 /// pings by itself, so a client that is alive and reads slowly, or not at
-/// all, keeps its connection. A node does the same with its connection to the
-/// control plane ([`calling`]).
+/// all, keeps its connection. For the connections that a process dials itself, see
+/// [`watching`]; those between Raft members ping in this way, too ([`calling`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Keepalive {
     pub interval: Duration,
@@ -66,15 +71,41 @@ pub fn calling(endpoint: Endpoint, keepalive: Keepalive) -> Endpoint {
 /// The limit covers the TLS handshake too. `Endpoint::connect_lazy` bounds the TCP
 /// connect only, and pings start after the handshake. A peer that accepts and then says
 /// nothing would keep every call of the channel waiting for good, although it is back.
-/// A call that waits for such a dial fails with `UNAVAILABLE`, as one that is refused.
+/// Each call that waits for such a dial fails with `UNAVAILABLE`, as one that is refused,
+/// and a call that is made after that dials again.
 #[cfg(feature = "net")]
 pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
-    endpoint
-        .connect_timeout(limit)
-        .connect_with_connector_lazy(tcp::Within::new(limit))
+    Channel::over(endpoint.connect_timeout(limit), tcp::Within::new(limit))
 }
 
-/// As [`dialing`], but with one connection in its life, for a caller that asks a server
+/// As [`dialing`], and an open connection that has died without a word is noticed after
+/// some seconds and dialed again. Its calls fail with an error then.
+///
+/// Nothing more than silence tells a dead connection from one that is cut off for a
+/// while. A silent one is given up soon if another connection to the same peer gets an
+/// answer, and else once a ping has been without one for `limit`. A slow one is not
+/// silent, however long a ping has to wait behind a large message on it. What a proxy in
+/// between has taken is not seen to arrive, so it is given the time of a very slow line,
+/// within `limit`.
+#[cfg(feature = "net")]
+pub fn watching(endpoint: Endpoint, limit: Duration) -> Channel {
+    let connector = watch::connector(&endpoint, limit);
+    let endpoint = watch::pinging(endpoint).connect_timeout(limit);
+    Channel::over(endpoint, connector)
+}
+
+/// As [`watching`], but connected when this returns, or an error.
+#[cfg(feature = "net")]
+pub async fn watched(
+    endpoint: Endpoint,
+    limit: Duration,
+) -> Result<Channel, tonic::transport::Error> {
+    let connector = watch::connector(&endpoint, limit);
+    let endpoint = watch::pinging(endpoint).connect_timeout(limit);
+    Channel::connected(endpoint, connector).await
+}
+
+/// As [`watching`], but with one connection in its life, for a caller that asks a server
 /// something that holds until the server ends. The next server at the address is never
 /// reached by this channel: once the connection is lost, a call fails with `UNAVAILABLE`,
 /// unsent, and [`OnlyConnection::is_over`] says why.
@@ -84,9 +115,9 @@ pub fn dialing_once(
     limit: Duration,
 ) -> (Channel, std::sync::Arc<OnlyConnection>) {
     let only = std::sync::Arc::<OnlyConnection>::default();
-    let connector = tcp::Within::once(limit, only.clone());
-    let endpoint = endpoint.connect_timeout(limit);
-    (endpoint.connect_with_connector_lazy(connector), only)
+    let connector = watch::connector(&endpoint, limit).once(only.clone());
+    let endpoint = watch::pinging(endpoint).connect_timeout(limit);
+    (Channel::over(endpoint, connector), only)
 }
 
 /// As [`dialing`], but connected when this returns, or an error.
@@ -96,9 +127,7 @@ pub async fn dialed(
     limit: Duration,
 ) -> Result<Channel, tonic::transport::Error> {
     let endpoint = endpoint.connect_timeout(limit);
-    endpoint
-        .connect_with_connector(tcp::Within::new(limit))
-        .await
+    Channel::connected(endpoint, tcp::Within::new(limit)).await
 }
 
 /// `call`, failed once it has waited `keepalive.timeout` for its answer: for a

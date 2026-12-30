@@ -11,12 +11,13 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio::time::Instant;
 use tonic::transport::server::Router;
-use tonic::transport::{Channel, Endpoint, Server, Uri};
+use tonic::transport::{Endpoint, Server, Uri};
 use tonic::{Code, Request, Response, Status};
 
 use super::lifecycle::renew_interval;
 use super::{NodeAgent, NodeAgentConfig};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use crate::http2::Channel;
 use crate::node::NodeConfig;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::cluster_control_server::{ClusterControl, ClusterControlServer};
@@ -207,15 +208,14 @@ pub(super) fn channel_over(services: Router) -> Channel {
     let far = tokio_stream::once(Ok::<_, std::io::Error>(far));
     tokio::spawn(services.serve_with_incoming(far));
     let mut near = Some(near);
-    Endpoint::from_static("http://plane.invalid").connect_with_connector_lazy(tower::service_fn(
-        move |_: Uri| {
-            let near = near.take();
-            async move {
-                near.map(TokioIo::new)
-                    .ok_or_else(|| std::io::Error::other("the pipe is already taken"))
-            }
-        },
-    ))
+    let connector = tower::service_fn(move |_: Uri| {
+        let near = near.take();
+        async move {
+            near.map(TokioIo::new)
+                .ok_or_else(|| std::io::Error::other("the pipe is already taken"))
+        }
+    });
+    Channel::over(Endpoint::from_static("http://plane.invalid"), connector)
 }
 
 fn data_dir(tag: &str) -> PathBuf {

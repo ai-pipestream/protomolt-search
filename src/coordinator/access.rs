@@ -397,7 +397,7 @@ impl CoordinatorServiceImpl {
         let endpoint = crate::security::apply_client_tls(endpoint, tls)
             .map_err(Status::failed_precondition)?;
         let limit = crate::http2::Keepalive::default().timeout;
-        Ok(crate::http2::dialing(endpoint, limit))
+        Ok(crate::http2::watching(endpoint, limit))
     }
 
     /// The link to a node: the cached one (a local node, or a channel

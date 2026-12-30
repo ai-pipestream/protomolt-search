@@ -40,9 +40,9 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+use crate::http2::Channel;
 use serde::{Deserialize, Serialize};
 use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{HealthRequest, HealthResponse, ShardIdentity};
@@ -261,9 +261,8 @@ fn channel(addr: &str, keepalive: crate::http2::Keepalive) -> Result<Channel, St
             .tcp_nodelay(true)
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
-    let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(crate::http2::dialing(endpoint, keepalive.timeout))
+    Ok(crate::http2::watching(endpoint, keepalive.timeout))
 }
 
 /// A node client on [`channel`], with the message size limits of the cluster.

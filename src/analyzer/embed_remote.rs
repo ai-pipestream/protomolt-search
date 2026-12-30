@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use tonic::transport::Channel;
 use tonic::Status;
 use turbo_client::{BundleScoringFingerprint, BundleScoringSpec, IndexGenerationHandshake};
 
@@ -17,7 +16,7 @@ use super::pool::{model_connection, remote_client_for};
 use super::remote_client::Unanswered;
 use super::status::{client_err_to_status, inspect_remote_status};
 use super::{RemoteCallOptions, RemoteClient};
-use crate::http2::OnlyConnection;
+use crate::http2::{Channel, OnlyConnection};
 use crate::turbo_bridge::embed::{unit_rows, EmbedOptions};
 use crate::turbo_bridge::tensor::OwnedMatrix;
 

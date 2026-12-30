@@ -21,7 +21,7 @@ use super::NodeAgent;
 impl NodeAgent {
     /// Report each copy that this node has removed, and that `plan` still has
     /// as a ready one of it, as not ready, so that another copy takes its
-    /// place. The plane can count on a copy again while its node removes it.
+    /// place, and each one that an operator gave up. The plane can count on a copy again while its node removes it.
     /// The answer names each report that failed.
     ///
     /// `served` is what the node served before it read `plan`: it serves a
@@ -43,7 +43,7 @@ impl NodeAgent {
             let mut copies = plan.replicas.iter();
             let copy = copies.find(|it| it.shard_id == shard_id && &it.node_id == node_id);
             let ended = match copy {
-                None => self.forget_removal(&shard_id),
+                None => self.end_leftover(&mut turn, &shard_id, plan).await,
                 Some(copy) if is_missed(node_id, copy, plan) || self.is_news(copy) => {
                     self.send_gone(&mut turn, copy).await
                 }
@@ -52,6 +52,32 @@ impl NodeAgent {
             failed.extend(ended.err());
         }
         failed
+    }
+
+    /// The plane has no such copy on record. It can still name one of a shard that a
+    /// split or a merge has replaced, until it hears that an operator gave that up.
+    async fn end_leftover(
+        &self,
+        turn: &mut Turn<'_>,
+        shard_id: &str,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
+        let mut replaced = plan.replaced_shards.iter();
+        let replaced = replaced.find(|it| it.shard_id == shard_id);
+        if let Some(replaced) = replaced.filter(|_| self.is_given_up(shard_id)) {
+            let copy = ShardReplicaState {
+                shard_id: shard_id.to_string(),
+                node_id: self.inner.config.node_id.clone(),
+                collection: self.inner.config.collection.clone(),
+                generation: replaced.generation,
+                hash_lo: replaced.hash_lo,
+                hash_hi: replaced.hash_hi,
+                slot_offset: replaced.slot_offset,
+                ..Default::default()
+            };
+            self.send_gone(turn, &copy).await?;
+        }
+        self.forget_removal(shard_id)
     }
 
     async fn send_gone(&self, turn: &mut Turn<'_>, copy: &ShardReplicaState) -> Result<(), String> {
@@ -116,9 +142,10 @@ impl NodeAgent {
             && self.root().is_ok_and(|root| given_up(root).is_file())
     }
 
-    /// Whether an operator gave `copy` up and the plane does not have it so:
-    /// the give-up came after the node reported the removal, or the plane had
-    /// the copy as not ready, which `is_missed` does not report.
+    /// Whether an operator gave `copy` up and the plane does not have it so. It hears of
+    /// that also when it knows of the removal, had the copy as not ready, or has no
+    /// other node that can take over: the copy has no rows, and an image or a backup
+    /// can open the shard elsewhere.
     fn is_news(&self, copy: &ShardReplicaState) -> bool {
         copy.node_id == self.inner.config.node_id
             && !copy.given_up
@@ -132,11 +159,12 @@ fn record_removal_in(root: &Path, shard_id: &str) -> Result<(), String> {
     recorded.map_err(|error| format!("record the removal: {error}"))
 }
 
-/// State that the files of a placed copy are lost, as with a disk that was
-/// replaced, which the agent cannot tell from one that is not mounted. It then
-/// reports the copy as gone, and another one takes its place, without the
-/// writes that only the lost one had. Refused while something is in the shard's
-/// place. The agent can be running.
+/// State that the files of a copy are lost, as with a disk that was replaced,
+/// which the agent cannot tell from one that is not mounted. It then reports a
+/// placed copy as gone, and another one takes its place, without the writes that
+/// only the lost one had. A shard from the node's configuration that began anew
+/// goes on as an empty one if no other node has a copy. Refused while something is
+/// in the place of a placed one. The agent can be running.
 pub fn give_up_copy(data_dir: &Path, collection: &str, shard_id: &str) -> Result<(), String> {
     super::check_data_dir_layout(data_dir)?;
     check_path_component("shard id", shard_id)?;

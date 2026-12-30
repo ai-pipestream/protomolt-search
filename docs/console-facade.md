@@ -200,7 +200,8 @@ vector, and compares the revision that each answer names. If the model is
 another one, no vector is returned until the first model or the console
 is started again. A text whose connection ends before its vector comes is
 sent once more, over a new connection, so a server that is back at once
-fails no call (`tests/embedding_server_restarts.rs`). An embedder that
+fails no call (`tests/embedding_server_restarts.rs`). The same holds for a
+connection that dies without a word, which is noticed after some seconds. An embedder that
 loads other files under the same name and revision without a restart, as
 `turbo-kserve` does on `SIGHUP`, is not noticed: its answers do not name
 them. `tests/console_ui_requests.rs` runs the page's own request builder under

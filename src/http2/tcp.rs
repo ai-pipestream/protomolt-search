@@ -12,8 +12,11 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
+use tokio::sync::Notify;
 use tokio::time::{Instant, Sleep};
 use tonic::codegen::{http::Uri, BoxFuture, Service, StdError};
+
+use super::watch::{Watch, Watching};
 
 /// Connects within a limit. The peer of an `https` address has to say its first word within
 /// the same one, or the stream fails, and the TLS handshake with it.
@@ -24,6 +27,8 @@ use tonic::codegen::{http::Uri, BoxFuture, Service, StdError};
 pub(super) struct Within {
     tcp: HttpConnector,
     limit: Duration,
+    watch: Option<Watch>,
+    heard: Option<Arc<Notify>>,
     /// Set for a channel that must not connect again.
     only: Option<Arc<OnlyConnection>>,
 }
@@ -62,15 +67,28 @@ impl Within {
         Self {
             tcp,
             limit,
+            watch: None,
+            heard: None,
             only: None,
         }
     }
 
-    pub(super) fn once(limit: Duration, only: Arc<OnlyConnection>) -> Self {
-        Self {
-            only: Some(only),
-            ..Self::new(limit)
-        }
+    /// Its connections go on under `watch`.
+    pub(super) fn watched(self, watch: Watch) -> Self {
+        let watch = Some(watch);
+        Self { watch, ..self }
+    }
+
+    /// `heard` learns of the first word of a peer.
+    pub(super) fn telling(self, heard: Arc<Notify>) -> Self {
+        let heard = Some(heard);
+        Self { heard, ..self }
+    }
+
+    /// It makes no other connection after the one that `only` tells of.
+    pub(super) fn once(self, only: Arc<OnlyConnection>) -> Self {
+        let only = Some(only);
+        Self { only, ..self }
     }
 }
 
@@ -94,32 +112,28 @@ impl Service<Uri> for Within {
             }
         }
         let tcp = self.tcp.call(uri);
+        let (watch, heard) = (self.watch.clone(), self.heard.clone());
         Box::pin(async move {
             Ok(TokioIo::new(Answered {
                 tcp: tcp.await?.into_inner(),
                 until: waits.then(|| Box::pin(tokio::time::sleep_until(ends))),
+                watch: watch.map(Watch::begin),
+                heard,
                 only,
             }))
         })
     }
 }
 
-/// A stream that fails if its peer has said nothing by a certain time.
+/// A stream that fails if its peer has said nothing by a certain time, or once its
+/// [`Watch`] says that the connection is dead.
 pub(super) struct Answered {
     tcp: TcpStream,
     /// Nothing once the peer has said something.
     until: Option<Pin<Box<Sleep>>>,
+    watch: Option<Watching>,
+    heard: Option<Arc<Notify>>,
     only: Option<Arc<OnlyConnection>>,
-}
-
-impl Answered {
-    /// `outcome`, noted if the stream failed.
-    fn noted<T>(&self, outcome: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-        if let (Some(only), Poll::Ready(Err(_))) = (&self.only, &outcome) {
-            only.ends();
-        }
-        outcome
-    }
 }
 
 impl Drop for Answered {
@@ -130,6 +144,53 @@ impl Drop for Answered {
     }
 }
 
+impl Answered {
+    /// `outcome`, noted if the stream failed or was given up.
+    fn noted<T>(&self, outcome: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if let (Some(only), Poll::Ready(Err(_))) = (&self.only, &outcome) {
+            only.ends();
+        }
+        outcome
+    }
+
+    /// An error if this stream has waited for too long.
+    fn poll_given_up(&mut self, cx: &mut Context<'_>) -> Poll<io::Error> {
+        let too_late = |why| Poll::Ready(io::Error::new(io::ErrorKind::TimedOut, why));
+        if let Some(until) = &mut self.until {
+            if until.as_mut().poll(cx).is_ready() {
+                return too_late("the peer took the connection and said nothing");
+            }
+        }
+        if let Some(watch) = &mut self.watch {
+            if watch.poll_dead(&self.tcp, cx).is_ready() {
+                return too_late("the connection is dead");
+            }
+        }
+        Poll::Pending
+    }
+
+    /// `written`, or an error if the peer takes nothing any more.
+    fn count_written(
+        &mut self,
+        written: Poll<io::Result<usize>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<usize>> {
+        match &written {
+            Poll::Pending => {
+                let given_up = self.poll_given_up(cx).map(Err);
+                return self.noted(given_up);
+            }
+            Poll::Ready(Ok(bytes)) => {
+                if let Some(watch) = &mut self.watch {
+                    watch.written += *bytes as u64;
+                }
+            }
+            Poll::Ready(Err(_)) => {}
+        }
+        self.noted(written)
+    }
+}
+
 impl AsyncRead for Answered {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -137,27 +198,28 @@ impl AsyncRead for Answered {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
-        let read = Pin::new(&mut self.tcp).poll_read(cx, buf);
-        let read = self.noted(read);
-        if let (Some(only), Poll::Ready(Ok(()))) = (&self.only, &read) {
-            if buf.filled().len() > before {
+        let outcome = match Pin::new(&mut self.tcp).poll_read(cx, buf) {
+            Poll::Pending => self.poll_given_up(cx).map(Err),
+            outcome => outcome,
+        };
+        std::task::ready!(self.noted(outcome))?;
+        self.until = None;
+        let read = buf.filled().len() - before;
+        if let Some(watch) = &mut self.watch {
+            watch.read += read as u64;
+        }
+        if let Some(only) = &self.only {
+            if read != 0 {
                 only.answered.store(true, Ordering::SeqCst);
             } else if buf.remaining() > 0 {
                 // The peer has closed it.
                 only.ends();
             }
         }
-        let Some(until) = &mut self.until else {
-            return read;
-        };
-        if read.is_ready() {
-            self.until = None;
-            return read;
+        if let Some(heard) = self.heard.take_if(|_| read != 0) {
+            heard.notify_one();
         }
-        until.as_mut().poll(cx).map(|()| {
-            let error = "the peer took the connection and said nothing";
-            Err(io::Error::new(io::ErrorKind::TimedOut, error))
-        })
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -168,7 +230,7 @@ impl AsyncWrite for Answered {
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.tcp).poll_write(cx, buf);
-        self.noted(written)
+        self.count_written(written, cx)
     }
 
     fn poll_write_vectored(
@@ -177,7 +239,7 @@ impl AsyncWrite for Answered {
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         let written = Pin::new(&mut self.tcp).poll_write_vectored(cx, bufs);
-        self.noted(written)
+        self.count_written(written, cx)
     }
 
     fn is_write_vectored(&self) -> bool {

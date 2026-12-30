@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use tonic::transport::{Channel, Endpoint};
+use crate::http2::Channel;
+use tonic::transport::Endpoint;
 use tonic::Status;
 
 use super::embed::parse_embed_endpoint;
@@ -167,7 +168,7 @@ pub(super) fn channel(config: &turbo_client::RemoteEndpointConfig) -> Result<Cha
     if let Some(channel) = channels.analysis.get(config) {
         return Ok(channel.clone());
     }
-    let channel = crate::http2::dialing(endpoint(config)?, dial_limit());
+    let channel = crate::http2::watching(endpoint(config)?, dial_limit());
     channels.analysis.insert(config.clone(), channel.clone());
     Ok(channel)
 }
@@ -197,7 +198,7 @@ fn dial_limit() -> std::time::Duration {
 }
 
 fn endpoint(config: &turbo_client::RemoteEndpointConfig) -> Result<Endpoint, Status> {
-    let endpoint = Channel::from_shared(config.endpoint.clone()).map_err(|error| {
+    let endpoint = Endpoint::from_shared(config.endpoint.clone()).map_err(|error| {
         Status::invalid_argument(format!(
             "bad analysis address {:?}: {error}",
             config.endpoint

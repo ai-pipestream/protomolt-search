@@ -28,8 +28,9 @@ impl CoordinatorServiceImpl {
             return Box::pin(snapshot.bm25_search_with_shards(req, grpc_budget)).await;
         }
         let asks = request_policy::RequestAsks::from(&req);
-        self.serve_request(asks, grpc_budget, |scoped| async move {
-            scoped.bm25_search_in_scope(req).await
+        self.serve_search(asks, grpc_budget, |scoped| {
+            let req = req.clone();
+            async move { scoped.bm25_search_in_scope(req).await }
         })
         .await
     }

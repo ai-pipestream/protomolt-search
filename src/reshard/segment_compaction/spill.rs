@@ -130,6 +130,7 @@ pub(super) fn spill_manifest(
         log_id: String::new(),
         earlier: Vec::new(),
         made_from: None,
+        first_log_id: String::new(),
     };
     manifest.set_backend_config(shape.backend_config.clone());
     if let Some(derived) = &shape.derived {

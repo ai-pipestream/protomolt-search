@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use super::closed_tests::over;
 use super::files::is_absent;

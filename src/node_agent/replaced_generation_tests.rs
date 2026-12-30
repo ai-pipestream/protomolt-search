@@ -10,6 +10,7 @@ use super::takeover_tests::{seal_at, texts_at};
 use super::{NodeAgent, ServedShard};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::harness::serve_node;
+use crate::http2::Channel;
 use crate::node::NodeServiceImpl;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
@@ -18,7 +19,6 @@ use crate::pb::{
     ReconcileClusterRequest,
 };
 use serde_json::{json, Value};
-use tonic::transport::Channel;
 
 type Control = ClusterControlClient<Channel>;
 

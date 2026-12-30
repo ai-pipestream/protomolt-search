@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use super::{client, health_of, keyed_request, LiveChild, LiveReshardState};
 use crate::coordinator::stable_routing_hash;

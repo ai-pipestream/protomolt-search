@@ -17,6 +17,8 @@ use tonic::Code;
 #[path = "common/embedding_server.rs"]
 mod embedding_server;
 use embedding_server::{EmbeddingServer, Model};
+#[path = "common/line.rs"]
+mod line;
 
 const DIM: usize = 8;
 
@@ -301,4 +303,27 @@ async fn no_call_fails_when_a_server_ends_in_good_order() {
     while let Some(caller) = callers.join_next().await {
         caller.unwrap();
     }
+}
+
+/// The connection dies without a word, and the calls have no time limit. They end all the
+/// same, and are made again with the server that is there now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_over_a_connection_that_died_silently_is_made_again() {
+    let again = |model, expected| async move {
+        let first = Running::start(None, FIRST).await;
+        let (state, seen) = tokio::sync::watch::channel(line::State::default());
+        let line = line::Line::to(&first.addr.to_string(), None, seen).await;
+        let url = format!("{}?model=m", line.addr);
+        assert_eq!(embed(&url).await, Ok(along(0)));
+        state.send_modify(|state| state.dead = line.connections());
+        let second = first.followed_by(model).await;
+        let answer = tokio::time::timeout(Duration::from_secs(40), embed(&url)).await;
+        assert_eq!(
+            answer.expect("a call waits for a dead connection"),
+            expected
+        );
+        second.stop().await;
+    };
+    let refused = Err(Code::FailedPrecondition);
+    tokio::join!(again(FIRST, Ok(along(0))), again(OTHER, refused));
 }

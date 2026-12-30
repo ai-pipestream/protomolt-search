@@ -2,6 +2,7 @@
 //! cascade's pool, one that grows, one behind a relay.
 
 use pipestream_search::harness;
+use pipestream_search::http2::{dialed, Keepalive};
 use pipestream_search::placement::{Placement, PlacementNodeConfig, PlacementTreeConfig};
 
 use super::hybrid::{ask, cold, cold_over, hybrid, Answer};
@@ -28,8 +29,9 @@ pub(super) async fn relayed(below: &NodeLink) -> NodeLink {
     let name = "in-process://below";
     let below = CoordinatorServiceImpl::new(vec![name.into()]).with_link(name, below.clone());
     let (relay, _service, _server) = harness::start_relay_over(below).await;
-    let relay = tonic::transport::Channel::from_shared(relay).unwrap();
-    NodeLink::remote(relay.connect().await.unwrap())
+    let relay = tonic::transport::Endpoint::from_shared(relay).unwrap();
+    let relay = dialed(relay, Keepalive::default().timeout).await;
+    NodeLink::remote(relay.unwrap())
 }
 
 fn rows(answer: &Answer) -> Vec<u64> {

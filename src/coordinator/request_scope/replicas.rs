@@ -16,7 +16,11 @@ impl RequestScope {
         let told = |issue: &QueryIssue| {
             issue.reason() == ReplicaAnswered && issue.shard == Some(shard as u32)
         };
-        self.state().issues.retain(|issue| !told(issue));
+        let mut state = self.state();
+        let primary = &self.primaries[shard];
+        state.copies.primary_failed(shard, primary, primary_error);
+        state.issues.retain(|issue| !told(issue));
+        drop(state);
         self.tell_once(
             shard,
             stage,

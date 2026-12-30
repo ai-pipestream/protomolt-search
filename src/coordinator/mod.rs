@@ -71,6 +71,7 @@ mod rpc_query_stream;
 mod scoped_fold_tests;
 mod shard_asks;
 mod signals;
+mod start_over;
 #[cfg(test)]
 mod stream_cancel_tests;
 mod stream_collapse;
@@ -118,7 +119,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "net")]
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::bm25::{Bm25Params, CorpusStats};
@@ -127,6 +128,8 @@ use crate::clustered_turbovec::{
     ClusteredCandidateEvent, ClusteredLabelFilter, ClusteredTurboVecBackend,
 };
 use crate::fusion::{self, Leg};
+#[cfg(feature = "net")]
+use crate::http2::Channel;
 use crate::merge::{cmp_hits, merge_topk, FloorTracker, MergedHit};
 use crate::metrics::Route;
 use crate::pb::search_service_server::{SearchService, SearchServiceServer};

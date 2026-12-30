@@ -16,10 +16,11 @@ use crate::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
 };
 use crate::node::{NodeConfig, NodeServiceImpl};
+use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, NodeLease, PlacementAction,
-    ShardReplicaRole, ShardReplicaState, SlotRange, WriteGrant,
+    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, InstallSnapshotFromRequest,
+    NodeLease, PlacementAction, ShardReplicaRole, ShardReplicaState, SlotRange, WriteGrant,
 };
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
@@ -102,26 +103,61 @@ pub(in crate::node_agent) async fn filled(index: PathBuf) -> (NodeServiceImpl, S
 pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, String, Server) {
     let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
     let (addr, server) = serve_node(node.clone()).await;
-    configure(&addr).await;
+    configure(&addr).await.unwrap();
     (node, addr, server)
 }
 
 /// Set the vector backend of `s0` on the shard at `addr`.
-async fn configure(addr: &str) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+async fn configure(addr: &str) -> Result<(), Status> {
+    let mut client = client_of(addr).await?;
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
-    client.configure_vector_backend(backend).await.unwrap();
+    client.configure_vector_backend(backend).await?;
+    Ok(())
+}
+
+/// A served shard over `index` with the image of the one at `from`: the same shard on
+/// another node.
+pub(in crate::node_agent) async fn copied(
+    index: PathBuf,
+    from: &str,
+) -> (NodeServiceImpl, String, Server) {
+    let node = NodeServiceImpl::open(shard_config(Some(index)), None).unwrap();
+    let (addr, server) = serve_node(node.clone()).await;
+    install_from(&addr, from).await;
+    (node, addr, server)
+}
+
+/// Give the shard at `addr` the image of the one at `from`, as an operator does.
+pub(in crate::node_agent) async fn install_from(addr: &str, from: &str) {
+    try_to_install(addr, from).await.unwrap();
+}
+
+pub(in crate::node_agent) async fn try_to_install(addr: &str, from: &str) -> Result<(), Status> {
+    let request = InstallSnapshotFromRequest {
+        source: Some(Source::PeerAddr(from.to_string())),
+        ..Default::default()
+    };
+    let mut client = client_of(addr).await?;
+    client.install_snapshot_from(request).await?;
+    Ok(())
 }
 
 /// Give the shard at `addr` the rows of `s0`, all on disk.
 pub(in crate::node_agent) async fn fill(addr: &str) {
-    configure(addr).await;
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     // The number comes first, or every key hashes into the same child.
     let keys = (0..ROWS).map(|i| format!("{i} of the cases"));
-    add_rows(addr, &keys.collect::<Vec<_>>()).await.unwrap();
-    client.flush(FlushRequest {}).await.unwrap();
+    load(addr, &keys.collect::<Vec<_>>()).await.unwrap();
+}
+
+/// What a client does with a new shard: it sets the vector backend, writes a
+/// row for each of `keys` and has them flushed.
+pub(in crate::node_agent) async fn load(addr: &str, keys: &[String]) -> Result<(), Status> {
+    configure(addr).await?;
+    let mut client = client_of(addr).await?;
+    add_rows(addr, keys).await?;
+    client.flush(FlushRequest {}).await?;
+    Ok(())
 }
 
 /// Write a row for each of `keys` to the shard at `addr`: the documents, then

@@ -4,7 +4,7 @@ use super::*;
 use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
 use crate::node_agent::split::retry_tests::{
-    add_rows, agent_with, directory, empty, filled, keyed, DIM, ROWS,
+    add_rows, agent_with, copied, directory, empty, filled, keyed, DIM, ROWS,
 };
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
@@ -80,7 +80,7 @@ fn copy_from(node_id: &str, addr: &str) -> (PlacementAction, ShardReplicaState) 
 async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
     let dir = directory("next-primary");
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
-    let (b, b_addr, _b_server) = filled(dir.join("b")).await;
+    let (b, b_addr, _b_server) = copied(dir.join("b"), &a_addr).await;
     add(&a_addr, ["one of a", "two of a"]).await;
     add(&b_addr, ["one of b", "two of b"]).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
