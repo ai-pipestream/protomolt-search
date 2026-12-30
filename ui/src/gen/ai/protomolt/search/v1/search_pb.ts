@@ -4220,8 +4220,8 @@ export type StartStreamSearch = Message<"ai.protomolt.search.v1.StartStreamSearc
   asOf?: RowsAsOf | undefined;
 
   /**
-   * How long the caller waits for this stream's answer, in milliseconds. A
-   * relay gives its own children less, so that when one of them is stuck it
+   * How long the caller waits for this answer, in milliseconds. A relay gives
+   * its own children a little less, so that when one of them is stuck it
    * still answers in time with what the others found. A shard ignores it.
    * Unset: the caller did not say, and a relay waits by its own shard timeout.
    *

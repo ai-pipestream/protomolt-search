@@ -129,13 +129,13 @@ impl CoordinatorServiceImpl {
     }
 
     /// [`Self::relaying`] for a parent that waits `caller` for the answer.
-    /// The children get an eighth less than that, at most the relay's own
+    /// The children get that less [`RELAY_MARGIN`], at most the relay's own
     /// shard timeout: a relay whose child is stuck then still answers in
     /// time with what its other children found, and a relay below it ends
     /// its own wait earlier still.
     pub(crate) fn relaying_within(&self, allow_partial: bool, caller: Option<Duration>) -> Self {
         let own = self.limits.shard_timeout;
-        let shard_timeout = caller.map_or(own, |caller| own.min(caller - caller / 8));
+        let shard_timeout = caller.map_or(own, |caller| own.min(caller - relay_margin(caller)));
         let policy = RequestPolicy::relayed(allow_partial, shard_timeout);
         let mut scoped = self.clone();
         scoped.request_scope = Some(Arc::new(RequestScope::new(
@@ -525,3 +525,16 @@ pub(crate) struct ShardReport {
 #[cfg(test)]
 #[path = "request_entry_tests.rs"]
 mod tests;
+
+/// The most a relay keeps back of its parent's wait. The margin has only to
+/// cover handing up what the relay already holds: its summary and the rows
+/// still queued, one hop up. A second is far more than that on any network
+/// a fleet runs on, and takes little from a long wait on a slow shard.
+pub(crate) const RELAY_MARGIN: Duration = Duration::from_secs(1);
+
+/// What a relay keeps back of a parent's wait of `caller`: an eighth of it,
+/// so that a short wait keeps most of its time for the children, and never
+/// more than [`RELAY_MARGIN`].
+fn relay_margin(caller: Duration) -> Duration {
+    (caller / 8).min(RELAY_MARGIN)
+}

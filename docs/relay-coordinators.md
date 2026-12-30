@@ -66,9 +66,12 @@ child's address. The batches the child had already sent stay with the
 parent. Any other child error still fails the attempt.
 
 The relay's shard timeout is its own, or less when the parent says how long
-it waits: a parent's Start carries `caller_timeout_ms`, and the relay gives
-its children seven eighths of that at most, and tells each of them the time
-it gives. A relay whose child is stuck so ends that child's wait while its
+it waits: a parent's Start carries `caller_timeout_ms`, and the relay keeps
+back an eighth of that, at most one second, and tells each child the time it
+gives. The margin has only to cover handing up what the relay already holds,
+its summary and the rows still queued, one hop up: a second is far more than
+that on any network a fleet runs on, and takes little from a long wait on a
+slow but healthy shard, while an eighth leaves a short wait most of its time. A relay whose child is stuck so ends that child's wait while its
 parent still listens, and hands up what its other children finished. That
 matters most to a search that shares its cutoff, whose parent cannot keep a
 child's rows without that child's summary. A relay below another ends its
