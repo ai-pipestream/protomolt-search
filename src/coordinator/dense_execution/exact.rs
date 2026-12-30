@@ -108,9 +108,13 @@ impl CoordinatorServiceImpl {
         };
         let mut held_binding = None;
         for (shard, task) in tasks {
-            let response = task.await.map_err(|e| {
-                Status::internal(format!("exact vector rescore task failed: {e}"))
-            })??;
+            let answer = task
+                .await
+                .map_err(|e| Status::internal(format!("exact vector rescore task failed: {e}")))?;
+            // A candidate that no shard answers for is refused at the end.
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             Self::check_vector_binding(field, response.vector_binding.as_ref(), &mut held_binding)?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             fold.absorb(&requested, response)?;
@@ -163,7 +167,7 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard),
             };
             let mut client = self.node_client(addr)?;
-            let asked = self.shard_call(shard, self.fanout_deadline());
+            let asked = self.shard_call_if_heard(shard, self.fanout_deadline());
             let task = tokio::spawn(async move {
                 let call = client.exact_vector_rescore(request);
                 asked.answer("exact vector rescore", call).await

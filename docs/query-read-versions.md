@@ -15,8 +15,10 @@ whose replica answered for a failed primary is `QUERY_STATUS_WARN` with a
 `REPLICA_FAILOVER` issue. A shard with no reachable copy is left out at
 admission when the request accepts a partial answer and fails the query
 otherwise ([query status](query-status.md)). Subsequent phases do not switch
-copies: losing the admitted copy fails the query, or leaves that shard out of
-an answer that may be partial. Candidate `FetchValues` requests carry the admitted versions, which the
+copies: when the admitted copy is lost the query runs once more as a whole at
+the shard's other copy ([status](query-status.md#a-search-that-starts-over)).
+Without another copy it fails, or leaves that shard out of an answer that may be
+partial. Candidate `FetchValues` requests carry the admitted versions, which the
 node checks under the same read lock as visibility and values.
 
 [Membership reads](membership-visibility.md) also validate their complete version

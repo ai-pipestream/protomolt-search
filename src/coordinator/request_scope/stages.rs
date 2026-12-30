@@ -42,14 +42,15 @@ impl RequestScope {
     /// reported (their statistics, a replica that answered for its primary,
     /// and a relay's coverage) goes too: the next run asks them again. A
     /// replica that stood in at admission stays told: the request reads that
-    /// copy in every run. That a shard lacks rows stays too: what this run
-    /// read of it may outlive the run.
+    /// copy in every run. So does that the search started over. That a shard
+    /// lacks rows stays too: what this run read of it may outlive the run.
     pub(crate) fn forget_dropped_run(&self) {
         let mut state = self.state();
         let state = &mut *state;
         state.shards_held = false;
         state.every_row_needed = false;
         state.lexical_basis = None;
+        state.copies.forget_run();
         #[cfg(feature = "net")]
         state.behind_backend.fill(false);
         state.retained.clear();
@@ -65,7 +66,9 @@ impl RequestScope {
         }
         let admission = QueryStage::Admission as i32;
         state.issues.retain(|issue| {
-            let stands = |shard: u32| lost[shard as usize] || issue.stage == admission;
+            let started_over = issue.reason() == QueryIssueReason::StartedOver;
+            let stands =
+                |shard: u32| lost[shard as usize] || issue.stage == admission || started_over;
             issue.shard.is_some_and(stands)
         });
         state.stats.retain(|stats| lost[stats.shard as usize]);
