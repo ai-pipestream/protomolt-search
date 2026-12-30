@@ -2,6 +2,14 @@
 //! `slot_limit`. Ingest, startup, the control plane and split
 //! planning share these checks, so two shards never hand out the same id.
 
+/// The row count a shard reports: the larger of its vector and document
+/// tips (aligned shards have one number). `bm25_docs` is no such tip: a
+/// document behind a vector without one leaves a row empty, which it does not
+/// count.
+pub fn rows_of(health: &crate::pb::HealthResponse) -> u64 {
+    health.num_vectors.max(health.document_slots)
+}
+
 /// `shard` names the shard in the error, as the caller knows it (for
 /// example `shard "s3-0"` or `the shard at slot offset 1048576`).
 ///

@@ -7,12 +7,7 @@ use tonic::{Request, Response, Status};
 use crate::pb::{HealthRequest, HealthResponse};
 
 use super::{grpc_timeout, RelayService};
-
-/// The span a child's health report covers in the global id space, the
-/// same reading the root takes when it derives one interval per target.
-pub(super) fn health_span(report: &HealthResponse) -> u64 {
-    report.num_vectors.max(report.bm25_docs)
-}
+use crate::slot_range::rows_of;
 
 /// The children in slot order, given each one's `(offset, span)`, refused by
 /// name when a child's range overlaps the next or, unless `gaps_allowed`,
@@ -97,7 +92,7 @@ pub fn merge_health(
     }
     let ranges: Vec<Option<(u64, u64)>> = reports
         .iter()
-        .map(|report| Some((report.slot_offset, health_span(report))))
+        .map(|report| Some((report.slot_offset, rows_of(report))))
         .collect();
     let order = slot_order(children, &ranges, false)?;
     let first = &reports[order[0]];
@@ -144,11 +139,13 @@ pub fn merge_health(
         merged.live_docs += report.live_docs;
         merged.deleted_docs += report.deleted_docs;
     }
-    // The replication tip relative to the relay's base: the last child's
-    // tip, rebased. A relay has no WAL of its own and no live revision,
-    // and says so with zeros and `wal_clocked = false`; it never invents
-    // a watermark for a subtree.
-    merged.document_slots = (last.slot_offset - first.slot_offset) + last.document_slots;
+    // The end of the last child's rows relative to the relay's base. The sum of
+    // the children's vectors falls short of it when a child before the last has
+    // documents that wait for theirs, so it is what tells a parent the range.
+    // A relay has no WAL of its own and no live revision, and says so with
+    // zeros and `wal_clocked = false`; it never invents a watermark for a
+    // subtree.
+    merged.document_slots = (last.slot_offset - first.slot_offset) + rows_of(last);
     merged.live_revision = 0;
     merged.wal_generation = 0;
     merged.wal_high_watermark = 0;
