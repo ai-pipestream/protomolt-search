@@ -43,6 +43,7 @@ pub(super) fn connector(endpoint: &Endpoint, limit: Duration) -> Within {
 #[derive(Clone)]
 pub(super) struct Watch {
     peer: Endpoint,
+    /// How long a ping may stay without an answer.
     limit: Duration,
 }
 
@@ -113,7 +114,7 @@ impl Watching {
                 continue;
             }
             self.silent += LOOK;
-            if self.silent >= self.watch.limit {
+            if self.silent >= PING + self.watch.limit {
                 return Poll::Ready(());
             }
             if self.silent >= SUSPICIOUS && self.asked.is_none() {

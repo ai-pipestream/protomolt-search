@@ -78,8 +78,8 @@ pub fn dialing(endpoint: Endpoint, limit: Duration) -> Channel {
 ///
 /// Nothing more than silence tells a dead connection from one that is cut off for a
 /// while. A silent one is given up at once if another connection to the same peer gets an
-/// answer, and else after `limit`. A slow one is not silent, however long a ping has to wait
-/// behind a large message on it.
+/// answer, and else once a ping has been without one for `limit`. A slow one is not
+/// silent, however long a ping has to wait behind a large message on it.
 #[cfg(feature = "net")]
 pub fn watching(endpoint: Endpoint, limit: Duration) -> Channel {
     let connector = watch::connector(&endpoint, limit);

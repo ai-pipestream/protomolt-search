@@ -24,9 +24,9 @@ async fn is_dead(watching: &mut Watching, tcp: &TcpStream) -> bool {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_silent_connection_is_dead_after_the_limit() {
+async fn a_silent_connection_is_dead_once_a_ping_has_waited_for_the_limit() {
     let (tcp, _far, mut watching) = watched().await;
-    for second in 1..20 {
+    for second in 1..22 {
         advance(LOOK).await;
         assert!(!is_dead(&mut watching, &tcp).await, "after {second} s");
     }
