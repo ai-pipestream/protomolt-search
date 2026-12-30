@@ -91,6 +91,7 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         .with_limits(pipestream_search::coordinator::FanoutLimits {
             shard_timeout: Duration::from_millis(u64::from(cfg.shard_timeout_ms)),
             query_timeout: Duration::from_millis(u64::from(cfg.query_timeout_ms)),
+            version_check_timeout: Duration::from_millis(cfg.version_check_timeout_ms.into()),
             hedge_delay: (cfg.hedge_delay_ms > 0)
                 .then(|| Duration::from_millis(cfg.hedge_delay_ms)),
         })

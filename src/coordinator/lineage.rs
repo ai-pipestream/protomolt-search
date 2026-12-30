@@ -125,10 +125,11 @@ impl CoordinatorServiceImpl {
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
                 left_out: self.left_out(shard),
+                as_of: self.pinned_rows(shard),
             };
             let mut client = self.node_client(node)?;
             let requested: std::collections::HashSet<u64> = requested.iter().copied().collect();
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
                 shard,
                 requested,
@@ -145,8 +146,11 @@ impl CoordinatorServiceImpl {
             let (elapsed, answer) = task
                 .await
                 .map_err(|e| Status::internal(format!("lineage task failed: {e}")))?;
-            let response =
-                answer.map_err(|error| LineageFailure::of_shard(shard, elapsed, error))?;
+            let answer = self.wanted_answer(shard, answer, &mut None);
+            let answer = answer.map_err(|error| LineageFailure::of_shard(shard, elapsed, error))?;
+            let Some(response) = answer else {
+                continue;
+            };
             self.check_read_view(shard, &scope, &response, &mut known)?;
             selection.validate_echo(&response.fields)?;
             take_rows(response.parents, selection, &requested, &mut out)?;

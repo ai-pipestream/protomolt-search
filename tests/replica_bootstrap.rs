@@ -77,6 +77,10 @@ use dir::tempdir;
 #[path = "common/ingest.rs"]
 mod ingest;
 
+#[path = "common/stopped_agent.rs"]
+mod stopped_agent;
+use stopped_agent::stop_agent;
+
 #[path = "replica_bootstrap/shard.rs"]
 mod shard;
 use shard::{client, counts, flush, health, ingest_documents, ingest_range, signature};
@@ -210,13 +214,12 @@ async fn a_replica_bootstraps_from_the_primary_and_takes_over() {
     let want = signature(coordinator).await;
     a_heartbeat.stop().await;
     handle_a.abort();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(handle_a.await.unwrap_err().is_cancelled());
     assert!(NodeServiceClient::connect(addr_a.clone()).await.is_err());
     assert_eq!(signature(coordinator).await, want, "served by the replica");
 
     // A restart of B resumes the placed shard at the same address.
-    agent_b.stop();
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    stop_agent(&agent_b, &["s0"]).await;
     let agent_b = cluster.agent("b", 1);
     assert_eq!(agent_b.open_placed().await.unwrap(), vec!["s0".to_string()]);
     assert_eq!(agent_b.shard_addr("s0").as_deref(), Some(addr_b.as_str()));

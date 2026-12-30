@@ -98,7 +98,9 @@ struct Receipts {
 }
 
 pub(crate) struct VectorReadBarrier {
-    field: String,
+    /// The field whose binding every shard must share; `None` for a read that
+    /// only checks the shards' versions.
+    field: Option<String>,
     visibility: Option<DocumentVisibility>,
     scope: VisibilityScope,
     /// Each shard's admitted version; `None` for a shard the read leaves out.
@@ -108,7 +110,7 @@ pub(crate) struct VectorReadBarrier {
 }
 impl VectorReadBarrier {
     pub(crate) fn new(
-        field: String,
+        field: Option<String>,
         visibility: Option<DocumentVisibility>,
         claims: Vec<Option<StatsClaim>>,
     ) -> Result<Arc<Self>, Status> {
@@ -238,11 +240,10 @@ impl VectorReadBarrier {
                     "vector scan does not match its admitted physical version",
                 ));
             }
-            check_binding(
-                &self.field,
-                receipt.vector_binding.as_ref(),
-                &mut held.binding,
-            )?;
+            if let Some(field) = &self.field {
+                let binding = receipt.vector_binding.as_ref();
+                check_binding(field, binding, &mut held.binding)?;
+            }
             for (known, present) in held.known.iter_mut().zip(&receipt.visibility_columns_known) {
                 *known |= present;
             }

@@ -30,7 +30,7 @@ async fn a_copy_follows_its_primary_over_a_restart() {
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
     ingest_documents(&addr, DOCS..DOCS + 10).await;
@@ -65,7 +65,7 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
     b.report_all().await.unwrap();
     let before = health(&c.addrs_a[0]).await;
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
 
     let (a, server, beat_a) = reopened_a(&c, &backup).await;
     let addr = c.addrs_a[0].clone();
@@ -107,7 +107,7 @@ async fn a_copy_behind_at_a_restart_catches_up_across_it() {
     flush(&c.addrs_a[0]).await;
     let before = health(&c.addrs_a[0]).await;
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
     assert_eq!(health(&addr).await.wal_log_id, before.wal_log_id);
@@ -141,7 +141,7 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
     let folder = c.dir.join("a0");
     let mut ids = vec![health(&addr).await.wal_log_id];
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     let mut docs = DOCS;
     let (mut a, mut server, mut beat_a) = reopened_a(&c, &folder).await;
     for round in 0..2 {
@@ -153,14 +153,14 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
         b.run_once().await.unwrap();
         b.report_all().await.unwrap();
         beat_a.stop().await;
-        server.abort();
+        stop(&server.abort_handle()).await;
         drop(a);
         (a, server, beat_a) = reopened_a(&c, &folder).await;
         if round == 1 {
             // A restart with no write in between keeps the identity.
             assert_eq!(health(&addr).await.wal_log_id, ids[ids.len() - 1]);
             beat_a.stop().await;
-            server.abort();
+            stop(&server.abort_handle()).await;
             drop(a);
             (a, server, beat_a) = reopened_a(&c, &folder).await;
         }
@@ -219,7 +219,7 @@ async fn a_renamed_log_carries_no_note_until_its_source_states_one() {
     assert!(before.made_from.is_some(), "{before:?}");
 
     beat.stop().await;
-    c.kill_a();
+    c.kill_a().await;
     let node = NodeServiceImpl::open(shard_config(c.dir.join("a0").join("shard")), None).unwrap();
     let dying = DiesAfterARead::default();
     let server = serve_node_dying_after_a_read(node.clone(), &addr, dying.clone()).await;

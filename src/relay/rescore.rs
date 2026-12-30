@@ -188,6 +188,7 @@ impl RelayService {
         crate::metrics::timed(Route::Bm25Rescore, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("Bm25Rescore", req.as_of.as_ref())?;
             let claim = (
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation[..],

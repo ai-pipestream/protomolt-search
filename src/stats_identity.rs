@@ -41,10 +41,12 @@ pub fn is_stale_stats_epoch(status: &Status) -> bool {
 pub struct StatsClaim {
     pub epoch: u64,
     incarnation: Option<[u8; 32]>,
-    /// Set on statistics a request read for itself: the shard may score the
-    /// rows they count, whatever changed since. Never set on cached ones,
-    /// whose rows may be long out of date.
+    /// The rows the statistics count, when the shard told them.
     rows: Option<ReadRows>,
+    /// Whether a call may read those rows, whatever changed since. Only under
+    /// statistics a request read for itself: the rows cached ones count may be
+    /// long out of date, so the shard must still be at the epoch.
+    names_rows: bool,
 }
 
 /// The revision and the row counts of [`crate::pb::RowsAsOf`]; its lifetime is
@@ -80,6 +82,7 @@ impl StatsClaim {
             epoch,
             incarnation: Some(incarnation),
             rows: None,
+            names_rows: false,
         })
     }
 
@@ -93,6 +96,7 @@ impl StatsClaim {
                     "a shard's statistics and the rows they count name two lifetimes",
                 ));
             }
+            claim.names_rows = true;
             claim.rows = Some(ReadRows {
                 revision: rows.revision,
                 documents: rows.documents,
@@ -104,12 +108,39 @@ impl StatsClaim {
 
     /// The rows a scoring call under this claim may name as its version.
     pub(crate) fn as_of(self) -> Option<crate::pb::RowsAsOf> {
-        self.rows.map(|rows| crate::pb::RowsAsOf {
+        let rows = self.rows.filter(|_| self.names_rows);
+        rows.map(|rows| crate::pb::RowsAsOf {
             lifetime: self.incarnation(),
             revision: rows.revision,
             documents: rows.documents,
             vectors: rows.vectors,
         })
+    }
+
+    /// The claim, naming the rows it counted if it knows them.
+    pub(crate) fn naming(self) -> Self {
+        Self {
+            names_rows: true,
+            ..self
+        }
+    }
+
+    /// The claim of a shard that must still be at its epoch.
+    pub(crate) fn enforced(self) -> Self {
+        Self {
+            names_rows: false,
+            ..self
+        }
+    }
+
+    /// Whether `self` is a state of the same shard from before `other`.
+    /// Unknown, so false, when either tells no rows: a relay's numbers are
+    /// tokens, not a count.
+    pub(crate) fn is_before(self, other: Self) -> bool {
+        self.incarnation == other.incarnation
+            && self.rows.is_some()
+            && other.rows.is_some()
+            && self.epoch < other.epoch
     }
 
     /// Responses used by a cache or planner must supply a complete version.

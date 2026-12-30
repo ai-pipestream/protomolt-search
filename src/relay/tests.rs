@@ -222,7 +222,7 @@ fn a_version_of_one_childs_rows_is_not_forwarded() {
 }
 
 #[tokio::test]
-async fn vector_reads_of_one_childs_version_are_not_forwarded() {
+async fn reads_of_one_childs_version_are_not_forwarded() {
     let relay = fixed_relay();
     let rescore = crate::pb::VectorRescoreRequest {
         as_of: Some(crate::pb::RowsAsOf::default()),
@@ -236,7 +236,41 @@ async fn vector_reads_of_one_childs_version_are_not_forwarded() {
         as_of: Some(crate::pb::RowsAsOf::default()),
         ..Default::default()
     };
+    let stats = TermStatsRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        expected_stats_epoch: 1,
+        ..Default::default()
+    };
+    let aggregate = crate::pb::AggregateShardRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let quantiles = crate::pb::QuantileCountsRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let browse = crate::pb::BrowseShardRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        k: 1,
+        ..Default::default()
+    };
     for refused in [
+        relay
+            .handle_term_stats(tonic::Request::new(stats))
+            .await
+            .err(),
+        relay
+            .handle_aggregate_shard(tonic::Request::new(aggregate))
+            .await
+            .err(),
+        relay
+            .handle_quantile_counts(tonic::Request::new(quantiles))
+            .await
+            .err(),
+        relay
+            .handle_browse_shard(tonic::Request::new(browse))
+            .await
+            .err(),
         relay
             .handle_vector_rescore(tonic::Request::new(rescore))
             .await

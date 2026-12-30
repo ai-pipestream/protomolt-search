@@ -444,7 +444,7 @@ fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_f
     let node = ["--role=node", "--demo-vectors=10"];
     let path = temp_file(
         "pipestream_search_safety_timeouts",
-        "shard_timeout_ms = 2500\nquery_timeout_ms = 9000\nallow_partial_results = false\n",
+        "shard_timeout_ms = 2500\nquery_timeout_ms = 9000\nversion_check_timeout_ms = 80\nallow_partial_results = false\n",
     );
     let from_file = parse(&with(&node, &[&config_flag(&path)])).unwrap();
     let overridden = parse(&with(
@@ -460,6 +460,7 @@ fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_f
     assert_eq!(from_file.shard_timeout_ms, 2500);
     assert_eq!(from_file.query_timeout_ms, 9000);
     assert!(!from_file.allow_partial_results);
+    assert_eq!(from_file.version_check_timeout_ms, 80);
     assert_eq!(overridden.shard_timeout_ms, 700);
     assert_eq!(overridden.query_timeout_ms, 9000);
     assert!(overridden.allow_partial_results);
@@ -474,6 +475,11 @@ fn the_safety_timeouts_and_partial_answers_are_read_from_the_file_and_yield_to_f
             "pipestream_search_query_timeout_long",
             "query_timeout_ms = 3600001\n",
             "--query-timeout-ms must be 1 to 3600000, got 3600001",
+        ),
+        (
+            "pipestream_search_version_check_timeout_zero",
+            "version_check_timeout_ms = 0\n",
+            "--version-check-timeout-ms must be 1 to 3600000, got 0",
         ),
     ] {
         let path = temp_file(stem, refused);
