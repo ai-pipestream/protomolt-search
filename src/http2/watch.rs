@@ -13,6 +13,7 @@ use tokio::time::{Instant, Sleep};
 use tonic::transport::Endpoint;
 
 use super::tcp::Within;
+use crate::tcp_state::is_unanswered;
 
 /// How often a connection is looked at.
 const LOOK: Duration = Duration::from_secs(1);
@@ -193,34 +194,6 @@ fn queued(tcp: &TcpStream) -> (u64, u64) {
         }
     };
     (of(libc::FIONREAD), of(libc::TIOCOUTQ))
-}
-
-/// Whether the other end of `tcp` has not confirmed what was sent to it, or not said whether
-/// it has room again when it was asked. One that is there does both at once, also when it
-/// takes nothing for a while.
-#[cfg(target_os = "linux")]
-fn is_unanswered(tcp: &TcpStream) -> bool {
-    use std::os::fd::AsRawFd;
-
-    let mut info = std::mem::MaybeUninit::<libc::tcp_info>::zeroed();
-    let size = std::mem::size_of::<libc::tcp_info>();
-    let mut size = libc::socklen_t::try_from(size).expect("a small structure");
-    let (level, option) = (libc::IPPROTO_TCP, libc::TCP_INFO);
-    let to = info.as_mut_ptr().cast();
-    // SAFETY: the kernel writes at most `size` bytes to where `to` leads, and the stream
-    // keeps its descriptor open. The structure holds integers only, so what is left at zero
-    // is valid.
-    let info = unsafe {
-        libc::getsockopt(tcp.as_raw_fd(), level, option, to, &mut size);
-        info.assume_init()
-    };
-    info.tcpi_unacked > 0 || info.tcpi_probes > 0
-}
-
-/// Elsewhere nobody knows, and a proxy gets its time.
-#[cfg(not(target_os = "linux"))]
-fn is_unanswered(_tcp: &TcpStream) -> bool {
-    false
 }
 
 /// Elsewhere only what comes counts, once it is read.

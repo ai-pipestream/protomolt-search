@@ -110,7 +110,8 @@ and without a live cluster. Split children reconstruct the parent's top-k
 bitwise (verified by `reshard_verify`).
 
 **One writer per shard.** Nodes refuse a second concurrent ingest stream
-(`FAILED_PRECONDITION`) rather than interleave positional ids from two
+(`ABORTED`, nothing of it is stored, so it can be sent again once the first has ended)
+rather than interleave positional ids from two
 writers. Parallel ingest is expressed by giving each driver a disjoint
 shard range over the same node list; block offsets are computed globally,
 so any partition of the ranges reproduces the same cluster.

@@ -14,13 +14,12 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-use tokio::net::TcpStream;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 use tokio_stream::{Stream, StreamExt};
 use tonic::transport::server::{Connected, TcpConnectInfo};
 
-use crate::listener::OwnedListener;
+use crate::listener::{Accepted, OwnedListener};
 
 /// The owner's side: [`Self::close`] ends every connection accepted
 /// under it. Dropping it closes none.
@@ -35,21 +34,17 @@ impl ConnectionCloser {
         self.0.send_replace(true);
     }
 
-    /// The listener's accepted streams, with `TCP_NODELAY` set, each
-    /// closed when this closer is.
+    /// The listener's accepted streams, each closed when this closer is.
     pub(super) fn incoming(
         &self,
         listener: OwnedListener,
     ) -> impl Stream<Item = io::Result<ClosableStream>> {
         let closed = self.0.subscribe();
         listener.incoming().map(move |accepted| {
-            accepted.map(|stream| {
-                let _ = stream.set_nodelay(true);
-                ClosableStream {
-                    inner: stream,
-                    signal: Some(WatchStream::new(closed.clone())),
-                    closed: false,
-                }
+            accepted.map(|stream| ClosableStream {
+                inner: stream,
+                signal: Some(WatchStream::new(closed.clone())),
+                closed: false,
             })
         })
     }
@@ -58,7 +53,7 @@ impl ConnectionCloser {
 /// An accepted stream that fails every read and write once its closer
 /// is raised.
 pub(super) struct ClosableStream {
-    inner: TcpStream,
+    inner: Accepted,
     /// None once the closer is gone: nothing can close the stream then.
     signal: Option<WatchStream<bool>>,
     closed: bool,

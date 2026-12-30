@@ -176,6 +176,8 @@ pub(crate) mod shard_name;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;
+#[cfg(feature = "net")]
+mod tcp_state;
 mod usable_memory;
 pub(crate) mod vector_read;
 

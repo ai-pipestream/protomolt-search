@@ -568,8 +568,11 @@ impl NodeServiceImpl {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
+            // Nothing is wrong that has to be repaired first, as a failed precondition
+            // would say.
+            return Err(Status::aborted(
+                "another ingest stream is active on this shard; nothing of this one is \
+                 stored, and it can be sent again once the other has ended",
             ));
         }
         let claimed = IngestGuard(self.ingest_busy.clone());

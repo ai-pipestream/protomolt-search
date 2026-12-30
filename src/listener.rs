@@ -5,7 +5,12 @@ use std::ops::Deref;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
+
+mod accepted;
+
+pub(crate) use accepted::Accepted;
+use accepted::Guests;
 
 /// A listener that ends when it is dropped.
 ///
@@ -19,9 +24,13 @@ use tokio::net::{TcpListener, TcpStream};
 pub(crate) struct OwnedListener(TcpListener);
 
 impl OwnedListener {
-    /// The connections that it accepts. It ends with the stream.
-    pub(crate) fn incoming(self) -> impl tokio_stream::Stream<Item = io::Result<TcpStream>> {
-        Incoming(self)
+    /// The connections that it accepts, without a delay of small writes. It ends with the
+    /// stream.
+    pub(crate) fn incoming(self) -> impl tokio_stream::Stream<Item = io::Result<Accepted>> {
+        Incoming {
+            listener: self,
+            guests: Guests::default(),
+        }
     }
 }
 
@@ -45,14 +54,22 @@ impl Drop for OwnedListener {
     }
 }
 
-struct Incoming(OwnedListener);
+struct Incoming {
+    listener: OwnedListener,
+    guests: Guests,
+}
 
 impl tokio_stream::Stream for Incoming {
-    type Item = io::Result<TcpStream>;
+    type Item = io::Result<Accepted>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let accepted = self.0.poll_accept(cx);
-        accepted.map(|accepted| Some(accepted.map(|(stream, _)| stream)))
+        self.listener
+            .poll_accept(cx)
+            .map_ok(|(tcp, peer)| {
+                let _ = tcp.set_nodelay(true);
+                self.guests.welcome(tcp, peer.ip())
+            })
+            .map(Some)
     }
 }
 
@@ -73,6 +90,7 @@ mod tests {
     use super::*;
     use crate::test_support::share_listener;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
 
     #[tokio::test]
     async fn the_port_is_free_while_a_child_still_has_the_socket() {

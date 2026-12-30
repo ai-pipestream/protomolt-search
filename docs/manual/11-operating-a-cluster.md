@@ -80,6 +80,15 @@ Useful settings:
   connection and closes the ones that do not answer in time. A client that is
   alive answers by itself, however slowly it reads.
 
+  A client that comes back need not wait for that. When its address connects again, a
+  listener on Linux asks each of its older connections once a second, over TCP, and
+  closes one after three attempts in a row without an answer. So a write whose network
+  was lost blocks its shard for about five seconds after the writer is back, not for 30.
+  Until then another write to that shard gets `ABORTED`: nothing of it is stored, and it
+  can be sent again. A client that is there keeps its connection, because its operating
+  system answers, whatever the client itself does. Behind a proxy it is the proxy that
+  answers, and the ping decides as before.
+
   The other way round, a coordinator, a node or a tool finds out within about ten
   seconds that a connection it has open is dead: the machine at the other end lost its
   power, or a firewall forgot the connection. When nothing has come for four seconds,

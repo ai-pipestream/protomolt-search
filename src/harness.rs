@@ -261,18 +261,26 @@ pub fn write_shards(
 /// Without this, small gRPC writes (a shard's FloorUpdates, small Done
 /// messages) can stall ~40ms on the Nagle/delayed-ACK interaction, which
 /// dominates query latency on loopback and hurts on real networks too.
-/// Once the stream is dropped, the port is free.
+/// Once the stream is dropped, the port is free. A connection that is dead ends soon after its
+/// peer has come again.
 pub fn nodelay_incoming(
     listener: TcpListener,
-) -> impl tokio_stream::Stream<Item = std::io::Result<tokio::net::TcpStream>> {
-    use tokio_stream::StreamExt;
-    let listener = crate::listener::OwnedListener::from(listener);
-    listener.incoming().map(|accepted| {
-        accepted.inspect(|stream| {
-            let _ = stream.set_nodelay(true);
-        })
-    })
+) -> impl tokio_stream::Stream<Item = std::io::Result<impl ServedStream>> {
+    crate::listener::OwnedListener::from(listener).incoming()
 }
+
+/// What a tonic server takes for a connection.
+pub trait ServedStream:
+    tokio::io::AsyncRead
+    + tokio::io::AsyncWrite
+    + tonic::transport::server::Connected<ConnectInfo = tonic::transport::server::TcpConnectInfo>
+    + Unpin
+    + Send
+    + 'static
+{
+}
+
+impl ServedStream for crate::listener::Accepted {}
 
 /// Start a node server over a prebuilt index on 127.0.0.1:0. Returns its
 /// `http://` address and the server task (abort to stop).
