@@ -99,9 +99,12 @@ impl Service<Request<Body>> for Channel {
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let (mut head, body) = request.into_parts();
         let ends = end_of(&head);
+        let write = crate::write_calls::sent(&mut head);
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {
+            // Until the call ends here, and all its tries have the same name.
+            let _write = write;
             let mut waiting = Waiting::on(dials);
             let mut body = body;
             // The last dial that had begun when the request came back first.

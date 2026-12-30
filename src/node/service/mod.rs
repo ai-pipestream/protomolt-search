@@ -13,6 +13,7 @@ mod hand_over;
 mod lacks;
 mod layout_diagnostics;
 mod open;
+mod write_call;
 
 pub use self::closed::WhileOpen;
 pub(in crate::node) use self::fence::Brings;
@@ -43,6 +44,9 @@ pub struct NodeServiceImpl {
     /// What the stream brings that this handle serves, as far as a fence goes
     /// by it.
     pub(in crate::node) stream_brings: fence::Brings,
+    /// The write calls of this shard that have a name, and the one that this handle serves.
+    pub(in crate::node) open_writes: crate::write_calls::OpenWrites,
+    pub(in crate::node) write_call: Option<Arc<crate::write_calls::OpenWrite>>,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -188,6 +192,8 @@ impl NodeServiceImpl {
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
             closed: closed::Closed::default(),
             stream_brings: fence::Brings::Other,
+            open_writes: crate::write_calls::OpenWrites::default(),
+            write_call: None,
             seal_lock: Arc::clone(&sealer.seal_lock),
             sealer,
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),

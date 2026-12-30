@@ -500,7 +500,8 @@ impl NodeServiceImpl {
     }
 
     /// Answer the stream that this handle is for ([`Self::for_stream`]): with
-    /// what `served` makes of it, or with the refusal of a fence that ends it.
+    /// what `served` makes of it, or with the refusal of a fence that ends it, or of a
+    /// writer that says it is over.
     /// The refusal does not wait for the next row, because the shard has one
     /// place for streams, and another one may be let in. A stream that comes when
     /// the fence is up gets the refusal of a call that brought nothing yet.
@@ -512,6 +513,7 @@ impl NodeServiceImpl {
         let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),
+            refused = self.end_of_call() => Err(refused),
             answer = served => answer,
         }?;
         // The shard can have become a copy while `served` came to its end, or turned out
@@ -568,8 +570,10 @@ impl NodeServiceImpl {
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
             .is_err()
         {
-            return Err(Status::failed_precondition(
-                "another ingest stream is active on this shard",
+            // Nothing is wrong that has to be repaired first, as a failed precondition
+            // would say.
+            return Err(Status::aborted(
+                "another ingest stream is active on this shard, which has taken nothing of this one",
             ));
         }
         let claimed = IngestGuard(self.ingest_busy.clone());
