@@ -107,6 +107,48 @@ fn a_primary_that_may_give_way_gets_no_copy_and_is_not_mixed_with_the_other() {
     assert_eq!(reasons_with(&plan_of(&plane), named), 1);
 }
 
+/// Once another node has rows of the primary, that one goes on, and gets the copies that
+/// it lacks. A copy that is still without rows, or gone, says nothing about it.
+#[test]
+fn a_primary_with_a_copy_does_not_give_way() {
+    let policy = ControlPolicy {
+        replication_factor: 3,
+        ..splitting()
+    };
+    for (rows, removed, target) in [(3, false, Some("c")), (0, false, None), (3, true, None)] {
+        let (plane, [a, b]) = planning(policy.clone());
+        let primary = ShardReplicaState {
+            configured: true,
+            rows: 3,
+            ..begun("new", parent(PRIMARY))
+        };
+        report_replica(&plane, &a, primary, 100);
+        let copy = ShardReplicaState {
+            rows,
+            ready: rows > 0 && !removed,
+            removed,
+            ..begun("new", parent(REPLICA))
+        };
+        report_replica(&plane, &b, copy, 100);
+        of_before(&plane);
+        // Without a third node, the plan says why the one of before is no copy.
+        let why = "too few copies, and no other active node is there to take one; the one on \
+                   node \"aa\" has rows of another shard";
+        let is_said = reasons_with(&plan_of(&plane), why);
+        assert_eq!(is_said, usize::from(target.is_some()));
+        register(&plane, "c", "http://c", "c", 100);
+        let plan = plan_of(&plane);
+        let mut actions = plan.actions.iter();
+        let named = |target| actions.any(|it| it.target_node_id == target);
+        assert_eq!(target.is_some_and(named), target.is_some(), "{plan:?}");
+        assert_eq!(
+            plan.actions.len(),
+            usize::from(target.is_some()),
+            "{plan:?}"
+        );
+    }
+}
+
 /// The split was under way when the copy came back, so it takes the name away. The copy
 /// is no leftover of what was split. An output can have the name as well.
 #[test]
@@ -217,6 +259,26 @@ fn an_empty_copy_of_another_shard_holds_nothing_up() {
     complete(&plane, &a, split, outputs, 100).unwrap();
     assert_eq!(drops_of(&plane, "parent").len(), 1);
     assert_eq!(plan_of(&plane).refused_actions, vec![]);
+}
+
+/// Nor does it keep the one that leads from getting a copy on a third node.
+#[test]
+fn a_primary_beside_an_empty_one_of_its_name_gets_a_copy() {
+    let (plane, [a, b]) = planning(splitting());
+    let here = |first, rows, role| ShardReplicaState {
+        rows,
+        configured: true,
+        ..begun(first, parent(role))
+    };
+    report_replica(&plane, &a, here("one", 5, PRIMARY), 100);
+    report_replica(&plane, &b, here("other", 0, REPLICA), 100);
+    register(&plane, "c", "http://c", "c", 100);
+    let plan = plan_of(&plane);
+    let [copy] = plan.actions.as_slice() else {
+        panic!("one copy: {:?}", plan.actions);
+    };
+    assert_eq!(copy.kind(), PlacementActionKind::CopyReplica);
+    assert_eq!(copy.target_node_id, "c");
 }
 
 /// A compaction makes the copies of its shard anew. The rows of the other one are not

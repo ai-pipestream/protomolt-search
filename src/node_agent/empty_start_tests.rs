@@ -122,6 +122,7 @@ impl Pair {
     pub(super) async fn starts_again(&self, index: &str) -> NodeAgent {
         let config = shard_config(Some(self.dir.join(index)));
         let node = NodeServiceImpl::open(config, None).unwrap();
+        wait_for_the_plan("s0", Some((0, u64::MAX)), &node);
         let (addr, _) = crate::harness::serve_node(node.clone()).await;
         // Its other files are where they were.
         let a = configured(self.dir.join("a"), &self.plane, node, addr);

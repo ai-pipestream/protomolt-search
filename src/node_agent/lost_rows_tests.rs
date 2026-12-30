@@ -87,6 +87,8 @@ async fn a_closed_primary_takes_the_image_of_its_copy() {
     assert_closed(&again).await;
     let copy = Source::PeerAddr(it.c.shard_addr("s0").unwrap());
     install(&again, copy.clone(), false).await.unwrap();
+    // Nothing was given up. If this disk is lost as well, the shard is closed again.
+    assert!(!again.is_given_up("s0"));
     assert_open(&it, &again, ROWS).await;
     assert_eq!(it.rows_of_c().await, ROWS);
     add_a_row(&again, "of a client").await;

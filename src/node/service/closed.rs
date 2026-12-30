@@ -98,7 +98,6 @@ impl NodeServiceImpl {
             let mut state = self.closed.0.write().expect("closed lock");
             state.lacks = Some((lacks, agent));
             state.is_asked_for = false;
-            state.is_the_one = false;
             state.reason.replace(reason)
         };
         if let Some(before) = before.filter(|_| is_new) {
@@ -136,7 +135,8 @@ impl NodeServiceImpl {
             Some((lacks, agent)) if lacks.first_log_id != self.first_log_id() => {
                 agent.goes_on_without().map_err(|error| {
                     Status::internal(format!(
-                        "the shard has the image, but stays closed until give-up-copy says that                          the missing rows are given up: {error}"
+                        "the shard has the image, but stays closed until give-up-copy says that \
+                         the missing rows are given up: {error}"
                     ))
                 })
             }
