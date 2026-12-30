@@ -18,8 +18,8 @@ use crate::harness::{
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
-    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, PlacementAction,
-    ShardReplicaRole, ShardReplicaState, SlotRange,
+    AddDocumentsRequest, AddVectorsRequest, ClusterPlan, FlushRequest, NodeLease, PlacementAction,
+    ShardReplicaRole, ShardReplicaState, SlotRange, WriteGrant,
 };
 use crate::replication::{encode_stable_keys, STABLE_KEYS_METADATA};
 
@@ -168,6 +168,24 @@ pub(in crate::node_agent) async fn add_vectors_of(
     Ok(())
 }
 
+impl NodeAgent {
+    /// As if a plane had named the node for these shards, for longer than any test
+    /// takes. The next lease replaces that.
+    pub(in crate::node_agent) fn takes_writes_for(&self, shard_ids: &[&str]) {
+        let grants = shard_ids.iter().map(|shard_id| WriteGrant {
+            shard_id: shard_id.to_string(),
+            outlasts_lease: false,
+        });
+        let lease = NodeLease {
+            write_grants: grants.collect(),
+            lease_ms: 3_600_000,
+            ..Default::default()
+        };
+        let grants = &self.inner.grants;
+        grants.go_by(&lease, grants.now());
+    }
+}
+
 fn agent_over(dir: &Path, source: ServedShard) -> NodeAgent {
     agent_under(dir, "a", "http://127.0.0.1:1", source)
 }
@@ -209,7 +227,10 @@ pub(in crate::node_agent) fn agent_with(
         keepalive: Default::default(),
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
     };
-    NodeAgent::new(config, configured)
+    let agent = NodeAgent::new(config, configured);
+    agent.inner.grants.stand_still();
+    agent.takes_writes_for(&["s0"]);
+    agent
 }
 
 /// The split of `s0` on `node_id` as the plane plans it, with the children

@@ -50,7 +50,9 @@ impl Cluster {
                 number: next_number(),
                 replica: Some(replica),
             };
-            let _ = self.say(Said::Report(Box::new(request)));
+            if self.say(Said::Report(Box::new(request))).is_ok() {
+                self.take_what_is_due(at, &self.plan());
+            }
         }
     }
 
@@ -128,6 +130,7 @@ impl Cluster {
                         .or_default()
                         .lead();
                 }
+                self.take_what_is_due(at, &plan);
             }
             Err(error) => self.tell(format!("[{}],", error.message())),
         }
@@ -217,13 +220,16 @@ impl Cluster {
         if let Some(removed) = self.nodes[at].disk.remove(&action.shard_id) {
             self.nodes[at].removed.insert(action.shard_id.clone());
             self.nodes[at].writes.remove(&action.shard_id);
+            let grants = &mut self.nodes[at].lease.write_grants;
+            grants.retain(|grant| grant.shard_id != action.shard_id);
             self.tell(format!("{node_id} removes {},", action.shard_id));
             assert!(
                 !removed.ready || self.is_on_disk(removed.hash_lo, removed.hash_hi),
-                "{node_id} has removed the last copy of {} ({})\n{}",
+                "{node_id} has removed the last copy of {} ({})\n{}\n{:?}",
                 action.shard_id,
                 action.reason,
-                self.told
+                self.told,
+                plan.replicas
             );
             match self.split_sources.contains(&action.shard_id) {
                 true => self.tally.leftovers_removed += 1,

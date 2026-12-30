@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use super::lexical_leg::LexicalLeg;
+use super::shard_asks::known_without;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -30,16 +31,18 @@ impl CoordinatorServiceImpl {
                 .await;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, _) = self.pin_read_versions().await?;
+            let (pinned, _) = self.pin_whole_read(self.ruled_out.as_deref()).await?;
             return Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
-        // An empty pool still asks every shard, so each checks the name.
+        let ruled_out = self.ruled_out.as_deref();
+        let skipped = |shard: usize| ruled_out.is_some_and(|mask| mask.skipped[shard]);
+        // An empty pool still asks every shard of the scan, so each checks the name.
         if self.scoped_vector_scan() || by_shard.is_empty() {
             let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-            for shard in asked {
+            for shard in asked.filter(|shard| !skipped(*shard)) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
@@ -47,9 +50,12 @@ impl CoordinatorServiceImpl {
         let mut scores = HashMap::new();
         let mut held_binding = None;
         for (shard, requested, task) in tasks {
-            let response = task
+            let answer = task
                 .await
-                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))?;
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             Self::check_vector_binding(field, response.vector_binding.as_ref(), &mut held_binding)?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             for hit in response.hits {
@@ -104,24 +110,45 @@ impl CoordinatorServiceImpl {
                 "BM25 rescore needs the complete statistics read set",
             ));
         }
-        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
-        let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard.clone();
-        if self.document_visibility.is_some() || !score_stages.is_empty() {
-            // Empty owners still acknowledge authority and stage columns.
-            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-            for shard in asked {
+        let ruled_out = self.ruled_out.as_deref();
+        let all = self.document_visibility.is_some() || !score_stages.is_empty();
+        for shard in (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard)) {
+            // Empty owners still acknowledge authority and stage columns. One
+            // whose rows are not named also tells that it was not written to
+            // since it was counted: its share is in every score.
+            let skipped = ruled_out.is_some_and(|mask| mask.skipped[shard]);
+            if all || (!skipped && claims[shard].as_of().is_none()) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
         let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
+        let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
+        let unasked = self.check_unasked_shards(ruled_out, claims);
+        Ok(tokio::try_join!(scored, unasked)?.0)
+    }
+
+    /// The candidates' scores, and each asked shard's time and scored rows.
+    async fn collect_bm25_rescores(
+        &self,
+        tasks: Vec<(u32, HashSet<u64>, Bm25RescoreTask)>,
+        claims: &[StatsClaim],
+        score_stages: &[crate::pb::ScoreStage],
+    ) -> Result<(HashMap<u64, f64>, HashMap<u32, (f32, u32)>), Status> {
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
         let mut scores = HashMap::new();
         let mut debug = HashMap::new();
         let mut stage_known = vec![false; score_stages.len()];
+        let mut away = None;
         for (shard, requested, task) in tasks {
-            let (rpc_ms, response) = task.await.map_err(|error| {
-                Status::internal(format!("BM25 rescore task failed: {error}"))
-            })??;
+            let answer = task
+                .await
+                .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
+            let answer = self.wanted_answer(shard as usize, answer, &mut away)?;
+            let Some((rpc_ms, response)) = answer else {
+                continue;
+            };
             let claim =
                 self.check_read_view(shard as usize, &scope, &response, &mut visibility_known)?;
             if claim != claims[shard as usize] {
@@ -141,7 +168,10 @@ impl CoordinatorServiceImpl {
             merge_bm25_rescore_hits(&mut scores, &requested, response.hits)?;
         }
         self.check_visibility_columns(&visibility_known)?;
-        refuse_unknown_stage_columns(score_stages, stage_known)?;
+        known_without(
+            refuse_unknown_stage_columns(score_stages, stage_known),
+            away,
+        )?;
         Ok((scores, debug))
     }
 
@@ -169,9 +199,10 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
-                shard as usize,
+                shard,
                 requested,
                 tokio::spawn(async move {
                     let call = client.vector_rescore(request);
@@ -209,14 +240,16 @@ impl CoordinatorServiceImpl {
                 b: self.bm25_params.b as f32,
                 expected_stats_epoch: claims[shard as usize].epoch,
                 expected_stats_incarnation: claims[shard as usize].incarnation(),
+                as_of: claims[shard as usize].as_of(),
                 score_stages: score_stages.to_vec(),
                 visibility: self.document_visibility.clone(),
                 left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
-                shard,
+                shard as u32,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();

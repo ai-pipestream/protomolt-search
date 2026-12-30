@@ -162,6 +162,8 @@ pub struct Config {
     pub shard_timeout_ms: u32,
     /// Coordinator: the safety timeout in milliseconds for a whole query.
     pub query_timeout_ms: u32,
+    /// How long a search waits for a shard that it needs only for its counts.
+    pub version_check_timeout_ms: u32,
     /// Coordinator: whether a request that does not say so itself accepts
     /// an answer with a shard missing or partial, reported as WARN.
     pub allow_partial_results: bool,

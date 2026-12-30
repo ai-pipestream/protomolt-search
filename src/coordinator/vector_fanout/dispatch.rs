@@ -331,7 +331,7 @@ impl CoordinatorServiceImpl {
         let ctx = ShardQueryCtx {
             vector_field: Arc::from(self.vector_field()?),
             embedding_model: Arc::from(self.embedding_model()?),
-            admission: self.vector_read_barrier()?,
+            admission: self.vector_read_barrier(mask)?,
             as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
             request_id: Arc::from(ask.request_id),
             vector: Arc::new(ask.vector.to_vec()),

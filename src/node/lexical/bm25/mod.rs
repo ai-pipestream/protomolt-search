@@ -195,7 +195,11 @@ impl NodeServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let offset = self.config.slot_offset;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (rows, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         guard.check_query_analysis(leg_field_name(&req.field), req.analysis_fingerprint)?;
         let (_, visibility_columns_known) = filter_known_flags(
             guard.bm25.as_ref(),
@@ -205,13 +209,15 @@ impl NodeServiceImpl {
                 .and_then(|view| view.filter.as_ref()),
         );
         let (hits, stage_columns_known) = match guard.bm25.as_ref() {
-            Some(store) => rescore_store(&guard, store, &req, params, &stage_specs, offset)?,
+            Some(store) => {
+                rescore_store((&guard, &rows), store, &req, params, &stage_specs, offset)?
+            }
             None => (Vec::new(), vec![false; stage_specs.len()]),
         };
         Ok(Bm25RescoreResponse {
             hits,
             stage_columns_known,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -222,7 +228,7 @@ impl NodeServiceImpl {
 /// Score a rescore request's visible candidates on this shard, returning
 /// the hits and which score-stage columns the shard knows.
 fn rescore_store(
-    guard: &ShardState,
+    (guard, rows): (&ShardState, &RowsRead),
     store: &Bm25Shard,
     req: &Bm25RescoreRequest,
     params: Bm25Params,
@@ -237,11 +243,11 @@ fn rescore_store(
     // Route global ids to this shard's local range.
     let mut local: Vec<u32> = guard
         .visible_candidate_slots(
-            &guard.rows_now(),
+            rows,
             req.visibility.as_ref(),
             &req.candidate_ids,
             offset,
-            store.next_doc_id() as usize,
+            rows.documents(guard),
         )?
         .into_iter()
         .map(|slot| slot as u32)

@@ -99,6 +99,9 @@ const MAX_SCOPES_PER_NODE: usize = 32;
 /// The cache: bounded visibility scopes per node, in shard order.
 pub struct StatsCache {
     nodes: Mutex<Vec<HashMap<VisibilityScope, NodeShare>>>,
+    /// The version last read of each node, whether or not statistics came
+    /// with it.
+    versions: Mutex<Vec<Option<StatsClaim>>>,
     /// TermStats RPCs the coordinator actually issued. Written by the
     /// coordinator's fetch path, read by tests proving the hit path
     /// issues none.
@@ -109,8 +112,32 @@ impl StatsCache {
     pub fn new(n_nodes: usize) -> Self {
         Self {
             nodes: Mutex::new((0..n_nodes).map(|_| HashMap::new()).collect()),
+            versions: Mutex::new(vec![None; n_nodes]),
             fetches: AtomicU64::new(0),
         }
+    }
+
+    /// The version whose statistics are held of this node.
+    pub fn claim(&self, node: usize) -> Option<StatsClaim> {
+        let guard = self.nodes.lock().expect("stats cache lock poisoned");
+        guard.get(node)?.values().next().map(|share| share.epoch)
+    }
+
+    /// Note that `node` was at `version`, unless a later one is noted.
+    pub(crate) fn note_version(&self, node: usize, version: StatsClaim) {
+        let mut guard = self.versions.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            if !slot.is_some_and(|noted| version.is_before(noted)) {
+                *slot = Some(version);
+            }
+        }
+    }
+
+    /// The version last noted of this node. It may be long out of date, and no
+    /// statistics need be held of it.
+    pub(crate) fn last_version(&self, node: usize) -> Option<StatsClaim> {
+        let guard = self.versions.lock().expect("stats cache lock poisoned");
+        guard.get(node).copied().flatten()
     }
 
     /// Body-channel lookup: `Some` only when EVERY requested term is
@@ -199,7 +226,7 @@ impl StatsCache {
     ) -> Result<(), Status> {
         crate::visibility::validate_stats_mode(false, resp)?;
         scope.validate_response(resp)?;
-        let claim = StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?;
+        let claim = StatsClaim::just_read(resp)?.enforced();
         if resp.stats_epoch == 0
             || resp.doc_frequencies.len() != terms.len()
             || resp.field_stats.len() != fields.len()
@@ -216,6 +243,11 @@ impl StatsCache {
         let Some(slot) = guard.get_mut(node) else {
             return Ok(());
         };
+        // A request that reads an earlier version leaves the current one to
+        // the requests after it.
+        if slot.values().any(|share| claim.is_before(share.epoch)) {
+            return Ok(());
+        }
         // A data mutation invalidates every view of that node. View churn is
         // bounded independently of the per-view term limits.
         if slot.values().any(|share| share.epoch != claim)
@@ -260,6 +292,21 @@ impl StatsCache {
         let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
         if let Some(slot) = guard.get_mut(node) {
             slot.clear();
+        }
+    }
+
+    /// Forget `claim` of one node, its share and that it was noted: the node
+    /// turned out to have moved on. The next request that wants its version
+    /// then waits for it.
+    pub(crate) fn outdated(&self, node: usize, claim: StatsClaim) {
+        let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.retain(|_, share| share.epoch != claim);
+        }
+        drop(guard);
+        let mut guard = self.versions.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.take_if(|noted| *noted == claim);
         }
     }
 
@@ -320,6 +367,60 @@ mod scope_tests {
         assert_eq!(retained.doc_count, 17);
         assert_eq!(retained.total_doc_length, 91);
         assert_eq!(retained.epoch, StatsClaim::required(4, &[1; 32]).unwrap());
+    }
+
+    /// An answer that was long on its way tells an earlier state than one heard
+    /// since. Another lifetime, or a relay, does not say which came first.
+    #[test]
+    fn an_earlier_version_of_the_same_lifetime_is_not_noted_over_a_later_one() {
+        let version = |lifetime: u8, stats_epoch, names_rows: bool| {
+            let read = TermStatsResponse {
+                stats_epoch,
+                stats_incarnation: vec![lifetime; 32],
+                rows: names_rows.then(|| crate::pb::RowsAsOf {
+                    lifetime: vec![lifetime; 32],
+                    revision: stats_epoch,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            StatsClaim::just_read(&read).unwrap()
+        };
+        let cache = StatsCache::new(1);
+        for (noted, last) in [
+            (version(1, 5, true), version(1, 5, true)),
+            (version(1, 4, true), version(1, 5, true)),
+            (version(1, 6, true), version(1, 6, true)),
+            (version(2, 1, true), version(2, 1, true)),
+            (version(3, 8, false), version(3, 8, false)),
+            (version(3, 7, false), version(3, 7, false)),
+        ] {
+            cache.note_version(0, noted);
+            assert_eq!(cache.last_version(0), Some(last));
+        }
+    }
+
+    #[test]
+    fn statistics_of_an_earlier_version_do_not_replace_the_current_ones() {
+        // A relay names no rows, and its numbers do not say which came first.
+        for (names_rows, last) in [(true, 17), (false, 16)] {
+            let cache = StatsCache::new(1);
+            for (stats_epoch, doc_count) in [(5, 17), (4, 16)] {
+                let read = TermStatsResponse {
+                    stats_epoch,
+                    stats_incarnation: vec![1; 32],
+                    doc_count,
+                    rows: names_rows.then(|| crate::pb::RowsAsOf {
+                        lifetime: vec![1; 32],
+                        documents: doc_count as u32,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                };
+                cache.store(0, &[], &[], &read).unwrap();
+            }
+            assert_eq!(cache.lookup_body(0, &[]).unwrap().doc_count, last);
+        }
     }
 
     #[test]
