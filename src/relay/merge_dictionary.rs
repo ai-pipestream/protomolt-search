@@ -4,8 +4,8 @@ use tonic::Status;
 
 use super::merge_util::add_count;
 
-/// The children's prefix expansions as one dictionary's, see
-/// [`merge_prefix_matches`].
+/// The children's prefix expansions as one dictionary's: the union in byte
+/// order and its size, or a count above the cap and no terms.
 pub fn merge_prefix_expansions(
     cap: u32,
     shares: &[crate::pb::ExpandTermPrefixResponse],

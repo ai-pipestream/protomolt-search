@@ -213,6 +213,13 @@ jobs:
       - name: Clippy, examples included
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      # A link in the public documentation to an item that it doesn't show is a
+      # warning that neither the compiler nor Clippy gives.
+      - name: Public documentation
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --locked --workspace --no-deps
+
       - name: Android and iOS compile gates
         run: scripts/check-mobile.sh
 
