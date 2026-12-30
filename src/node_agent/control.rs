@@ -1,7 +1,7 @@
 //! What the agent asks of the control plane beside its lease: the plan. And the
 //! state of a shard as the plane is to hear it.
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Request;
 
 use crate::pb::cluster_control_client::ClusterControlClient;

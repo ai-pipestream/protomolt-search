@@ -13,7 +13,7 @@ use crate::pb::{
 use crate::snapshot_repository::{self as repo, RepositoryManifest};
 
 /// A channel to a node under the process-wide client TLS material.
-async fn node_client(addr: &str) -> Result<NodeServiceClient<tonic::transport::Channel>, Status> {
+async fn node_client(addr: &str) -> Result<NodeServiceClient<crate::http2::Channel>, Status> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|e| Status::unavailable(format!("node at {addr}: {e}")))?

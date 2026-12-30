@@ -11,16 +11,21 @@ use std::time::Duration;
 
 use pipestream_search::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
-use pipestream_search::http2::Keepalive;
+use pipestream_search::http2::{dialing, Keepalive};
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::node_agent::{NodeAgent, NodeAgentConfig};
+use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
-use pipestream_search::pb::ClusterHealthRequest;
+use pipestream_search::pb::{ClusterHealthRequest, HealthRequest};
 use pipestream_search::replication::{sync_once_within, ReplicaCursor};
-use pipestream_search::security::{install_client_tls, ClientTls, ServerTls};
+use pipestream_search::security::{
+    apply_client_tls, install_client_tls, process_client_tls, ClientTls, ServerTls,
+};
 use pipestream_search::snapshot::export_snapshot;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
 use tonic::transport::server::Router;
+use tonic::transport::Endpoint;
 
 #[path = "common/dir.rs"]
 mod dir;
@@ -218,4 +223,30 @@ async fn a_request_for_an_image_ends() {
     image
         .expect("the call waits for the dead handshake for good")
         .unwrap_err();
+}
+
+/// One dial decides over all calls that wait for it. If each had one of its own, the last
+/// of them would wait for ten.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn calls_that_wait_for_one_handshake_end_together() {
+    const SILENT: usize = 100;
+    let (gate, _dir) = gated_node("silent-tls-together").await;
+    gate.silent.store(SILENT, Ordering::SeqCst);
+    let endpoint = Endpoint::from_shared(gate.addr.clone()).unwrap();
+    let endpoint = apply_client_tls(endpoint, process_client_tls()).unwrap();
+    let client = NodeServiceClient::new(dialing(endpoint, KEEPALIVE.timeout));
+    let mut calls = JoinSet::new();
+    for _ in 0..10 {
+        let mut client = client.clone();
+        calls.spawn(async move { client.health(HealthRequest {}).await });
+    }
+    let ended = tokio::time::timeout(LONG, calls.join_all()).await;
+    for answer in ended.expect("the calls wait for the dead handshake for good") {
+        assert_eq!(answer.unwrap_err().code(), tonic::Code::Unavailable);
+    }
+    // The second dial begins before the other calls hear of the first.
+    let dials = SILENT - gate.silent.load(Ordering::SeqCst);
+    assert!(dials <= 2, "{dials} dials");
+    gate.silent.store(0, Ordering::SeqCst);
+    client.clone().health(HealthRequest {}).await.unwrap();
 }

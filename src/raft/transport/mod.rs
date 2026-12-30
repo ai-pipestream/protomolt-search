@@ -34,6 +34,7 @@ use super::types::{
     stored_membership_from_proto, stored_membership_to_proto, vote_from_proto, vote_to_proto,
     ControlRaft, NodeId,
 };
+use crate::http2::Channel;
 use crate::pb::storage::{
     raft_append_entries_response::Outcome as AppendOutcome,
     raft_install_snapshot_response::Outcome as InstallOutcome,
@@ -61,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status};
 
 pub const PROTOCOL_VERSION: u32 = 1;

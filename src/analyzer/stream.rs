@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Status;
 #[cfg(feature = "net")]
 use tonic::Streaming;

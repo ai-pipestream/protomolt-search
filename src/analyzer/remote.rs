@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Status;
 use turbo_client::proto::result::analysis_service_client::AnalysisServiceClient;
 use turbo_client::proto::result::{

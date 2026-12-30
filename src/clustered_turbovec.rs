@@ -23,10 +23,11 @@ mod imp {
     use std::pin::Pin;
     use std::sync::Arc;
 
+    use crate::http2::Channel;
     use tokio::sync::watch;
     use tokio_stream::wrappers::WatchStream;
     use tokio_stream::{Stream, StreamExt};
-    use tonic::transport::{Channel, Endpoint};
+    use tonic::transport::Endpoint;
     use tonic::{Request, Status};
     use turbovec_grpc::proto::coordinator_client::CoordinatorClient;
     use turbovec_grpc::proto::coordinator_server::Coordinator;

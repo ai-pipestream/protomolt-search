@@ -5,7 +5,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use tonic::transport::{Channel, Endpoint};
+use crate::http2::Channel;
+use tonic::transport::Endpoint;
 use tonic::Status;
 
 use super::embed::parse_embed_endpoint;
@@ -155,7 +156,7 @@ pub(super) fn channel(config: &turbo_client::RemoteEndpointConfig) -> Result<Cha
     if let Some(channel) = channels.get(config) {
         return Ok(channel.clone());
     }
-    let endpoint = Channel::from_shared(config.endpoint.clone()).map_err(|error| {
+    let endpoint = Endpoint::from_shared(config.endpoint.clone()).map_err(|error| {
         Status::invalid_argument(format!(
             "bad analysis address {:?}: {error}",
             config.endpoint

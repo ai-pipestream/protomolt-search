@@ -40,9 +40,9 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+use crate::http2::Channel;
 use serde::{Deserialize, Serialize};
 use tonic::service::interceptor::InterceptedService;
-use tonic::transport::Channel;
 
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{HealthRequest, HealthResponse, ShardIdentity};

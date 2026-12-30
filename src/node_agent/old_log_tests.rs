@@ -6,7 +6,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use super::closed_tests::over;
 use super::lifecycle_tests::channel_to;

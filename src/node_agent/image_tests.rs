@@ -5,9 +5,9 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
+use crate::http2::Channel;
 use tonic::codegen::{http, Service};
 use tonic::server::NamedService;
-use tonic::transport::Channel;
 
 use super::*;
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
@@ -447,7 +447,10 @@ async fn no_image_goes_over_a_ready_copy_once_the_plane_wants_another() {
 async fn no_image_goes_over_a_ready_copy_that_the_plane_says_nothing_about() {
     let scene = Scene::new("no-answer", |_| async { unreachable!() }).await;
     let plan = scene.plan().await;
-    let nobody = Channel::from_static("http://127.0.0.1:1").connect_lazy();
+    let nobody = crate::http2::dialing(
+        tonic::transport::Endpoint::from_static("http://127.0.0.1:1"),
+        crate::http2::Keepalive::default().timeout,
+    );
     *scene.b.inner.control.lock().unwrap() = Some(ClusterControlClient::new(nobody));
     let before = scene.b.placed("s0").unwrap();
     let failed = scene.b.execute_copy(&plan.actions[0], &plan).await;

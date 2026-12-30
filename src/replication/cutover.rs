@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use crate::config::{ShardMap, ShardMapShard};
 use crate::pb::search_service_client::SearchServiceClient;

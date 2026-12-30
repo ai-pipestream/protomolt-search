@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::{Request, Status};
 use turbo_client::proto::grpc_inference_service_client::GrpcInferenceServiceClient;
 use turbo_client::proto::infer_parameter::ParameterChoice;
