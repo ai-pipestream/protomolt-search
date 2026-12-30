@@ -111,6 +111,62 @@ async fn does_without(relay: bool) {
     }
 }
 
+/// A shard that says nothing at the pin is asked nothing more: each call would
+/// wait for it anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_ruled_out_shard_is_waited_for_once() {
+    waited_for_once(false).await;
+}
+
+/// Beside a relay, which names no rows, a query reads the versions again at its
+/// end and checks the counts it remembers. Neither waits for the shard anew.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_silent_ruled_out_shard_is_waited_for_once_beside_a_relay() {
+    waited_for_once(true).await;
+}
+
+async fn waited_for_once(beside_a_relay: bool) {
+    let fleet = sorted_fleet().await;
+    let mut links = fleet.links.clone();
+    if beside_a_relay {
+        links[1] = relayed(&links[1]).await;
+    }
+    let later = || {
+        let rpcs = [
+            "AggregateShard",
+            "QuantileCounts",
+            "VectorRescore",
+            "Bm25Rescore",
+            "ResolveParents",
+            "FetchValues",
+        ];
+        rpcs.map(|rpc| fleet.faults[0].calls(rpc))
+    };
+    let check = Duration::from_millis(500);
+    let mut needed = 0;
+    for (name, query) in shapes() {
+        let limits = FanoutLimits {
+            version_check_timeout: check,
+            ..Default::default()
+        };
+        let service = placed_over(&links).with_limits(limits);
+        let before = later();
+        let whole = answer(&service, &query).await.expect(name);
+        needed += usize::from(later() != before);
+        fleet.faults[0].freeze();
+        let (before, asked) = (later(), std::time::Instant::now());
+        let found = answer(&service, &query).await.expect(name);
+        assert_eq!(found, whole, "{name}");
+        assert_eq!(later(), before, "{name}");
+        assert!(asked.elapsed() < check * 2, "{name}: {:?}", asked.elapsed());
+        fleet.faults[0].heal();
+    }
+    assert!(
+        needed > 10,
+        "{needed} shapes ask the shard once it is heard"
+    );
+}
+
 /// What a ruled-out shard is still needed for, and a shard that is wanted.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_query_that_needs_the_shard_that_is_down_is_refused() {
@@ -250,6 +306,56 @@ async fn a_ruled_out_shard_that_restarted_and_is_late_does_not_refuse_a_query() 
         tokio::time::sleep(LATE).await;
     }
     assert!(refused.len() < 2, "refused again and again: {refused:?}");
+}
+
+/// Only the ruled-out shard has a column that the query names, and it tells its
+/// version late. It is asked for the column all the same: no other shard can say
+/// that it is not misspelled.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_shard_is_asked_for_a_column_that_no_other_has() {
+    let fleet = sorted_fleet().await;
+    let other = node_with(0, None, &["size", "only"]).await;
+    let odd = (0..ROWS as u64).filter(|row| row % 2 == 1);
+    delete(&other, odd.collect()).await;
+    fleet.faults[0].restart_as(other.as_ref().clone());
+    let facets = AggregateRequest {
+        aggregations: vec![Aggregation {
+            name: "sum".into(),
+            expression: "only".into(),
+            op: AggregateOp::Sum as i32,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let value = NamedProjection {
+        name: "only".into(),
+        expression: "only".into(),
+    };
+    let of_only = |change: &dyn Fn(&mut QueryRequest)| {
+        let mut query = of(vectors());
+        query.selection_k = 0;
+        change(&mut query);
+        of_blue(query)
+    };
+    let queries = [
+        (
+            "a sum",
+            of_only(&|query| query.aggregate = Some(facets.clone())),
+        ),
+        (
+            "a value",
+            of_only(&|query| query.projections = vec![value.clone()]),
+        ),
+    ];
+    for (name, query) in queries {
+        let service = placed_over(&fleet.links);
+        let whole = answer(&service, &query).await.expect(name);
+        fleet.faults[0].slow_start("TermStats", LATE);
+        for _ in 0..3 {
+            assert_eq!(answer(&service, &query).await.expect(name), whole, "{name}");
+        }
+        fleet.faults[0].heal();
+    }
 }
 
 /// A shard whose rows the query wants is waited for, never read as remembered.

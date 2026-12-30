@@ -1,5 +1,6 @@
 //! Query revisions, progress delivery, and stream completion.
 
+mod one_version;
 mod read_versions;
 mod remembered;
 mod revision;

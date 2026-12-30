@@ -23,7 +23,7 @@ use crate::stats_identity::StatsClaim;
 use crate::visibility::VisibilityScope;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tonic::Status;
 
 /// One field's share of the stats on one node (the named-field channel
@@ -39,6 +39,7 @@ struct FieldShare {
 }
 
 /// One node's cached share, valid at `epoch`.
+#[derive(Clone)]
 struct NodeShare {
     epoch: StatsClaim,
     doc_count: u64,
@@ -51,6 +52,69 @@ struct NodeShare {
     /// Named-field channel, by field name.
     fields: HashMap<String, FieldShare>,
     visibility_columns_known: Vec<bool>,
+}
+
+impl NodeShare {
+    fn body(&self, terms: &[String]) -> Option<BodyShare> {
+        let dfs = terms
+            .iter()
+            .map(|t| self.body_dfs.get(t).copied())
+            .collect::<Option<Vec<u32>>>()?;
+        Some(BodyShare {
+            epoch: self.epoch,
+            doc_count: self.doc_count,
+            total_doc_length: self.body_total_len,
+            dfs,
+            visibility_columns_known: self.visibility_columns_known.clone(),
+        })
+    }
+
+    fn fused(&self, fields: &[crate::pb::FieldTerms]) -> Option<FusedShare> {
+        let mut out = Vec::with_capacity(fields.len());
+        for ft in fields {
+            let fs = self.fields.get(&ft.field)?;
+            let dfs = ft
+                .terms
+                .iter()
+                .map(|t| fs.dfs.get(t).copied())
+                .collect::<Option<Vec<u32>>>()?;
+            out.push(FusedFieldShare {
+                total_doc_length: fs.total_len,
+                known: fs.known,
+                positions: fs.positions,
+                dfs,
+            });
+        }
+        Some(FusedShare {
+            epoch: self.epoch,
+            doc_count: self.doc_count,
+            fields: out,
+            visibility_columns_known: self.visibility_columns_known.clone(),
+        })
+    }
+}
+
+/// The counts one node gave at one version, kept for a request whatever the
+/// cache learns meanwhile.
+#[derive(Clone)]
+pub(crate) struct HeldCounts(HashMap<VisibilityScope, Arc<NodeShare>>);
+
+impl HeldCounts {
+    pub(crate) fn claim(&self) -> Option<StatsClaim> {
+        self.0.values().next().map(|share| share.epoch)
+    }
+
+    pub(crate) fn body(&self, terms: &[String], scope: &VisibilityScope) -> Option<BodyShare> {
+        self.0.get(scope)?.body(terms)
+    }
+
+    pub(crate) fn fused(
+        &self,
+        fields: &[crate::pb::FieldTerms],
+        scope: &VisibilityScope,
+    ) -> Option<FusedShare> {
+        self.0.get(scope)?.fused(fields)
+    }
 }
 
 /// A body-channel lookup or fetch result for one node, everything a
@@ -98,7 +162,7 @@ const MAX_SCOPES_PER_NODE: usize = 32;
 
 /// The cache: bounded visibility scopes per node, in shard order.
 pub struct StatsCache {
-    nodes: Mutex<Vec<HashMap<VisibilityScope, NodeShare>>>,
+    nodes: Mutex<Vec<HashMap<VisibilityScope, Arc<NodeShare>>>>,
     /// The version last read of each node, whether or not statistics came
     /// with it.
     versions: Mutex<Vec<Option<StatsClaim>>>,
@@ -121,6 +185,12 @@ impl StatsCache {
     pub fn claim(&self, node: usize) -> Option<StatsClaim> {
         let guard = self.nodes.lock().expect("stats cache lock poisoned");
         guard.get(node)?.values().next().map(|share| share.epoch)
+    }
+
+    /// The counts held of this node, to keep.
+    pub(crate) fn held(&self, node: usize) -> HeldCounts {
+        let guard = self.nodes.lock().expect("stats cache lock poisoned");
+        HeldCounts(guard.get(node).cloned().unwrap_or_default())
     }
 
     /// Note that `node` was at `version`, unless a later one is noted.
@@ -154,18 +224,7 @@ impl StatsCache {
         scope: &VisibilityScope,
     ) -> Option<BodyShare> {
         let guard = self.nodes.lock().expect("stats cache lock poisoned");
-        let share = guard.get(node)?.get(scope)?;
-        let dfs = terms
-            .iter()
-            .map(|t| share.body_dfs.get(t).copied())
-            .collect::<Option<Vec<u32>>>()?;
-        Some(BodyShare {
-            epoch: share.epoch,
-            doc_count: share.doc_count,
-            total_doc_length: share.body_total_len,
-            dfs,
-            visibility_columns_known: share.visibility_columns_known.clone(),
-        })
+        guard.get(node)?.get(scope)?.body(terms)
     }
 
     /// Fused-channel lookup under `scope`: `Some` only when every requested
@@ -177,28 +236,7 @@ impl StatsCache {
         scope: &VisibilityScope,
     ) -> Option<FusedShare> {
         let guard = self.nodes.lock().expect("stats cache lock poisoned");
-        let share = guard.get(node)?.get(scope)?;
-        let mut out = Vec::with_capacity(fields.len());
-        for ft in fields {
-            let fs = share.fields.get(&ft.field)?;
-            let dfs = ft
-                .terms
-                .iter()
-                .map(|t| fs.dfs.get(t).copied())
-                .collect::<Option<Vec<u32>>>()?;
-            out.push(FusedFieldShare {
-                total_doc_length: fs.total_len,
-                known: fs.known,
-                positions: fs.positions,
-                dfs,
-            });
-        }
-        Some(FusedShare {
-            epoch: share.epoch,
-            doc_count: share.doc_count,
-            fields: out,
-            visibility_columns_known: share.visibility_columns_known.clone(),
-        })
+        guard.get(node)?.get(scope)?.fused(fields)
     }
 
     /// Record an unrestricted `TermStats` response. Same epoch and view:
@@ -255,14 +293,18 @@ impl StatsCache {
         {
             slot.clear();
         }
-        let share = slot.entry(scope.clone()).or_insert_with(|| NodeShare {
-            epoch: claim,
-            doc_count: 0,
-            body_total_len: 0,
-            body_dfs: HashMap::new(),
-            fields: HashMap::new(),
-            visibility_columns_known: resp.visibility_columns_known.clone(),
+        let share = slot.entry(scope.clone()).or_insert_with(|| {
+            Arc::new(NodeShare {
+                epoch: claim,
+                doc_count: 0,
+                body_total_len: 0,
+                body_dfs: HashMap::new(),
+                fields: HashMap::new(),
+                visibility_columns_known: resp.visibility_columns_known.clone(),
+            })
         });
+        // Copied only while a request holds it.
+        let share = Arc::make_mut(share);
         share.doc_count = resp.doc_count;
         share.body_total_len = resp.total_doc_length;
         if share.body_dfs.len() + terms.len() > MAX_TERMS_PER_CHANNEL {
@@ -299,14 +341,27 @@ impl StatsCache {
     /// turned out to have moved on. The next request that wants its version
     /// then waits for it.
     pub(crate) fn outdated(&self, node: usize, claim: StatsClaim) {
-        let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
-        if let Some(slot) = guard.get_mut(node) {
-            slot.retain(|_, share| share.epoch != claim);
-        }
-        drop(guard);
+        self.replace(node, claim, None);
+    }
+
+    /// Forget `claim` of `node`, as [`Self::outdated`] does, for `now`, which a
+    /// read made while `claim` was held told late. A version noted since is
+    /// kept: `now` may be older, and after a compaction neither says so.
+    pub(crate) fn told_late(&self, node: usize, claim: StatsClaim, now: StatsClaim) {
+        self.replace(node, claim, Some(now));
+    }
+
+    /// The counts go last: whoever finds none then finds `now`.
+    fn replace(&self, node: usize, claim: StatsClaim, now: Option<StatsClaim>) {
         let mut guard = self.versions.lock().expect("stats cache lock poisoned");
         if let Some(slot) = guard.get_mut(node) {
             slot.take_if(|noted| *noted == claim);
+            *slot = slot.or(now);
+        }
+        drop(guard);
+        let mut guard = self.nodes.lock().expect("stats cache lock poisoned");
+        if let Some(slot) = guard.get_mut(node) {
+            slot.retain(|_, share| share.epoch != claim);
         }
     }
 
@@ -397,6 +452,24 @@ mod scope_tests {
         ] {
             cache.note_version(0, noted);
             assert_eq!(cache.last_version(0), Some(last));
+        }
+    }
+
+    /// A compaction gives the shard another lifetime, so an answer from before
+    /// it does not tell that it is the older one.
+    #[test]
+    fn a_version_told_late_is_noted_in_place_of_the_one_it_was_asked_against() {
+        let version = |lifetime: u8, epoch| StatsClaim::required(epoch, &[lifetime; 32]).unwrap();
+        let (asked, before, compacted) = (version(1, 4), version(1, 5), version(2, 1));
+        let cache = StatsCache::new(1);
+        for (noted, last) in [
+            (Some(asked), before),
+            (Some(compacted), compacted),
+            (None, before),
+        ] {
+            cache.versions.lock().unwrap()[0] = noted;
+            cache.told_late(0, asked, before);
+            assert_eq!(cache.last_version(0), Some(last), "{noted:?}");
         }
     }
 
