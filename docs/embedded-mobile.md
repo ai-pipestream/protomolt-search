@@ -358,7 +358,7 @@ The standalone `sidecars/route-cost` crate is now explicitly excluded from the
 root workspace, matching its manifest's ownership comment. Its independent
 lockfile was also refreshed to Arrow/Parquet 59.3 and all compatible versions,
 and its test suite was run under that lock. Forgejo and the mobile packaging
-workflow use Rust 1.98.0. Their checkout and artifact actions are on the current
+workflow use Rust 1.101.0. Their checkout and artifact actions are on the current
 v7 lines and are pinned by full commit SHA rather than mutable tags. Android
 packaging pins stable NDK r29; the device harness pins Gradle 9.6.1 by checked
 wrapper checksum, AGP 9.2.0, API 37, and protobuf 4.36.1.

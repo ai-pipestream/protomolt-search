@@ -61,7 +61,7 @@ impl Held {
         #[cfg(test)]
         if let Some(left) = &self.looks_left {
             use std::sync::atomic::Ordering::SeqCst;
-            let look = left.fetch_update(SeqCst, SeqCst, |left| left.checked_sub(1));
+            let look = left.try_update(SeqCst, SeqCst, |left| left.checked_sub(1));
             return look.is_err();
         }
         self.ends <= now
