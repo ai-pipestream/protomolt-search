@@ -287,7 +287,7 @@ of the search can't go on with the other one. `Search`, `Bm25Search`,
 `PhraseSearch`, `HybridSearch` and `Query` then run a second time as a whole, with the other copy of each shard
 that failed. Nothing of the first run is kept, so no answer mixes two copies.
 
-- It happens once. A second run that fails too ends the search: with the first
+- It happens once, except for two relays that both lack a shard (below). A second run that fails too ends the search: with the first
   run's partial answer if it had one, and otherwise with its error, which names
   both failures. When the second run hears every shard and refuses the request
   as invalid, that is the error.
@@ -309,10 +309,14 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   failed, when the relay has a replica. The search starts over there, and the
   answer that more shards stand behind in full is returned. Until that shard is back, every
   such search runs twice.
-- When both copies are relays that lack a shard below them, the second run takes
-  what one of them has, so the answer lacks that shard alone. Two relays over the
-  same shards are such a pair. A relay asked for a whole answer says with the
-  reason `relay-lacks-a-child` (`psearch-refusal-reason`) that it could give a part.
+- When both copies are relays that lack shards below them, the answer has what the
+  one with more shards left has. Two relays over the same shards are such a pair. A
+  relay asked for a whole answer refuses with the reason `relay-lacks-a-child`
+  (`psearch-refusal-reason`) and says in `psearch-shards-left` for how many shards
+  it could answer. One with none left gives no reason. To count them it waits for
+  its other nodes as long as a version check may take. When the other copy was
+  asked for a whole answer too and refused, a third run takes the part of the
+  better one, unless an earlier run's answer has it already.
 - The query timeout covers both runs. The second one gets what the first left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,

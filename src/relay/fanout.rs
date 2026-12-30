@@ -50,7 +50,7 @@ impl Opened {
 
 /// One request per child (`None` asks that child nothing), the answers
 /// paired with their child index in child order; a child's error is
-/// named by child and address.
+/// named by child and address, and says what the relay has left without it.
 pub(super) async fn fan_out<Req, Resp, F, Fut>(
     frozen: &CoordinatorServiceImpl,
     children: &[String],
@@ -91,8 +91,13 @@ where
     for (shard, task) in tasks {
         let share = task
             .await
-            .map_err(|e| Status::internal(format!("relay {route} task: {e}")))??;
-        out.push((shard, share));
+            .map_err(|e| Status::internal(format!("relay {route} task: {e}")))?;
+        match share {
+            Ok(share) => out.push((shard, share)),
+            Err(error) => {
+                return Err(super::shards_left::without_children(frozen, &[shard], error).await)
+            }
+        }
     }
     Ok(out)
 }

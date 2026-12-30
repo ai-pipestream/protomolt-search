@@ -19,8 +19,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, kept_row_needs, lacks_rows, lost_shard_failure,
-    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, kept_row_needs, lacks_a_child_status, lacks_rows,
+    lost_shard_failure, may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -364,6 +364,7 @@ impl RequestScope {
             });
         }
         state.copies.failed(loss.shard, loss.target, loss.error);
+        state.copies.lost(loss.shard);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
@@ -384,10 +385,9 @@ impl RequestScope {
         });
     }
 
-    /// Record a shard that answered a stage. Another copy of a relay may have what this
-    /// one went on without. A relay that went on without
-    /// shards below it has answered, but not in full: its statistic is WARN,
-    /// and only a full answer of the primary sees the primary well.
+    /// Record a shard that answered a stage. A relay that went on without shards below
+    /// it has answered, but not in full: its statistic is WARN, and only a full answer
+    /// of the primary sees the primary well. Its other copy may have what it lacks.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
         let mut state = self.state();
         let whole = state.coming_back[answer.shard].is_none()
@@ -396,8 +396,9 @@ impl RequestScope {
             });
         let by_primary = self.primaries[answer.shard] == answer.target;
         if let Some(lost) = state.loss_below(answer.shard) {
-            let error = Status::unavailable(lost.detail.clone());
-            state.copies.failed(answer.shard, answer.target, &error);
+            let left = state.below[answer.shard].map_or(0, |below| below.shards_complete);
+            let error = lacks_a_child_status(Status::unavailable(&lost.detail), left);
+            state.copies.gave_a_part(answer.shard, answer.target, error);
         }
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;

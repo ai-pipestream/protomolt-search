@@ -69,30 +69,46 @@ impl By {
     }
 }
 
-/// The answer has the rows of the child that is left, also when the coordinator never
-/// heard how many shards that relay stands for.
+/// The children that the relay and its copy lack, and those that are in the answer:
+/// what the one that has more still has.
+const LOST: [(&[usize], &[usize], &[usize]); 6] = [
+    (&[2, 3], &[2, 3], &[0, 1, 4]),
+    (&[2], &[2, 3, 4], &[0, 1, 3, 4]),
+    (&[2, 3, 4], &[2], &[0, 1, 3, 4]),
+    (&[2], &[3, 4], &[0, 1, 3, 4]),
+    (&[2, 3], &[4], &[0, 1, 2, 3]),
+    (&[2], &[3], &[0, 1, 3, 4]),
+];
+
+/// Both copies of a relay lack children, and the answer has the rows of all that the
+/// better one has left, also when the coordinator never heard how many shards the relay
+/// stands for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_child_that_both_copies_of_a_relay_still_have_is_in_the_answer() {
+async fn of_two_relays_that_lack_children_the_one_with_more_left_is_in_the_answer() {
     let vectors = unit_vectors(4 * SHARDS, DIM, 0x510_0399);
-    let faults: [Faults; SHARDS] = Default::default();
+    let copies: [[Faults; SHARDS]; 2] = Default::default();
     let mut nodes = Vec::new();
-    for (index, faults) in faults.iter().enumerate() {
+    for index in 0..SHARDS {
         let node = shard(4 * index, &[2000, 2001, 2002, 2003], &["year"], &vectors);
-        nodes.push(serve_faulty(node, faults.clone()).await);
+        for faults in &copies {
+            nodes.push(serve_faulty(node.clone(), faults[index].clone()).await);
+        }
     }
-    let addrs: Vec<String> = nodes.iter().map(|(addr, _)| addr.clone()).collect();
+    let addrs = |copy: usize| nodes.iter().skip(copy).step_by(2).map(|(addr, _)| addr);
     let partial = |over: CoordinatorServiceImpl| {
         let limits = FanoutLimits::default();
         over.with_limits(limits).with_allow_partial_results(true)
     };
-    let relay = |of: &[String]| start_relay_over(partial(CoordinatorServiceImpl::new(of.to_vec())));
-    let (first, _, _first) = relay(&addrs[..2]).await;
-    let (last, _, _last) = relay(&addrs[2..]).await;
-    let (copy, _, _copy) = relay(&addrs[2..]).await;
+    let relay = |of: Vec<String>| start_relay_over(partial(CoordinatorServiceImpl::new(of)));
+    let (first, _, _first) = relay(addrs(0).take(2).cloned().collect()).await;
+    let (last, _, _last) = relay(addrs(0).skip(2).cloned().collect()).await;
+    let (copy, _, _copy) = relay(addrs(1).skip(2).cloned().collect()).await;
+    let heal = || copies.iter().flatten().for_each(Faults::heal);
+    let mut wrong = Vec::new();
     for by in [By::Vector, By::Words, By::Both] {
-        for stream in [false, true] {
-            for heard in [false, true] {
-                let case = format!("{by:?}, stream {stream}, heard from before: {heard}");
+        for (stream, heard) in [(false, false), (false, true), (true, false), (true, true)] {
+            for (one, other, left) in LOST {
+                let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
                 let over = partial(over(vec![first.clone(), last.clone()], stream))
                     .with_bm25_stream(stream)
                     .with_replicas(vec![None, Some(copy.clone())]);
@@ -100,14 +116,21 @@ async fn the_child_that_both_copies_of_a_relay_still_have_is_in_the_answer() {
                     let whole = by.ask(&over, &vectors).await.expect(&case);
                     assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
                 }
-                for faults in &faults[2..4] {
-                    faults.take_down(Code::Unavailable);
+                for (faults, lost) in copies.iter().zip([one, other]) {
+                    let lost = lost.iter().map(|shard| &faults[*shard]);
+                    lost.for_each(|faults| faults.take_down(Code::Unavailable));
                 }
                 let answer = by.ask(&over, &vectors).await;
-                faults.iter().for_each(Faults::heal);
-                let left = (0..8).chain(16..20).collect();
-                assert_eq!(answer.expect(&case), (left, (3, 2)), "{case}");
+                heal();
+                let rows = left.iter().map(|shard| 4 * *shard as u64);
+                let rows = rows.flat_map(|first| first..first + 4).collect();
+                let count = left.len() as u32;
+                let expected = (rows, (count, SHARDS as u32 - count));
+                if !answer.as_ref().is_ok_and(|answer| *answer == expected) {
+                    wrong.push(format!("{case}: {answer:?}"));
+                }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}: {wrong:#?}", wrong.len());
 }

@@ -5,7 +5,8 @@
 mod both_copies;
 pub use both_copies::both_failed;
 pub(crate) use both_copies::{
-    copy_that_lacks_a_child, is_of_both_copies, lacks_a_child_status, ShardCopy,
+    copy_with_shards_left, is_of_both_copies, lacks_a_child_status, may_lack_a_child, shards_left,
+    ShardCopy,
 };
 
 use tonic::{Code, Status};

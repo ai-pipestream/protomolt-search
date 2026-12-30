@@ -342,3 +342,38 @@ async fn a_relay_gives_both_legs_without_a_child_and_says_so() {
     assert_eq!(rows(&strict), [8, 8]);
     assert!(strict.coverage.is_none() && strict.issues.is_empty());
 }
+
+/// A shard that stays silent when it is asked to describe its vectors has used up its
+/// time: it alone is lost and nothing waits for it again, behind a relay as well as
+/// without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_silent_to_the_backend_read_costs_only_itself() {
+    let it = shards().await;
+    let below = partial(CoordinatorServiceImpl::new(it.addrs.clone()));
+    let (relay, _, _relay) = start_relay_over(below).await;
+    for targets in [it.addrs.clone(), vec![relay]] {
+        for mode in MODES {
+            let over = partial(over(targets.clone(), true));
+            it.faults[1].hang("GetVectorBackend");
+            let asked = || it.faults[1].calls("GetVectorBackend");
+            let before = asked();
+            let answer = ask(&over, (&it.vectors, "", mode)).await;
+            let after = asked();
+            it.faults[1].heal();
+            let case = format!("{mode:?} over {targets:?}");
+            assert_eq!(after - before, 1, "{case}: calls that waited for it");
+            let (rows, shards, lost) = answer.expect(&case);
+            assert_eq!(
+                (shards, lost),
+                ((2, 1), vec![it.addrs[1].clone()]),
+                "{case}"
+            );
+            assert!(rows.iter().any(|(id, _)| *id < 4), "{case}: {rows:?}");
+            assert!(rows.iter().any(|(id, _)| *id >= 8), "{case}: {rows:?}");
+            assert!(
+                rows.iter().all(|(id, _)| !(4..8).contains(id)),
+                "{case}: {rows:?}"
+            );
+        }
+    }
+}
