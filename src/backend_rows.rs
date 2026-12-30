@@ -26,7 +26,7 @@ pub(crate) fn out_of_date_status(why: impl std::fmt::Display) -> Status {
     Status::with_metadata(tonic::Code::FailedPrecondition, message, metadata)
 }
 
-/// Whether `status` is [`out_of_date_status`], a relay's report of it included.
+/// Whether `status` is `out_of_date_status`, a relay's report of it included.
 pub fn is_out_of_date(status: &Status) -> bool {
     let reason = status.metadata().get(REFUSAL_REASON_HEADER);
     status.code() == tonic::Code::FailedPrecondition

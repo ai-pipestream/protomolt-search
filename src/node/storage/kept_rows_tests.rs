@@ -3,7 +3,7 @@
 use super::wal_clock::delete_row;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
-use crate::node::WriteMemory;
+use crate::node::{Closing, WriteMemory};
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{AddVectorsRequest, CompactShardRequest, GetVectorBackendRequest, HealthRequest};
 use crate::snapshot_repository::RepositoryManifest;
@@ -100,6 +100,21 @@ async fn no_write_goes_before_the_rows() {
     node.rows_restored().await.unwrap();
     delete_row(&node, 1);
     assert_eq!(served_texts(&node), ["sealed0 common", "kept1 common"]);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// One of the rows can lack its vector, and nobody could bring that to a shard
+/// that is closed for a move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_that_moves_is_not_closed_before_its_rows_are_back() {
+    let (config, node) = shard_with_kept_rows("kept-move").await;
+    let close = || node.close_after_open_rows("it moves");
+    assert_eq!(close(), Closing::WaitsForItsRows);
+    assert_eq!(node.ingest_fence(), None);
+    node.rows_restored().await.unwrap();
+    assert_eq!(close(), Closing::Closed);
+    assert_eq!(node.fence_of_clients().as_deref(), Some("it moves"));
     drop(node);
     remove_shard(&config);
 }

@@ -264,12 +264,13 @@ async fn term_stats_through_a_relay_equal_the_flat_sum_and_the_token_translates(
     );
 }
 
-/// Each child holds a version of its own rows, so a scan that names one is
+/// Each child holds a version of its own rows, so a call that names one is
 /// refused by the relay it reaches and never answered from newer rows.
 #[tokio::test]
-async fn a_scan_as_of_a_version_is_refused_by_name() {
+async fn a_call_as_of_a_version_is_refused_by_name() {
     use pipestream_search::pb::{
-        search_shard_request, RowsAsOf, SearchShardRequest, StartShardSearch,
+        search_shard_request, Bm25RescoreRequest, RowsAsOf, SearchShardRequest, ShardLegsRequest,
+        StartShardSearch,
     };
     let (addr, _relay, _server) = start_relay(vec!["http://127.0.0.1:9".into()]).await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -295,7 +296,17 @@ async fn a_scan_as_of_a_version_is_refused_by_name() {
         Ok(answer) => answer.into_inner().message().await.err(),
         Err(refused) => Some(refused),
     };
-    for refused in [shard, stream] {
+    let legs = client.shard_legs(ShardLegsRequest {
+        as_of: Some(RowsAsOf::default()),
+        ..Default::default()
+    });
+    let legs = legs.await.err();
+    let rescore = client.bm25_rescore(Bm25RescoreRequest {
+        as_of: Some(RowsAsOf::default()),
+        ..Default::default()
+    });
+    let rescore = rescore.await.err();
+    for refused in [shard, stream, legs, rescore] {
         let refused = refused.expect("a relay names no rows");
         assert_eq!(refused.code(), tonic::Code::Unimplemented, "{refused}");
         assert!(refused.message().contains("as_of"), "{refused}");

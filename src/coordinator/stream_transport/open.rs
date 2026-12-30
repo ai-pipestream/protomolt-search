@@ -180,8 +180,8 @@ impl CoordinatorServiceImpl {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
         self.check_vector_scan(query.filters, query.collapse_parents)?;
-        let admission = self.vector_read_barrier()?;
-        check_open_mask(n_nodes, admission.is_some(), mask)?;
+        let admission = self.vector_read_barrier(mask)?;
+        check_open_mask(n_nodes, self.scoped_vector_scan(), mask)?;
         let terms = self.fanout_terms();
         let receipt_by = terms.deadline();
         let udp_socket = self.floor_socket().cloned();

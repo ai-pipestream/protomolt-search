@@ -28,6 +28,7 @@ pub(super) struct Floors {
     pub(super) floor_min_interval_ms: u64,
     pub(super) shard_timeout_ms: u32,
     pub(super) query_timeout_ms: u32,
+    pub(super) version_check_timeout_ms: u32,
     pub(super) allow_partial_results: bool,
     pub(super) hedge_delay_ms: u64,
 }
@@ -83,6 +84,7 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             "--floor-delta must be finite and >= 0, got {floor_delta}"
         ));
     }
+    let safety = crate::coordinator::DEFAULT_SAFETY_TIMEOUT;
     Ok(Floors {
         floor_delta,
         floor_warmup_chunks: o.value_or("floor-warmup-chunks", file.floor_warmup_chunks, 0)?,
@@ -91,17 +93,27 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             file.floor_min_interval_ms,
             0,
         )?,
-        shard_timeout_ms: safety_timeout(o, "shard-timeout-ms", file.shard_timeout_ms)?,
-        query_timeout_ms: safety_timeout(o, "query-timeout-ms", file.query_timeout_ms)?,
+        shard_timeout_ms: timeout(o, "shard-timeout-ms", file.shard_timeout_ms, safety)?,
+        query_timeout_ms: timeout(o, "query-timeout-ms", file.query_timeout_ms, safety)?,
+        version_check_timeout_ms: timeout(
+            o,
+            "version-check-timeout-ms",
+            file.version_check_timeout_ms,
+            crate::version_check::DEFAULT_VERSION_CHECK_TIMEOUT,
+        )?,
         allow_partial_results: o.switch("allow-partial-results", file.allow_partial_results, true),
         hedge_delay_ms: o.value_or("hedge-delay-ms", file.hedge_delay_ms, 0)?,
     })
 }
 
-/// A safety timeout in milliseconds, within what a request may itself ask.
-fn safety_timeout(o: Options, flag: &str, file: Option<u32>) -> Result<u32, String> {
-    let default = crate::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
-    let ms = o.value_or(flag, file, default)?;
+/// A timeout in milliseconds, within what a request may itself ask.
+fn timeout(
+    o: Options,
+    flag: &str,
+    file: Option<u32>,
+    default: std::time::Duration,
+) -> Result<u32, String> {
+    let ms = o.value_or(flag, file, default.as_millis() as u32)?;
     let max = crate::coordinator::MAX_TIMEOUT_MS;
     if !(1..=max).contains(&ms) {
         return Err(format!("--{flag} must be 1 to {max}, got {ms}"));

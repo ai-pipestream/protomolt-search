@@ -108,6 +108,14 @@ impl HealthLedger {
         }
         QueryIssueReason::try_from(shard.reason).ok()
     }
+
+    /// Whether the primary has not answered a query in full since the last issue of
+    /// the shard.
+    pub(crate) fn failed_last(&self, primary: &str) -> bool {
+        let shards = self.shards.lock().expect("health ledger poisoned");
+        let shard = shards.get(primary);
+        shard.is_some_and(|shard| shard.issue > shard.query_ok)
+    }
 }
 
 #[cfg(test)]
@@ -156,6 +164,30 @@ mod tests {
         );
         ledger.probe_ok(SHARD);
         assert_eq!(ledger.standing(SHARD), None);
+    }
+
+    #[test]
+    fn a_shard_failed_last_until_it_answers_a_query_whatever_a_probe_says() {
+        let ledger = HealthLedger::default();
+        assert!(!ledger.failed_last(SHARD));
+        for reason in [
+            QueryIssueReason::ShardTimeout,
+            QueryIssueReason::ReplicaFailover,
+        ] {
+            ledger.issue(SHARD, reason);
+            assert!(ledger.failed_last(SHARD));
+            ledger.probe_ok(SHARD);
+            assert!(ledger.failed_last(SHARD), "a probe reads no rows");
+            ledger.query_ok(SHARD);
+            assert!(!ledger.failed_last(SHARD));
+        }
+        ledger.issue(SHARD, QueryIssueReason::ShardUnavailable);
+        ledger.query_ok(SHARD);
+        assert_eq!(
+            ledger.standing(SHARD),
+            Some(QueryIssueReason::ShardUnavailable),
+            "the mark waits for a probe"
+        );
     }
 
     #[test]

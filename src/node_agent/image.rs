@@ -34,10 +34,19 @@ impl Drop for ClientsOut<'_> {
 }
 
 impl NodeAgent {
+    /// Count an image swapped in. A test can act right after the swap, before
+    /// it is written down.
+    async fn count_the_install(&self) {
+        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        self.at_point(super::TestPoint::AfterSwap).await;
+    }
+
     /// Give the copy the image of `source`. One that is ready stays ready
     /// throughout: the plane can make it the primary at any time, and it has
-    /// one of the two images as a whole then. One that has become the primary
-    /// before the image is in its place keeps what it has.
+    /// one of the two images as a whole then. It keeps what it has when it has
+    /// become the primary before the image is in its place, or when the plane
+    /// does not want the image any more: `source` can lack rows by now.
     pub(super) async fn take_image(
         &self,
         action: &PlacementAction,
@@ -52,6 +61,13 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
+        let turn = match self.follow_for_the_image(source, plan, node).await {
+            Ok(turn) => turn,
+            Err(error) => {
+                image.discard().await;
+                return Err(error);
+            }
+        };
         let _clients_out = is_ready.then(|| ClientsOut::of(node, action)).flatten();
         if is_ready {
             // Asked with the fence up. If the plane makes the copy the primary
@@ -61,7 +77,7 @@ impl NodeAgent {
                     "the copy of shard {shard_id:?} here has become the primary; it keeps what it \
                      has"
                 )),
-                Ok(_) => None,
+                Ok(now) => is_taken_back(action, &now),
                 Err(error) => Some(error),
             };
             if let Some(refused) = refused {
@@ -74,11 +90,19 @@ impl NodeAgent {
         let cutoff = (
             image.manifest.wal_generation,
             image.manifest.wal_high_watermark,
+            image.manifest.wal_log_id.clone(),
         );
-        node.install_image(image)
+        #[cfg(test)]
+        self.before_install().await;
+        // Refused under the shard's lock when the copy has been opened since.
+        node.install_image(image, turn)
             .await
             .map_err(|e| format!("install from {}: {e}", source.addr))?;
-        self.inner.stats.installs.fetch_add(1, Ordering::Relaxed);
+        self.count_the_install().await;
+        // A copy opened after the swap has rows of clients on this image: it
+        // stays on record as leading, and no cursor names its rows.
+        let _role = self.role_of(shard_id).await;
+        let follows = node.follow_turn() == turn;
         self.update_placed(shard_id, |placed| {
             if is_ready {
                 placed
@@ -89,10 +113,55 @@ impl NodeAgent {
             placed.installed = true;
             placed.image_of = source.node_id.clone();
             placed.source_generation = action.target_generation;
-            (placed.cursor_generation, placed.cursor_clock) = cutoff;
+            if follows {
+                placed.leads = false;
+                placed.opened_with = None;
+                (
+                    placed.cursor_generation,
+                    placed.cursor_clock,
+                    placed.cursor_log,
+                ) = cutoff.clone();
+                placed.cursor_log_made_from = None;
+            }
         })?;
         Ok(())
     }
+
+    /// Let the copy follow before an image goes over it, when `plan` may still
+    /// decide its role; the turn that the image is laid in by.
+    async fn follow_for_the_image(
+        &self,
+        source: &ShardReplicaState,
+        plan: &ClusterPlan,
+        node: &NodeServiceImpl,
+    ) -> Result<Option<u64>, String> {
+        let (shard_id, primary_addr) = (&source.shard_id, Some(source.addr.as_str()));
+        let mut role = self.role_of(shard_id).await;
+        if !role.admits(plan, self) {
+            return Err(format!(
+                "a newer plan has decided the role of shard {shard_id:?} here; it keeps what it \
+                 has"
+            ));
+        }
+        match self.served(shard_id) {
+            Some(shard) => self.follow(&shard, primary_addr).await?,
+            None => super::moves::follow(node, primary_addr).await?,
+        };
+        role.decided(plan);
+        Ok(node.follow_turn())
+    }
+}
+
+/// Why no image has to come for `action`, if `plan` does not have it any more.
+fn is_taken_back(action: &PlacementAction, plan: &ClusterPlan) -> Option<String> {
+    let mut listed = plan.actions.iter();
+    let is_listed = listed.any(|it| it.action_id == action.action_id);
+    (!is_listed).then(|| {
+        format!(
+            "the plane has taken action {} back; the copy of shard {:?} here keeps what it has",
+            action.action_id, action.shard_id
+        )
+    })
 }
 
 /// The image of `source`, beside the shard of `node`, whole and checked.

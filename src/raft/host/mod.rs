@@ -169,6 +169,8 @@ pub struct RaftHost {
     #[cfg(feature = "tls")]
     forwarder: Option<super::transport::LeaseForwarder>,
     #[cfg(any(test, feature = "fault-injection"))]
+    barrier_gate: std::sync::Mutex<Option<Arc<GrantGate>>>,
+    #[cfg(any(test, feature = "fault-injection"))]
     grant_gate: std::sync::Mutex<Option<Arc<GrantGate>>>,
     #[cfg(any(test, feature = "fault-injection"))]
     lease_clock: std::sync::Mutex<Option<Arc<crate::source_authority::LeaseClock>>>,

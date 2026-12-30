@@ -58,6 +58,7 @@ async fn a_placed_shard_has_its_rows_after_a_restart() {
     let configured = ServedShard::configured("s0", configured, "127.0.0.1:1", None);
     let before = agent_with(&dir, 0, vec![configured], template());
     let port = place(&before, "r0").await.unwrap();
+    before.takes_writes_for(&["r0"]);
     write_two_rows(port).await;
     before.stop();
     let placed = before.placed_nodes();

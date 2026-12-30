@@ -18,6 +18,12 @@ pub const WAL_REPLAY_METADATA: &str = "x-protomolt-wal-replay-bin";
 /// it says nothing.
 pub const REPLICA_WRITE_METADATA: &str = "x-protomolt-replica-write";
 
+/// The turn in which the copy's catch-up sends a write marked with
+/// [`REPLICA_WRITE_METADATA`]. A copy that the control plane placed refuses a
+/// write of another turn, or of none, so that nothing a catch-up sends after
+/// the copy's role changed gets in.
+pub const FOLLOW_TURN_METADATA: &str = "x-protomolt-follow-turn";
+
 /// The [`WAL_REPLAY_METADATA`] value for a stream starting at `first_id`.
 #[cfg(feature = "net")]
 pub fn encode_replay_first_id(first_id: u64) -> [u8; 8] {

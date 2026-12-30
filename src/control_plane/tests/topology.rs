@@ -121,6 +121,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
+        number: next_number(),
         action_id: action.action_id,
         outputs: vec![
             action_output("left", 8, 0, midpoint, 50, 0),
@@ -140,6 +141,7 @@ fn split_completion_conserves_rows_and_atomically_replaces_topology() {
         collection: String::new(),
         node_id: node.node_id.clone(),
         lease_token: node.lease_token,
+        number: next_number(),
         action_id: action.action_id,
         outputs: vec![
             action_output("left", 8, 0, midpoint, 50, 0),
@@ -193,6 +195,7 @@ fn merge_completion_replaces_both_adjacent_inputs() {
                 collection: String::new(),
                 node_id: node.node_id.clone(),
                 lease_token: node.lease_token,
+                number: next_number(),
                 action_id: action.action_id,
                 outputs: vec![action_output("merged", 8, 0, u64::MAX, 30)],
             },
@@ -217,13 +220,7 @@ async fn the_timer_tick_promotes_and_publishes_where_a_network_call_needs_a_cert
     });
     // The primary's lease ran out long ago; the replica's is current.
     let primary = register(&plane, "a", "http://a", "az-a", 100);
-    let replica = register(
-        &plane,
-        "b",
-        "http://b",
-        "az-b",
-        crate::control_plane::state::now_ms(),
-    );
+    let replica = register(&plane, "b", "http://b", "az-b", plane.now_ms());
     report(
         &plane,
         &primary,

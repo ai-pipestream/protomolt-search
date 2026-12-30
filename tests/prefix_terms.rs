@@ -457,13 +457,15 @@ async fn the_shard_rpc_reports_counts_and_unknown_fields() {
     );
     let corpus = analyzed_corpus();
     let want = brute_force(&corpus, "cou");
+    let beginning = |field: &str, cap| ExpandTermPrefixRequest {
+        visibility: None,
+        field: field.into(),
+        prefix: "cou".into(),
+        cap,
+        as_of: None,
+    };
     let full = client
-        .expand_term_prefix(ExpandTermPrefixRequest {
-            visibility: None,
-            field: "body".into(),
-            prefix: "cou".into(),
-            cap: want.len() as u32,
-        })
+        .expand_term_prefix(beginning("body", want.len() as u32))
         .await
         .unwrap()
         .into_inner();
@@ -471,24 +473,14 @@ async fn the_shard_rpc_reports_counts_and_unknown_fields() {
     assert_eq!(full.terms, want);
     assert_eq!(full.count as usize, want.len());
     let capped = client
-        .expand_term_prefix(ExpandTermPrefixRequest {
-            visibility: None,
-            field: "body".into(),
-            prefix: "cou".into(),
-            cap: 1,
-        })
+        .expand_term_prefix(beginning("body", 1))
         .await
         .unwrap()
         .into_inner();
     assert!(capped.terms.is_empty());
     assert_eq!(capped.count as usize, want.len());
     let unknown = client
-        .expand_term_prefix(ExpandTermPrefixRequest {
-            visibility: None,
-            field: "title".into(),
-            prefix: "cou".into(),
-            cap: 10,
-        })
+        .expand_term_prefix(beginning("title", 10))
         .await
         .unwrap()
         .into_inner();

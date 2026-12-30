@@ -159,6 +159,7 @@ impl CoordinatorServiceImpl {
                     visibility: self.document_visibility.clone(),
                     expected_stats_epoch: claims[shard].epoch,
                     expected_stats_incarnation: claims[shard].incarnation(),
+                    as_of: claims[shard].as_of(),
                     filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
                     geo_filters: filters.geo.clone(),
                     exprs: exprs.to_vec(),
@@ -176,6 +177,7 @@ impl CoordinatorServiceImpl {
                         visibility: self.document_visibility.clone(),
                         expected_stats_epoch: claims[shard].epoch,
                         expected_stats_incarnation: claims[shard].incarnation(),
+                        as_of: plan.as_of.clone(),
                         filter: None,
                         geo_filters: Vec::new(),
                         exprs: exprs.to_vec(),
@@ -187,7 +189,7 @@ impl CoordinatorServiceImpl {
                 }
             };
             let client = self.node_client(node);
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
             tasks.push((
                 shard,
                 tokio::spawn(async move {
@@ -210,9 +212,12 @@ impl CoordinatorServiceImpl {
         let mut visibility_known = vec![false; scope.column_count()];
         let mut totals = vec![0u64; targets];
         for (shard, task) in tasks {
-            let response = task
+            let answer = task
                 .await
-                .map_err(|e| Status::internal(format!("quantile task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("quantile task failed: {e}")))?;
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             self.check_read_view(shard, scope, &response, &mut visibility_known)?;
             if response.counts.len() != totals.len() {
                 return Err(Status::internal(format!(

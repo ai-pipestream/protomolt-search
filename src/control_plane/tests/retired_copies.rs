@@ -24,9 +24,12 @@ fn copy_to(plane: &DurableControlPlane, node: &NodeLease, now: u64) {
     let kind = PlacementActionKind::CopyReplica as i32;
     let mut copies = plan.actions.iter().filter(|one| one.kind == kind);
     let copy = copies.find(|one| one.target_node_id == node.node_id);
-    let action = copy.expect("a copy for the node").action_id;
+    let copy = copy.expect("a copy for the node");
+    if copy.hands_over {
+        stops_writes(plane, &copy.source_node_id, copy.action_id);
+    }
     let copied = replica_state("s0", ShardReplicaRole::Replica, 10, 1, 0..=u64::MAX);
-    complete(plane, node, action, vec![copied], now).unwrap();
+    complete(plane, node, copy.action_id, vec![copied], now).unwrap();
 }
 
 /// A node that is being emptied would keep its copy for good if a short
@@ -69,9 +72,15 @@ fn a_primary_that_may_be_removed_already_does_not_stand_in_for_another_copy() {
         let lost = b.expires_unix_ms;
         let [a, c] =
             ["a", "c"].map(|id| register(&plane, id, &format!("http://{id}"), id, lost - 1));
-        let copy = |role| replica_state("s0", role, 10, 1, 0..=u64::MAX);
-        for node in [&a, &c] {
-            report_replica(&plane, node, copy(ShardReplicaRole::Replica), lost - 1);
+        // `c` has read a row that `b` had not told the plane of yet.
+        let copy = |role, rows| replica_state("s0", role, rows, 1, 0..=u64::MAX);
+        for (node, rows) in [(&a, 10), (&c, 11)] {
+            report_replica(
+                &plane,
+                node,
+                copy(ShardReplicaRole::Replica, rows),
+                lost - 1,
+            );
         }
         let (of_a, mut before) = (vec!["a".to_string()], vec!["a".to_string()]);
         if was_to_go {
@@ -81,7 +90,7 @@ fn a_primary_that_may_be_removed_already_does_not_stand_in_for_another_copy() {
         assert_eq!(removals_at(&plane, lost - 1), (before, "b".into()));
         let after = if was_to_go { vec![] } else { of_a.clone() };
         assert_eq!(removals_at(&plane, lost), (after, "c".into()));
-        report_replica(&plane, &c, copy(ShardReplicaRole::Primary), lost);
+        report_replica(&plane, &c, copy(ShardReplicaRole::Primary, 11), lost);
         assert_eq!(removals_at(&plane, lost), (of_a, "c".into()));
     }
 }
@@ -126,7 +135,8 @@ fn a_copy_of_another_shard_does_not_count() {
 fn a_copy_that_is_the_primary_again_is_not_removed() {
     let (plane, [_, b]) = moved_away();
     let lost = b.expires_unix_ms;
-    register(&plane, "a", "http://a", "a", lost);
+    let a = register(&plane, "a", "http://a", "a", lost);
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost);
     assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
     register(&plane, "b", "http://b", "b", lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
@@ -140,14 +150,17 @@ fn a_copy_that_became_the_primary_while_it_was_removed_gives_way() {
     let (plane, [_, b]) = moved_away();
     let lost = b.expires_unix_ms;
     let a = register(&plane, "a", "http://a", "a", lost - 1);
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost - 1);
     let listed = (vec!["a".into()], "b".into());
     assert_eq!(removals_at(&plane, lost - 1), listed);
     assert_eq!(removals_at(&plane, lost), (vec![], "a".into()));
-    register(&plane, "b", "http://b", "b", lost + 1);
+    let b = register(&plane, "b", "http://b", "b", lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
     let mut gone = replica_state("s0", ShardReplicaRole::Primary, 10, 1, 0..=u64::MAX);
     gone.ready = false;
     report_replica(&plane, &a, gone, lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
+    report(&plane, &b, "s0", ShardReplicaRole::Replica, 10, 1, lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "b".into()));
 }
 
@@ -261,7 +274,8 @@ fn a_report_with_an_old_role_makes_no_second_primary() {
         assert_eq!(copies_at(&plane, 5), first);
 
         let late = a.expires_unix_ms;
-        register(&plane, "b", "http://b", "b", late - 1);
+        let b = register(&plane, "b", "http://b", "b", late - 1);
+        report(&plane, &b, "s0", Replica, 10, 1, late - 1);
         let promoted = vec![("a".into(), Replica, true), ("b".into(), Primary, true)];
         assert_eq!(copies_at(&plane, late), promoted);
 

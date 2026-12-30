@@ -100,7 +100,7 @@ impl NodeServiceImpl {
     ) -> Result<Response<InstallSnapshotResponse>, Status> {
         crate::metrics::timed(Route::InstallSnapshotFrom, request, |request| async move {
             let image = self.stage_image(request.into_inner()).await?;
-            self.install_image(image).await.map(Response::new)
+            self.install_image(image, None).await.map(Response::new)
         })
         .await
     }
@@ -175,14 +175,17 @@ impl NodeServiceImpl {
 
     /// Put `image` in the place of what the shard holds, as a whole or not at
     /// all. An error of the disk in between closes the shard for writes until
-    /// the node starts again.
+    /// the node starts again. `turn` is that of the copy's catch-up which asked
+    /// for it, and an operator's restore names none ([`Brings::Image`]).
     pub(crate) async fn install_image(
         &self,
         image: StagedImage,
+        turn: Option<u64>,
     ) -> Result<InstallSnapshotResponse, Status> {
         let service = self.clone();
         let (image, installed) = tokio::task::spawn_blocking(move || {
-            let installed = service.apply_segment_snapshot(&image.directory, &image.manifest);
+            let installed =
+                service.apply_image_of(&image.directory, &image.manifest, Brings::Image(turn));
             (image, installed)
         })
         .await

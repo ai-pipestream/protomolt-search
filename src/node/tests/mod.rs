@@ -18,3 +18,4 @@ mod stream_walk_end_tests;
 mod unsigned_materialize_tests;
 mod vector_column_namespace_tests;
 mod vector_scan_view_tests;
+mod write_grants_tests;

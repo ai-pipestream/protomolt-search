@@ -298,8 +298,8 @@ fn a_removal_from_before_the_split_waits_too() {
     assert!(drops_of(&plane, "parent").is_empty());
 }
 
-/// `a` is away, so `b` has copied its shard, and `a` is to remove its own copy
-/// when it is back. The lease of `b` ends after the other.
+/// `a` has closed its shard and is away. `b` has copied it, and `a` is to remove
+/// its own copy when it is back. The lease of `b` ends after the other.
 pub(super) fn moved_away() -> (DurableControlPlane, [NodeLease; 2]) {
     let (plane, [a, _]) = planning(ControlPolicy {
         replication_factor: 1,
@@ -312,6 +312,7 @@ pub(super) fn moved_away() -> (DurableControlPlane, [NodeLease; 2]) {
         panic!("one copy: {:?}", plan.actions);
     };
     let copied = replica_state("s0", ShardReplicaRole::Replica, 10, 1, 0..=u64::MAX);
+    stops_writes(&plane, "a", copy.action_id);
     complete(&plane, &b, copy.action_id, vec![copied], a.expires_unix_ms).unwrap();
     (plane, [a, b])
 }
@@ -340,7 +341,9 @@ fn a_replaced_copy_stays_when_its_replacement_is_lost() {
         (vec!["a".into()], "b".into())
     );
     assert_eq!(removals_at(&plane, lost), (vec![], "b".into()));
-    register(&plane, "a", "http://a", "a", lost + 1);
+    let a = register(&plane, "a", "http://a", "a", lost + 1);
+    assert_eq!(removals_at(&plane, lost + 1), (vec![], "b".into()));
+    report(&plane, &a, "s0", ShardReplicaRole::Replica, 10, 1, lost + 1);
     assert_eq!(removals_at(&plane, lost + 1), (vec![], "a".into()));
 }
 
