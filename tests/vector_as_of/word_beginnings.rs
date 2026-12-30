@@ -96,7 +96,7 @@ async fn a_word_added_beside_a_search_for_beginnings_is_in_all_of_it_or_none() {
     }
 }
 
-async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
+pub(super) async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
     let row = AddDocumentsRequest {
         text: text.into(),
         analysis: Some(body_spec()),
@@ -169,4 +169,33 @@ async fn the_words_with_a_version_are_those_of_the_dictionary() {
         let refused = link.term_stats(counting).await.unwrap_err();
         assert_eq!(refused.code(), tonic::Code::InvalidArgument);
     }
+}
+
+/// No shard has more words than the cap, but together they have one more.
+#[tokio::test(flavor = "multi_thread")]
+async fn words_within_the_cap_of_each_shard_may_exceed_it_together() {
+    let fleet = fleet().await;
+    for (shard, node) in fleet.nodes.iter().enumerate() {
+        document(node, &format!("row 7only{shard}")).await;
+    }
+    let search = |cap| Bm25SearchRequest {
+        text: "row".into(),
+        k: 3,
+        analysis: Some(body_spec()),
+        prefixes: vec![TermPrefix {
+            prefix: "7only".into(),
+            max_expansions: cap,
+        }],
+        ..Default::default()
+    };
+    let all = fleet.nodes.len();
+    let over = cold_over(&fleet.links, false);
+    let found = over.bm25_search(Request::new(search(all as u32))).await;
+    let found = found.unwrap().into_inner();
+    assert_eq!(found.prefix_expansions[0].terms.len(), all);
+    let refused = over.bm25_search(Request::new(search(all as u32 - 1))).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::InvalidArgument);
+    let told = format!("expands to {all} terms across the fleet");
+    assert!(refused.message().contains(&told), "{refused}");
 }
