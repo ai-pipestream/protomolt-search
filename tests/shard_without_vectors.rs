@@ -35,7 +35,19 @@ const K: u32 = 5;
 /// A shard with its rows on disk: `documents` of them, the first `vectors`
 /// with a vector.
 async fn node(dir: &Path, offset: u64, documents: usize, vectors: usize) -> Arc<NodeServiceImpl> {
+    let config = NodeConfig::default();
+    node_with(config.coalesce, dir, offset, (documents, vectors)).await
+}
+
+/// As [`node`], with searches that share one scan or not.
+async fn node_with(
+    coalesce: bool,
+    dir: &Path,
+    offset: u64,
+    (documents, vectors): (usize, usize),
+) -> Arc<NodeServiceImpl> {
     let config = NodeConfig {
+        coalesce,
         slot_offset: offset,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         wal: true,
@@ -310,9 +322,19 @@ fn compare(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_shard_sealed_without_vectors_fails_no_search() {
-    let dir = tempdir("sealed-without-vectors");
-    let vectors = node(&dir, 0, ROWS, ROWS).await;
-    let text = node(&dir, ROWS as u64, ROWS, 0).await;
+    sealed_without_vectors(true).await;
+}
+
+/// Each search scans alone, which is a route of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_shard_sealed_without_vectors_fails_no_search_that_scans_alone() {
+    sealed_without_vectors(false).await;
+}
+
+async fn sealed_without_vectors(coalesce: bool) {
+    let dir = tempdir(&format!("sealed-without-vectors-{coalesce}"));
+    let vectors = node_with(coalesce, &dir, 0, (ROWS, ROWS)).await;
+    let text = node_with(coalesce, &dir, ROWS as u64, (ROWS, 0)).await;
     let mut before = Vec::new();
     for tree in TREES {
         before.push(ask(tree, coordinator(tree, &vectors, &text)).await);

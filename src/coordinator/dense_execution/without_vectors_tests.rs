@@ -38,7 +38,7 @@ fn only_a_shard_that_says_it_holds_no_vectors_is_not_missed() {
         ..Default::default()
     };
     // What the coordinator remembers can be older than the scan.
-    assert_eq!(counted(&holding(5), without.clone()), [(0, 0); 2]);
+    assert_eq!(counted(&holding(5), without), [(0, 0); 2]);
     assert_eq!(counted(&holding(0), without), [(0, 0); 2]);
     let silent = ShardScanStats::default();
     assert_eq!(counted(&holding(5), silent), [(1, 0); 2]);

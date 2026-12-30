@@ -417,3 +417,7 @@ pub(super) fn map_moved(pinned: &MapSnapshot, revision: u64) -> Status {
         pinned.control_revision, pinned.topology_generation
     ))
 }
+
+#[cfg(test)]
+#[path = "shard_scan_tests.rs"]
+mod tests;
