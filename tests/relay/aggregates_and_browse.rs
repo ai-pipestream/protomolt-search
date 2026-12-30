@@ -21,7 +21,7 @@ fn aggregation(
 /// Count, the exact int folds, an exact double sum, a facet group-by, a
 /// histogram, and exact percentiles: the folds a relay reproduces bit
 /// for bit in any grouping of its children.
-fn exact_aggregate(filter: &str) -> pipestream_search::pb::AggregateRequest {
+pub(super) fn exact_aggregate(filter: &str) -> pipestream_search::pb::AggregateRequest {
     use pipestream_search::pb::AggregateOp as Op;
     pipestream_search::pb::AggregateRequest {
         filter: filter.into(),

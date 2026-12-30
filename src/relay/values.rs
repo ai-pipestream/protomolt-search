@@ -39,7 +39,9 @@ impl RelayService {
             let ranges = self
                 .ranges_of(&opened.frozen, &opened.children, timeout)
                 .await?;
-            let slot_offset = ranges.first().map_or(0, |&(offset, _)| offset);
+            // The children may be listed in any order.
+            let slot_offset = ranges.iter().map(|&(offset, _)| offset).min();
+            let slot_offset = slot_offset.unwrap_or(0);
             let mut document_slots = 0u64;
             for (shard, &(_, span)) in ranges.iter().enumerate() {
                 add_count(&mut document_slots, span, shard, "document slot")?;
