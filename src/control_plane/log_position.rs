@@ -55,11 +55,16 @@ impl StoredLogPosition {
             && (self.compaction_of(other).is_some() || self.made_from_as_much_as(other))
     }
 
-    /// Whether `other` stands in an identity that this log wrote under before
-    /// a restart, at or before the end of it: the same place in this log.
-    fn holds_place_of(&self, other: &Self) -> bool {
-        let before = |it: &EarlierLog| it.log_id == other.log_id && other.clock <= it.end_clock;
-        self.wal_generation == other.wal_generation && self.earlier.iter().any(before)
+    /// Whether the two positions number one log: the same identity, or one of
+    /// them in an identity that the other's log wrote under before a restart,
+    /// at or before the end of it.
+    pub(super) fn same_clocks(&self, other: &Self) -> bool {
+        let goes_on = |new: &Self, old: &Self| {
+            let mut names = new.earlier.iter();
+            new.wal_generation == old.wal_generation
+                && names.any(|it| it.log_id == old.log_id && old.clock <= it.end_clock)
+        };
+        self.same_log(other) || goes_on(self, other) || goes_on(other, self)
     }
 
     /// The same position, with the earlier identities of `log`, which is in
@@ -81,7 +86,7 @@ impl StoredLogPosition {
     /// compare only over a restart of one of them, a compaction that made the
     /// one from the other, or two that made them from one log.
     pub(super) fn has_all_of(&self, other: &Self) -> bool {
-        if self.same_log(other) || self.holds_place_of(other) || other.holds_place_of(self) {
+        if self.same_clocks(other) {
             return self.clock >= other.clock;
         }
         // This copy has read the log before to its end, and the compacted one
@@ -128,7 +133,7 @@ impl From<StoredLogPosition> for LogPosition {
             clock: position.clock,
             made_from: position.made_from.map(Into::into),
             earlier: (position.earlier.into_iter())
-                .map(|it| crate::pb::EarlierLog {
+                .map(|it| crate::pb::LogEnd {
                     log_id: it.log_id,
                     end_clock: it.end_clock,
                 })

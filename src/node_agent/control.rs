@@ -311,7 +311,7 @@ pub(super) fn log_position_of(
             clock: health.wal_high_watermark,
             log_id: health.wal_log_id.clone(),
             made_from: health.wal_made_from.clone(),
-            earlier: health.wal_earlier.clone(),
+            earlier: health.wal_earlier_logs.clone(),
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;
@@ -321,7 +321,7 @@ pub(super) fn log_position_of(
         log_id: placed.cursor_log.clone(),
         made_from: placed.cursor_log_made_from.clone().map(Into::into),
         earlier: (placed.cursor_log_earlier.iter())
-            .map(|it| crate::pb::EarlierLog {
+            .map(|it| crate::pb::LogEnd {
                 log_id: it.log_id.clone(),
                 end_clock: it.end_clock,
             })

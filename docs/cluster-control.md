@@ -1000,7 +1000,7 @@ part missing counts as one without.
 
 The first record after a restart goes under a new identity, and the log's
 manifest keeps the earlier ones, each with the clock it ended at
-(`HealthResponse.wal_earlier`), the last 32 of them.
+(`HealthResponse.wal_earlier_logs`), the last 32 of them.
 A replica whose position is within an earlier identity goes on from
 there and takes over the new one. A replica that stands past its end has
 records this log does not hold: the primary's folder was restored from a

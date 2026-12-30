@@ -227,13 +227,18 @@ impl NodeAgent {
     ) -> Result<bool, String> {
         shard.node.let_new_rows_in();
         let reopened = shard.node.keeps_clients_out(MOVES);
+        let mut turn = self.turn().await;
         if reopened {
-            // open_again has told the plane, as the primary in its own log.
-            self.open_again(shard, plan).await?;
+            // open_again has told the plane, as the primary in its own log. The
+            // turn covers the lead too: a report between the two, with a plan
+            // from before, would place the copy in the log it followed.
+            self.open_again(&mut turn, shard, plan).await?;
+            #[cfg(test)]
+            self.at_point(super::TestPoint::BeforeTheReopenedLeads)
+                .await;
             self.lead(shard).await?;
             return Ok(true);
         }
-        let mut turn = self.turn().await;
         self.lead_reported(&mut turn, shard, plan).await
     }
 
@@ -332,8 +337,12 @@ impl NodeAgent {
 
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
     /// can be older than that.
-    async fn open_again(&self, shard: &ServedShard, plan: &ClusterPlan) -> Result<(), String> {
-        let mut turn = self.turn().await;
+    async fn open_again(
+        &self,
+        turn: &mut Turn<'_>,
+        shard: &ServedShard,
+        plan: &ClusterPlan,
+    ) -> Result<(), String> {
         let opened = || async {
             let replica = self.replica_state(shard, plan).await?;
             Ok(replica.map(|replica| ShardReplicaState {
@@ -341,13 +350,13 @@ impl NodeAgent {
                 ..replica
             }))
         };
-        self.send_report(&mut turn, opened).await?;
+        self.send_report(turn, opened).await?;
         self.lift(turn, shard)
     }
 
-    /// The turn ends after it, so the next one who tells the plane of the shard
-    /// finds it open.
-    fn lift(&self, _turn: Turn<'_>, shard: &ServedShard) -> Result<(), String> {
+    /// Under the turn, so the next one who tells the plane of the shard finds it
+    /// open.
+    fn lift(&self, _turn: &Turn<'_>, shard: &ServedShard) -> Result<(), String> {
         if self.placed(&shard.shard_id).is_some() {
             self.update_placed(&shard.shard_id, |placed| placed.closed_for_move = 0)?;
         }

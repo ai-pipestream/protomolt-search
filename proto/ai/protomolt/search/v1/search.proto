@@ -1305,8 +1305,8 @@ message ReadWalResponse {
   // that clock in its next ReadWalRequest.
   string log_id = 11;
   // Set on the completion frame: the identities the log of log_id wrote
-  // under before its restarts (HealthResponse wal_earlier), read with it.
-  repeated EarlierLog earlier = 12;
+  // under before its restarts (HealthResponse wal_earlier_logs), read with it.
+  repeated LogEnd earlier = 12;
 }
 
 message ApplyWalBindingRequest {
@@ -1522,7 +1522,7 @@ message HealthResponse {
   // The identities the live log wrote under before its restarts, each with
   // the last clock it held then: up to that clock, a position in one of them
   // is the same place in the live log (wal_log_id). Oldest first.
-  repeated EarlierLog wal_earlier = 35;
+  repeated LogEnd wal_earlier_logs = 29;
 }
 
 // Where a compaction took a log over. It gives the rows that it keeps new
@@ -8162,14 +8162,14 @@ message LogPosition {
   // row that a position in the other has.
   LogOrigin made_from = 4;
   // The identities this log wrote under before its restarts
-  // (HealthResponse wal_earlier). A primary states them, so a copy that
+  // (HealthResponse wal_earlier_logs). A primary states them, so a copy that
   // stands in one of them, up to its end, is seen to be in this log.
-  repeated EarlierLog earlier = 5;
+  repeated LogEnd earlier = 6;
 }
 
 // An identity a log wrote under before a restart, and the last clock it held
 // then. Past that clock the identity counts records the live log may lack.
-message EarlierLog {
+message LogEnd {
   string log_id = 1;
   uint64 end_clock = 2;
 }

@@ -197,11 +197,11 @@ async fn a_copy_past_a_restart_states_the_identity_before_it() {
         .unwrap();
     let after = node_health(&addr, a.keepalive()).await.unwrap();
     assert_ne!(after.wal_log_id, before.wal_log_id);
-    let earlier = crate::pb::EarlierLog {
+    let earlier = crate::pb::LogEnd {
         log_id: before.wal_log_id.clone(),
         end_clock: before.wal_high_watermark,
     };
-    assert_eq!(after.wal_earlier.last(), Some(&earlier));
+    assert_eq!(after.wal_earlier_logs.last(), Some(&earlier));
     a.register().await.unwrap();
     it.c.run_once().await.unwrap();
     it.c.report_all().await.unwrap();
@@ -321,4 +321,46 @@ pub(super) fn with_a_plane(agent: &NodeAgent) {
     let plane = DurableControlPlane::in_memory(ControlPolicy::default());
     let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
     *agent.inner.control.lock().unwrap() = Some(ClusterControlClient::new(plane));
+}
+
+/// `c` was closed for a removal before it ever led, and the plane makes it the
+/// primary. It opens again and leads, while a report with the plan from before
+/// the promotion tries to get in between. The plane's record has `c` in its own
+/// log after that, not in the one of `a`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closed_copy_that_opens_again_is_not_put_back_in_the_old_log() {
+    use std::sync::{Arc, Mutex};
+    let it = two_copies("reopened-turn").await;
+    it.c.report_all().await.unwrap();
+    let before = it.plan().await;
+    let shard = it.c.served("s0").unwrap();
+    it.c.close(&shard, 7).unwrap();
+    it.lose(&it.a).await;
+    assert_eq!(it.primary().await, "c");
+    let now = it.plan().await;
+    let reported = Arc::new(Mutex::new(None));
+    let (slot, c) = (Arc::clone(&reported), it.c.clone());
+    it.c.set_at_point(
+        super::TestPoint::BeforeTheReopenedLeads,
+        Arc::new(move || {
+            let (c, before) = (c.clone(), before.clone());
+            let report = tokio::spawn(async move { c.report_shard_with("s0", &before).await });
+            *slot.lock().unwrap() = Some(report);
+            Box::pin(tokio::time::sleep(std::time::Duration::from_millis(100)))
+        }),
+    );
+    it.c.lead_by(&now).await.unwrap();
+    let report = reported.lock().unwrap().take();
+    let _ = report.expect("the hook ran").await.unwrap();
+    let own = node_health(&it.c.shard_addr("s0").unwrap(), it.c.keepalive());
+    let own = own.await.unwrap().wal_log_id;
+    let plan = it.plan().await;
+    let c = plan.replicas.iter().find(|r| r.node_id == "c").unwrap();
+    let at = c.log_position.as_ref().map(|p| p.log_id.clone());
+    it.a.stop();
+    it.ended();
+    assert!(
+        at.is_none_or(|at| at == own),
+        "c is on record in another log"
+    );
 }

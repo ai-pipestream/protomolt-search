@@ -265,6 +265,9 @@ pub(super) enum TestPoint {
     AfterSwap,
     /// Before the new primary asks the old one whether it has rows of its own.
     BeforeTheQuestion,
+    /// After a closed shard has told the plane that it opens again, before it
+    /// leads.
+    BeforeTheReopenedLeads,
 }
 
 /// A hook a test installs to interleave work with the worker.

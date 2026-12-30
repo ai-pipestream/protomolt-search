@@ -61,7 +61,7 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 struct WalPrefix {
     generation: u64,
     log_id: String,
-    earlier: Vec<crate::pb::EarlierLog>,
+    earlier: Vec<crate::pb::LogEnd>,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,

@@ -1,7 +1,7 @@
 //! Which copies take over from a primary whose log went on under a new
 //! identity after a restart.
 
-use crate::pb::{EarlierLog, LogPosition, PlacementActionKind};
+use crate::pb::{LogEnd, LogPosition, PlacementActionKind};
 
 use super::compacted::{lost_primary, primary_of};
 
@@ -13,7 +13,7 @@ fn at(log_id: &str, clock: u64, earlier: &[(&str, u64)]) -> LogPosition {
         log_id: log_id.into(),
         made_from: None,
         earlier: (earlier.iter())
-            .map(|(log_id, end_clock)| EarlierLog {
+            .map(|(log_id, end_clock)| LogEnd {
                 log_id: (*log_id).into(),
                 end_clock: *end_clock,
             })
