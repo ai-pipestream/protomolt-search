@@ -512,7 +512,7 @@ fn execute_stream_scan(
     let mut terminal = build_stream_summary(
         pass.summary,
         ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire),
-        times.raises,
+        times.raises(),
         known,
         scoring_fingerprint,
         prune,
