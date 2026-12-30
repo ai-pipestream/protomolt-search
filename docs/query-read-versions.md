@@ -59,8 +59,9 @@ everything no longer fails it.
   remembered yet, for the words that begin with a prefix, under a mandatory view,
   and to say that a column it names exists on no shard.
   A shard that was away or silent when the query pinned its versions is asked
-  nothing more, so it costs the query one version check timeout in all. Only the
-  counts of new words are still read from it, at the remembered version. The
+  nothing more, so it costs the query one version check timeout in all. Two things
+  are still read from it, at the remembered version: the counts of new words, and
+  whether it has a column that the query names and no other shard knows. The
   counts that were remembered at the pin serve the whole query, also when the
   shard tells another version meanwhile. If the
   shard has ended that one, by a restart or a compaction, the query is refused
