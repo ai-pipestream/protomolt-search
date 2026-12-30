@@ -87,28 +87,23 @@ async fn an_end_that_takes_nothing_still_answers() {
     assert!(queued(&tcp).1 > 0);
 }
 
-/// No packet reaches `tcp` from now on, as when its host has lost the network.
+/// No packet of `peer` reaches `tcp` from now on, as when its host has lost the network: `tcp`
+/// wants more hops left in a packet than the peer gives it.
+///
+/// A socket filter would do the same, but the system has a limit on the filters of all its
+/// processes together and refuses one more.
 #[cfg(target_os = "linux")]
-fn cut_off(tcp: &TcpStream) {
+fn cut_off(tcp: &TcpStream, peer: &TcpStream) {
     use std::os::fd::AsRawFd;
 
-    let mut keep_nothing = libc::sock_filter {
-        code: u16::try_from(libc::BPF_RET | libc::BPF_K).unwrap(),
-        jt: 0,
-        jf: 0,
-        k: 0,
-    };
-    let program = libc::sock_fprog {
-        len: 1,
-        filter: &mut keep_nothing,
-    };
-    let (level, option) = (libc::SOL_SOCKET, libc::SO_ATTACH_FILTER);
-    let (value, size) = (std::ptr::from_ref(&program).cast(), size_of_val(&program));
+    peer.set_ttl(64).unwrap();
+    let least: libc::c_int = 65;
+    let (value, size) = (std::ptr::from_ref(&least).cast(), size_of_val(&least));
     let size = libc::socklen_t::try_from(size).unwrap();
-    // SAFETY: the kernel copies the program of one step, which lives until the call returns,
-    // and the socket is open.
+    let (level, option) = (libc::IPPROTO_IP, libc::IP_MINTTL);
+    // SAFETY: the kernel reads `size` bytes from where `value` leads, and the socket is open.
     let set = unsafe { libc::setsockopt(tcp.as_raw_fd(), level, option, value, size) };
-    assert_eq!(set, 0);
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// It had no room left and had confirmed all that it got, so nothing is on its way to it but
@@ -131,7 +126,7 @@ async fn a_full_peer_that_is_gone_does_not_answer() {
     };
     let is_full = tokio::time::timeout(Duration::from_secs(10), is_full).await;
     is_full.expect("the peer goes on taking");
-    cut_off(&far);
+    cut_off(&far, &tcp);
     let gone = async {
         while !is_unanswered(&tcp) {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -207,7 +202,7 @@ async fn lost() -> (TcpStream, TcpStream, tokio::net::TcpListener) {
     let option = libc::TCP_DEFER_ACCEPT;
     // SAFETY: the kernel reads `size` bytes from where `value` leads, and the socket is open.
     let set = unsafe { libc::setsockopt(gate.as_raw_fd(), libc::IPPROTO_TCP, option, value, size) };
-    assert_eq!(set, 0);
+    assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
     let gate = gate.listen(0).unwrap();
     let addr = gate.local_addr().unwrap();
     let lost = TcpStream::connect(addr).await.unwrap();
