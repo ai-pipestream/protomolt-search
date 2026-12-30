@@ -78,7 +78,7 @@ impl CoordinatorServiceImpl {
         opened: &crate::pb::StreamIdentityLimits,
     ) -> crate::pb::StreamIdentityLimits {
         crate::pb::StreamIdentityLimits {
-            timeout_ms: self.identity_timeout_ms().min(opened.timeout_ms),
+            timeout_ms: self.fanout_timeout_ms().min(opened.timeout_ms),
             ..*opened
         }
     }

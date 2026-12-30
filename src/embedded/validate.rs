@@ -72,10 +72,11 @@ fn validate_limits(config: &EmbeddedSearchConfig) -> Result<(), EmbeddedError> {
     }
     let limits = config.fanout_limits;
     validate_safety_timeout("shard_timeout", limits.shard_timeout)?;
-    validate_safety_timeout("query_timeout", limits.query_timeout)
+    validate_safety_timeout("query_timeout", limits.query_timeout)?;
+    validate_safety_timeout("version_check_timeout", limits.version_check_timeout)
 }
 
-/// A safety timeout within what a request may itself ask.
+/// A timeout within what a request may itself ask.
 fn validate_safety_timeout(name: &str, timeout: Duration) -> Result<(), EmbeddedError> {
     let max = crate::coordinator::MAX_TIMEOUT_MS;
     if !(1..=u128::from(max)).contains(&timeout.as_millis()) {
@@ -196,7 +197,7 @@ mod tests {
         config.fanout_limits = FanoutLimits {
             shard_timeout: Duration::from_millis(shard_ms),
             query_timeout: Duration::from_millis(query_ms),
-            hedge_delay: None,
+            ..Default::default()
         };
         config
     }

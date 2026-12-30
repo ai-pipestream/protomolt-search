@@ -142,11 +142,15 @@ impl CoordinatorServiceImpl {
     /// they were read.
     async fn execute_bm25_round(&self, round: PreparedRound<'_>) -> Result<AggregatedHits, Status> {
         let mask = self.shard_mask(round.request.filter.as_ref());
-        loop {
-            if let Some(hits) = self.bm25_round_pass(&round, mask.as_ref()).await? {
-                return Ok(hits);
+        let scored = async {
+            loop {
+                if let Some(hits) = self.bm25_round_pass(&round, mask.as_ref()).await? {
+                    return Ok(hits);
+                }
             }
-        }
+        };
+        let unasked = self.check_unasked_shards(mask.as_ref(), round.claims);
+        Ok(tokio::try_join!(scored, unasked)?.0)
     }
 
     /// One pass of the scoring round. None when the pass must run again:

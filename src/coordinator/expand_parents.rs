@@ -240,6 +240,7 @@ impl CoordinatorServiceImpl {
                 geo_filters: filters.geo.clone(),
                 max_rows_per_parent: max_chunks,
                 left_out: self.left_out(shard),
+                as_of: self.pinned_rows(shard),
             };
             let client = self.node_client(node);
             let asked = self.shard_call(shard, deadline);

@@ -67,6 +67,7 @@ impl RelayService {
                     "EvaluateBoolean: depth 0 asks for no candidates",
                 ));
             }
+            super::merge_lexical::refuse_as_of("EvaluateBoolean", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "EvaluateBoolean",
                 None,
