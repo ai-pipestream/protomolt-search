@@ -13,14 +13,14 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
-/// Whether the logs of the two positions are one, under the same identity or one that
-/// it wrote under before a restart, or a compaction made one from the other, or both
-/// from a third. The rows in them are then of one shard.
+/// Whether the rows of the two positions are of one shard: their logs are one, also over a
+/// restart up to where the identity before it ended, a compaction made one from the
+/// other, both are from a third, or one has every record of the other (as a log that
+/// took the other in up to its end).
 ///
-/// An identity is random and only the log that took it names it later, across its own
-/// restarts: a log that begins anew names none from before (`WalManifest::begins`).
-/// So a name in `earlier` relates two positions of one shard, wherever each clock is:
-/// one past the end that the other names has records that log lost, still of the shard.
+/// A position past the end of an identity that the other log names is not related: that
+/// log went on from a restored copy of the identity at its end, and the records past it
+/// are of a log that went another way.
 #[cfg(feature = "net")]
 pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     let [one, other] = [one, other].map(|it| StoredLogPosition::from(it.clone()));
@@ -30,9 +30,9 @@ pub(crate) fn are_of_one_shard(one: &LogPosition, other: &LogPosition) -> bool {
     };
     !one.log_id.is_empty()
         && !other.log_id.is_empty()
-        && (one.same_log(&other)
-            || one.wrote_as(&other)
-            || other.wrote_as(&one)
+        && (one.same_clocks(&other)
+            || one.has_all_of(&other)
+            || other.has_all_of(&one)
             || one.compaction_of(&other).is_some()
             || other.compaction_of(&one).is_some()
             || origin(&one).is_some_and(|from| Some(from) == origin(&other)))
@@ -151,14 +151,6 @@ impl StoredLogPosition {
             .map(|log| log.log_id)
             .collect();
         self.took_in.retain(|log| logs.contains(&log.log_id));
-    }
-
-    /// Whether this log wrote under the identity of `other` before a restart, in the
-    /// same generation, whatever the clocks.
-    #[cfg(feature = "net")]
-    fn wrote_as(&self, other: &Self) -> bool {
-        let mut names = self.earlier.iter();
-        self.wal_generation == other.wal_generation && names.any(|it| it.log_id == other.log_id)
     }
 
     /// Whether the two positions number one log: the same identity, or one of

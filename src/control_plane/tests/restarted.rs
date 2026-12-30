@@ -185,3 +185,80 @@ fn a_copy_past_the_end_that_a_compaction_names_is_not_led_over() {
         );
     }
 }
+
+/// Which two positions the plan relates as of one shard, so that a copy made before
+/// the names takes the name of the other (`are_of_one_shard`). A log that went on
+/// from a restored copy of an identity is not related to a copy past the end of it.
+#[test]
+fn positions_of_one_shard_and_of_two() {
+    let of = |log: &str, generation, clock, earlier: &[(&str, u64)], took_in: &[(&str, u64)]| {
+        let ends = |it: &[(&str, u64)]| {
+            let end = |(log_id, end_clock): &(&str, u64)| LogEnd {
+                log_id: (*log_id).into(),
+                end_clock: *end_clock,
+            };
+            it.iter().map(end).collect::<Vec<_>>()
+        };
+        LogPosition {
+            wal_generation: generation,
+            clock,
+            log_id: log.into(),
+            made_from: None,
+            earlier: ends(earlier),
+            took_in: ends(took_in),
+        }
+    };
+    let cases = [
+        (
+            "past a restart",
+            of("x2", 0, 21, &[("x", 20)], &[]),
+            of("x", 0, 20, &[], &[]),
+            true,
+        ),
+        (
+            "before a restart",
+            of("x", 0, 20, &[], &[]),
+            of("x2", 0, 21, &[("x", 20)], &[]),
+            true,
+        ),
+        (
+            "before two compactions",
+            of("x", 0, 20, &[], &[]),
+            of("z", 2, 29, &[], &[("x", 20), ("y", 25)]),
+            true,
+        ),
+        (
+            "before a takeover",
+            of("x", 0, 20, &[], &[]),
+            of("c", 0, 3, &[], &[("x", 20)]),
+            true,
+        ),
+        (
+            "past a restore",
+            of("x", 0, 15, &[], &[]),
+            of("x3", 0, 11, &[("x", 10)], &[]),
+            false,
+        ),
+        (
+            "two from one restore",
+            of("x2", 0, 25, &[("x", 20)], &[]),
+            of("x3", 0, 11, &[("x", 10)], &[]),
+            false,
+        ),
+        (
+            "another shard",
+            of("q", 0, 5, &[], &[]),
+            of("z", 2, 29, &[("w", 9)], &[("x", 20)]),
+            false,
+        ),
+    ];
+    for (what, one, other, right) in cases {
+        let are = crate::control_plane::are_of_one_shard(&one, &other);
+        assert_eq!(are, right, "{what}");
+        assert_eq!(
+            crate::control_plane::are_of_one_shard(&other, &one),
+            right,
+            "{what}"
+        );
+    }
+}

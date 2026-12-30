@@ -260,3 +260,52 @@ fn a_further_copy_without_a_name_holds_the_takeover_back() {
         }
     }
 }
+
+/// The primary is lost while copies further along are each on a node being
+/// emptied, with `d` and `e` as given: the copy with all that the others have
+/// takes over, or none does.
+fn emptied_with(d: ShardReplicaState, e: ShardReplicaState) -> ClusterPlan {
+    let replica = ShardReplicaRole::Replica;
+    let plane = plane();
+    let [a, nc, nd, ne] =
+        ["a", "c", "d", "e"].map(|id| register(&plane, id, &format!("http://{id}"), id, 0));
+    report_replica(&plane, &a, copy(ShardReplicaRole::Primary, 15, "log-a"), 0);
+    report_replica(&plane, &nc, copy(replica, 15, "log-a"), 0);
+    report_replica(&plane, &nd, d, 0);
+    report_replica(&plane, &ne, e, 0);
+    for lease in [&nc, &nd, &ne] {
+        renew(&plane, lease, 5_000);
+    }
+    for lease in [&nd, &ne] {
+        let drain = crate::pb::DrainNodeRequest {
+            node_id: lease.node_id.clone(),
+            lease_token: lease.lease_token,
+            ..Default::default()
+        };
+        plane.drain(drain, 5_000).unwrap();
+    }
+    plane.reconcile(false, AFTER_THE_LEASES).unwrap().0
+}
+
+/// `e` is further than `d`: `e` takes over, not `d`, which comes first and lacks
+/// what `e` has.
+#[test]
+fn of_copies_on_nodes_being_emptied_the_one_with_all_takes_over() {
+    let replica = ShardReplicaRole::Replica;
+    let plan = emptied_with(copy(replica, 20, "log-a"), copy(replica, 22, "log-a"));
+    assert_eq!(primary_of(&plan), "e", "{:?}", promote_refusal(&plan));
+}
+
+/// `d` states clock 20 of the primary's log with fewer rows than the primary's
+/// last report: in one log that can't be all of them, so `d` does not take over.
+#[test]
+fn a_copy_on_a_node_being_emptied_with_fewer_rows_does_not_take_over() {
+    let replica = ShardReplicaRole::Replica;
+    let short = ShardReplicaState {
+        rows: 10,
+        ..copy(replica, 20, "log-a")
+    };
+    let plan = emptied_with(short, copy(replica, 15, "log-a"));
+    assert_eq!(primary_of(&plan), "a", "{:?}", promote_refusal(&plan));
+    assert!(promote_refusal(&plan).is_some_and(|it| it.contains("node \"d\"")));
+}

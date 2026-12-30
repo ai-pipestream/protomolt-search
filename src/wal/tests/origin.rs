@@ -173,6 +173,7 @@ fn a_log_names_the_others_that_it_has_taken_in() {
     // A new generation starts with none.
     let fresh = WalWriter::create(&dir.join("fresh"), log.manifest().clone()).unwrap();
     assert_eq!(fresh.took_in(), []);
+    assert_eq!(read_manifest(fresh.dir()).unwrap().took_in, []);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
