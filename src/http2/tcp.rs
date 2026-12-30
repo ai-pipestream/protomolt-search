@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,6 +29,31 @@ pub(super) struct Within {
     limit: Duration,
     watch: Option<Watch>,
     heard: Option<Arc<Notify>>,
+    /// Set for a channel that must not connect again.
+    only: Option<Arc<OnlyConnection>>,
+}
+
+/// The one connection of a channel of [`super::dialing_once`].
+#[derive(Debug, Default)]
+pub struct OnlyConnection {
+    /// The peer has said something. Before that nothing can have come from it, and
+    /// another dial is as good.
+    answered: AtomicBool,
+    over: AtomicBool,
+}
+
+impl OnlyConnection {
+    /// The peer had answered, and the connection is gone. A call that fails because of it finds this
+    /// already said, and every later one of the channel fails too, unsent.
+    pub fn is_over(&self) -> bool {
+        self.over.load(Ordering::SeqCst)
+    }
+
+    /// Nobody calls over it any more. A connection whose peer never said a word stays as it is.
+    pub(crate) fn ends(&self) {
+        let answered = self.answered.load(Ordering::SeqCst);
+        self.over.fetch_or(answered, Ordering::SeqCst);
+    }
 }
 
 impl Within {
@@ -43,6 +69,7 @@ impl Within {
             limit,
             watch: None,
             heard: None,
+            only: None,
         }
     }
 
@@ -56,6 +83,12 @@ impl Within {
     pub(super) fn telling(self, heard: Arc<Notify>) -> Self {
         let heard = Some(heard);
         Self { heard, ..self }
+    }
+
+    /// It makes no other connection after the one that `only` tells of.
+    pub(super) fn once(self, only: Arc<OnlyConnection>) -> Self {
+        let only = Some(only);
+        Self { only, ..self }
     }
 }
 
@@ -71,6 +104,13 @@ impl Service<Uri> for Within {
     fn call(&mut self, uri: Uri) -> Self::Future {
         let ends = Instant::now() + self.limit;
         let waits = uri.scheme_str() == Some("https");
+        let only = self.only.clone();
+        if let Some(only) = &only {
+            only.ends();
+            if only.is_over() {
+                return Box::pin(async { Err("the connection of this channel is over".into()) });
+            }
+        }
         let tcp = self.tcp.call(uri);
         let (watch, heard) = (self.watch.clone(), self.heard.clone());
         Box::pin(async move {
@@ -79,6 +119,7 @@ impl Service<Uri> for Within {
                 until: waits.then(|| Box::pin(tokio::time::sleep_until(ends))),
                 watch: watch.map(Watch::begin),
                 heard,
+                only,
             }))
         })
     }
@@ -92,9 +133,26 @@ pub(super) struct Answered {
     until: Option<Pin<Box<Sleep>>>,
     watch: Option<Watching>,
     heard: Option<Arc<Notify>>,
+    only: Option<Arc<OnlyConnection>>,
+}
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        if let Some(only) = &self.only {
+            only.ends();
+        }
+    }
 }
 
 impl Answered {
+    /// `outcome`, noted if the stream failed or was given up.
+    fn noted<T>(&self, outcome: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
+        if let (Some(only), Poll::Ready(Err(_))) = (&self.only, &outcome) {
+            only.ends();
+        }
+        outcome
+    }
+
     /// An error if this stream has waited for too long.
     fn poll_given_up(&mut self, cx: &mut Context<'_>) -> Poll<io::Error> {
         let too_late = |why| Poll::Ready(io::Error::new(io::ErrorKind::TimedOut, why));
@@ -118,7 +176,10 @@ impl Answered {
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<usize>> {
         match &written {
-            Poll::Pending => return self.poll_given_up(cx).map(Err),
+            Poll::Pending => {
+                let given_up = self.poll_given_up(cx).map(Err);
+                return self.noted(given_up);
+            }
             Poll::Ready(Ok(bytes)) => {
                 if let Some(watch) = &mut self.watch {
                     watch.written += *bytes as u64;
@@ -126,7 +187,7 @@ impl Answered {
             }
             Poll::Ready(Err(_)) => {}
         }
-        written
+        self.noted(written)
     }
 }
 
@@ -137,13 +198,23 @@ impl AsyncRead for Answered {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
-        if Pin::new(&mut self.tcp).poll_read(cx, buf)?.is_pending() {
-            return self.poll_given_up(cx).map(Err);
-        }
+        let outcome = match Pin::new(&mut self.tcp).poll_read(cx, buf) {
+            Poll::Pending => self.poll_given_up(cx).map(Err),
+            outcome => outcome,
+        };
+        std::task::ready!(self.noted(outcome))?;
         self.until = None;
         let read = buf.filled().len() - before;
         if let Some(watch) = &mut self.watch {
             watch.read += read as u64;
+        }
+        if let Some(only) = &self.only {
+            if read != 0 {
+                only.answered.store(true, Ordering::SeqCst);
+            } else if buf.remaining() > 0 {
+                // The peer has closed it.
+                only.ends();
+            }
         }
         if let Some(heard) = self.heard.take_if(|_| read != 0) {
             heard.notify_one();
@@ -176,7 +247,8 @@ impl AsyncWrite for Answered {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.tcp).poll_flush(cx)
+        let written = Pin::new(&mut self.tcp).poll_flush(cx);
+        self.noted(written)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
