@@ -119,10 +119,14 @@ async fn a_full_peer_that_is_gone_does_not_answer() {
     let (tcp, far, _watching) = watched().await;
     tcp.writable().await.unwrap();
     while tcp.try_write(&[0; 64 << 10]).is_ok() {}
+    // It says that it is full a little early, and TCP fills the rest with a later attempt.
     let is_full = async {
-        let mut left = 0;
-        while is_unanswered(&tcp) || std::mem::replace(&mut left, queued(&tcp).1) != left {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+        let (mut left, mut since) = (0, Instant::now());
+        while since.elapsed() < Duration::from_secs(1) {
+            if is_unanswered(&tcp) || std::mem::replace(&mut left, queued(&tcp).1) != left {
+                since = Instant::now();
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
     };
     let is_full = tokio::time::timeout(Duration::from_secs(10), is_full).await;
