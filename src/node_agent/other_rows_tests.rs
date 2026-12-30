@@ -3,12 +3,15 @@
 
 use tonic::Code;
 
+use super::began_anew::check_same_shard;
 use super::closed_tests::over;
 use super::empty_start_tests::{assert_closed, configured, writes_to, Pair};
 use super::lost_rows_tests::{add_a_row, backup_of, connect, empty_plane, force, install, plan_of};
+use super::moves_tests::lose;
 use super::split::retry_tests::{agent_with, shard_config, ROWS};
 use super::{wait_for_the_plan, NodeAgent};
 use crate::node::NodeServiceImpl;
+use crate::pb::install_snapshot_from_request::Source;
 use crate::pb::{ClusterPlan, ShardReplicaRole};
 
 async fn rounds(agents: &[&NodeAgent], count: usize) {
@@ -135,5 +138,78 @@ async fn no_rows_are_given_up_while_the_plane_is_away() {
     install(&again, backup, true).await.unwrap();
     rounds(&[&again], 2).await;
     assert_eq!(it.record_of("a").await.rows, ROWS);
+    it.end();
+}
+
+/// `a` loses its disk once more while the rows of before are on `c` and the good copy is on
+/// `d`. The image of the good copy makes it a copy of that shard, not of the one before, so
+/// `c` never takes its rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shard_with_the_image_of_the_good_copy_is_not_named_as_the_one_before() {
+    let it = Pair::not_compacted("other-rows-repaired").await;
+    let (plane, clock) = empty_plane(u64::MAX);
+    connect(&it.c, &plane);
+    let config = shard_config(Some(it.dir.join("empty")));
+    let node = NodeServiceImpl::open(config, None).unwrap();
+    wait_for_the_plan("s0", Some((0, u64::MAX)), &node);
+    let (addr, _server) = crate::harness::serve_node(node.clone()).await;
+    let a = configured(it.dir.join("a"), &plane, node, addr);
+    a.register().await.unwrap();
+    a.report_all().await.unwrap();
+    writes_to(&a, "of a client").await.unwrap();
+    let d = agent_with(&it.dir.join("d"), "d", "http://plane", Vec::new());
+    let d = over(plane.clone(), d.inner.config.clone());
+    d.register().await.unwrap();
+    rounds(&[&a, &d], 3).await;
+    let good = d.shard_addr("s0").expect("the other node has a copy");
+    it.c.register().await.unwrap();
+    rounds(&[&a, &d, &it.c], 3).await;
+    a.stop();
+    let again = it.starts_again("empty again").await;
+    connect(&again, &plane);
+    again.register().await.unwrap();
+    rounds(&[&again, &d, &it.c], 3).await;
+    assert_closed(&again).await;
+    // The way out is the copy of this shard, not the one of before.
+    let why = again.served("s0").unwrap().node.closed_for().unwrap();
+    assert!(
+        why.contains("node \"d\" has") && !why.contains("node \"c\""),
+        "{why}"
+    );
+    super::give_up_copy(&again.inner.config.data_dir, "", "s0").unwrap();
+    rounds(&[&again, &d, &it.c], 3).await;
+    let record_of = |plan: &ClusterPlan, node_id: &str| {
+        let mut copies = plan.replicas.iter();
+        copies.find(|it| it.node_id == node_id).unwrap().clone()
+    };
+    let leads = record_of(&plan_of(&plane).await, "d").role();
+    assert_eq!(leads, ShardReplicaRole::Primary);
+    install(&again, Source::PeerAddr(good), false)
+        .await
+        .unwrap();
+    rounds(&[&again, &d, &it.c], 4).await;
+    let plan = plan_of(&plane).await;
+    let [here, there] = ["a", "d"].map(|it| record_of(&plan, it));
+    assert_eq!(here.rows, there.rows);
+    // `d` is lost, and an operator goes on with `a`, which has the same rows.
+    d.stop();
+    lose(&clock, &d, &[&again, &it.c]).await;
+    force(&plane, "a").await;
+    rounds(&[&again, &it.c], 10).await;
+    assert_eq!(it.rows_of_c().await, ROWS);
+    assert_eq!(here.first_log_id, there.first_log_id);
+    it.end();
+}
+
+/// An image that says nothing of the shard that it is of can lack the rows here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_refuses_an_image_that_names_no_shard() {
+    let it = Pair::not_compacted("other-rows-unnamed").await;
+    let copy = it.c.served("s0").unwrap().node;
+    let own = copy.first_log_id();
+    assert_eq!(check_same_shard("s0", &copy, &own), Ok(()));
+    let refused = check_same_shard("s0", &copy, "").unwrap_err();
+    assert!(refused.contains("does not say"), "{refused}");
+    drop(copy);
     it.end();
 }

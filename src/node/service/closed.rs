@@ -116,9 +116,15 @@ impl NodeServiceImpl {
         };
         let asked = agent.lacks_now().await.map_err(|error| {
             Status::unavailable(format!(
-                "nobody can tell whether another node has the rows that this image lacks,                  because the control plane does not say: {error}"
+                "nobody can tell whether another node has the rows that this image lacks, \
+                 because the control plane does not say: {error}"
             ))
         })?;
+        if let Some(lacks) = &asked {
+            // What the image is measured by is also what tells whether rows were given up.
+            let mut state = self.closed.0.write().expect("closed lock");
+            state.lacks = state.lacks.take().map(|(_, agent)| (lacks.clone(), agent));
+        }
         Ok(super::GivenBy { asked, ..given })
     }
 
@@ -127,7 +133,7 @@ impl NodeServiceImpl {
     pub(in crate::node) fn note_rows_given_up(&self) -> Result<(), Status> {
         let state = self.closed.0.read().expect("closed lock").lacks.clone();
         match state {
-            Some((lacks, agent)) if lacks.first_log_id != self.first_log_id() => {
+            Some((lacks, agent)) if !lacks.can_be(&self.first_log_id()) => {
                 agent.goes_on_without().map_err(|error| {
                     Status::internal(format!(
                         "the shard has the image, but stays closed until give-up-copy says that \

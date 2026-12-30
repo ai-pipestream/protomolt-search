@@ -10,8 +10,9 @@ use crate::pb::{LogPosition, ShardReplicaRole, ShardReplicaState};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Lacks {
     pub(crate) node_id: String,
-    /// The name that the shard goes on under, whatever image it gets.
-    pub(crate) first_log_id: String,
+    /// The name that the shard goes on under, whatever image it gets. Nothing if `copies`
+    /// are of several shards and nobody has said which one counts: the image says it then.
+    pub(crate) first_log_id: Option<String>,
     /// Every copy that can have rows of it, the lost one here as last reported.
     pub(crate) copies: Vec<ShardReplicaState>,
 }
@@ -43,6 +44,78 @@ pub(crate) struct GivenBy {
 }
 
 impl Lacks {
+    /// What the shard of node `node_id` lacks if `copies` can have rows of it, and `primary`
+    /// is the plane's. That one is a copy of the shard that counts, unless it is the lost
+    /// one here and no other node has rows of it: then it can have begun anew itself.
+    pub(crate) fn of(
+        node_id: &str,
+        mut copies: Vec<ShardReplicaState>,
+        primary: Option<&ShardReplicaState>,
+    ) -> Self {
+        let is_elsewhere = |it: &ShardReplicaState| it.node_id != node_id;
+        let counts = |primary: &&ShardReplicaState| {
+            copies.iter().any(|it| {
+                is_elsewhere(it)
+                    && it.first_log_id == primary.first_log_id
+                    && (it.rows > 0 || it.node_id == primary.node_id)
+            })
+        };
+        let decided = primary.filter(counts).map(|it| it.first_log_id.clone());
+        if let Some(counting) = &decided {
+            // One without a name can have the same rows, unlike one with another name.
+            copies.retain(|it| it.first_log_id.is_empty() || &it.first_log_id == counting);
+        }
+        let first = copies.first().map(|it| it.first_log_id.clone());
+        let only = first.filter(|first| copies.iter().all(|it| &it.first_log_id == first));
+        Self {
+            node_id: node_id.into(),
+            first_log_id: decided.or(only),
+            copies,
+        }
+    }
+
+    /// Whether a shard that names `first_log_id` can be the one that is missing.
+    pub(in crate::node) fn can_be(&self, first_log_id: &str) -> bool {
+        match &self.first_log_id {
+            Some(known) => known == first_log_id,
+            None => (self.copies.iter()).any(|it| it.first_log_id == first_log_id),
+        }
+    }
+
+    /// What is missing if it is the shard that `image` is of. The lost copy here counts
+    /// in any case: nobody has given its rows up.
+    fn as_of(&self, image: &RepositoryManifest) -> Result<(String, Self), Status> {
+        if let Some(known) = &self.first_log_id {
+            return Ok((known.clone(), self.clone()));
+        }
+        let named = &image.wal_first_log_id;
+        if !self.can_be(named) {
+            return Err(Status::failed_precondition(format!(
+                "the image is of none of the shards that this one can have been, and the control \
+                 plane does not know which of them counts: {}. Install an image of one of them, \
+                 or make a copy the primary with ForcePromoteReplica. {IF_IT_IS_LOST}",
+                self.elsewhere()
+            )));
+        }
+        let may_be_of_it = |it: &&ShardReplicaState| {
+            it.node_id == self.node_id || it.first_log_id.is_empty() || &it.first_log_id == named
+        };
+        let copies = self.copies.iter().filter(may_be_of_it).cloned().collect();
+        let of_it = Self {
+            node_id: self.node_id.clone(),
+            first_log_id: Some(named.clone()),
+            copies,
+        };
+        Ok((named.clone(), of_it))
+    }
+
+    /// Which other nodes have copies, for an operator.
+    pub(crate) fn elsewhere(&self) -> String {
+        let others = self.copies.iter().filter(|it| it.node_id != self.node_id);
+        let each = others.map(|it| format!("node {:?} has {} rows", it.node_id, it.rows));
+        each.collect::<Vec<_>>().join(", ")
+    }
+
     /// The first log that the shard names with `image`. An image that lacks a record
     /// which a copy had, or can lack one, is refused. The operator can give those records
     /// up when no other node has them. Then the shard is another one: a node that still
@@ -52,8 +125,9 @@ impl Lacks {
         image: &RepositoryManifest,
         given: &GivenBy,
     ) -> Result<String, Status> {
-        let Some(why) = self.why_not(image, given) else {
-            return Ok(self.first_log_id.clone());
+        let (first_log_id, missing) = self.as_of(image)?;
+        let Some(why) = missing.why_not(image, given) else {
+            return Ok(first_log_id);
         };
         let elsewhere = self.copies.iter().find(|it| it.node_id != self.node_id);
         let way_out = match elsewhere {

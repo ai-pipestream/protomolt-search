@@ -97,9 +97,9 @@ impl DurableControlPlane {
             for copy in others {
                 let way_out = format!(
                     "The shard is neither split nor merged until that is decided. If its rows are \
-                     not needed, run give-up-copy for it there. If they are the ones that count, \
-                     give up every other copy, the primary on node {:?} first, and make this one \
-                     the primary with ForcePromoteReplica",
+                     not needed, move its files away and run give-up-copy for it there. \
+                     If they are the ones that count, give up every other copy, the primary on \
+                     node {:?} first, and make this one the primary with ForcePromoteReplica",
                     primary.node_id
                 );
                 refused.push(of_another_shard(copy, &way_out));
@@ -109,7 +109,8 @@ impl DurableControlPlane {
             let others = replaced.copies.iter();
             for copy in others.filter(|it| replaced.has_others_rows(it)) {
                 let way_out = "The shard of that name has been split or merged since. If the rows \
-                               are not needed, run give-up-copy for it there";
+                               are not needed, move its files away and run give-up-copy for \
+                               it there";
                 refused.push(of_another_shard(copy, way_out));
             }
         }

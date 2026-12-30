@@ -22,7 +22,7 @@ fn copy(node_id: &str, rows: u64, clock: u64) -> ShardReplicaState {
 fn lacks(copies: Vec<ShardReplicaState>) -> Lacks {
     Lacks {
         node_id: "a".into(),
-        first_log_id: "log-0".into(),
+        first_log_id: Some("log-0".into()),
         copies,
     }
 }
@@ -97,4 +97,87 @@ fn an_image_without_clocks_is_not_known_to_be_whole() {
         let taken = had.first_log_with(&image, &GivenBy::default());
         assert_eq!(taken.is_ok(), wal_clocked, "{taken:?}");
     }
+}
+
+/// Several shards can go under one name. The plane's primary says which one the lost copy
+/// was of, unless that is the lost one and nobody else has its rows. It is never the order
+/// in which the copies are listed.
+#[test]
+fn a_shard_lacks_the_rows_of_the_one_that_counts() {
+    let of = |node_id: &str, rows, first_log_id: &str| ShardReplicaState {
+        first_log_id: first_log_id.into(),
+        ..copy(node_id, rows, rows)
+    };
+    let (lost, before, good) = (of("a", 9, "new"), of("b", 8, "old"), of("c", 9, "new"));
+    let nameless = of("d", 5, "");
+    let empty = of("c", 0, "new");
+    type Case<'a> = (
+        &'a [&'a ShardReplicaState],
+        Option<&'a ShardReplicaState>,
+        Option<&'a str>,
+        &'a str,
+    );
+    let cases: [Case; 9] = [
+        (&[&lost, &before, &good], Some(&lost), Some("new"), "ac"),
+        (&[&before, &good], Some(&good), Some("new"), "c"),
+        (&[&before, &good], Some(&before), Some("old"), "b"),
+        (&[&before, &empty], Some(&empty), Some("new"), "c"),
+        (&[&before, &good, &nameless], Some(&good), Some("new"), "cd"),
+        (&[&before, &nameless], Some(&nameless), Some(""), "d"),
+        // The lost one may have begun anew itself, and an empty copy proves nothing.
+        (&[&lost, &before], Some(&lost), None, "ab"),
+        (&[&lost, &before, &empty], Some(&lost), None, "abc"),
+        (&[&before], Some(&lost), Some("old"), "b"),
+    ];
+    for (copies, primary, name, counted) in cases {
+        for is_turned in [false, true] {
+            let mut listed: Vec<_> = copies.iter().map(|it| (*it).clone()).collect();
+            if is_turned {
+                listed.reverse();
+            }
+            let lacks = Lacks::of("a", listed, primary);
+            assert_eq!(lacks.first_log_id.as_deref(), name, "{copies:?}");
+            let mut nodes: Vec<_> = lacks.copies.iter().map(|it| it.node_id.as_str()).collect();
+            nodes.sort_unstable();
+            assert_eq!(nodes.concat(), counted, "{copies:?}");
+        }
+    }
+}
+
+/// Nobody knows which shard counts, so the image says it, and has to have the rows of that
+/// one and of the lost copy here.
+#[test]
+fn an_image_says_which_shard_it_is_of() {
+    let of = |node_id: &str, clock, first_log_id: &str| ShardReplicaState {
+        first_log_id: first_log_id.into(),
+        ..copy(node_id, clock, clock)
+    };
+    let image = |first_log_id: &str| RepositoryManifest {
+        wal_generation: 1,
+        wal_log_id: "log-1".into(),
+        wal_high_watermark: 5,
+        wal_clocked: true,
+        wal_first_log_id: first_log_id.into(),
+        ..manifest()
+    };
+    let copies = vec![of("b", 5, "one"), of("c", 7, "two"), of("d", 5, "three")];
+    let lacks = Lacks::of("a", copies.clone(), None);
+    let taken = |lacks: &Lacks, name: &str| lacks.first_log_with(&image(name), &GivenBy::default());
+    for name in ["one", "three"] {
+        assert_eq!(taken(&lacks, name).unwrap(), name);
+        assert!(lacks.can_be(name));
+    }
+    let too_old = taken(&lacks, "two").unwrap_err();
+    assert!(too_old.message().contains("does not have all"), "{too_old}");
+    for unknown in ["", "four"] {
+        let refused = taken(&lacks, unknown).unwrap_err();
+        assert!(
+            refused.message().contains("none of the shards"),
+            "{refused}"
+        );
+        assert!(!lacks.can_be(unknown));
+    }
+    // The last rows of the lost copy count until somebody gives them up.
+    let lost = [vec![of("a", 6, "four")], copies].concat();
+    assert!(taken(&Lacks::of("a", lost, None), "one").is_err());
 }

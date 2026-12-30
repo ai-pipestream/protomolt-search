@@ -358,12 +358,18 @@ over with the image.
   that copy is in no route, does not count towards `replication_factor`, and is
   removed neither after a split nor for any other reason. `refused_actions` names it
   until an operator has decided, and the shard is neither split nor merged meanwhile.
-  If its rows are not needed, run `give-up-copy` for it on its node. If they are the
-  ones that count, give up the other copies, the primary first, and make it the
-  primary with `ForcePromoteReplica`. A copy that comes back during a split keeps its
+  If its rows are not needed, move its files away and run `give-up-copy` for it on its
+  node. If they are the ones that count, give up the other copies, the primary first,
+  and make it the primary with `ForcePromoteReplica`. A copy that comes back during a split keeps its
   rows and its place in `refused_actions`, but its name is gone, so it can only be
   given up.
-- A copy refuses the image of a shard that began with another log than its own.
+- A copy refuses the image of a shard that began with another log than its own, and one
+  that does not say with which log it began.
+- With copies of several shards on record, a closed shard is the one that the plane's
+  primary is a copy of, and an image has to bring the rows of that one. When only the
+  closed shard itself is that primary and no other node has its rows, nothing says which
+  one counts. Then the image does: it has to be of one of them, with all its rows and
+  those of the lost copy, and the shard goes on as that one.
 
 If the disk was not mounted, mount it and start the node again. If the files are
 lost, there are three ways. A copy on another node stands in the way of the last two

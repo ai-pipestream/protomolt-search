@@ -7,12 +7,12 @@
 //! at all ([`super::closed`]).
 
 use crate::node::{KnowsTheRows, Lacks, NodeServiceImpl, IF_IT_IS_LOST};
-use crate::pb::{ClusterPlan, HealthResponse, ShardReplicaState};
+use crate::pb::{ClusterPlan, HealthResponse, ShardReplicaRole, ShardReplicaState};
+use crate::slot_range::rows_of;
 
 use std::sync::{Arc, Weak};
 
 use super::files::leave_mark;
-use super::host::rows_of;
 use super::state::GIVEN_UP_DIR;
 use super::{Inner, NodeAgent, ServedShard};
 
@@ -37,19 +37,25 @@ pub(super) fn is_another(own: &str, known: &str) -> bool {
 }
 
 /// Fail if the image is of a shard that began anew, for a copy that has the rows of
-/// the one before. They can be the last ones that there are.
+/// the one before. They can be the last ones that there are. An image that does not say
+/// which shard it is of can be of another one as well.
 pub(super) fn check_same_shard(
     shard_id: &str,
     node: &NodeServiceImpl,
     image: &str,
 ) -> Result<(), String> {
-    match is_another(image, &node.first_log_id()) {
-        false => Ok(()),
-        true => Err(format!(
-            "the primary of shard {shard_id:?} began anew without the rows that the copy here \
-             has, so the copy keeps them. If they are not needed any more, give it up"
-        )),
+    let own = node.first_log_id();
+    if image == own {
+        return Ok(());
     }
+    let why = match image.is_empty() {
+        true => "does not say with which log it began, so it may lack the rows",
+        false => "began anew without the rows",
+    };
+    Err(format!(
+        "the primary of shard {shard_id:?} {why} that the copy here has, so the copy keeps them. \
+         If they are not needed any more, give it up"
+    ))
 }
 
 /// `shard` is the one that it should be. The plane hears of it by `first_log_id`, so an
@@ -174,6 +180,8 @@ impl NodeAgent {
         let is_copied = (copies.clone()).any(|it| is_same(&it) && has_rows_elsewhere(it));
         let has_other_rows =
             |copy: &&ShardReplicaState| has_rows_elsewhere(copy) && !copy.first_log_id.is_empty();
+        let is_primary = |copy: &&ShardReplicaState| copy.role() == ShardReplicaRole::Primary;
+        let primary = copies.clone().find(is_primary);
         let others = copies.filter(|it| !is_same(it)).filter(counts);
         let others: Vec<_> = match (is_copied, is_known) {
             (true, _) => Vec::new(),
@@ -184,13 +192,7 @@ impl NodeAgent {
             // The plane has the new shard, and that one can be lost, too.
             self.forget_removal(shard_id)?;
         }
-        let named = others.iter().find(|it| !it.first_log_id.is_empty());
-        let first_log_id = named.map(|it| it.first_log_id.clone());
-        Ok((!others.is_empty()).then(|| Lacks {
-            node_id: node_id.clone(),
-            first_log_id: first_log_id.unwrap_or_default(),
-            copies: others,
-        }))
+        Ok((!others.is_empty()).then(|| Lacks::of(node_id, others, primary)))
     }
 }
 
@@ -198,7 +200,7 @@ impl NodeAgent {
 /// others are copies of.
 fn why_closed(shard_id: &str, lacks: &Lacks, rows: u64) -> String {
     let node_id = &lacks.node_id;
-    let elsewhere = lacks.copies.iter().find(|it| &it.node_id != node_id);
+    let elsewhere = lacks.elsewhere();
     let found = match rows {
         0 => format!(
             "node {node_id:?} found no files of shard {shard_id:?} and began it anew, without the \
@@ -211,14 +213,13 @@ fn why_closed(shard_id: &str, lacks: &Lacks, rows: u64) -> String {
              rows that the control plane knows of"
         ),
     };
-    let way_out = match elsewhere {
-        Some(copy) => format!(
-            "Node {:?} has {} rows of the one before: make that copy the primary with \
-             ForcePromoteReplica, or run give-up-copy for it there if its rows are not needed. \
-             {IF_IT_IS_LOST}",
-            copy.node_id, copy.rows
+    let way_out = match elsewhere.is_empty() {
+        true => "To go on with what is here, run give-up-copy for it on this node".to_string(),
+        false => format!(
+            "Of the one before, {elsewhere}: make such a copy the primary with \
+             ForcePromoteReplica. If the rows of one are not needed, move its files away and run \
+             give-up-copy for it there. {IF_IT_IS_LOST}"
         ),
-        None => "To go on with what is here, run give-up-copy for it on this node".to_string(),
     };
     format!("{found}. {way_out}")
 }

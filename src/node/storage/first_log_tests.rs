@@ -79,7 +79,7 @@ fn a_shard_that_is_open_again_lacks_nothing() {
     };
     let lacks = Lacks {
         node_id: "a".into(),
-        first_log_id: "first".into(),
+        first_log_id: Some("first".into()),
         copies: vec![copy],
     };
     node.close_without_rows("it has no files".into(), lacks, Arc::new(NobodyAsks));
@@ -87,6 +87,45 @@ fn a_shard_that_is_open_again_lacks_nothing() {
     node.close_for(None);
     assert!(node.is_the_one(&own));
     assert_eq!(name().unwrap(), own);
+    drop(node);
+    remove_shard(&config);
+}
+
+/// Knows that a shard without a name of its own yet should be the one named here.
+struct Knows(Lacks);
+
+#[tonic::async_trait]
+impl KnowsTheRows for Knows {
+    async fn lacks_now(&self) -> Result<Option<Lacks>, String> {
+        Ok(Some(self.0.clone()))
+    }
+
+    fn goes_on_without(&self) -> Result<(), String> {
+        Err("it lacks no row".into())
+    }
+}
+
+/// The plane can know another shard as the one that counts by the time that an operator
+/// gives rows up. With the name of that one no row was given up.
+#[tokio::test]
+async fn rows_are_given_up_by_what_the_plane_says_now() {
+    let config = shard_config("first-log-asked", 0);
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    let named = |name: &str| Lacks {
+        node_id: "a".into(),
+        first_log_id: Some(name.into()),
+        copies: Vec::new(),
+    };
+    let agent = Arc::new(Knows(named(&node.first_log_id())));
+    node.close_without_rows("it has no files".into(), named("another"), agent);
+    assert!(node.note_rows_given_up().is_err());
+    let accepting = GivenBy {
+        accepts_loss: true,
+        ..Default::default()
+    };
+    let given = node.ask_what_it_lacks(accepting).await.unwrap();
+    assert_eq!(given.asked, Some(named(&node.first_log_id())));
+    node.note_rows_given_up().unwrap();
     drop(node);
     remove_shard(&config);
 }
