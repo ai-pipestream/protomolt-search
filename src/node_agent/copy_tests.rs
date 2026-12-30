@@ -47,9 +47,11 @@ async fn add_vectors(addr: &str, texts: [&str; 2]) {
         .unwrap();
 }
 
+/// The documents of `node`, up to the ids that the tests here give: those of
+/// [`ROWS`] and up to sixteen more.
 async fn documents_of(node: &NodeServiceImpl) -> Vec<StoredDocument> {
     let request = GetDocumentsRequest {
-        doc_ids: (0..ROWS + 6).collect(),
+        doc_ids: (0..ROWS + 16).collect(),
         ..Default::default()
     };
     let answer = NodeService::get_documents(node, Request::new(request)).await;
