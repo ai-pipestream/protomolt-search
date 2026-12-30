@@ -2,7 +2,7 @@
 use super::dense_execution::is_configured_ann;
 use super::health_ledger::HealthLedger;
 use super::CoordinatorServiceImpl;
-use crate::pb::{GetVectorBackendRequest, GetVectorBackendResponse};
+use crate::pb::{GetVectorBackendRequest, GetVectorBackendResponse, QueryIssue, QueryIssueReason};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -247,8 +247,8 @@ impl CoordinatorServiceImpl {
 
     /// A shard that stayed silent for the whole shard timeout of its probe
     /// has timed out: the request goes on without it when it may, and
-    /// fails otherwise. So it does without the nodes that a relay's answer to
-    /// the probe lacks.
+    /// fails otherwise. So it does without the nodes that were silent to a relay.
+    /// One that refused the relay is left to its fan-out call, as a shard is.
     pub(crate) fn settle_silent_shards(
         &self,
         probe: &ShardVectorRowProbe,
@@ -266,8 +266,14 @@ impl CoordinatorServiceImpl {
             }
         }
         for (addr, backend) in &probe.short {
-            if let Some(shard) = self.node_addrs.iter().position(|node| node == addr) {
+            let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {
+                continue;
+            };
+            let silent = |issue: &QueryIssue| issue.reason == QueryIssueReason::ShardTimeout as i32;
+            if backend.issues.iter().any(silent) {
                 self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
+            } else {
+                self.keep_leaf_shards(shard, backend.leaf_shards, false);
             }
         }
         Ok(())
