@@ -74,7 +74,7 @@ pub fn parse(args: &[String]) -> Result<Config, String> {
         scan => [chunk_blocks, share_floors, block_max, segment_pruning, shard_pruning,
             coalesce, scan_parallel, rerank_parallel];
         floors => [floor_delta, floor_warmup_chunks, floor_min_interval_ms, shard_timeout_ms,
-            query_timeout_ms, allow_partial_results, hedge_delay_ms];
+            query_timeout_ms, version_check_timeout_ms, allow_partial_results, hedge_delay_ms];
         placement => [placement_column, placement_leaf, placement_tree, derived];
         limits => [max_message_bytes, max_search_message_bytes, max_concurrent_streams,
             stream_backlog, result_memory, keepalive, max_k, signal_batch, max_rerank_bytes, demo_query,

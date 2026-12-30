@@ -84,6 +84,8 @@ impl RowsHistory {
             // It would push out everything, itself included.
             self.forget_before(next);
         } else if (as_rows as u64) <= as_bits {
+            self.make_room_for(as_rows);
+            grow_within(&mut self.rows, ids.len(), KEPT_BYTES / ROW_BYTES);
             self.rows.extend(ids.iter().map(|id| (next, *id)));
             self.bytes += as_rows;
         } else {
@@ -96,13 +98,20 @@ impl RowsHistory {
                 first_word,
                 words,
             };
+            self.make_room_for(bits.bytes());
+            let most = KEPT_BYTES / RetiredBits::bytes_of(1) as usize;
+            grow_within(&mut self.bits, 1, most);
             self.bytes += bits.bytes();
             self.bits.push_back(bits);
         }
-        while self.bytes > KEPT_BYTES {
+        true
+    }
+
+    /// Forget the oldest changes until one of `bytes` fits.
+    fn make_room_for(&mut self, bytes: usize) {
+        while self.bytes + bytes > KEPT_BYTES {
             self.forget_oldest();
         }
-        true
     }
 
     fn forget_before(&mut self, revision: u64) {
@@ -141,6 +150,16 @@ impl RowsHistory {
         let bits = self.bits.partition_point(|bits| bits.revision <= revision);
         let rows = self.rows.range(rows..).map(|(_, id)| *id);
         Some(rows.chain(self.bits.range(bits..).flat_map(RetiredBits::ids)))
+    }
+}
+
+/// Room for `more` entries in a queue that never holds over `most`. Left to
+/// itself a full queue doubles, past what its entries may ever take.
+fn grow_within<T>(queue: &mut VecDeque<T>, more: usize, most: usize) {
+    let needed = queue.len() + more;
+    if needed > queue.capacity() {
+        let room = needed.max(queue.capacity() * 2).min(most.max(needed));
+        queue.reserve_exact(room - queue.len());
     }
 }
 
@@ -221,6 +240,25 @@ mod tests {
         assert!(history.retire(&[0]));
         assert_eq!(since(&history, 0), None);
         assert_eq!(since(&history, 1).unwrap().len(), kept);
+    }
+
+    /// The queue itself takes no more than the history may, however its rows
+    /// came: past that it forgets, and does not grow.
+    #[test]
+    fn a_full_history_takes_the_memory_it_was_given() {
+        let kept = KEPT_BYTES / ROW_BYTES;
+        let apart = |rows: std::ops::Range<usize>| -> Vec<u64> {
+            rows.map(|row| row as u64 * 1024).collect()
+        };
+        for first in [1, 3 * kept / 4] {
+            let mut history = RowsHistory::default();
+            assert!(history.retire(&apart(0..first)));
+            for row in 0..kept as u64 + 10 {
+                assert!(history.retire(&[row]));
+            }
+            assert_eq!(history.bytes, KEPT_BYTES);
+            assert_eq!(history.rows.capacity(), kept, "after {first} rows at once");
+        }
     }
 
     #[test]

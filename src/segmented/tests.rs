@@ -254,3 +254,51 @@ fn union_dict_kway_merge_handles_empty_single_multi_and_unsorted_parts() {
     let refs: Vec<&[String]> = unsorted.iter().map(Vec::as_slice).collect();
     assert_union_dict_invariants(&UnionDict::build(&refs), &unsorted);
 }
+
+/// Two sealed parts, a frozen one and a tail, a part's file by itself and a
+/// heap store by itself, for a word in some rows, in one and in none.
+#[test]
+fn counting_a_word_from_a_row_on_agrees_with_the_walk_of_its_postings() {
+    let dir = temp_dir("df-from");
+    let mut shard = SegmentedShard::open(dir.join("catalog"), schema_tail()).unwrap();
+    let add = |shard: &mut SegmentedShard, rows: u32| {
+        for _ in 0..rows {
+            let doc = shard.next_doc_id();
+            let mut terms = vec![("all".to_string(), 1, vec![(0, 3)])];
+            if doc % 3 == 1 {
+                terms.push(("some".into(), 1, vec![(4, 8)]));
+            }
+            if doc == 9 {
+                terms.push(("one".into(), 1, vec![(9, 12)]));
+            }
+            let doc_terms = AnalyzedDoc::body(terms, 3);
+            shard
+                .add_document(doc, String::new(), doc_terms, None)
+                .unwrap();
+        }
+        shard.sync_tail();
+    };
+    for segment in 0..2 {
+        add(&mut shard, 7);
+        seal_current_tail(&mut shard, &dir, segment);
+    }
+    add(&mut shard, 5);
+    let rows = shard.tail().next_doc_id();
+    shard.freeze_tail(schema_tail(), rows).unwrap();
+    add(&mut shard, 4);
+
+    let file = crate::postings::Bm25Reader::open(&dir.join("seg-1.bm25")).unwrap();
+    let indexes: [&dyn Bm25Index; 4] = [&shard, &shard.field(0), &file, shard.tail()];
+    for (which, index) in indexes.into_iter().enumerate() {
+        for (term, first) in ["all", "some", "one", "none"]
+            .into_iter()
+            .flat_map(|term| (0..26).map(move |first| (term, first)))
+        {
+            let mut walked = 0;
+            index.for_each_doc_tf(term, &mut |doc, _| walked += u32::from(doc >= first));
+            let counted = index.df_from(term, first);
+            assert_eq!(counted, walked, "index {which}, {term} from {first}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

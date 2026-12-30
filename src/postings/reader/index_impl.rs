@@ -26,6 +26,9 @@ impl Bm25Index for Bm25Reader {
     fn for_each_doc_tf(&self, term: &str, f: &mut dyn FnMut(u32, u32)) {
         self.field(0).for_each_doc_tf(term, f);
     }
+    fn df_from(&self, term: &str, first: u32) -> u32 {
+        self.field(0).df_from(term, first)
+    }
     fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
         self.field(0).posting_offsets(term, doc_id)
     }

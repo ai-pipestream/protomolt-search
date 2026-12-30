@@ -12,12 +12,10 @@ use tonic::transport::Channel;
 use super::*;
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
 use crate::node_agent::lifecycle_tests::channel_over;
+use crate::node_agent::moves_tests::lose;
 use crate::node_agent::split::retry_tests::Server;
 use crate::node_agent::{Hook, ServedShard};
-use crate::pb::{
-    ClusterNode, ClusterNodeState, CompactShardRequest, DeleteDocumentsRequest, FlushRequest,
-    GetClusterPlanRequest, ReconcileClusterRequest, RenewNodeLeaseRequest,
-};
+use crate::pb::{CompactShardRequest, DeleteDocumentsRequest, FlushRequest, GetClusterPlanRequest};
 
 #[path = "compacted_tests.rs"]
 mod compacted;
@@ -210,21 +208,7 @@ impl Scene {
     /// `a` answers nobody any more, and the plane takes it for lost.
     async fn lose_a(&self) {
         self.stop_a().await;
-        let mut control = ClusterControlClient::new(self.plane.clone());
-        let last = RenewNodeLeaseRequest {
-            node_id: "a".into(),
-            lease_token: self.a.lease().unwrap().lease_token,
-            // The shortest that there is.
-            lease_ms: 1_000,
-            ..Default::default()
-        };
-        let lease = control.renew_node_lease(last).await.unwrap().into_inner();
-        self.clock.let_pass(lease.lease_ms);
-        let request = ReconcileClusterRequest::default();
-        let plan = control.reconcile_cluster(request).await.unwrap();
-        let is_lost =
-            |it: &ClusterNode| it.node_id == "a" && it.state() == ClusterNodeState::Expired;
-        assert!(plan.into_inner().nodes.iter().any(is_lost));
+        lose(&self.clock, &self.a, &[&self.b]).await;
     }
 
     async fn stop_a(&self) {

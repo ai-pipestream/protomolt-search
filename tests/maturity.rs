@@ -188,18 +188,12 @@ async fn hedge_counters_record_a_fired_leg() {
     cluster.shutdown().await;
 }
 
-/// Serve `node` at `addr`, as soon as an earlier server there has let go of
-/// the port.
+/// Serve `node` at `addr`. An earlier server there has to have ended before.
 async fn serve_on(
     addr: std::net::SocketAddr,
     node: NodeServiceImpl,
 ) -> tokio::task::JoinHandle<Result<(), tonic::transport::Error>> {
-    let listener = loop {
-        match TcpListener::bind(addr).await {
-            Ok(listener) => break listener,
-            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
-        }
-    };
+    let listener = TcpListener::bind(addr).await.unwrap();
     tokio::spawn(
         tonic::transport::Server::builder()
             .add_service(NodeServiceImpl::into_server(
@@ -245,7 +239,7 @@ async fn pooled_channel_reconnects_after_node_restart() {
         .unwrap();
     assert_eq!(fanout_hits(&before), expected);
 
-    // Kill the node, wait for the port to actually close, then restart a
+    // Kill the node, wait until its task has dropped the listener, then restart a
     // fresh incarnation on the SAME port. The coordinator keeps its pooled
     // channel throughout — the query after the restart must succeed
     // without any reconstruction on the coordinator side.

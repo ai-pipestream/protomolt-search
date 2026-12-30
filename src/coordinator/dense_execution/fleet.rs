@@ -182,6 +182,9 @@ impl CoordinatorServiceImpl {
             let (elapsed, backend) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
+            if matches!(&backend, Err(error) if self.does_without(shard, error)) {
+                continue;
+            }
             reads.push(ShardRead {
                 shard,
                 elapsed,
@@ -315,6 +318,7 @@ impl CoordinatorServiceImpl {
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
             let request = self.backend_request_of(shard);
+            let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let failed = FailedCopy::default();

@@ -105,6 +105,23 @@ impl Move {
         complete(&self.plane, &self.c, self.copy.action_id, vec![copied], now)
     }
 
+    /// `a` gets a lease that says that there is to be another copy, and keeps none
+    /// that says anything else. It ends when that of the beginning does.
+    /// With one lease, and the next call says so.
+    fn a_hears_of_the_copy(&self) {
+        let mut heard = self.a.control_revision;
+        for _ in 0..2 {
+            let renewal = RenewNodeLeaseRequest {
+                node_id: "a".into(),
+                lease_token: self.a.lease_token,
+                lease_ms: 10_000,
+                grants_revision: heard,
+                ..Default::default()
+            };
+            heard = self.plane.renew(renewal, 100).unwrap().control_revision;
+        }
+    }
+
     fn assert_a_removes_its_copy(&self, now: u64) {
         let removal = only_action(&self.plan(now));
         assert_eq!(removal.kind(), PlacementActionKind::DropReplica);
@@ -374,6 +391,7 @@ fn a_ready_copy_takes_over_when_the_old_node_is_lost() {
         (Because::Drained, true),
     ] {
         let it = Move::planned(because);
+        it.a_hears_of_the_copy();
         let c = register(&it.plane, "c", "http://c", "c", EXPIRED - 1);
         let behind = copy_of(ShardReplicaRole::Replica, 90);
         report_replica(&it.plane, &c, behind, EXPIRED - 1);

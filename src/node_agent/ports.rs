@@ -8,6 +8,7 @@ use std::net::SocketAddr;
 
 use tokio::net::TcpListener;
 
+use crate::listener::OwnedListener;
 use crate::pb::ClusterPlan;
 
 use super::closed::ClosedShard;
@@ -27,7 +28,7 @@ impl NodeAgent {
     pub(super) async fn bind_replica_listener(
         &self,
         placed: &PlacedShard,
-    ) -> Result<TcpListener, ClosedShard> {
+    ) -> Result<OwnedListener, ClosedShard> {
         let listener = match placed.port {
             0 => self.bind_new_port(&placed.shard_id).await,
             port => self.bind_port(port).await.map_err(|error| (port, error)),
@@ -41,13 +42,14 @@ impl NodeAgent {
         })
     }
 
-    async fn bind_port(&self, port: u16) -> std::io::Result<TcpListener> {
-        TcpListener::bind(SocketAddr::new(self.inner.config.replica_listen.ip(), port)).await
+    async fn bind_port(&self, port: u16) -> std::io::Result<OwnedListener> {
+        let addr = SocketAddr::new(self.inner.config.replica_listen.ip(), port);
+        TcpListener::bind(addr).await.map(OwnedListener::from)
     }
 
     /// The lowest port from the configured one up that binds and is not taken,
     /// or any such port when that is 0. An error comes with the port it is of.
-    async fn bind_new_port(&self, shard_id: &str) -> Result<TcpListener, (u16, Error)> {
+    async fn bind_new_port(&self, shard_id: &str) -> Result<OwnedListener, (u16, Error)> {
         let first = self.inner.config.replica_listen.port();
         let taken = self.taken_ports(shard_id).map_err(|error| (first, error))?;
         if first == 0 {
@@ -62,7 +64,7 @@ impl NodeAgent {
         Err((first, Error::other("every port from there up is in use")))
     }
 
-    async fn bind_any_port(&self, taken: &BTreeSet<u16>) -> std::io::Result<TcpListener> {
+    async fn bind_any_port(&self, taken: &BTreeSet<u16>) -> std::io::Result<OwnedListener> {
         // Each stays bound, or the system could offer it once more.
         let mut passed_over = Vec::new();
         loop {
