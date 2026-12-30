@@ -261,7 +261,11 @@ async fn a_node_replaced_under_the_same_name_does_not_replace_the_rows_of_its_co
     let plan = reconcile(&c.control).await;
     assert_eq!(role(&plan, "s0", "a"), "primary");
     let a_record = plan.replicas.iter().find(|r| r.node_id == "a").unwrap();
-    assert!(!a_record.ready && a_record.closed.contains("began it anew"));
+    let closed = &a_record.closed;
+    assert!(
+        !a_record.ready && closed.contains("rows, but began anew"),
+        "{closed}"
+    );
     tokio::time::sleep(LEASE_ENDS).await;
     b.renew().await.unwrap();
     let plan = reconcile(&c.control).await;
