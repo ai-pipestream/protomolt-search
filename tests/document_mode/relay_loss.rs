@@ -163,7 +163,8 @@ async fn a_change_on_a_node_still_asked_never_mixes_two_states() {
 }
 
 /// Refused: a list without a version to stand for the child or a version
-/// without a list, and a list that leaves no child.
+/// without a list. A list that leaves no child is answered as when none of them
+/// answers: the relay is lost, and the search may go on without it.
 async fn refuses_a_list_it_cannot_answer_under(
     relay: &mut NodeServiceClient<tonic::transport::Channel>,
     everyone: &[String],
@@ -179,9 +180,12 @@ async fn refuses_a_list_it_cannot_answer_under(
         left_out: everyone.to_vec(),
         ..lineage.clone()
     };
-    for bad in [unclaimed, everyone] {
+    for (bad, code) in [
+        (unclaimed, Code::InvalidArgument),
+        (everyone, Code::Unavailable),
+    ] {
         let refused = relay.resolve_parents(bad).await.unwrap_err();
-        assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
+        assert_eq!(refused.code(), code, "{refused}");
     }
     let unnamed = TermStatsRequest {
         left_out: Vec::new(),

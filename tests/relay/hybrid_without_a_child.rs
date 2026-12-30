@@ -3,10 +3,12 @@
 
 use super::placed_hybrid::{asking, over, placed, shard};
 use super::*;
+use common::older_node::Lacks;
 use pipestream_search::coordinator::FanoutLimits;
 use pipestream_search::pb::{
     HybridSearchResponse, QueryIssueReason, ShardLegsRequest, ShardLegsResponse,
 };
+use pipestream_search::relay::RelayService;
 use std::time::Duration;
 use tonic::{Code, Request, Status};
 
@@ -120,6 +122,72 @@ async fn two_calls_that_lose_two_children_leave_both_out_of_both_legs() {
     }
 }
 
+/// A relay loses its children one after the other, or all of them in the scan. It is
+/// lost as a whole, and the shard beside it still gives its rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_whose_children_are_all_lost_costs_no_more_than_its_rows() {
+    let it = shards().await;
+    let below = partial(CoordinatorServiceImpl::new(it.addrs[..2].to_vec()));
+    let (one, _, _one) = start_relay_over(below).await;
+    let above = partial(CoordinatorServiceImpl::new(vec![one.clone()]));
+    let (two, _, _two) = start_relay_over(above).await;
+    let scan = |child: usize| it.faults[child].scan_then_fail(Code::Unavailable);
+    let words = |child: usize| it.faults[child].refuse("ShardLegs", Code::Unavailable);
+    let lose: [(&str, &dyn Fn()); 3] = [
+        ("another child in each call", &|| (scan(0), words(1)).1),
+        ("the other way round", &|| (words(0), scan(1)).1),
+        ("both in the scan", &|| (scan(0), scan(1)).1),
+    ];
+    let mut lost = it.addrs[..2].to_vec();
+    lost.sort();
+    for (way, targets) in [
+        ("no relay", it.addrs.clone()),
+        ("one", vec![one.clone(), it.addrs[2].clone()]),
+        ("two", vec![two.clone(), it.addrs[2].clone()]),
+    ] {
+        for (how, lose) in lose {
+            for mode in MODES {
+                for heard in [false, true] {
+                    let case = format!("{way}, {how}, {mode:?}, heard from before: {heard}");
+                    let over = partial(over(targets.clone(), true));
+                    let asked = (&it.vectors[..], "", mode);
+                    if heard {
+                        assert_eq!(ask(&over, asked).await.expect(&case).1, (3, 0), "{case}");
+                    }
+                    lose();
+                    let answer = ask(&over, asked).await;
+                    it.faults.iter().for_each(Faults::heal);
+                    let (rows, shards, mut named) = answer.expect(&case);
+                    named.retain(|target| ![&one, &two].contains(&target));
+                    assert_eq!((shards, &named), ((1, 2), &lost), "{case}");
+                    assert_eq!(rows.len(), 4, "{case}");
+                    assert!(rows.iter().all(|(id, _)| *id >= 8), "{case}: {rows:?}");
+                }
+            }
+        }
+    }
+}
+
+/// A shard that refuses only to describe its vectors is still searched, behind a relay
+/// as well as without one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_child_that_refuses_only_the_backend_read_keeps_its_rows() {
+    let it = shards().await;
+    let below = partial(CoordinatorServiceImpl::new(it.addrs.clone()));
+    let (relay, _, _relay) = start_relay_over(below).await;
+    for targets in [it.addrs.clone(), vec![relay]] {
+        for mode in MODES {
+            let over = partial(over(targets.clone(), true));
+            it.faults[1].refuse("GetVectorBackend", Code::Unavailable);
+            let answer = ask(&over, (&it.vectors, "", mode)).await;
+            it.faults[1].heal();
+            let (rows, shards, lost) = answer.unwrap();
+            assert_eq!((shards, lost), ((3, 0), Vec::new()), "{mode:?}");
+            assert!(rows.iter().any(|(id, _)| (4..8).contains(id)), "{mode:?}");
+        }
+    }
+}
+
 /// A child that one of the two calls lost and that is back at once stays out of the
 /// search, also for a coordinator that remembers its counts and asks for none.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -195,6 +263,40 @@ async fn a_filter_over_placed_children_goes_on_without_the_one_that_is_down() {
     }
 }
 
+/// The call for both legs of a search for all twelve rows.
+fn both_legs(vectors: &[f32], left_out: &[String], partial: bool) -> ShardLegsRequest {
+    ShardLegsRequest {
+        k: 12,
+        vector: vectors[..DIM].to_vec(),
+        vector_field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        terms: vec!["word".into()],
+        global_doc_count: 12,
+        global_total_doc_length: 24,
+        global_doc_frequencies: vec![12],
+        left_out: left_out.to_vec(),
+        allow_partial_results: partial,
+        ..Default::default()
+    }
+}
+
+/// A relay below that takes no names answers for all of its children, so the relay
+/// above it doesn't say that it heeds them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_relay_above_one_that_reads_past_the_names_does_not_vouch_for_them() {
+    let it = shards().await;
+    let below = partial(CoordinatorServiceImpl::new(it.addrs.clone()));
+    let below = RelayService::new(std::sync::Arc::new(below));
+    let older = common::older_node::serve_older_relay(below, Lacks::HybridNames).await;
+    let above = partial(CoordinatorServiceImpl::new(vec![older]));
+    let (relay, _, _relay) = start_relay_over(above).await;
+    let mut relay = NodeServiceClient::connect(relay).await.unwrap();
+    let request = both_legs(&it.vectors, &it.addrs[2..], true);
+    let legs = relay.shard_legs(request).await.unwrap().into_inner();
+    assert_eq!((legs.vector_hits.len(), legs.bm25_hits.len()), (12, 12));
+    assert!(!legs.left_out_heeded);
+}
+
 /// What the relay itself says: which children stand behind the legs, that it heeds
 /// the names it is given, and a version that is the same for the same children.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -205,19 +307,7 @@ async fn a_relay_gives_both_legs_without_a_child_and_says_so() {
     let mut relay = NodeServiceClient::connect(relay).await.unwrap();
     let mut legs =
         async |left_out: &[String], partial: bool| -> Result<ShardLegsResponse, Status> {
-            let request = ShardLegsRequest {
-                k: 12,
-                vector: it.vectors[..DIM].to_vec(),
-                vector_field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                terms: vec!["word".into()],
-                global_doc_count: 12,
-                global_total_doc_length: 24,
-                global_doc_frequencies: vec![12],
-                left_out: left_out.to_vec(),
-                allow_partial_results: partial,
-                ..Default::default()
-            };
+            let request = both_legs(&it.vectors, left_out, partial);
             Ok(relay.shard_legs(request).await?.into_inner())
         };
     let rows = |legs: &ShardLegsResponse| [legs.vector_hits.len(), legs.bm25_hits.len()];
