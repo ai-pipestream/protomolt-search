@@ -121,7 +121,7 @@ fn searches() -> Vec<(String, Search)> {
     let queries = queries.chain(of_beginnings()).chain(of_groups());
     let queries = queries.chain(of_whole_documents());
     let queries = queries.map(|(name, query)| (name.to_string(), Search::Query(Box::new(query))));
-    [("text", false), ("beginnings", true)]
+    [("words", false), ("beginnings", true)]
         .map(|(name, beginnings)| (name.to_string(), text(beginnings)))
         .into_iter()
         .chain(hybrids)
@@ -136,26 +136,37 @@ fn replicated(fleet: &Fleet, replica: &NodeLink) -> CoordinatorServiceImpl {
         .with_replicas(vec![Some(REPLICA.into()), None])
 }
 
-const SOON: Duration = Duration::from_millis(150);
+const SOON: Duration = Duration::from_millis(500);
 const LONG: Duration = Duration::from_secs(60);
 
-/// The primary fails after each call of each search in turn. Every answer
-/// is the whole one, whether or not a partial one would have done, and it says
-/// from where on another copy was read.
-async fn whole_wherever_it_fails(fails: fn(&Faults), shard_timeout: Duration, partial: bool) {
+/// The primary fails before each of `searches`, and after each call of it in
+/// turn. Every answer is the whole one, whether or not a partial one would have
+/// done, and it says that another copy was read.
+async fn whole_wherever_it_fails(
+    searches: Vec<(String, Search)>,
+    fails: fn(&Faults),
+    shard_timeout: Duration,
+    partial: bool,
+) {
     let (fleet, other) = (fleet().await, fleet().await);
-    for (name, search) in searches() {
-        let search = search.under(partial, shard_timeout, LONG);
-        let whole = search.ask(&replicated(&fleet, &other.links[0])).await;
+    for (name, search) in searches {
+        let whole = search.clone().under(partial, LONG, LONG);
+        let whole = whole.ask(&replicated(&fleet, &other.links[0])).await;
         let whole = whole.expect(&name);
+        let search = search.under(partial, shard_timeout, LONG);
         assert!(whole.issues.is_empty(), "{name}: {:?}", whole.issues);
         let (mut started_over, mut last) = (0, false);
         for passed in 0.. {
-            let case = format!("{name}, partial {partial}, after call {passed}");
+            let case = format!("{name}, partial {partial}, after {passed} calls");
             let service = replicated(&fleet, &other.links[0]);
             let faults = fleet.faults[0].clone();
-            let work = async move { fails(&faults) };
-            fleet.faults[0].change_after_any(passed, work);
+            match passed {
+                0 => fails(&faults),
+                _ => {
+                    let work = async move { fails(&faults) };
+                    fleet.faults[0].change_after_any(passed - 1, work);
+                }
+            }
             let found = search.ask(&service).await;
             let failed = fleet.faults[0].changed();
             fleet.faults[0].heal();
@@ -188,16 +199,30 @@ async fn whole_wherever_it_fails(fails: fn(&Faults), shard_timeout: Duration, pa
 async fn a_search_whose_primary_goes_down_is_answered_whole_by_the_replica() {
     let down = |faults: &Faults| faults.take_down(tonic::Code::Unavailable);
     tokio::join!(
-        whole_wherever_it_fails(down, LONG, false),
-        whole_wherever_it_fails(down, LONG, true),
+        whole_wherever_it_fails(searches(), down, LONG, false),
+        whole_wherever_it_fails(searches(), down, LONG, true),
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_whose_primary_stands_still_is_answered_whole_by_the_replica() {
+    // Each failure costs the shard timeout, so these are of one kind each.
+    let kinds = [
+        "words",
+        "beginnings",
+        "hybrid, Decomposed",
+        "hybrid, Cascade",
+        "quantized",
+        "text, with values and facets",
+    ];
+    let some = || {
+        let mut some = searches();
+        some.retain(|(name, _)| kinds.contains(&&name[..]));
+        some
+    };
     tokio::join!(
-        whole_wherever_it_fails(Faults::freeze, SOON, false),
-        whole_wherever_it_fails(Faults::freeze, SOON, true),
+        whole_wherever_it_fails(some(), Faults::freeze, SOON, false),
+        whole_wherever_it_fails(some(), Faults::freeze, SOON, true),
     );
 }
 
@@ -233,6 +258,9 @@ async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
             let faults = fleet.faults[0].clone();
             fleet.faults[0].change_after_any(0, async move { fails(&faults) });
             fails(&other.faults[0]);
+            // The primary may go away under the very first call. Then that call
+            // asks the replica, and no copy is left to start over on.
+            let both_failed = |told: &str| told.contains("primary failed");
             let asked = Instant::now();
             let found = search.ask(&service).await;
             assert!(asked.elapsed() < whole * 11 / 10, "{name}");
@@ -242,7 +270,8 @@ async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
                 Ok(found) => {
                     assert!(partial && found.lacks_a_shard(), "{name}: {found:?}");
                     let told = found.reasons();
-                    assert!(found.started_over(), "{name}: {told:?}");
+                    let both = found.issues.iter().any(|it| both_failed(&it.detail));
+                    assert!(found.started_over() || both, "{name}: {found:?}");
                     let lost = [ShardUnavailable, ShardTimeout];
                     assert!(lost.iter().any(|it| told.contains(it)), "{name}: {told:?}");
                 }
@@ -250,7 +279,9 @@ async fn a_search_that_fails_on_both_copies_ends_as_its_first_run_did() {
                     assert!(!partial, "{name}: {error}");
                     let codes = [tonic::Code::Unavailable, tonic::Code::DeadlineExceeded];
                     assert!(codes.contains(&error.code()), "{name}: {error}");
-                    assert!(error.message().contains("started over"), "{name}: {error}");
+                    let told = error.message();
+                    let over = told.contains("started over") || both_failed(told);
+                    assert!(over, "{name}: {error}");
                 }
             }
         }

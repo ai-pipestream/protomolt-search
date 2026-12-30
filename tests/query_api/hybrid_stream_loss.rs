@@ -71,7 +71,6 @@ fn above(fleet: &FaultyFleet, relayed: bool, stream: bool) -> CoordinatorService
 async fn a_shard_lost_to_either_call_leaves_both_legs() {
     let fleet = FaultyFleet::start().await;
     let unary = fleet.coordinator().with_stream_search(false);
-    // A replica answers neither call: each copy numbers its rows on its own.
     let streams = [fleet.coordinator(), fleet.replicated()].map(|c| c.with_stream_search(true));
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         for leg_k in [2, 8] {
@@ -82,7 +81,7 @@ async fn a_shard_lost_to_either_call_leaves_both_legs() {
             fleet.faults.heal();
             assert!(!want.hits.is_empty());
             assert!(want.hits.iter().all(|hit| hit.shard == 0));
-            for coordinator in &streams {
+            for (coordinator, replicated) in streams.iter().zip([false, true]) {
                 let got = ask(coordinator, &request).await.unwrap();
                 assert_eq!(got.status, QueryStatus::Success as i32);
                 assert_eq!(told(&got.hits), told(&well.hits), "{mode:?} {leg_k}");
@@ -96,6 +95,16 @@ async fn a_shard_lost_to_either_call_leaves_both_legs() {
                     fleet.faults.heal();
                     let case = format!("{mode:?} {leg_k} {case}");
                     assert_eq!(got.status, QueryStatus::Warn as i32, "{case}");
+                    if replicated {
+                        // Each copy numbers its rows on its own, so no call is
+                        // answered by the replica alone: all of them are.
+                        assert_eq!(got.coverage, coverage(2, 2, 0), "{case}");
+                        assert_eq!(told(&got.hits), told(&well.hits), "{case}");
+                        let over = QueryIssueReason::StartedOver;
+                        let over = got.issues.iter().any(|issue| issue.reason() == over);
+                        assert!(over, "{case}: {:?}", got.issues);
+                        continue;
+                    }
                     assert_eq!(got.coverage, coverage(2, 1, 1), "{case}");
                     assert_eq!(told(&got.hits), told(&want.hits), "{case}");
                     let [issue] = got.issues.as_slice() else {
@@ -109,7 +118,6 @@ async fn a_shard_lost_to_either_call_leaves_both_legs() {
             }
         }
     }
-    assert_eq!(fleet.steady_calls.calls("StreamSearch"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

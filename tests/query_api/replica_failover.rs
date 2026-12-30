@@ -303,7 +303,8 @@ async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_replica_unasked() {
+async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_call_to_no_replica()
+{
     let fleet = FaultyFleet::start().await;
     for (route, rpc, _) in ROUTES {
         let well = ask(&fleet, route).await.unwrap();
@@ -322,16 +323,21 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
             assert_eq!(asked(), 0, "{route}, {code:?}");
         }
         // A primary that says nothing runs out the shard timeout its
-        // replica shares with it.
+        // replica shares with it. A `Query` then starts over on the replica.
         fleet.faults.hang(rpc);
         let answer = after(SHARD_TIMEOUT_MS, ask(&fleet, route)).await;
         let (status, rows, _, issues) = answer.unwrap();
         fleet.faults.heal();
         assert_eq!(status, QueryStatus::Warn as i32, "{route}");
+        let reasons: Vec<_> = issues.iter().map(|issue| issue.reason()).collect();
+        if route == "query" {
+            use QueryIssueReason::{ReplicaFailover, StartedOver};
+            assert_eq!(rows, well.1, "{route}");
+            assert_eq!(reasons, [StartedOver, ReplicaFailover], "{route}");
+            continue;
+        }
         assert!(rows.len() < well.1.len(), "{route}: shard 1's rows");
-        let reasons: Vec<i32> = issues.iter().map(|issue| issue.reason).collect();
-        let timed_out = QueryIssueReason::ShardTimeout as i32;
-        assert_eq!(reasons, vec![timed_out], "{route}");
+        assert_eq!(reasons, [QueryIssueReason::ShardTimeout], "{route}");
         assert_eq!(
             asked(),
             0,
