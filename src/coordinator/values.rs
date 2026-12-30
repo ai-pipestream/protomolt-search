@@ -1,6 +1,5 @@
 //! Projected value retrieval and typed response validation.
 
-use super::shard_asks::known_without;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -153,7 +152,13 @@ impl CoordinatorServiceImpl {
         // With every shard lost no column is known, and none is misspelled.
         self.require_an_answer()?;
         self.check_visibility_columns(&fold.visibility_known)?;
-        known_without(fold.finish(), away)
+        let found = fold.finish();
+        self.known_without(found, away, |reader| async move {
+            let fetch =
+                reader.fetch_values_impl(ids, projections, stages, epochs, include_identities);
+            fetch.await
+        })
+        .await
     }
 
     /// One fetch per shard the request still asks. A shard that fails here
@@ -188,7 +193,7 @@ impl CoordinatorServiceImpl {
                 left_out: self.left_out(shard),
             };
             let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard, self.deadline_of(shard, deadline));
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.spawn(async move {
                 let call = client.fetch_values(request);
                 (shard, asked.answer("value fetch", call).await)

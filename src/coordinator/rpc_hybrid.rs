@@ -40,8 +40,8 @@ impl CoordinatorServiceImpl {
         &self,
         mut req: HybridSearchRequest,
     ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
-        if let Some(boosted) = self.boosted_hybrid_at_one_version(&req).await? {
-            return Ok(boosted);
+        if let Some(answer) = self.hybrid_at_one_version(&req).await? {
+            return Ok(answer);
         }
         if !req.field.is_empty() {
             let named = self.for_vector_field(&req.field, &req.embedding_model)?;
@@ -117,42 +117,25 @@ impl CoordinatorServiceImpl {
         ))
     }
 
-    /// A boosted search whose legs and boost all read the versions pinned
-    /// here: they read their statistics apart. None without a boost, and within
-    /// a request that pinned them. When a shard names no rows, the versions are
-    /// read again at the end. Rows numbered anew under the search, or changed
-    /// under one that names none, are pinned again once.
-    async fn boosted_hybrid_at_one_version(
+    /// A search that reads more than its legs, all of it at the versions pinned
+    /// here: a boost reads its own statistics, and the words that begin with a
+    /// prefix are read before any. None for another search, and within a request
+    /// that pinned its versions.
+    async fn hybrid_at_one_version(
         &self,
         req: &HybridSearchRequest,
     ) -> Result<Option<(HybridSearchResponse, DenseScanExecution)>, Status> {
-        if req.boost.is_none() || self.query_read_versions.is_some() {
+        let reads_more = req.boost.is_some() || !req.prefixes.is_empty();
+        if !reads_more || self.query_read_versions.is_some() {
             return Ok(None);
         }
         let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
         let mask = self.vector_scan_mask(filters.tree.as_ref());
-        let mut last = false;
-        loop {
-            let (pinned, reads) = self.pin_whole_read(mask.as_ref()).await?;
-            let answer = Box::pin(pinned.execute_hybrid_with_evidence(req.clone())).await;
-            // Beside a relay the identities of the hits are refused in words of
-            // their own when a shard moved.
-            let again = |error: &Status| {
-                is_stale_stats(error)
-                    || !pinned.reads_at_pin && error.code() == tonic::Code::FailedPrecondition
-            };
-            let answer = match answer {
-                Ok(answer) => {
-                    let whole = pinned.check_whole_read(mask.as_ref(), &reads).await;
-                    whole.map(|()| answer)
-                }
-                refused => refused,
-            };
-            match answer {
-                Err(error) if !last && again(&error) => last = true,
-                answered => return answered.map(Some),
-            }
-        }
+        let search = |pinned: Self| {
+            let req = req.clone();
+            Box::pin(async move { pinned.execute_hybrid_with_evidence(req).await })
+        };
+        self.at_one_version(mask.as_ref(), search).await.map(Some)
     }
 
     async fn check_hybrid_raw_controls(

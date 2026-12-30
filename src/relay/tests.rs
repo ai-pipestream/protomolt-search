@@ -466,6 +466,16 @@ fn health_merges_contiguous_children_and_refuses_gaps() {
         "a relay has no WAL"
     );
 
+    // A document behind a vector without one: 100 of each, and 101 rows.
+    let behind = [report(0, 100, 101), report(101, 5, 5)];
+    assert_eq!(
+        merge_health("", &children, &behind).unwrap().document_slots,
+        106
+    );
+    // Documents that wait for their vectors, before vectors without documents.
+    let apart = merge_health("", &children, &[report(0, 0, 5), report(5, 6, 2)]).unwrap();
+    assert_eq!(apart.num_vectors.max(apart.document_slots), 11);
+
     let err = merge_health("", &children, &[report(0, 100, 100), report(105, 5, 5)]).unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert!(err.message().contains("gap"), "{}", err.message());
