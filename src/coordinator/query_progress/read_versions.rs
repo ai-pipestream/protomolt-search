@@ -136,9 +136,11 @@ impl CoordinatorServiceImpl {
                 });
                 continue;
             };
-            let heard = self.late_version(shard, claim);
-            let heard = move |read: Result<HedgedRead, Status>| {
-                heard(read.map(|((_, stats), _)| stats));
+            let (heard, node_addr) = (self.late_version(shard, claim), node.clone());
+            let heard = move |read: Result<HedgedRead, Status>| match read {
+                // A copy numbers its versions on its own.
+                Ok(((address, _), _)) if address != node_addr => {}
+                read => heard(read.map(|((_, stats), _)| stats)),
             };
             let read = self.version_in_time(node, None, read, heard);
             tasks.spawn(async move {
@@ -232,24 +234,6 @@ impl CoordinatorServiceImpl {
     ) -> Option<(StatsClaim, crate::pb::RowsAsOf)> {
         let claim = *self.query_read_versions.as_ref()?.get(shard)?;
         Some((claim, claim.as_of()?))
-    }
-
-    /// For each shard that `mask` rules out, the version of the statistics
-    /// remembered of it, or else the last one read: that serves a request which
-    /// takes no statistics.
-    fn remembered_versions(
-        &self,
-        mask: Option<&crate::placement::ShardMask>,
-    ) -> Vec<Option<StatsClaim>> {
-        let skipped = |shard: &usize| mask.is_some_and(|mask| mask.skipped[*shard]);
-        let held = |shard| {
-            let counted = self.stats_cache.claim(shard).map(StatsClaim::naming);
-            counted.or_else(|| self.stats_cache.last_version(shard))
-        };
-        let shards = 0..self.node_addrs.len();
-        shards
-            .map(|shard| Some(shard).filter(skipped).and_then(held))
-            .collect()
     }
 
     /// This request at versions pinned now, for a route whose every call can
@@ -515,22 +499,6 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
-    }
-
-    /// What to do with the version of `shard` that comes too late for the
-    /// search under `claim`: drop the statistics it proves out of date.
-    fn late_version(
-        &self,
-        shard: usize,
-        claim: StatsClaim,
-    ) -> impl FnOnce(Result<crate::pb::TermStatsResponse, Status>) + Send + 'static {
-        let cache = Arc::clone(&self.stats_cache);
-        move |answer| {
-            let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
-            if now.is_ok_and(|now| now != claim) {
-                cache.outdated(shard, claim);
-            }
-        }
     }
 
     /// The answer of `read`, the version of the shard at `addr`, within the

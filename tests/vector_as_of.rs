@@ -22,6 +22,8 @@ mod queries;
 mod query_ruled_out;
 #[path = "vector_as_of/ruled_out_down.rs"]
 mod ruled_out_down;
+#[path = "vector_as_of/ruled_out_restart.rs"]
+mod ruled_out_restart;
 #[path = "vector_as_of/scanned_then_down.rs"]
 mod scanned_then_down;
 #[path = "vector_as_of/shard_reads.rs"]

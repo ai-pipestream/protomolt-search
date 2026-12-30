@@ -2,6 +2,7 @@
 
 mod one_version;
 mod read_versions;
+mod remembered;
 mod revision;
 
 use super::*;
