@@ -25,6 +25,7 @@ impl RelayService {
         crate::metrics::timed(Route::ExpandParents, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("ExpandParents", req.as_of.as_ref())?;
             let opened = self.open_children_without(
                 "ExpandParents",
                 req.visibility.as_ref(),

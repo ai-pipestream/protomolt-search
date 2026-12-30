@@ -85,7 +85,7 @@ async fn assert_partial_grants_are_denied(reader: &CoordinatorServiceImpl) {
 }
 
 #[tokio::test]
-async fn lineage_authority_projects_each_key_and_guards_the_selection_version() {
+async fn lineage_authority_projects_each_key_and_reads_the_selection_version() {
     let (mut link, owner) = lineage_fixture().await;
     let access = parent_id_access();
     let reader = owner.for_access(Some(&access), "aggregate").unwrap();
@@ -107,20 +107,23 @@ async fn lineage_authority_projects_each_key_and_guards_the_selection_version() 
     );
     let (pinned, _) = reader.pin_read_versions().await.unwrap();
     link.add_documents(tokio_stream::iter([AddDocumentsRequest {
-        text: "changed".into(),
+        text: "added".into(),
         analysis: Some(crate::analyzer::body_spec()),
+        facets: vec![FacetValue {
+            field: "audience".into(),
+            value: "public".into(),
+        }],
         ..Default::default()
     }]))
     .await
     .unwrap();
+    let rows = [0, 1, 2];
     assert_eq!(
-        pinned
-            .lineage_key(&[0], "parent_id")
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
+        pinned.lineage_key(&rows, "parent_id").await.unwrap(),
+        [(0, 10)].into_iter().collect()
     );
+    let now = reader.lineage_key(&rows, "parent_id").await.unwrap();
+    assert_eq!(now.len(), 2);
     assert_partial_grants_are_denied(&reader).await;
     let mut unknown = reader;
     unknown.document_visibility = Some(DocumentVisibility {

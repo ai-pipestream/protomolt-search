@@ -96,7 +96,8 @@ async fn a_copy_left_out_of_a_split(restarts: bool) {
     on_record_as_primary(&mut it.control(), "s0", "a").await;
     it.a.run_once().await.unwrap();
     let _ = it.a.report_all().await;
-    it.clock.restore(&with_a_split(&it.clock.backup(), "a"));
+    it.record_of_the_plane
+        .restore(&with_a_split(&it.record_of_the_plane.backup(), "a"));
     rounds(&[&it.a], 3).await;
     assert!(!it.a.shard_ids().contains(&"s0".to_string()), "a split s0");
     let c = match restarts {
@@ -207,8 +208,10 @@ async fn a_plane_from_before_the_shard_leaves_it_be() {
     it.lose(&it.a).await;
     it.c.run_once().await.unwrap();
     assert_eq!(refusal(&it.c, "by c").await, None, "c leads");
-    it.clock
-        .restore(&from_before_the_shard(&it.clock.backup(), "c"));
+    it.record_of_the_plane.restore(&from_before_the_shard(
+        &it.record_of_the_plane.backup(),
+        "c",
+    ));
     keeps_its_rows_and_is_promoted(&it, it.control()).await;
     it.a.stop();
     it.ended();
@@ -248,8 +251,8 @@ async fn a_replaced_copy_forced_to_lead(restarts: bool) {
     on_record_as_primary(&mut it.control(), "s0", "a").await;
     it.a.run_once().await.unwrap();
     let _ = it.a.report_all().await;
-    let backup = it.clock.backup();
-    it.clock.restore(&with_a_split(&backup, "a"));
+    let backup = it.record_of_the_plane.backup();
+    it.record_of_the_plane.restore(&with_a_split(&backup, "a"));
     for _ in 0..3 {
         let _ = it.a.run_once().await;
         let _ = it.a.report_all().await;
@@ -260,7 +263,7 @@ async fn a_replaced_copy_forced_to_lead(restarts: bool) {
         it.c.placed("s0").unwrap().replaced,
         "c is not closed as replaced"
     );
-    it.clock.restore(&backup);
+    it.record_of_the_plane.restore(&backup);
     it.a.register().await.unwrap();
     let _ = it.a.run_once().await;
     let _ = it.a.report_all().await;

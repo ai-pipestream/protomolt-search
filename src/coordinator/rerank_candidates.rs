@@ -135,6 +135,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: self.pinned_rows(shard),
             });
             if let Some(remaining) =
                 crate::turbo_bridge::remaining_deadline_duration(finish_deadline_us)?
@@ -254,10 +255,11 @@ mod tests {
             .unwrap();
     }
 
-    /// The rerank fetch reads the view Stage 1 pinned: a shard whose data
-    /// moved after the pin is refused, not read at its newer state.
+    /// The rerank fetch reads the rows Stage 1 pinned, whatever is written
+    /// after it. Pinned without them, a shard that moved is refused, not read
+    /// at its newer state.
     #[tokio::test]
-    async fn a_rerank_fetch_after_the_pinned_view_moved_is_refused() {
+    async fn a_rerank_fetch_reads_the_pinned_view_after_the_shard_moved() {
         let node = std::sync::Arc::new(crate::node::NodeServiceImpl::new(
             None,
             crate::node::NodeConfig {
@@ -267,23 +269,27 @@ mod tests {
         ));
         add_text(&node, "first passage").await;
         let mut reader = CoordinatorServiceImpl::with_local_nodes(vec![node.clone()]);
-        let pinned: Vec<_> = reader
-            .read_query_versions(false)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|(_, claim)| claim)
-            .collect();
-        reader.query_read_versions = Some(std::sync::Arc::new(pinned));
-        let fetched = reader.fetch_rerank_candidates(&[(0, 1.0)]).await.unwrap();
-        assert_eq!(fetched.len(), 1);
-        assert_eq!(fetched[0].text, "first passage");
+        let (_, versions) = reader.pin_read_versions().await.unwrap();
+        let named: Vec<_> = versions.into_iter().map(|(_, claim)| claim).collect();
+        assert!(named[0].as_of().is_some());
+        reader.query_read_versions = Some(std::sync::Arc::new(named.clone()));
 
         add_text(&node, "second passage").await;
-        let refused = reader
-            .fetch_rerank_candidates(&[(0, 1.0)])
-            .await
-            .unwrap_err();
+        let gone = crate::pb::DeleteDocumentsRequest {
+            doc_ids: vec![0],
+            ..Default::default()
+        };
+        let mut link = crate::link::NodeLink::local(node.clone());
+        link.delete_documents(gone).await.unwrap();
+        let asked = [(0, 1.0), (1, 0.5)];
+        let fetched = reader.fetch_rerank_candidates(&asked).await.unwrap();
+        let texts: Vec<_> = fetched.iter().map(|c| (c.doc_id, &c.text[..])).collect();
+        assert_eq!(texts, [(0, "first passage")]);
+
+        let claim =
+            crate::coordinator::StatsClaim::required(named[0].epoch, &named[0].incarnation());
+        reader.query_read_versions = Some(std::sync::Arc::new(vec![claim.unwrap()]));
+        let refused = reader.fetch_rerank_candidates(&asked).await.unwrap_err();
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
         // The shard refuses the pinned claim the fetch sends.
         assert!(

@@ -1,16 +1,14 @@
-//! What the agent asks of the control plane: the lease and the plan. And the
+//! What the agent asks of the control plane beside its lease: the plan. And the
 //! state of a shard as the plane is to hear it.
 
-use std::sync::atomic::Ordering;
-
 use tonic::transport::Channel;
-use tonic::{Code, Request};
+use tonic::Request;
 
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::{
     ClusterPlan, GetClusterPlanRequest, HealthRequest, HealthResponse, LogPosition, NodeCapacity,
-    NodeLease, RegisterNodeRequest, RenewNodeLeaseRequest, ShardReplicaRole, ShardReplicaState,
+    ShardReplicaRole, ShardReplicaState,
 };
 
 use super::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
@@ -88,71 +86,6 @@ impl NodeAgent {
         }
     }
 
-    /// `RegisterNode`: a fresh lease for this node at its address.
-    pub async fn register(&self) -> Result<NodeLease, String> {
-        let mut control = self.control().await?;
-        let lease = control
-            .register_node(RegisterNodeRequest {
-                node_id: self.inner.config.node_id.clone(),
-                addr: self.inner.config.node_addr.clone(),
-                capacity: Some(self.capacity()),
-                lease_ms: self.inner.config.lease_ms,
-                collection: self.inner.config.collection.clone(),
-            })
-            .await
-            .map_err(|e| format!("register node {:?}: {e}", self.inner.config.node_id))?
-            .into_inner();
-        let lease = with_length(lease)?;
-        *self.inner.lease.lock().expect("lease lock") = Some(lease.clone());
-        self.inner
-            .stats
-            .registrations
-            .fetch_add(1, Ordering::Relaxed);
-        Ok(lease)
-    }
-
-    /// `RenewNodeLease`; a lease the plane no longer holds re-registers.
-    pub async fn renew(&self) -> Result<NodeLease, String> {
-        let Some(lease) = self.lease() else {
-            return self.register().await;
-        };
-        let mut control = self.control().await?;
-        let request = RenewNodeLeaseRequest {
-            node_id: self.inner.config.node_id.clone(),
-            lease_token: lease.lease_token,
-            capacity: Some(self.capacity()),
-            lease_ms: self.inner.config.lease_ms,
-            collection: self.inner.config.collection.clone(),
-        };
-        match control.renew_node_lease(request).await {
-            Ok(renewed) => {
-                let renewed = with_length(renewed.into_inner())?;
-                *self.inner.lease.lock().expect("lease lock") = Some(renewed.clone());
-                self.inner.stats.renewals.fetch_add(1, Ordering::Relaxed);
-                Ok(renewed)
-            }
-            Err(status) if matches!(status.code(), Code::NotFound | Code::FailedPrecondition) => {
-                eprintln!(
-                    "node {:?}: lease not renewable ({}); registering again",
-                    self.inner.config.node_id,
-                    status.message()
-                );
-                self.register().await
-            }
-            Err(status) => Err(format!(
-                "renew lease of node {:?}: {status}",
-                self.inner.config.node_id
-            )),
-        }
-    }
-
-    pub(super) async fn lease_token(&self) -> Result<u64, String> {
-        match self.lease() {
-            Some(lease) => Ok(lease.lease_token),
-            None => self.register().await.map(|lease| lease.lease_token),
-        }
-    }
-
     /// `GetClusterPlan` for this agent's collection.
     pub async fn plan(&self) -> Result<ClusterPlan, String> {
         let mut control = self.control().await?;
@@ -197,6 +130,8 @@ impl NodeAgent {
             self.log_unranged(shard);
             return Ok(None);
         };
+        // From this report on the plane can give the shard to another node.
+        shard.node.go_by_grants(&shard.shard_id, &self.inner.grants);
         let health = NodeService::health(&shard.node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("health of shard {:?}: {e}", shard.shard_id))?
@@ -277,21 +212,6 @@ impl NodeAgent {
             );
         }
     }
-}
-
-/// A lease the node takes: one that states its length. Renewals are
-/// timed from the length alone, so a lease without one is not stored
-/// and the call fails, in place of renewing on a guess. A control plane
-/// built before leases stated their length sends none.
-fn with_length(lease: NodeLease) -> Result<NodeLease, String> {
-    if lease.lease_ms == 0 {
-        return Err(format!(
-            "the control plane granted node {:?} a lease that states no length \
-             (a control plane older than this node sends none)",
-            lease.node_id
-        ));
-    }
-    Ok(lease)
 }
 
 /// How far the copy's log reaches. A primary states its own log tip; a

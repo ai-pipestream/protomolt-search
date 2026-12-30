@@ -36,6 +36,14 @@ pub trait Bm25Index {
             f(doc_id, tf);
         });
     }
+    /// How many of the documents from `first` on have a posting of `term`.
+    /// The default walks every posting; the stores find the first of them by
+    /// binary search.
+    fn df_from(&self, term: &str, first: u32) -> u32 {
+        let mut df = 0;
+        self.for_each_doc_tf(term, &mut |doc, _| df += u32::from(doc >= first));
+        df
+    }
     /// The occurrence spans `(start, end)` of `term` within `doc_id`
     /// (empty when the doc has no posting for the term or was ingested
     /// SCORING_ONLY). The default scans [`Self::for_each_posting`];

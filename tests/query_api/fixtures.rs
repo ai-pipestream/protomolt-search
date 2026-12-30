@@ -2,10 +2,12 @@
 
 use super::*;
 use common::faulty_node::serve_faulty_in_process;
+use common::in_process_node::serve_in_process;
 pub(crate) use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::MAX_MESSAGE_BYTES;
 
 pub(crate) const DIM: usize = 64;
 pub(crate) const SHARD_DOCS: usize = 4;
@@ -243,6 +245,18 @@ impl FaultyFleet {
             .with_allow_partial_results(true)
     }
 
+    /// [`Self::coordinator`] with a relay before shard 0. A relay names no
+    /// rows, so the versions of both shards are read again at a query's end.
+    pub(crate) fn beside_a_relay(&self) -> CoordinatorServiceImpl {
+        let below = std::sync::Arc::new(self.coordinator_of(&[&self.shard_0]));
+        let relay = pipestream_search::relay::RelayService::new(below);
+        let (link, _) = serve_in_process(relay.into_server(MAX_MESSAGE_BYTES));
+        let name = "in-process://relay".to_string();
+        self.coordinator_of(&[&name, &self.primary])
+            .with_link(&name, link)
+            .with_allow_partial_results(true)
+    }
+
     /// [`Self::coordinator`] with shard 1's steady address as its replica.
     pub(crate) fn replicated(&self) -> CoordinatorServiceImpl {
         self.coordinator()
@@ -298,18 +312,6 @@ pub(crate) fn lexical_leaf(id: &str, text: &str) -> SelectionQuery {
                 ..Default::default()
             })),
         })),
-    }
-}
-
-/// `request` with a column of every row: it reads more than one vector scan,
-/// so its versions are read again before it is answered.
-pub(crate) fn with_a_column(request: QueryRequest) -> QueryRequest {
-    QueryRequest {
-        projections: vec![pipestream_search::pb::NamedProjection {
-            name: "year".into(),
-            expression: "year".into(),
-        }],
-        ..request
     }
 }
 

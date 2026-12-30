@@ -48,6 +48,8 @@ async fn a_shard_that_started_again_refuses_the_versions_it_gave_before() {
     let config = NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
         facet_fields: vec!["color".into()],
+        integer_fields: vec!["size".into()],
+        position_fields: vec!["body".into()],
         wal: true,
         index_path: Some(dir.join("shard.tv")),
         ..stated_embedding(TEST_MODEL, DIM)

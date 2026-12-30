@@ -62,7 +62,7 @@ impl NodeServiceImpl {
 
     /// Verify a staged repository against its manifest and install its
     /// segment catalog. Refuses, by name and before touching the live
-    /// shard: what [`Self::check_staged_repository`] refuses, or more rows than
+    /// shard: what `check_staged_repository` refuses, or more rows than
     /// the shard's slot limit leaves room for.
     pub fn install_staged_repository(
         &self,

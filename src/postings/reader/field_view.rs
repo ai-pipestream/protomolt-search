@@ -104,6 +104,13 @@ impl Bm25Index for FieldView<'_> {
         };
         r.for_each_doc_tf(doc_run_off as usize, df, f);
     }
+    fn df_from(&self, term: &str, first: u32) -> u32 {
+        let r = self.reader;
+        let Some((doc_run_off, _, _, df)) = r.directory_lookup(self.field, term) else {
+            return 0;
+        };
+        df - r.first_posting_from(doc_run_off as usize, df, first) as u32
+    }
     fn posting_offsets(&self, term: &str, doc_id: u32) -> Vec<(u32, u32)> {
         let r = self.reader;
         let Some((doc_run_off, _, occ_run_off, df)) = r.directory_lookup(self.field, term) else {

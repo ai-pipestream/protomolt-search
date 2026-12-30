@@ -19,6 +19,8 @@ mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+#[cfg(test)]
+mod cut_off_tests;
 mod files;
 #[cfg(test)]
 mod given_up_tests;
@@ -66,6 +68,7 @@ fn named_plan() -> crate::pb::ClusterPlan {
 }
 #[cfg(test)]
 mod lead_tests;
+mod lease;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -116,7 +119,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 use tonic::transport::Channel;
 
-use crate::node::{NodeConfig, NodeServiceImpl};
+use crate::node::{NodeConfig, NodeServiceImpl, WriteGrants};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
@@ -125,6 +128,7 @@ pub use self::gone::give_up_copy;
 pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
 use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
+pub use self::lease::wait_for_a_lease;
 pub use self::split::restore_fences;
 use self::state::check_path_component;
 pub use self::state::{
@@ -277,6 +281,10 @@ struct Inner {
     config: NodeAgentConfig,
     shards: Mutex<BTreeMap<String, ServedShard>>,
     lease: Mutex<Option<NodeLease>>,
+    /// The writes of clients that the node takes with it.
+    grants: Arc<WriteGrants>,
+    /// Held by whoever asks for a lease.
+    asks_for_a_lease: tokio::sync::Mutex<()>,
     control: Mutex<Option<ClusterControlClient<Channel>>>,
     /// The number of what the plane was told last ([`reports::Turn`]).
     told: tokio::sync::Mutex<u64>,
@@ -328,9 +336,13 @@ impl NodeAgent {
     /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
     /// whose shards serve already has called [`restore_fences`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
+        let grants = Arc::new(WriteGrants::default());
         for shard in &shards {
             let (data_dir, collection) = (&config.data_dir, &config.collection);
             restore_fences(data_dir, collection, &shard.shard_id, &shard.node);
+            if shard.hash_range.is_some() {
+                shard.node.go_by_grants(&shard.shard_id, &grants);
+            }
         }
         let shards = shards
             .into_iter()
@@ -342,6 +354,8 @@ impl NodeAgent {
                 config,
                 shards: Mutex::new(shards),
                 lease: Mutex::new(None),
+                grants,
+                asks_for_a_lease: tokio::sync::Mutex::new(()),
                 control: Mutex::new(None),
                 told: tokio::sync::Mutex::new(0),
                 roles: std::sync::Mutex::new(BTreeMap::new()),

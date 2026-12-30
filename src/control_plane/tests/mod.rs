@@ -6,6 +6,7 @@ mod closed;
 mod compacted;
 mod former_primaries;
 mod given_up;
+mod grants;
 mod late_reports;
 mod leftover_copies;
 mod lost_primaries;
@@ -58,6 +59,7 @@ fn register(
                     ..Default::default()
                 }),
                 lease_ms: 10_000,
+                grants_revision: 0,
             },
             now,
         )
@@ -159,6 +161,7 @@ fn measured(
                     ..Default::default()
                 }),
                 lease_ms: 10_000,
+                grants_revision: 0,
             },
             now,
         )

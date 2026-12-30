@@ -3,10 +3,13 @@
 //! a generation above every copy of the first one, and the control state comes
 //! back from between the split and the merge, where the first shard is noted
 //! as replaced and the removal of its copy at `c` may still be listed. The
-//! copy is not the replaced one: it keeps taking rows and stays.
+//! copy is not the replaced one: it stays, with its rows, and is not noted as
+//! replaced. It takes no new ones: that state routes searches to the parts.
 use super::lead_tests::{started_again, two_copies};
 use super::moves_tests::Move;
+use super::replaced::REPLACED;
 use super::split::retry_tests::add_rows;
+use super::takeover_tests::{seal_at, texts_at};
 use super::NodeAgent;
 use crate::pb::PlacementActionKind;
 use serde_json::{json, Value};
@@ -22,7 +25,7 @@ async fn take(agent: &NodeAgent, key: &str) -> Result<(), String> {
 /// generation of `c`'s copy then, with the copies left behind at `left` (or
 /// none), and the removal of `c`'s copy listed when `listed`.
 fn between(it: &Move, left: Option<u64>, listed: bool) -> String {
-    let mut state: Value = serde_json::from_str(&it.clock.backup()).unwrap();
+    let mut state: Value = serde_json::from_str(&it.record_of_the_plane.backup()).unwrap();
     let mut records = state["replicas"].as_object().unwrap().clone();
     let old = records
         .values()
@@ -83,19 +86,22 @@ async fn merged_under_the_old_name(tag: &str, left: Option<u64>, listed: bool, m
     };
     it.c.update_placed("s0", at_merged).unwrap();
     take(&it.c, "by c").await.unwrap();
-    it.clock.restore(&between(&it, left, listed));
+    seal_at(&it.c.shard_addr("s0").unwrap()).await;
+    it.record_of_the_plane.restore(&between(&it, left, listed));
     let c = started_again(&it, &it.c).await;
-    let mut taken = Vec::new();
     for round in 0..3 {
         c.register().await.unwrap();
         let _ = c.lead_once().await;
         let _ = c.run_once().await;
-        taken.push(take(&c, &format!("round {round}")).await);
+        let why = take(&c, &format!("round {round}")).await.unwrap_err();
+        assert!(!why.contains(REPLACED), "{tag}: {why}");
+        assert!(!c.placed("s0").unwrap().replaced, "{tag}");
     }
+    let had = texts_at(&c.shard_addr("s0").unwrap()).await;
+    assert!(had.iter().any(|it| it.contains("by c")), "{tag}: {had:?}");
     c.stop();
     it.a.stop();
     it.ended();
-    assert!(taken.iter().all(Result::is_ok), "{tag}: {taken:?}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -97,6 +97,19 @@ impl DurableControlPlane {
                 )));
             }
         }
+        // One that is not ready can still take a write for as long as it has not heard
+        // that it is not to.
+        if let Some(primary) = primary {
+            let node = state.nodes.get(&primary.node_id);
+            let can_write = node.is_some_and(|node| node.grants.contains_key(shard));
+            if can_write && Self::holds_a_lease(state, &primary.node_id) {
+                return Err(Status::failed_precondition(format!(
+                    "node {:?} can still take writes for shard {shard:?}, and no other copy would \
+                     get them. Stop that node, and force the promotion once its lease has ended",
+                    primary.node_id
+                )));
+            }
+        }
         let replaced_position = primary.and_then(|primary| primary.log_position.clone());
         let records_given_up = match (&replaced_position, &target.log_position) {
             (Some(from), Some(to)) if from.same_clocks(to) => {

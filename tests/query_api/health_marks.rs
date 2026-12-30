@@ -81,10 +81,12 @@ async fn fleet_health_warns_of_a_shard_whose_call_failed_a_query_on_any_route() 
 #[tokio::test(start_paused = true)]
 async fn fleet_health_warns_of_a_shard_that_fails_the_read_that_closes_a_query() {
     let fleet = FaultyFleet::start().await;
-    let request = with_a_column(strict(dense_leaf("vec", &fleet.qvec)));
+    let request = strict(dense_leaf("vec", &fleet.qvec));
     let asked = || fleet.faults.calls("TermStats");
     let before = asked();
-    let whole = query(&fleet.coordinator(), request.clone()).await.unwrap();
+    let whole = query(&fleet.beside_a_relay(), request.clone())
+        .await
+        .unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
     let reads = asked() - before;
     assert!(
@@ -94,7 +96,7 @@ async fn fleet_health_warns_of_a_shard_that_fails_the_read_that_closes_a_query()
 
     // Every read but the last is answered: the rows are merged when the
     // shard fails.
-    let coordinator = fleet.coordinator();
+    let coordinator = fleet.beside_a_relay();
     fleet
         .faults
         .refuse_after("TermStats", reads - 1, Code::Unavailable);

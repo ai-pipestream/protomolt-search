@@ -216,11 +216,12 @@ impl NodeServiceImpl {
             self.check_store_dimension(&guard, &vector)?;
         }
         let already_bound = Self::apply_binding_locked(&mut guard, incoming)?;
-        Ok(Response::new(crate::pb::ApplyWalBindingResponse {
+        let applied = crate::pb::ApplyWalBindingResponse {
             already_bound,
             analysis_sha,
             vector_binding,
             index_contract,
-        }))
+        };
+        self.confirmed(brings, Response::new(applied))
     }
 }

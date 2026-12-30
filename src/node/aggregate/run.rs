@@ -39,12 +39,13 @@ struct ResponseMeta {
 
 fn empty_aggregate_response(
     guard: &ShardState,
+    stats_epoch: u64,
     req: &crate::pb::AggregateShardRequest,
     meta: ResponseMeta,
     leaf_count: usize,
 ) -> Result<crate::pb::AggregateShardResponse, Status> {
     Ok(crate::pb::AggregateShardResponse {
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: meta.visibility_fingerprint,
         visibility_columns_known: meta.visibility_columns_known,
@@ -349,10 +350,14 @@ impl NodeServiceImpl {
             ));
         }
         let geo_regions = validate_geo_filters(&req.geo_filters)?;
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let leaves = collect_aggregate_leaves(&req);
         let Some(store) = guard.bm25.as_ref() else {
-            return empty_aggregate_response(guard, &req, meta, leaves.len());
+            return empty_aggregate_response(guard, stats_epoch, &req, meta, leaves.len());
         };
         let expr_leaves_known = leaves
             .iter()
@@ -363,13 +368,13 @@ impl NodeServiceImpl {
             .flatten();
         let mut state = prepare_aggregate_state(store, &req)?;
         let pass = self.admitted_doc_pass(
-            guard,
             store,
             DocPassSpec {
                 geo_filters: &req.geo_filters,
                 geo_regions: &geo_regions,
                 filter: filter.as_ref(),
                 doc_ids: req.restrict_doc_ids.then_some(req.doc_ids.as_slice()),
+                read: &read,
             },
         )?;
         fold_aggregate_docs(
@@ -398,6 +403,7 @@ impl NodeServiceImpl {
             group_facet,
             groups,
         )?;
+        resp.stats_epoch = stats_epoch;
         resp.visibility_fingerprint = meta.visibility_fingerprint;
         resp.visibility_columns_known = meta.visibility_columns_known;
         resp.geo_columns_known = meta.geo_columns_known;

@@ -10,6 +10,7 @@ use tonic::transport::Channel;
 
 use super::closed_tests::over;
 use super::lifecycle_tests::channel_to;
+use super::moves_tests::lose;
 use super::split::retry_tests::{agent_with, directory, filled, keyed, Server, DIM, ROWS};
 use super::{NodeAgent, ServedShard};
 use crate::analyzer::body_spec;
@@ -19,7 +20,7 @@ use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
     AddDocumentsRequest, AddVectorsRequest, DeleteDocumentsRequest, GetClusterPlanRequest,
-    GetDocumentsRequest, ReconcileClusterRequest, RenewNodeLeaseRequest, ShardReplicaRole,
+    GetDocumentsRequest, ShardReplicaRole,
 };
 
 async fn add_row(addr: &str, key: &str) -> Result<(), tonic::Status> {
@@ -93,19 +94,8 @@ async fn late_rows(nodes: &Nodes) {
         ..Default::default()
     };
     client.delete_documents(gone).await.unwrap();
+    lose(&nodes.clock, &nodes.a, &[&nodes.c]).await;
     let mut control = ClusterControlClient::new(nodes.plane.clone());
-    let last = RenewNodeLeaseRequest {
-        node_id: "a".into(),
-        lease_token: nodes.a.lease().unwrap().lease_token,
-        lease_ms: 1_000,
-        ..Default::default()
-    };
-    let lease = control.renew_node_lease(last).await.unwrap().into_inner();
-    nodes.clock.let_pass(lease.lease_ms);
-    control
-        .reconcile_cluster(ReconcileClusterRequest::default())
-        .await
-        .unwrap();
     let plan = control.get_cluster_plan(GetClusterPlanRequest::default());
     let plan = plan.await.unwrap().into_inner();
     let primary = plan

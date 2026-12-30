@@ -146,6 +146,7 @@ impl NodeAgent {
     /// Close each shard that another node is ready to take over, and open one
     /// again whose move was called off. A copy takes writes while it is the primary.
     pub(super) async fn settle_moves(&self, plan: &ClusterPlan) -> Result<(), String> {
+        self.take_what_is_due(plan).await;
         let mut failed = Vec::new();
         for shard_id in self.shard_ids() {
             if let Some(shard) = self.served(&shard_id) {
@@ -200,22 +201,28 @@ impl NodeAgent {
         if self.is_primary_of(shard_id, plan) {
             return self.take_the_lead(shard, plan).await;
         }
-        let follows = self.record_here(shard_id, plan).is_some();
-        Ok(follows && self.follow(shard).await?)
+        if self.record_here(shard_id, plan).is_none() {
+            return Ok(false);
+        }
+        self.follow(shard, primary_addr(shard_id, plan)).await
     }
 
-    /// The copy here follows another. Its node writes down first that it takes
-    /// no rows of clients any more: one that starts again in between does not
-    /// let them in. Whether it took rows from clients before. The caller holds
-    /// the shard's [`super::roles::Role`].
-    pub(super) async fn follow(&self, shard: &ServedShard) -> Result<bool, String> {
+    /// The copy here follows another, at `primary_addr` as far as the plan says.
+    /// Its node writes down first that it takes no rows of clients any more: one
+    /// that starts again in between does not let them in. Whether it took rows
+    /// from clients before. The caller holds the shard's [`super::roles::Role`].
+    pub(super) async fn follow(
+        &self,
+        shard: &ServedShard,
+        primary_addr: Option<&str>,
+    ) -> Result<bool, String> {
         if self
             .placed(&shard.shard_id)
             .is_some_and(|placed| placed.open)
         {
             self.update_placed(&shard.shard_id, |placed| placed.open = false)?;
         }
-        follow(&shard.node).await
+        follow(&shard.node, primary_addr).await
     }
 
     /// The copy here is the primary in `plan`, and no move closes it: clients
@@ -554,9 +561,20 @@ impl NodeAgent {
 
 /// Let `node` follow a primary, on a thread that may wait for the shard's
 /// writes. Whether it took rows from clients before.
-pub(super) async fn follow(node: &crate::node::NodeServiceImpl) -> Result<bool, String> {
-    let node = node.clone();
-    tokio::task::spawn_blocking(move || node.follow_a_primary())
+pub(super) async fn follow(
+    node: &crate::node::NodeServiceImpl,
+    primary_addr: Option<&str>,
+) -> Result<bool, String> {
+    let (node, primary_addr) = (node.clone(), primary_addr.map(str::to_string));
+    tokio::task::spawn_blocking(move || node.follow_a_primary(primary_addr.as_deref()))
         .await
         .map_err(|error| format!("let the shard follow: {error}"))
+}
+
+/// Where the primary copy of the shard is, as far as `plan` says.
+fn primary_addr<'a>(shard_id: &str, plan: &'a ClusterPlan) -> Option<&'a str> {
+    let mut copies = plan.replicas.iter();
+    let primary =
+        copies.find(|copy| copy.shard_id == shard_id && copy.role() == ShardReplicaRole::Primary);
+    primary.map(|primary| primary.addr.as_str())
 }

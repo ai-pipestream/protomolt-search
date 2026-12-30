@@ -194,6 +194,7 @@ fn maturity_knobs_parse_with_safe_defaults() {
     assert_eq!(defaults.floor_delta, 0.0);
     assert_eq!(defaults.shard_timeout_ms, 120_000);
     assert_eq!(defaults.query_timeout_ms, 120_000);
+    assert_eq!(defaults.version_check_timeout_ms, 250);
     assert!(defaults.allow_partial_results);
     assert_eq!(defaults.hedge_delay_ms, 0);
     assert!(defaults.replica_addrs.is_empty());

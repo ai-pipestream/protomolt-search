@@ -147,6 +147,7 @@ async fn check_visible_dictionaries(client: &mut NodeServiceClient<Channel>) {
                 prefix: "a".into(),
                 cap: 2,
                 visibility: Some(visibility("audience")),
+                as_of: None,
             })
             .await
             .unwrap()
