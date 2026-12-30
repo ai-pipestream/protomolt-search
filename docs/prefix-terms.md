@@ -41,6 +41,13 @@ way. The fleet-wide union of the shards' expansions is the term list —
 exactly the list a monolithic index would expand — so distributed
 scoring equals monolithic scoring bitwise.
 
+A search pins the versions of its shards before anything else, and the words
+stand still at a version. So it names its prefixes in that first call
+(`TermStatsRequest.prefixes`), and each shard lists the words together with the
+version it is at: no prefix, and no number of them, costs a call of its own.
+`ExpandTermPrefix` is asked only of a shard that did not answer that call in
+time.
+
 The cap is the contract: `max_expansions` (default 128, at most 1024). A
 prefix that expands past it on any shard, or in the union, is
 `INVALID_ARGUMENT` naming the count. The engine never truncates a prefix

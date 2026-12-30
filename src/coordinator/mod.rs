@@ -385,6 +385,9 @@ pub struct CoordinatorServiceImpl {
     /// pinned its versions, each with the counts remembered of it then. It asks
     /// them nothing more that it can do without.
     unheard: Option<Arc<Vec<Option<crate::stats_cache::HeldCounts>>>>,
+    /// The words this request lists from the shards' dictionaries, read with the
+    /// versions it pins.
+    prefix_lookups: Arc<lexical_stats::PrefixLookups>,
     /// Set for a call that needs what only one of those shards may know.
     asks_the_silent: bool,
     /// The version checks that go on after their search gave them up.

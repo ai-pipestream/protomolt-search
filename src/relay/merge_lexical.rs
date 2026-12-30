@@ -4,6 +4,7 @@ use tonic::Status;
 
 use crate::pb::{Bm25QueryRequest, Bm25QueryResponse, TermStatsRequest, TermStatsResponse};
 
+use super::merge_dictionary::merge_prefix_matches;
 use super::merge_util::{by_score_then_id, join_flags, merge_known, or_flags, or_into};
 
 /// Sum the children's statistics shares into the parent's view of one
@@ -31,6 +32,7 @@ pub fn merge_term_stats(
     for (shard, child) in children.iter().enumerate() {
         scope.validate_response(child)?;
         crate::visibility::validate_stats_mode(request.version_only, child)?;
+        crate::visibility::validate_prefix_matches(request.prefixes.len(), child)?;
         or_into(
             &mut visibility_columns_known,
             &child.visibility_columns_known,
@@ -53,6 +55,14 @@ pub fn merge_term_stats(
             add_field_share(&request.fields[fi], field, share, shard)?;
         }
     }
+    let prefixes = request.prefixes.iter().enumerate();
+    acc.prefix_matches = prefixes
+        .map(|(at, lookup)| {
+            let found = children.iter().map(|child| &child.prefix_matches[at]);
+            let found = found.map(|it| (it.known, it.count, &it.terms[..]));
+            merge_prefix_matches(lookup.cap, found)
+        })
+        .collect();
     acc.visibility_fingerprint = scope.fingerprint().to_vec();
     acc.visibility_columns_known = visibility_columns_known;
     Ok(acc)
@@ -83,6 +93,7 @@ fn empty_term_stats(request: &TermStatsRequest) -> TermStatsResponse {
         // A relay's rows are its children's, which hold versions of their
         // own: its callers score under the statistics claim.
         rows: None,
+        prefix_matches: Vec::new(),
     }
 }
 

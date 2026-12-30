@@ -88,23 +88,34 @@ async fn read_version_hedged(
     }
 }
 
+/// What the shards told of the versions they are at.
+struct VersionsRead {
+    /// The copy that answered for each shard, and its version.
+    versions: Vec<(String, StatsClaim)>,
+    /// The shards taken at a remembered version, because they said nothing.
+    unheard: Vec<bool>,
+    /// What each shard found for the prefixes asked with its version.
+    prefixes: Vec<Option<Vec<crate::pb::TermPrefixMatches>>>,
+}
+
 type VersionTask = (usize, Duration, Result<HedgedRead, Status>);
 
 impl CoordinatorServiceImpl {
     /// One version read per shard the request has not gone on without.
     fn spawn_version_reads(
         &self,
-        allow_replicas: bool,
+        pinning: bool,
         remembered: &[Option<StatsClaim>],
     ) -> Result<tokio::task::JoinSet<VersionTask>, Status> {
         let mut tasks = tokio::task::JoinSet::new();
         let deadline = self.fanout_deadline();
+        let lookups = self.lookups_for(pinning);
         for (shard, node) in self.node_addrs.iter().enumerate() {
             if self.shard_lost(shard) || self.leaves_alone(shard) {
                 continue;
             }
             let primary = (node.clone(), self.node_client(node)?);
-            let replica = if allow_replicas {
+            let replica = if pinning {
                 self.replica_addrs
                     .get(shard)
                     .and_then(Option::as_ref)
@@ -116,6 +127,7 @@ impl CoordinatorServiceImpl {
             let request = TermStatsRequest {
                 version_only: true,
                 visibility: self.document_visibility.clone(),
+                prefixes: lookups.to_vec(),
                 ..Default::default()
             };
             let request = self.stats_request_of(shard, request);
@@ -161,12 +173,12 @@ impl CoordinatorServiceImpl {
     /// request goes on without is not read and holds no version. One that cannot
     /// be reached, or says nothing within the version check timeout, is at the
     /// version `remembered` holds for it, if any, and is told apart in the
-    /// second list.
+    /// `unheard`.
     async fn read_versions_or(
         &self,
         pinning: bool,
         remembered: &[Option<StatsClaim>],
-    ) -> Result<(Vec<(String, StatsClaim)>, Vec<bool>), Status> {
+    ) -> Result<VersionsRead, Status> {
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut known = vec![false; scope.column_count()];
         let mut tasks = self.spawn_version_reads(pinning, remembered)?;
@@ -182,10 +194,11 @@ impl CoordinatorServiceImpl {
         for shard in (0..versions.len()).filter(|shard| unheard[*shard]) {
             versions[shard].1 = held(shard).unwrap_or_default();
         }
+        let mut prefixes = vec![None; versions.len()];
         while let Some(task) = tasks.join_next().await {
             let (shard, elapsed, read) = task
                 .map_err(|error| Status::internal(format!("query version task failed: {error}")))?;
-            let ((address, response), primary_error) = match read {
+            let ((address, mut response), primary_error) = match read {
                 Ok(read) => read,
                 Err(error) if may_degrade(shard_reason(&error)) && held(shard).is_some() => {
                     versions[shard].1 = held(shard).unwrap_or_default();
@@ -212,6 +225,8 @@ impl CoordinatorServiceImpl {
             }
             scope.validate_response(&response)?;
             crate::visibility::validate_stats_mode(true, &response)?;
+            crate::visibility::validate_prefix_matches(self.lookups_for(pinning).len(), &response)?;
+            prefixes[shard] = Some(std::mem::take(&mut response.prefix_matches));
             for (known, present) in known.iter_mut().zip(&response.visibility_columns_known) {
                 *known |= present;
             }
@@ -223,7 +238,11 @@ impl CoordinatorServiceImpl {
             versions[shard] = (address, version);
         }
         self.check_visibility_columns(&known)?;
-        Ok((versions, unheard))
+        Ok(VersionsRead {
+            versions,
+            unheard,
+            prefixes,
+        })
     }
 
     pub(crate) fn admitted_read_claims(&self) -> Result<Vec<StatsClaim>, Status> {
@@ -260,8 +279,8 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
         let remembered = self.remembered_versions(mask);
-        let (reads, unheard) = self.read_versions_or(true, &remembered).await?;
-        let (mut pinned, reads) = self.pinned_at(reads, &unheard);
+        let read = self.read_versions_or(true, &remembered).await?;
+        let (mut pinned, reads) = self.pinned_at(read);
         pinned.reads_at_pin = pinned.names_pinned_rows();
         Ok((pinned, reads))
     }
@@ -283,7 +302,7 @@ impl CoordinatorServiceImpl {
             skipped.then_some(*claim)
         };
         let held: Vec<_> = reads.iter().enumerate().map(held).collect();
-        let (now, _) = self.read_versions_or(false, &held).await?;
+        let now = self.read_versions_or(false, &held).await?.versions;
         let moved = |(shard, (now, read)): (usize, (&(String, StatsClaim), _))| {
             !self.shard_lost(shard) && now != read
         };
@@ -359,21 +378,19 @@ impl CoordinatorServiceImpl {
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
         let ruled_out = self.ruled_out.clone();
         let remembered = self.remembered_versions(ruled_out.as_deref());
-        let (reads, unheard) = self.read_versions_or(true, &remembered).await?;
-        Ok(self.pinned_at(reads, &unheard))
+        let read = self.read_versions_or(true, &remembered).await?;
+        Ok(self.pinned_at(read))
     }
 
-    fn pinned_at(
-        &self,
-        mut reads: Vec<(String, StatsClaim)>,
-        unheard: &[bool],
-    ) -> (Self, Vec<(String, StatsClaim)>) {
+    fn pinned_at(&self, read: VersionsRead) -> (Self, Vec<(String, StatsClaim)>) {
+        let mut reads = read.versions;
         let mut pinned = self.clone();
-        let silent = reads.iter_mut().zip(unheard).enumerate();
+        let silent = reads.iter_mut().zip(read.unheard).enumerate();
         let kept = silent.map(|(shard, ((_, claim), unheard))| {
             unheard.then(|| self.remembered_counts(shard, claim))
         });
         pinned.unheard = Some(Arc::new(kept.collect()));
+        pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
         pinned.query_read_versions =
@@ -562,7 +579,7 @@ impl CoordinatorServiceImpl {
             self.rules_out(shard).then_some(*claim)
         };
         let held: Vec<_> = reads.iter().enumerate().map(held).collect();
-        let (now, _) = self.read_versions_or(false, &held).await?;
+        let now = self.read_versions_or(false, &held).await?.versions;
         let unchanged = now.len() == reads.len()
             && now
                 .iter()

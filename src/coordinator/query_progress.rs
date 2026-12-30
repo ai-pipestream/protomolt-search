@@ -107,6 +107,7 @@ impl CoordinatorServiceImpl {
         let filter = filter.and_then(crate::query::required_filter);
         let (mut scoped, reads) = self
             .ruling_out_by(filter.as_ref())
+            .listing(crate::query::prefixes_of(&request))
             .pin_for_plan(dense)
             .await?;
         // Every call a query makes reads the rows of the version it names, so

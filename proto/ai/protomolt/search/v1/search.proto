@@ -3402,9 +3402,10 @@ message TermStatsRequest {
   // the whole live lexical corpus. This is separate from the user's query
   // filter: a mandatory visibility restriction changes N, lengths and df.
   DocumentVisibility visibility = 3;
-  // Read only the physical version and visibility column metadata. Terms and
-  // fields must be empty. No corpus counts, lengths or posting scans are done;
-  // the response must echo this mode and must never populate a stats cache.
+  // Read only the physical version and visibility column metadata, and what
+  // `prefixes` asks. Terms and fields must be empty. No corpus counts or lengths
+  // are read; the response must echo this mode and must never populate a stats
+  // cache.
   bool version_only = 4;
   // The nodes below a relay that this request already goes on without; see
   // `ResolveParentsRequest.left_out`.
@@ -3419,6 +3420,31 @@ message TermStatsRequest {
   // deleted since. The answer states the version named and these rows. Not
   // with `left_out` or `version_only`; a relay refuses it.
   RowsAsOf as_of = 8;
+  // The words to list with the version, as they stand at it, so that a request
+  // that pins the version needs no further call for them. Only with
+  // `version_only`.
+  repeated TermPrefixLookup prefixes = 9;
+}
+
+// The words of one dictionary that begin with a prefix, as
+// ExpandTermPrefixRequest asks for them.
+message TermPrefixLookup {
+  // The field whose dictionary is searched ("body" for the body).
+  string field = 1;
+  // The prefix, already normalized by the coordinator.
+  string prefix = 2;
+  // Expansion cap; past it the shard reports the count and no terms.
+  uint32 cap = 3;
+}
+
+// What one shard found for a TermPrefixLookup.
+message TermPrefixMatches {
+  // Matching terms in byte order; empty when past the cap.
+  repeated string terms = 1;
+  // Exact number of matching terms in the requested view on this shard.
+  uint64 count = 2;
+  // Whether this shard's field table has the field at all.
+  bool known = 3;
 }
 
 // A typed document membership restriction supplied by a trusted planner.
@@ -3500,6 +3526,8 @@ message TermStatsResponse {
   // echo as the `as_of` of a later call. Absent from a relay, whose children
   // each hold a version of their own.
   RowsAsOf rows = 10;
+  // One for each of the request's `prefixes`, in its order.
+  repeated TermPrefixMatches prefix_matches = 11;
 }
 
 // The rows one copy of a shard held at one moment. The shard keeps nothing
