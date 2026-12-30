@@ -223,6 +223,11 @@ const OTHER_WAYS: [(&str, usize, &str); 17] = [
     ("node/service/fence.rs", 1, "is the way that asks"),
     ("node/service/open.rs", 1, "opens the shard"),
     (
+        "node/snapshot/export.rs",
+        1,
+        "notes the logs a new primary has taken in, and no row",
+    ),
+    (
         "node/storage/kept_rows.rs",
         2,
         "brings back what its log has",

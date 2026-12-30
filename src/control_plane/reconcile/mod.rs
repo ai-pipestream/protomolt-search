@@ -1,10 +1,12 @@
 //! Reconciliation: derive the desired routes and queue the actions toward them.
 
+mod absent;
 mod given_up;
 mod placement;
 mod rebalance;
 mod refusals;
 mod routes;
+mod unplaced;
 
 use std::collections::BTreeSet;
 

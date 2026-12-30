@@ -142,8 +142,8 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
-          rustup toolchain install 1.98.0 --profile minimal --component clippy
-          rustup default 1.98.0
+          rustup toolchain install 1.101.0 --profile minimal --component clippy
+          rustup default 1.101.0
           rustup target add aarch64-linux-android x86_64-linux-android \
             aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
           echo "RUSTC_WRAPPER=$GITHUB_WORKSPACE/scripts/rustc-slot.sh" >> "$GITHUB_ENV"

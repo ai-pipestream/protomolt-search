@@ -55,6 +55,8 @@ mod replaced_generation_tests;
 #[cfg(test)]
 mod restored_plane_tests;
 #[cfg(test)]
+mod takeover_report_tests;
+#[cfg(test)]
 mod takeover_tests;
 
 /// The control state of hand-made test plans.
@@ -106,6 +108,7 @@ mod split;
 mod state;
 #[cfg(test)]
 mod stop_tests;
+mod takeover_report;
 #[cfg(test)]
 mod turn_tests;
 mod worker;
@@ -275,6 +278,9 @@ pub(super) enum TestPoint {
     AfterSwap,
     /// Before the new primary asks the old one whether it has rows of its own.
     BeforeTheQuestion,
+    /// After a closed shard has told the plane that it opens again, before it
+    /// leads.
+    BeforeTheReopenedLeads,
 }
 
 /// A hook a test installs to interleave work with the worker.

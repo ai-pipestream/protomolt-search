@@ -1329,6 +1329,9 @@ message ReadWalResponse {
   // The identity of the log high_watermark is in: the reader names it with
   // that clock in its next ReadWalRequest.
   string log_id = 11;
+  // Set on the completion frame: the identities the log of log_id wrote
+  // under before its restarts (HealthResponse wal_earlier_logs), read with it.
+  repeated LogEnd earlier = 12;
 }
 
 message ApplyWalBindingRequest {
@@ -1561,6 +1564,15 @@ message HealthResponse {
   // that a catch-up sent before the shard's role changed gets in. Zero while
   // the shard is the primary or was not placed by a control plane.
   uint64 follow_turn = 34;
+  // The identities the live log wrote under before its restarts, each with
+  // the last clock it held then: up to that clock, a position in one of them
+  // is the same place in the live log (wal_log_id). Oldest first.
+  repeated LogEnd wal_earlier_logs = 29;
+  // Other logs that this shard has every record of up to a clock, the latest one
+  // last: the ones that its rows came from before a compaction, with an image, or
+  // before its node took the shard over. A copy that stands in one of them, not
+  // past that clock, has no row that this shard lacks.
+  repeated LogEnd wal_took_in = 36;
   // The first log of the shard: the identity of the one that it began with when
   // it had no row. A compaction and a restart leave it as it is, and a copy
   // names that of the shard whose rows it has. So a shard that names another
@@ -1581,6 +1593,10 @@ message LogOrigin {
   optional uint64 end_clock = 3;
   // Up to this clock of its own the new log has no other row.
   optional uint64 clock = 4;
+  // The identities the log before wrote under before its restarts
+  // (HealthResponse wal_earlier_logs): a copy in one of them, at or before
+  // its end, stands in the log before.
+  repeated LogEnd earlier = 5;
 }
 
 // Rows that have only their document or only their vector.
@@ -2725,6 +2741,13 @@ message SnapshotRepositoryManifest {
   string wal_first_log_id = 18;
   // Rows the shard held at the export that the artifacts lack.
   uint64 unsealed_rows = 16;
+  // The identities that log wrote under before its restarts (HealthResponse
+  // wal_earlier_logs), read with the cutoff. A copy made from the image
+  // states them with its position.
+  repeated LogEnd wal_earlier_logs = 21;
+  // The logs other than wal_log_id that the shard had every record of, each up to
+  // a clock (HealthResponse wal_took_in and wal_earlier_logs).
+  repeated LogEnd wal_took_in = 19;
 }
 
 message ExportSnapshotRequest {
@@ -8436,6 +8459,22 @@ message LogPosition {
   // wal_made_from). With it a position in the one shows whether it lacks a
   // row that a position in the other has.
   LogOrigin made_from = 4;
+  // The identities this log wrote under before its restarts
+  // (HealthResponse wal_earlier_logs). A primary states them, so a copy that
+  // stands in one of them, up to its end, is seen to be in this log.
+  repeated LogEnd earlier = 6;
+  // The other logs that a copy in a log of its own has every record of, each up to
+  // a clock (HealthResponse wal_took_in). One that stands in one of them, not past
+  // that, has no row that this copy lacks. Empty while a copy follows the log of its
+  // primary.
+  repeated LogEnd took_in = 7;
+}
+
+// An identity a log wrote under before a restart, and the last clock it held
+// then. Past that clock the identity counts records the live log may lack.
+message LogEnd {
+  string log_id = 1;
+  uint64 end_clock = 2;
 }
 
 message ReportShardRequest {

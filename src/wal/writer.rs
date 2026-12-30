@@ -236,6 +236,7 @@ impl WalWriter {
         manifest.format_version = FORMAT_VERSION;
         manifest.log_id = new_log_id()?;
         manifest.earlier.clear();
+        manifest.took_in.clear();
         manifest.made_from = None;
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
@@ -401,6 +402,11 @@ impl WalWriter {
     /// The log's identity ([`WalManifest::log_id`]).
     pub fn log_id(&self) -> &str {
         &self.manifest.log_id
+    }
+
+    /// The identities this log wrote under before its restarts, oldest first.
+    pub fn earlier(&self) -> &[super::EarlierLog] {
+        &self.manifest.earlier
     }
 
     /// Put the records after a reopening under a new identity, on disk
