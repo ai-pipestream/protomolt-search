@@ -124,7 +124,8 @@ impl NodeServiceImpl {
     /// a compaction that cuts over after this step is not followed. A later
     /// compaction makes a new generation number, and the split's cursor on
     /// this one is then refused, never answered from another log.
-    /// Only the node agent's split, and tests, call it.
+    ///
+    /// Built only with the node agent, whose split calls it, and in tests.
     #[cfg(any(feature = "net", test))]
     pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
         let pending = read_shard(&self.state).pending_compaction.is_some();
@@ -194,6 +195,8 @@ impl NodeServiceImpl {
         self.read_wal_prefix(req)
     }
 
+    /// The `ReadWal` call: stream the durable prefix after the caller's clock,
+    /// then a completion frame with the health of its rows.
     pub(in crate::node::rpc) async fn handle_read_wal(
         &self,
         request: Request<ReadWalRequest>,
