@@ -131,7 +131,7 @@ impl ScopeState {
             lexical_basis: None,
             #[cfg(feature = "net")]
             behind_backend: vec![false; shards],
-            copies: other_copies::CopiesRead::new(primaries),
+            copies: other_copies::CopiesRead::default(),
         }
     }
 }
@@ -363,7 +363,7 @@ impl RequestScope {
                 elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
             });
         }
-        state.copies.failed(loss.shard, loss.error);
+        state.copies.failed(loss.shard, loss.target, loss.error);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
@@ -384,7 +384,8 @@ impl RequestScope {
         });
     }
 
-    /// Record a shard that answered a stage. A relay that went on without
+    /// Record a shard that answered a stage. Another copy of a relay may have what this
+    /// one went on without. A relay that went on without
     /// shards below it has answered, but not in full: its statistic is WARN,
     /// and only a full answer of the primary sees the primary well.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
@@ -394,6 +395,10 @@ impl RequestScope {
                 below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
             });
         let by_primary = self.primaries[answer.shard] == answer.target;
+        if let Some(lost) = state.loss_below(answer.shard) {
+            let error = Status::unavailable(lost.detail.clone());
+            state.copies.failed(answer.shard, answer.target, &error);
+        }
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }

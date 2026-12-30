@@ -52,14 +52,17 @@ impl CoordinatorServiceImpl {
             let req = request.into_inner();
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                let search = |scoped: Self| {
-                    let req = req.clone();
-                    async move { scoped.search_with_evidence(req, false, None).await }
-                };
-                let (mut response, _) = scoped.run_confirmed(search).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
-                Ok(Response::new(response))
+            self.serve_search(asks, grpc_budget, |scoped| {
+                let req = req.clone();
+                async move {
+                    let search = |scoped: Self| {
+                        let req = req.clone();
+                        async move { scoped.search_with_evidence(req, false, None).await }
+                    };
+                    let (mut response, _) = scoped.run_confirmed(search).await?;
+                    response.set_outcome(scoped.disclosed_outcome()?);
+                    Ok(Response::new(response))
+                }
             })
             .await
         })
@@ -441,10 +444,13 @@ impl CoordinatorServiceImpl {
                 .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
             let options = request.options.unwrap_or_default();
             let asks = request_policy::RequestAsks::from(&base);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                let mut response = scoped.phrase_search_in_scope(base, options).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
-                Ok(Response::new(response))
+            self.serve_search(asks, grpc_budget, |scoped| {
+                let base = base.clone();
+                async move {
+                    let mut response = scoped.phrase_search_in_scope(base, options).await?;
+                    response.set_outcome(scoped.disclosed_outcome()?);
+                    Ok(Response::new(response))
+                }
             })
             .await
         })

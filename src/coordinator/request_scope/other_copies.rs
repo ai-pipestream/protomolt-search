@@ -5,12 +5,14 @@ use tonic::Status;
 
 use super::{Coverage, RequestScope, ScopeState};
 use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
-use crate::query_status::{is_of_both_copies, is_shard_loss, replica_may_answer, shard_reason};
+use crate::query_status::{
+    copy_that_lacks_a_child, is_of_both_copies, is_shard_loss, replica_may_answer, shard_reason,
+    ShardCopy,
+};
 
-/// The copies a run of the request reads, and those that failed it.
+/// The copies of the shards that failed a run of the request.
+#[derive(Default)]
 pub(super) struct CopiesRead {
-    /// The address each shard is read at.
-    read: Vec<String>,
     failed: Vec<FailedCopy>,
     /// The shards the run could not go on without when their copy failed.
     needed: Vec<usize>,
@@ -23,24 +25,21 @@ struct FailedCopy {
 }
 
 impl CopiesRead {
-    pub(super) fn new(primaries: &[String]) -> Self {
-        Self {
-            read: primaries.to_vec(),
-            failed: Vec::new(),
-            needed: Vec::new(),
+    /// The copy of `shard` at `address`, which was asked, failed with `error`. One
+    /// that refused the request did not fail: its other copy has nothing to add.
+    pub(super) fn failed(&mut self, shard: usize, address: &str, error: &Status) {
+        if replica_may_answer(error) && !self.has_failed(shard, address) {
+            self.failed.push(FailedCopy {
+                shard,
+                address: address.to_string(),
+                error: error.clone(),
+            });
         }
     }
 
-    /// The copy `shard` is read at failed with `error`. One that refused the
-    /// request did not fail: its other copy has nothing to add.
-    pub(super) fn failed(&mut self, shard: usize, error: &Status) {
-        let address = self.read[shard].clone();
-        self.note(shard, address, error);
-    }
-
     /// As [`Self::failed`], for a shard whose failure ends the run.
-    pub(super) fn ended_by(&mut self, shard: usize, error: &Status) {
-        self.failed(shard, error);
+    pub(super) fn ended_by(&mut self, shard: usize, address: &str, error: &Status) {
+        self.failed(shard, address, error);
         if replica_may_answer(error) {
             self.needed.push(shard);
         }
@@ -49,21 +48,6 @@ impl CopiesRead {
     /// The run is dropped and another begins on the same copies.
     pub(super) fn forget_run(&mut self) {
         self.needed.clear();
-    }
-
-    /// The primary of `shard` failed and its replica answered.
-    pub(super) fn primary_failed(&mut self, shard: usize, primary: &str, error: &Status) {
-        self.note(shard, primary.to_string(), error);
-    }
-
-    fn note(&mut self, shard: usize, address: String, error: &Status) {
-        if replica_may_answer(error) && !self.has_failed(shard, &address) {
-            self.failed.push(FailedCopy {
-                shard,
-                address,
-                error: error.clone(),
-            });
-        }
     }
 
     fn has_failed(&self, shard: usize, address: &str) -> bool {
@@ -96,16 +80,11 @@ impl OtherCopy {
 }
 
 impl RequestScope {
-    /// The request reads each shard at its address in `copies` from here on.
-    pub(in crate::coordinator) fn reads_copies(&self, copies: &[String]) {
-        self.state().copies.read = copies.to_vec();
-    }
-
-    /// Mark the health of a shard whose failure fails the request. Nothing
+    /// Mark the health of a shard whose failure at `address` fails the request. Nothing
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.
-    pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.state().copies.ended_by(shard, error);
+    pub(crate) fn failed(&self, shard: usize, address: &str, error: &Status) {
+        self.state().copies.ended_by(shard, address, error);
         self.mark_health(shard, error);
     }
 
@@ -119,14 +98,15 @@ impl RequestScope {
         }
     }
 
-    /// `shard` failed a call whose answer the request does without. That ends no
-    /// run, so it does not stand in the way of another one either.
-    pub(in crate::coordinator) fn did_without(&self, shard: usize, error: &Status) {
-        self.state().copies.failed(shard, error);
+    /// `shard` failed a call to `address` whose answer the request does without. That
+    /// ends no run, so it does not stand in the way of another one either.
+    pub(in crate::coordinator) fn did_without(&self, shard: usize, address: &str, error: &Status) {
+        self.state().copies.failed(shard, address, error);
         self.mark_health(shard, error);
     }
 
-    /// The shards of which one copy failed this request and the other did not.
+    /// The shards of which one copy failed this request and the other did not, or could
+    /// answer for a part of them if it were asked for that.
     /// `replicas` names each shard's replica.
     pub(in crate::coordinator) fn other_copies(
         &self,
@@ -140,9 +120,17 @@ impl RequestScope {
             let Some(replica) = replicas.get(shard).and_then(Option::as_ref) else {
                 continue;
             };
-            let both = [replica, &self.primaries[shard]];
-            let mut both = both.into_iter();
+            let primary = &self.primaries[shard];
+            let mut both = [replica, primary].into_iter();
             let other = both.find(|copy| !copies.has_failed(shard, copy));
+            // When no copy is left, a relay that could give a part is asked for that.
+            let other = other.or_else(|| {
+                let may = self.policy.allow_partial && self.copied[shard];
+                match copy_that_lacks_a_child(&failed.error).filter(|_| may)? {
+                    ShardCopy::Primary => Some(primary),
+                    ShardCopy::Replica => Some(replica),
+                }
+            });
             if let Some(address) = other {
                 others.push(OtherCopy {
                     shard,
@@ -158,7 +146,8 @@ impl RequestScope {
     /// Whether a second run that reads `others` may have what this one lacked: a
     /// shard it went on without or, when a copy's error `ended` it, every shard whose
     /// failure did. One of those is enough where a partial answer will do, since the
-    /// second run may go on without the rest. A replica that answered already in this
+    /// second run may go on without the rest. A relay that answered without a node
+    /// below it lacks something too. A replica that answered already in this
     /// run adds nothing.
     pub(in crate::coordinator) fn gains_from(&self, others: &[OtherCopy], ended: bool) -> bool {
         let state = self.state();
@@ -170,7 +159,9 @@ impl RequestScope {
         match ended && needed.peek().is_some() {
             true if self.policy.allow_partial => needed.any(has_other),
             true => needed.all(has_other),
-            false => others.iter().any(|other| is_lost(other.shard)),
+            false => others
+                .iter()
+                .any(|other| is_lost(other.shard) || state.loss_below(other.shard).is_some()),
         }
     }
 
@@ -200,9 +191,6 @@ impl RequestScope {
         }
         drop(first);
         state.issues.extend(others.iter().map(OtherCopy::issue));
-        for other in others {
-            state.copies.read[other.shard] = other.address.clone();
-        }
         let mut copied = self.copied.clone();
         for other in others {
             copied[other.shard] = false;
@@ -218,7 +206,8 @@ impl RequestScope {
             results: std::sync::Mutex::default(),
         };
         for other in others {
-            if other.failed == self.primaries[other.shard] {
+            let primary = &self.primaries[other.shard];
+            if other.failed == *primary && other.address != *primary {
                 scope.failover(other.shard, QueryStage::Admission, &other.error);
             }
         }

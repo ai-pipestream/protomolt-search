@@ -283,8 +283,8 @@ shard it lacks proved nothing about its parents.
 
 The calls of one search read one copy of each shard throughout, since each copy
 numbers its versions on its own. When that copy fails in the middle, the rest
-of the search can't go on with the other one. `Bm25Search`, `HybridSearch` and
-`Query` then run a second time as a whole, with the other copy of each shard
+of the search can't go on with the other one. `Search`, `Bm25Search`,
+`PhraseSearch`, `HybridSearch` and `Query` then run a second time as a whole, with the other copy of each shard
 that failed. Nothing of the first run is kept, so no answer mixes two copies.
 
 - It happens once. A second run that fails too ends the search: with the first
@@ -305,6 +305,14 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
 - A search that accepts a partial answer starts over as well, so it lacks a
   shard only when both copies failed. A shard that has no replica and was lost
   stays out of the second run, so it is not waited for again.
+- A relay that answered a scan without a shard below it counts as a copy that
+  failed, when the relay has a replica. The search starts over there, and the
+  answer that lacks fewer shards is returned. Until that shard is back, every
+  such search runs twice.
+- When both copies are relays that lack a shard below them, the second run takes
+  what one of them has, so the answer lacks that shard alone. Two relays over the
+  same shards are such a pair. A relay asked for a whole answer says with the
+  reason `relay-lacks-a-child` (`psearch-refusal-reason`) that it could give a part.
 - The query timeout covers both runs. The second one gets what the first left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,

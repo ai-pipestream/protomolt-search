@@ -127,6 +127,7 @@ mod tests {
             udp_key: None,
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: None,
+            addresses: vec![String::new(); 2],
             failovers: vec![None],
             broke_after_scan: None,
             races: vec![None],

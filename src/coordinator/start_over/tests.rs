@@ -254,9 +254,9 @@ async fn a_shard_lost_without_another_copy_stays_out_of_the_second_run() {
 #[tokio::test]
 async fn the_other_copy_is_the_one_the_run_did_not_read() {
     let on_replica: Run = |run| {
-        let copies = ["http://a2", "http://b", "http://c"].map(String::from);
-        run.entered()?.reads_copies(&copies);
-        lose_first(run)
+        let mut on_replica = run.clone();
+        on_replica.node_addrs[0] = "http://a2".into();
+        lose_first(&on_replica)
     };
     let (answer, runs) = serve(&fleet(), strict(), &[on_replica, whole]).await;
     assert_eq!(reasons(&answer.unwrap()), [(Some(0), StartedOver)]);

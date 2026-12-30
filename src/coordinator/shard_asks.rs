@@ -10,6 +10,8 @@ use crate::query_status::{both_failed, may_degrade, shard_reason};
 /// call to it fails.
 pub(in crate::coordinator) struct ShardMark {
     shard: usize,
+    /// The copy that is asked.
+    address: String,
     /// The request goes on without the answer when the shard is away.
     dispensable: bool,
     scope: Option<Arc<super::request_scope::RequestScope>>,
@@ -24,8 +26,8 @@ impl ShardMark {
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
         if let (Err(error), Some(scope)) = (&answer, &self.scope) {
             match self.dispensable && may_degrade(shard_reason(error)) {
-                true => scope.did_without(self.shard, error),
-                false => scope.failed(self.shard, error),
+                true => scope.did_without(self.shard, &self.address, error),
+                false => scope.failed(self.shard, &self.address, error),
             }
         }
         if let (Err(error), Some((cache, claim))) = (&answer, &self.held) {
@@ -178,6 +180,7 @@ impl CoordinatorServiceImpl {
         let held = claims.and_then(|claims| claims.get(shard));
         ShardMark {
             shard,
+            address: self.node_addrs[shard].clone(),
             dispensable: false,
             scope: self.request_scope.clone(),
             held: held.map(|claim| (Arc::clone(&self.stats_cache), *claim)),
@@ -223,7 +226,7 @@ impl CoordinatorServiceImpl {
     /// the request was not asked whether it may go on without the shard.
     pub(in crate::coordinator) fn shard_failed(&self, shard: usize, error: &Status) {
         if let Some(scope) = &self.request_scope {
-            scope.failed(shard, error);
+            scope.failed(shard, &self.node_addrs[shard], error);
         }
     }
 

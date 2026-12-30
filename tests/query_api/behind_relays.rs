@@ -95,6 +95,8 @@ pub(super) enum Search {
     Rank,
     Blend,
     BoostedRank,
+    /// Not in `SEARCHES`: it needs every shard.
+    Decomposed,
     Composite,
 }
 
@@ -142,7 +144,8 @@ impl Search {
     fn k(self) -> u32 {
         match self {
             Self::Words | Self::FilteredWords | Self::Prefix | Self::Bm25 => 3,
-            Self::Rank | Self::Blend | Self::BoostedRank | Self::Composite => 3,
+            Self::Rank | Self::Blend | Self::BoostedRank => 3,
+            Self::Decomposed | Self::Composite => 3,
             Self::Collapsed => 2,
             _ => 8,
         }
@@ -159,6 +162,7 @@ impl Search {
     fn hybrid(self, vector: &[f32], partial: bool) -> HybridSearchRequest {
         let fusion_mode = match self {
             Self::Blend => FusionMode::ScoreBlend,
+            Self::Decomposed => FusionMode::Decomposed,
             _ => FusionMode::GlobalRank,
         };
         let boosted = matches!(self, Self::BoostedRank);
@@ -257,7 +261,7 @@ impl Search {
                     answer.issues,
                 )
             }
-            Self::Rank | Self::Blend | Self::BoostedRank => {
+            Self::Rank | Self::Blend | Self::BoostedRank | Self::Decomposed => {
                 let request = self.hybrid(vector, partial);
                 let answer = over.hybrid_search(Request::new(request)).await?;
                 let answer = answer.into_inner();
