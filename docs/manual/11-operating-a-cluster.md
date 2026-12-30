@@ -88,7 +88,12 @@ Useful settings:
   next call dials again. If neither gets one, the line can just be cut off for a while,
   and the connection is kept until a ping has been without an answer for 20 seconds (a
   node: `--http2-keepalive-timeout-ms`). A slow line is never given up
-  for being slow.
+  for being slow, as long as this machine can see that its bytes arrive. A tunnel or a
+  proxy hides that: it takes megabytes at once and passes them on slowly. After much was
+  sent, the connection gets the time that a line of 32 KB a second needs for it, but no
+  more than those 20 seconds for a ping. So a message that such a line needs longer for
+  fails; raise the limit then, or send smaller messages. A connection that dies behind a
+  proxy just after much was sent is found out within that limit instead of ten seconds.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall

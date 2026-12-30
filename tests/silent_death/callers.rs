@@ -15,11 +15,11 @@ use pipestream_search::snapshot::export_snapshot;
 use super::*;
 
 #[path = "../common/dir.rs"]
-mod dir;
+pub mod dir;
 use dir::{tempdir, TestDir};
 
 /// A line to `server` whose first connection is dead.
-async fn begins_dead(server: &str) -> (watch::Sender<State>, Line) {
+pub async fn begins_dead(server: &str) -> (watch::Sender<State>, Line) {
     let (state, seen) = watch::channel(State {
         dead: 1,
         ..State::default()
@@ -39,7 +39,9 @@ async fn logging_node(tag: &str) -> (String, TestDir) {
 }
 
 /// `call` fails soon.
-async fn ends<T: std::fmt::Debug, E: std::fmt::Debug>(call: impl Future<Output = Result<T, E>>) {
+pub async fn ends<T: std::fmt::Debug, E: std::fmt::Debug>(
+    call: impl Future<Output = Result<T, E>>,
+) {
     let ended = tokio::time::timeout(SOON, call).await;
     ended
         .expect("it waits for the dead connection")
@@ -50,7 +52,9 @@ async fn ends<T: std::fmt::Debug, E: std::fmt::Debug>(call: impl Future<Output =
 async fn a_pass_of_a_replica_ends() {
     let (primary, _rows) = logging_node("silent-death-primary").await;
     let (replica, _copy) = logging_node("silent-death-replica").await;
-    let (_state, line) = begins_dead(&primary).await;
+    // The replica asks the primary for its health first, over a connection of its own.
+    let (state, line) = begins_dead(&primary).await;
+    state.send_modify(|state| (state.dead, state.spared) = (2, 1));
     let cursor = ReplicaCursor {
         primary: line.addr.clone(),
         replica,

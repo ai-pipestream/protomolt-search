@@ -59,6 +59,52 @@ async fn a_word_of_the_peer_ends_the_silence() {
     assert_eq!(watching.silent, Duration::ZERO);
 }
 
+/// What a proxy has taken needs its time on a slow line behind it. A peer that is gone
+/// confirms nothing, and is not waited for.
+#[tokio::test]
+async fn only_a_proxy_that_answers_is_waited_for() {
+    let (_tcp, _far, mut watching) = watched().await;
+    watching.on_its_way = 10 * SLOWEST;
+    assert_eq!(watching.behind_a_proxy(false).as_secs(), 10);
+    assert_eq!(watching.behind_a_proxy(true), Duration::ZERO);
+}
+
+/// The other end is there, with room or without.
+#[tokio::test]
+async fn an_end_that_takes_nothing_still_answers() {
+    let (tcp, _far, mut watching) = watched().await;
+    tcp.writable().await.unwrap();
+    while let Ok(bytes) = tcp.try_write(&[0; 64 << 10]) {
+        watching.written += bytes as u64;
+    }
+    let answers = async {
+        while is_unanswered(&tcp) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let answers = tokio::time::timeout(Duration::from_secs(10), answers).await;
+    answers.expect("it is taken for a peer that is gone");
+    assert!(queued(&tcp).1 > 0);
+}
+
+/// It is counted as if the line was the slowest, and no peer takes more than its window.
+#[tokio::test(start_paused = true)]
+async fn what_is_on_its_way_arrives_in_time() {
+    let (tcp, _far, mut watching) = watched().await;
+    watching.written = 3 * SLOWEST;
+    let mut left = Vec::new();
+    for _ in 0..4 {
+        advance(LOOK).await;
+        assert!(!is_dead(&mut watching, &tcp).await);
+        left.push(watching.on_its_way / SLOWEST);
+    }
+    assert_eq!(left, [3, 2, 1, 0]);
+    watching.written += 1 << 40;
+    advance(LOOK).await;
+    assert!(!is_dead(&mut watching, &tcp).await);
+    assert_eq!(watching.on_its_way, u64::from(crate::H2_CONN_WINDOW));
+}
+
 /// Bytes that wait behind others show that the line is only slow, as long as some of them
 /// arrive. The last ones show nothing: what follows them could be answered.
 #[tokio::test(start_paused = true)]

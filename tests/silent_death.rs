@@ -16,9 +16,11 @@ use tonic::Code;
 
 #[path = "common/line.rs"]
 mod line;
-use line::{Line, State};
+use line::{Line, Pace, State};
 #[path = "silent_death/callers.rs"]
 mod callers;
+#[path = "silent_death/operators.rs"]
+mod operators;
 
 /// How long a connection may be silent before it is given up in any case.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -33,9 +35,9 @@ async fn node() -> String {
     start_empty_node(NodeConfig::default()).await.0
 }
 
-async fn line(rate: Option<usize>) -> (watch::Sender<State>, Line) {
+async fn line(pace: Option<Pace>) -> (watch::Sender<State>, Line) {
     let (state, seen) = watch::channel(State::default());
-    (state, Line::to(&node().await, rate, seen).await)
+    (state, Line::to(&node().await, pace, seen).await)
 }
 
 /// The connections that are open now die. New ones are well.
@@ -87,6 +89,17 @@ async fn a_dead_connection_without_calls_is_noticed() {
     call.expect("nobody noticed").unwrap();
 }
 
+/// Nobody says anything on it but the pings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_quiet_connection_is_kept() {
+    let (_state, line) = line(None).await;
+    let mut client = NodeServiceClient::new(channel(&line));
+    is_healthy(&mut client).await.unwrap();
+    tokio::time::sleep(SOON).await;
+    is_healthy(&mut client).await.unwrap();
+    assert_eq!(line.connections(), 1, "a good connection was replaced");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_coordinator_reaches_its_node_again() {
     let (state, line) = line(None).await;
@@ -127,25 +140,76 @@ async fn a_line_that_is_cut_off_for_a_while_is_kept() {
     call.expect_err("the connection was replaced");
 }
 
+/// A message of so many bytes, each of which the node has to read.
+fn message(bytes: usize) -> RescoreMatryoshkaRequest {
+    RescoreMatryoshkaRequest {
+        query: vec![0.5; bytes / size_of::<f32>()],
+        ..Default::default()
+    }
+}
+
 /// A message takes longer to pass than a dead connection may be silent, and a ping waits
 /// behind it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_slow_line_is_kept() {
-    let (_state, line) = line(Some(100_000)).await;
+    let pace = Pace {
+        rate: 100_000,
+        takes: 5_000,
+    };
+    // Nobody had to ask whether the node is there.
+    assert_eq!(passes(pace, 2_500_000, LIMIT).await, 1);
+}
+
+/// A tunnel takes the whole message at once, so that nothing waits with the sender.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_line_behind_a_proxy_is_kept() {
+    let pace = Pace {
+        rate: 40_000,
+        takes: 4 << 20,
+    };
+    passes(pace, 600_000, Duration::from_secs(12)).await;
+}
+
+/// The next part waits with the sender until the tunnel has passed on the one before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_slow_line_behind_a_proxy_that_takes_parts_is_kept() {
+    let pace = Pace {
+        rate: 40_000,
+        takes: 500_000,
+    };
+    passes(pace, 1_100_000, Duration::from_secs(25)).await;
+}
+
+/// A message of `bytes` arrives over a line with `pace`, after `least`. Returns how many
+/// connections were made.
+async fn passes(pace: Pace, bytes: usize, least: Duration) -> usize {
+    let (_state, line) = line(Some(pace)).await;
     let mut client = NodeServiceClient::new(channel(&line));
     is_healthy(&mut client).await.unwrap();
-    let large = RescoreMatryoshkaRequest {
-        query: vec![0.5; 625_000],
-        ..Default::default()
-    };
     let begun = Instant::now();
-    let answer = client.rescore_matryoshka(large).await;
+    let answer = client.rescore_matryoshka(message(bytes)).await;
     // The node has read all of it, and has no such vectors.
     let refused = answer.unwrap_err();
     assert!(
         !matches!(refused.code(), Code::Unavailable | Code::Unknown),
         "{refused:?}"
     );
-    assert!(begun.elapsed() > LIMIT, "{:?}: {refused}", begun.elapsed());
-    assert_eq!(line.connections(), 1);
+    assert!(begun.elapsed() > least, "{:?}: {refused}", begun.elapsed());
+    line.connections()
+}
+
+/// A proxy has taken a large message, and dies with it. It looks like a slow line for as
+/// long as a ping may wait.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_is_lost_with_a_proxy_is_waited_for_no_longer_than_the_limit() {
+    let (state, line) = line(None).await;
+    let limit = Duration::from_secs(10);
+    let endpoint = Endpoint::from_shared(line.addr.clone()).unwrap();
+    let mut client = NodeServiceClient::new(watching(endpoint, limit));
+    is_healthy(&mut client).await.unwrap();
+    dies(&state, &line);
+    let call = client.rescore_matryoshka(message(1_000_000));
+    let ended = tokio::time::timeout(limit + Duration::from_secs(5), call).await;
+    ended.expect("the call waits for good").unwrap_err();
+    the_next_is_answered(&mut client).await;
 }
