@@ -74,6 +74,8 @@ fn repository_manifest_refuses_the_retired_layout() {
         wal_high_watermark: 0,
         wal_clocked: false,
         wal_log_id: String::new(),
+        wal_earlier_logs: Vec::new(),
+        wal_took_in: Vec::new(),
         wal_first_log_id: String::new(),
         artifacts: Vec::new(),
     };

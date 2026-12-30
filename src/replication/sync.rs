@@ -21,6 +21,8 @@ struct PrefixHealth {
     slot_offset: u64,
     /// The log the prefix ends in.
     log_id: String,
+    /// The identities that log wrote under before its restarts.
+    earlier: Vec<crate::wal::EarlierLog>,
 }
 
 impl PrefixHealth {
@@ -33,6 +35,12 @@ impl PrefixHealth {
             scoring: frame.scoring_fingerprint,
             slot_offset: frame.slot_offset,
             log_id: frame.log_id,
+            earlier: (frame.earlier.into_iter())
+                .map(|it| crate::wal::EarlierLog {
+                    log_id: it.log_id,
+                    end_clock: it.end_clock,
+                })
+                .collect(),
         }
     }
 }
@@ -227,6 +235,7 @@ pub async fn sync_once_within(
         wal_generation: generation,
         clock: high_watermark,
         log_id: prefix.log_id,
+        log_earlier: prefix.earlier,
     })
 }
 

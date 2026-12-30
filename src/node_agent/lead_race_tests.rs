@@ -313,6 +313,7 @@ async fn applied_and_cut_off(it: &Move, then: Then) {
         wal_generation: placed.cursor_generation,
         clock: placed.cursor_clock,
         log_id: placed.cursor_log,
+        log_earlier: Vec::new(),
     };
     let turn = it.c.served("s0").unwrap().node.follow_turn();
     crate::replication::sync_once_within(&cursor, Default::default(), turn)

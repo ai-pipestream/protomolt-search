@@ -1,7 +1,7 @@
 //! Which copies of the shards failed a request, and the scope of the request's
 //! second run, which reads their other copies.
 
-use tonic::Status;
+use tonic::{Code, Status};
 
 use super::{Coverage, RequestScope, ScopeState};
 use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
@@ -195,11 +195,14 @@ impl RequestScope {
             // When no copy is left, a relay that could give a part is asked for that.
             let may = self.policy.allow_partial && self.copied[shard];
             let short = || copies.with_shards_left(shard, [primary, replica]);
+            // A relay that waited for a silent node has left no time to wait for it at
+            // the other copy too, and then to ask for a part.
+            let in_time = failed.error.code() != Code::DeadlineExceeded;
             if let Some((address, given)) = untried.or_else(|| short().filter(|_| may)) {
                 others.push(OtherCopy {
                     shard,
                     address: address.clone(),
-                    whole: untried.is_some() && may && shards_left(&failed.error) > 0,
+                    whole: untried.is_some() && may && in_time && shards_left(&failed.error) > 0,
                     given,
                     failed: failed.address.clone(),
                     error: failed.error.clone(),

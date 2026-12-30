@@ -13,6 +13,7 @@ const ORIGIN: fn() -> LogOrigin = || LogOrigin {
     log_id: "before".into(),
     end_clock: Some(15),
     clock: Some(8),
+    earlier: Vec::new(),
 };
 
 fn before(clock: u64) -> LogPosition {
@@ -21,6 +22,8 @@ fn before(clock: u64) -> LogPosition {
         clock,
         log_id: "before".into(),
         made_from: None,
+        earlier: Vec::new(),
+        took_in: Vec::new(),
     }
 }
 
@@ -30,6 +33,8 @@ fn after(clock: u64, made_from: Option<LogOrigin>) -> LogPosition {
         clock,
         log_id: "after".into(),
         made_from,
+        earlier: Vec::new(),
+        took_in: Vec::new(),
     }
 }
 
@@ -179,7 +184,7 @@ fn two_logs_without_a_whole_note_between_them_are_not_comparable() {
 
 /// The plan once the node of the primary, which was at `primary`, is lost,
 /// with the copies at `copies`; a removal is queued of those in `to_go`.
-fn lost_primary(
+pub(super) fn lost_primary(
     primary: LogPosition,
     copies: [(&str, LogPosition); 2],
     to_go: &[&str],
@@ -208,7 +213,7 @@ fn lost_primary(
     plane.reconcile(false, 10_101).unwrap().0
 }
 
-fn primary_of(plan: &ClusterPlan) -> Option<String> {
+pub(super) fn primary_of(plan: &ClusterPlan) -> Option<String> {
     let mut copies = plan.replicas.iter();
     let primary = copies.find(|copy| copy.role() == ShardReplicaRole::Primary);
     primary.map(|it| it.node_id.clone())
@@ -255,7 +260,10 @@ fn copies_in_logs_that_do_not_compare_are_named_and_not_chosen() {
             log_id: "after".into(),
             end_clock: Some(8),
             clock: Some(3),
+            earlier: Vec::new(),
         }),
+        earlier: Vec::new(),
+        took_in: Vec::new(),
     };
     let plan = lost_primary(after(8, Some(ORIGIN())), [("c", before(15)), ("d", d)], &[]);
     let wanted = PlacementActionKind::PromoteReplica as i32;

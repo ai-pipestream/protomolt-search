@@ -1,7 +1,7 @@
 //! A relay loses a child while another relay stands ready with copies of all its
 //! shards: the answer is whole.
 
-use super::behind_relays::{each_by_its_own_clock, limited, Search, SEARCHES};
+use super::behind_relays::{each_by_its_own_clock, limited, Search, SEARCHES, TIMEOUT};
 use super::*;
 use common::in_process_node::serve_in_process;
 use pipestream_search::relay::RelayService;
@@ -44,6 +44,35 @@ async fn lost_by_both_copies(search: Search) {
         let refused = refused.expect_err(&case);
         assert_eq!(refused.code(), Code::Unavailable, "{case}");
     }
+}
+
+/// A child is silent in both copies of a relay. The answer lacks that child alone, and
+/// comes without a third run that waits for it again.
+#[test]
+fn a_child_silent_in_both_copies_costs_less_than_three_timeouts() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|search| ways.map(|way| (search, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(search, way)| {
+        silent_in_both_copies(search, way)
+    });
+}
+
+async fn silent_in_both_copies(search: Search, (stream, warm): (bool, bool)) {
+    let case = format!("{search:?}, stream {stream}, warm {warm}");
+    let fleet = FaultyFleet::start().await;
+    let over = over_copied_relays(&fleet, [&fleet.primary; 2], stream);
+    if warm {
+        search.ask(&over, &fleet.qvec, true).await.expect(&case);
+    }
+    fleet.faults.freeze();
+    let began = tokio::time::Instant::now();
+    let answer = search.ask(&over, &fleet.qvec, true).await;
+    let waited = began.elapsed();
+    fleet.faults.heal();
+    let answer = answer.expect(&case);
+    let without_it = ((1, 1), search.rows_of(1));
+    assert_eq!((answer.shards, answer.rows.len()), without_it, "{case}");
+    assert!(waited < TIMEOUT * 3, "{case}: {waited:?}");
 }
 
 /// A coordinator over one relay whose replica is a relay too. Below both is the first
