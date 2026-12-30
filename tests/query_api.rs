@@ -122,3 +122,5 @@ mod stack_depth;
 mod streamed_failover;
 #[path = "query_api/streamed_hedge.rs"]
 mod streamed_hedge;
+#[path = "query_api/sums_without_a_shard.rs"]
+mod sums_without_a_shard;

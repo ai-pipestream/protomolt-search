@@ -352,3 +352,27 @@ struct FlatView<'a> {
     filter: Option<&'a crate::filter::DocFilter<'a>>,
     projections: &'a [crate::values::ResolvedValue],
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two relays of which one lost a child are told different things, and their
+    /// scores are of one space.
+    #[test]
+    fn what_a_parent_says_of_lost_nodes_is_no_part_of_the_score_space() {
+        let query = |terms: &str| Bm25QueryRequest {
+            terms: vec![terms.to_string()],
+            ..Default::default()
+        };
+        let told = Bm25QueryRequest {
+            left_out: vec!["http://gone".to_string()],
+            allow_partial_results: true,
+            caller_timeout_ms: Some(5),
+            ..query("a")
+        };
+        let of = |query| bm25_scoring_fingerprint(&Bm25Start::Query(query));
+        assert_eq!(of(told), of(query("a")));
+        assert_ne!(of(query("a")), of(query("b")));
+    }
+}

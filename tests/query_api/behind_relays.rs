@@ -44,7 +44,10 @@ pub(crate) fn limited(over: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
 
 /// The two shards of the fleet with no relay above them, one, two, and with a
 /// relay above the second alone.
-fn ways(fleet: &FaultyFleet, stream: bool) -> [(&'static str, CoordinatorServiceImpl); 4] {
+pub(super) fn ways(
+    fleet: &FaultyFleet,
+    stream: bool,
+) -> [(&'static str, CoordinatorServiceImpl); 4] {
     let direct = || {
         limited(fleet.coordinator())
             .with_stream_search(stream)
@@ -88,9 +91,10 @@ pub(super) enum Search {
     FilteredWords,
     Prefix,
     Bm25,
+    Collapsed,
 }
 
-pub(super) const SEARCHES: [Search; 10] = [
+pub(super) const SEARCHES: [Search; 11] = [
     Search::Vector,
     Search::Dense,
     Search::Filtered,
@@ -101,6 +105,7 @@ pub(super) const SEARCHES: [Search; 10] = [
     Search::FilteredWords,
     Search::Prefix,
     Search::Bm25,
+    Search::Collapsed,
 ];
 
 /// Every document of the fleet has the first word, and one of the shard that fails
@@ -116,6 +121,8 @@ pub(super) struct Answer {
     pub(super) shards: (u32, u32),
     /// The nodes it names as lost.
     lost: Vec<String>,
+    /// Its groups, and how many of them say that none of their rows is missing.
+    groups: (usize, usize),
 }
 
 impl Search {
@@ -124,6 +131,7 @@ impl Search {
     fn k(self) -> u32 {
         match self {
             Self::Words | Self::FilteredWords | Self::Prefix | Self::Bm25 => 3,
+            Self::Collapsed => 2,
             _ => 8,
         }
     }
@@ -139,6 +147,7 @@ impl Search {
         vector: &[f32],
         partial: bool,
     ) -> Result<Answer, Status> {
+        let mut groups = (0, 0);
         let (rows, status, coverage, issues) = match self {
             Self::Vector => {
                 let request = SearchRequest {
@@ -182,6 +191,8 @@ impl Search {
                     ..self.query(vector)
                 };
                 let answer = query(over, request).await?;
+                let complete = answer.groups.iter().filter(|group| group.complete);
+                groups = (answer.groups.len(), complete.count());
                 (rows(&answer), answer.status, answer.coverage, answer.issues)
             }
         };
@@ -197,6 +208,7 @@ impl Search {
             status,
             shards: (coverage.shards_complete, coverage.shards_missing),
             lost: lost(&issues),
+            groups,
         })
     }
 
@@ -210,6 +222,8 @@ impl Search {
             Self::Fp32 => fp32_dense_leaf("d", vector),
             Self::Listing | Self::Sorted => cel_filter("f", "year >= 0"),
             Self::Words | Self::Bm25 => lexical_leaf("w", WORDS),
+            // Every document scores the same, and the first two are of one parent.
+            Self::Collapsed => lexical_leaf("w", "document"),
             Self::FilteredWords => composite(
                 SelectionOperator::And,
                 vec![lexical_leaf("w", WORDS), cel_filter("f", "year >= 0")],
@@ -224,8 +238,15 @@ impl Search {
             ..Default::default()
         };
         let sorted = matches!(self, Self::Sorted);
+        // A pool of two rows makes one group of the two asked for: it looks deeper.
+        let collapsed = matches!(self, Self::Collapsed);
         QueryRequest {
             k: self.k(),
+            selection_k: if collapsed { 2 } else { 0 },
+            collapse: collapsed.then(|| CollapseSpec {
+                column: "parent_id".into(),
+                ..Default::default()
+            }),
             selection: Some(selection),
             sort: sorted.then_some(by_year).into_iter().collect(),
             ..Default::default()
@@ -272,7 +293,7 @@ fn lost(issues: &[QueryIssue]) -> Vec<String> {
 }
 
 /// The ways a shard fails: before the search, or only when it is to scan.
-type Fails = (&'static str, fn(&Faults));
+pub(super) type Fails = (&'static str, fn(&Faults));
 
 /// The calls that find rows.
 const SCANS: [&str; 5] = [
@@ -283,7 +304,7 @@ const SCANS: [&str; 5] = [
     "Bm25QueryStream",
 ];
 
-const FAILS: [Fails; 4] = [
+pub(super) const FAILS: [Fails; 4] = [
     ("down", |faults| faults.take_down(Code::Unavailable)),
     ("frozen", Faults::freeze),
     ("scan refused", |faults| {
@@ -325,6 +346,7 @@ async fn alike(stream: bool, (how, fails): Fails, search: Search) {
             let mut answer = answer.unwrap_or_else(|error| panic!("{case}: {error}"));
             assert_eq!(answer.shards, (1, 1), "{case}");
             assert_eq!(answer.rows.len(), search.rows_of(1), "{case}");
+            assert_eq!(answer.groups.1, 0, "{case}: no group is known to be whole");
             assert!(took < TIMEOUT * 5 / 2, "{case}: {took:?}");
             // A relay that has nothing left is itself what the answer lacks.
             if way.contains("beside") && answer.lost.is_empty() {

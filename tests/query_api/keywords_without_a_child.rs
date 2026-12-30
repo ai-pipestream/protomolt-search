@@ -1,6 +1,6 @@
 //! What a relay answers the calls that score a text with when a child is away.
 
-use super::behind_relays::{limited, TIMEOUT};
+use super::behind_relays::{limited, ways, TIMEOUT};
 use super::*;
 use common::in_process_node::serve_in_process;
 use common::older_node::{serve_older_relay, Lacks};
@@ -8,9 +8,10 @@ use pipestream_search::link::NodeLink;
 use pipestream_search::pb::bm25_query_stream_request::Payload as Down;
 use pipestream_search::pb::bm25_query_stream_response::Payload as Up;
 use pipestream_search::pb::{
-    Bm25QueryRequest, Bm25QueryStreamRequest, Bm25StreamCompletion, QueryIssue, QueryStatus,
+    Bm25QueryRequest, Bm25QueryResponse, Bm25QueryStreamRequest, Bm25StreamCompletion, QueryIssue,
+    QueryStatus,
 };
-use pipestream_search::relay::RelayService;
+use pipestream_search::relay::{merge_bm25_responses, RelayService};
 use tonic::{Code, Status};
 
 fn relay_over(fleet: &FaultyFleet) -> RelayService {
@@ -146,4 +147,40 @@ async fn rows_of_a_relay_that_reads_past_the_names_are_not_used() {
     fleet.faults.heal();
     assert_eq!(refused.code(), Code::Unavailable, "{refused}");
     assert!(refused.message().contains("leaves out"), "{refused}");
+}
+
+/// The connection to a child breaks once the child has said all it had to say.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connection_that_breaks_after_the_last_word_loses_nothing() {
+    let fleet = FaultyFleet::start().await;
+    for (way, over) in ways(&fleet, true) {
+        let request = QueryRequest {
+            k: 8,
+            selection: Some(lexical_leaf("w", "document")),
+            allow_partial_results: Some(true),
+            ..Default::default()
+        };
+        fleet
+            .faults
+            .fail_at_end("Bm25QueryStream", Code::Unavailable);
+        let answer = query(&over, request).await;
+        fleet.faults.heal();
+        let answer = answer.expect(way);
+        assert_eq!((answer.hits.len(), answer.issues.len()), (8, 0), "{way}");
+    }
+}
+
+/// A relay over an older relay and a node vouches for the names only when each of
+/// them did.
+#[test]
+fn a_relay_says_that_the_names_were_heeded_when_every_child_did() {
+    let child = |left_out_heeded| Bm25QueryResponse {
+        left_out_heeded,
+        ..Default::default()
+    };
+    for (first, second) in [(true, true), (true, false), (false, true), (false, false)] {
+        let named = words(vec!["http://gone".into()], true);
+        let merged = merge_bm25_responses(&named, vec![child(first), child(second)]).unwrap();
+        assert_eq!(merged.left_out_heeded, first && second);
+    }
 }

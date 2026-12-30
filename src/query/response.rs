@@ -98,6 +98,8 @@ pub(super) async fn aggregate_pool(
     let Some(compiled) = compiled else {
         return Ok(None);
     };
+    // The pool lacks the rows of a shard that the request goes on without.
+    coordinator.require_every_shard("an aggregation")?;
     let empty = crate::coordinator::RequestFilters::compile(&[], "")?;
     coordinator
         .fanout_aggregate(&empty, compiled, Some(pool_ids))
