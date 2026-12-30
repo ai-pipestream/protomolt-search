@@ -56,13 +56,32 @@ impl<'a> VectorRead<'a> {
     }
 
     /// The vector leg of a hybrid shard request.
-    pub(in crate::node) fn of_legs(req: &'a crate::pb::ShardLegsRequest) -> Self {
-        Self::leg(
-            req.k > 0 && !req.vector.is_empty(),
-            &req.vector_field,
-            &req.embedding_model,
-            req.read_context.as_ref(),
-        )
+    pub(in crate::node) fn of_legs(req: &'a crate::pb::ShardLegsRequest, slot_offset: u64) -> Self {
+        Self {
+            as_of: AsOf::named(req.as_of.as_ref(), slot_offset),
+            ..Self::leg(
+                req.k > 0 && !req.vector.is_empty(),
+                &req.vector_field,
+                &req.embedding_model,
+                req.read_context.as_ref(),
+            )
+        }
+    }
+
+    /// The vector leg of a shard that fuses both legs itself.
+    pub(in crate::node) fn of_hybrid(
+        req: &'a crate::pb::HybridShardRequest,
+        slot_offset: u64,
+    ) -> Self {
+        Self {
+            as_of: AsOf::named(req.as_of.as_ref(), slot_offset),
+            ..Self::leg(
+                req.k > 0 && !req.vector.is_empty(),
+                &req.vector_field,
+                &req.embedding_model,
+                req.read_context.as_ref(),
+            )
+        }
     }
 
     /// A request whose vector leg is optional names a field whenever the leg
@@ -299,7 +318,7 @@ impl ShardState {
             at.check_documents_beside(rows)?;
         }
         let combined = crate::visibility::intersect_filter(visibility, user.cloned())?;
-        let (filter, mut allow, stats) = resolve_shard_filters(
+        let (mut filter, mut allow, stats) = resolve_shard_filters(
             self.bm25.as_ref(),
             at.deleted.clone(),
             rows,
@@ -311,6 +330,9 @@ impl ShardState {
             prune,
             None,
         )?;
+        if at.end.is_some() {
+            filter.get_or_insert_with(Default::default).end = at.end;
+        }
         if visibility.is_some() {
             // An absent authority column is not permission to include a vector
             // with no document metadata, even for an IS MISSING predicate.

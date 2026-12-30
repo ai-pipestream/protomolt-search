@@ -150,6 +150,7 @@ impl PlanCounter<'_> {
                 percentiles: Vec::new(),
                 doc_ids: Vec::new(),
                 restrict_doc_ids: false,
+                as_of: None,
             };
             let client = self.coordinator.node_client(node);
             tasks.push(tokio::spawn(async move {

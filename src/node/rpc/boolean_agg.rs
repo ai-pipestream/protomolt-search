@@ -349,12 +349,17 @@ impl NodeServiceImpl {
         let filter =
             crate::visibility::intersect_filter(req.visibility.as_ref(), req.filter.clone())?;
         let geo_regions = validate_geo_filters(&req.geo_filters)?;
+        refuse_unfit_boolean_round(req)?;
         let guard = read_shard(&self.state);
         crate::stats_identity::StatsClaim::required(
             req.expected_stats_epoch,
             &req.expected_stats_incarnation,
         )?;
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let (_, visibility_columns_known) = filter_known_flags(
             guard.bm25.as_ref(),
             &[],
@@ -362,26 +367,16 @@ impl NodeServiceImpl {
                 .as_ref()
                 .and_then(|view| view.filter.as_ref()),
         );
-        // A Boolean round: the tree owns membership, resolved again
-        // on this shard under the same guard the counts read through.
+        // A Boolean round: the tree owns membership, resolved again on this
+        // shard under the same guard the counts read through.
+        let (offset, prune) = (self.config.slot_offset, self.knobs.segment_pruning());
         let membership = match req.boolean.as_ref() {
-            Some(plan) => {
-                if req.filter.is_some() || !req.geo_filters.is_empty() || req.restrict_doc_ids {
-                    return Err(Status::invalid_argument(
-                        "quantile round: a Boolean membership excludes filters and an id \
-                             allowlist",
-                    ));
-                }
-                Some(
-                    evaluate_boolean_membership(&guard, plan, self.knobs.segment_pruning())?
-                        .members,
-                )
-            }
+            Some(plan) => Some(evaluate_boolean_membership(&guard, plan, offset, prune)?.members),
             None => None,
         };
         let Some(store) = guard.bm25.as_ref() else {
             return Ok(crate::pb::QuantileCountsResponse {
-                stats_epoch: guard.stats_epoch,
+                stats_epoch,
                 stats_incarnation: guard.stats_incarnation.bytes()?,
                 visibility_fingerprint: scope.fingerprint().to_vec(),
                 visibility_columns_known,
@@ -390,18 +385,18 @@ impl NodeServiceImpl {
         };
         let exprs = resolve_quantile_exprs(store, &req.exprs, &req.targets)?;
         let pass = self.admitted_doc_pass(
-            &guard,
             store,
             DocPassSpec {
                 geo_filters: &req.geo_filters,
                 geo_regions: &geo_regions,
                 filter: filter.as_ref(),
                 doc_ids: req.restrict_doc_ids.then_some(req.doc_ids.as_slice()),
+                read: &read,
             },
         )?;
         let counts = count_quantile_targets(&pass, membership.as_ref(), &exprs, &req.targets);
         Ok(crate::pb::QuantileCountsResponse {
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -434,6 +429,25 @@ fn resolve_quantile_exprs(
         }
     }
     Ok(exprs)
+}
+
+/// Refuse a Boolean round that also names filters or ids, or whose tree is of
+/// another version than the round.
+fn refuse_unfit_boolean_round(req: &crate::pb::QuantileCountsRequest) -> Result<(), Status> {
+    let Some(plan) = req.boolean.as_ref() else {
+        return Ok(());
+    };
+    if req.filter.is_some() || !req.geo_filters.is_empty() || req.restrict_doc_ids {
+        return Err(Status::invalid_argument(
+            "quantile round: a Boolean membership excludes filters and an id allowlist",
+        ));
+    }
+    if plan.as_of != req.as_of {
+        return Err(Status::invalid_argument(
+            "quantile round: the Boolean tree names another as_of than the round",
+        ));
+    }
+    Ok(())
 }
 
 fn count_quantile_targets(

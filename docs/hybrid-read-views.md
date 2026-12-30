@@ -36,6 +36,52 @@ The four wire fields are additive: `ShardLegsRequest.read_context = 15`,
 receipt. The package remains `ai.protomolt.search.v1`; source and index formats
 are unchanged, so this protocol change alone needs no reindexing.
 
+## Hybrid searches under writes
+
+A hybrid search reads its statistics first. Statistics read for the search name
+the rows each shard counted, and every later call of the search names them back
+as `as_of` (`ShardLegsRequest` 31, `HybridShardRequest` 33,
+`Bm25RescoreRequest` 16, and the vector calls'). Both legs then rank the same
+rows with the same statistics, whatever is written meanwhile: rows added since
+stay out, rows deleted since stay in, and a returned rerank candidate still has
+the text of a row deleted since. This holds for every fusion mode.
+
+- Statistics from the coordinator's cache may count rows from long ago. Each
+  shard's lexical leg then takes their claim instead of naming rows. It refuses
+  if the shard was written to since, and the statistics are read again, once. If
+  it answers, the shard still stood there during the search, so the other calls
+  can name those rows and later writes change nothing.
+- A cascade scans before it scores, and a shard may have no row in its pool. Under
+  cached statistics its vector scan therefore takes the claims
+  (`StartShardSearch.read_context`), at every shard it scans: a shard written to
+  since refuses before it scans, and the scoring then names the counted rows. No
+  call is added for it.
+- A shard that a placement filter rules out is not scanned or scored, but its words
+  count in every score. Under cached statistics it is asked for its version beside
+  the scoring calls, in every mode and in `Bm25Search`. A relay does the same for a
+  child it rules out of `ShardLegs`. Only an answer with another version starts the
+  search again. When the shard cannot be reached, or says nothing within the
+  [version check timeout](query-status.md#version-check-timeout), its cached counts stay in use and the answer is whole, because none of
+  its rows could be in it. Reading statistics needs every shard, so a search
+  without cached ones is refused, or partial, when such a shard is down.
+- `DECOMPOSED` also refuses a round whose lexical leg and vector scan read two
+  states of a shard without naming rows. Before, a row written between the two
+  could score as if it held none of the terms.
+- A relay names no rows, since each child holds a version of its own, and refuses
+  a request that names some. Through a relay, and with a clustered vector
+  provider, writes refuse a hybrid as before. Candidate scoring then asks every
+  shard, also one without a candidate, whether it still stands at its claim,
+  since its share is in every score.
+- A search with a boost reads two sets of statistics, the text's and the
+  boost's. It pins the versions of its shards first, and everything it reads is
+  of those. A composite `Query` does [the same](query-read-versions.md). Beside a
+  relay or with a clustered vector provider no call can name rows, so the versions
+  are read again at the end. When a shard moved, the search runs once more, and is
+  refused if one moved again.
+
+`tests/vector_as_of/hybrid.rs` writes to a shard right before each call of each
+mode and compares the answers, scores included.
+
 ## Authorization scope and remaining work
 
 Private public Query execution with field grants covers RRF, score blend,

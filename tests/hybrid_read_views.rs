@@ -11,6 +11,7 @@ use pipestream_search::{
     pb::{node_service_client::NodeServiceClient, node_service_server::NodeService, *},
     placement::{Placement, PlacementNodeConfig, PlacementTreeConfig},
     postings::{AnalyzedDoc, Bm25Store, StoredBinding},
+    stats_identity::is_stale_stats_epoch,
     vector::{embedded_turbovec_config, VectorIndex},
     visibility::VisibilityScope,
 };
@@ -413,7 +414,7 @@ async fn a_relay_that_owes_a_receipt_asks_a_child_its_filter_rules_out() {
     let first_faults = Faults::default();
     let (first, a) = serve_faulty(leaf(0, false, false).await, first_faults.clone()).await;
     let (second, b) = serve_node(leaf(100, false, false).await).await;
-    let relay = placed_relay(vec![first, second]).await;
+    let relay = placed_relay(vec![first.clone(), second]).await;
     let mut client = NodeServiceClient::connect(relay).await.unwrap();
     let request = ShardLegsRequest {
         filter: pipestream_search::cel::compile_filter("audience == 'staff'").unwrap(),
@@ -434,8 +435,19 @@ async fn a_relay_that_owes_a_receipt_asks_a_child_its_filter_rules_out() {
     };
     let error = client.shard_legs(request).await.unwrap_err();
     assert_eq!(error.code(), Code::Unavailable, "{error}");
-    let answer = client.shard_legs(open).await.unwrap().into_inner();
+    let answer = client.shard_legs(open.clone()).await.unwrap().into_inner();
     assert!(answer.vector_hits.is_empty() && answer.read_receipt.is_none());
+
+    // The first child's words count in the statistics of every score, so once
+    // it changed they are out of date, though it gives no legs.
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![1],
+        ..Default::default()
+    };
+    let mut child = NodeServiceClient::connect(first).await.unwrap();
+    child.delete_documents(delete).await.unwrap();
+    let error = client.shard_legs(open).await.unwrap_err();
+    assert!(is_stale_stats_epoch(&error), "{error}");
     for handle in [a, b] {
         handle.abort();
     }

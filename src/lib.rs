@@ -99,6 +99,7 @@ pub mod source_authority;
 pub mod synonyms;
 pub mod turbo_bridge;
 pub mod vector;
+pub mod version_check;
 pub mod visibility;
 pub mod vocab;
 pub mod wal;

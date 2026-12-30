@@ -87,6 +87,36 @@ pub(super) fn filter_predicate(filter: &FilterQuery) -> Result<Predicate<'_>, St
     }
 }
 
+/// A condition that every row of the selection meets: its CEL filters beside
+/// the rest of an AND, or the MUST filters of a Boolean root. `None` without
+/// one, and when a filter does not compile, which the query then refuses.
+pub(crate) fn required_filter(selection: &SelectionQuery) -> Option<crate::pb::FilterExpr> {
+    let cel = |clause: &SelectionQuery| match clause.node.as_ref() {
+        Some(selection_query::Node::Filter(filter)) => match filter_predicate(filter) {
+            Ok(Predicate::Cel(text)) => crate::cel::compile_filter(text).ok().flatten(),
+            _ => None,
+        },
+        _ => None,
+    };
+    let clauses = match selection.node.as_ref()? {
+        selection_query::Node::Filter(_) => std::slice::from_ref(selection),
+        selection_query::Node::Composite(all) if all.operator() == SelectionOperator::And => {
+            &all.clauses
+        }
+        selection_query::Node::Boolean(root) => &root.must,
+        _ => return None,
+    };
+    let mut exprs: Vec<_> = clauses.iter().filter_map(cel).collect();
+    match exprs.len() {
+        0 | 1 => exprs.pop(),
+        _ => Some(crate::pb::FilterExpr {
+            expr: Some(crate::pb::filter_expr::Expr::And(crate::pb::FilterList {
+                exprs,
+            })),
+        }),
+    }
+}
+
 /// Validate the selection tree into the one shape increment 1 can
 /// certify: an optional AND wrapper holding filters plus exactly one
 /// search structure (a scoring leaf, or the two-leaf strategy

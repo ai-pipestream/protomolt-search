@@ -33,6 +33,9 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--version-check-timeout-ms` (250) is how long a search waits for a shard that
+  its filter rules out to say whether its cached word counts still hold. A frozen
+  machine costs such a search no more than this, and the answer stays whole.
 - `--result-memory-mib` (512) is what one coordinator or relay process keeps in
   memory for the document identities and texts of the rows that its streamed
   vector searches collect. One search may hold up to 256 MiB of each. All
