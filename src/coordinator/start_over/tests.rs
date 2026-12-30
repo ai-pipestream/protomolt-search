@@ -276,3 +276,100 @@ async fn a_second_run_that_would_read_the_same_copies_is_not_tried() {
         assert_eq!((answer.is_ok(), runs.len()), (ok, 1));
     }
 }
+
+/// A shard whose answer the search does without fails beside one that ends it, in
+/// either order. It has no other copy, and that is no reason to give up.
+#[tokio::test]
+async fn a_shard_the_search_does_without_keeps_no_second_run_away() {
+    async fn call(run: &CoordinatorServiceImpl, error: Status) {
+        let until = Instant::now() + Duration::from_secs(60);
+        let call = run.shard_call(2, until).dispensable();
+        let answer: Result<(), _> = call.answer("a check", async { Err(error) }).await;
+        assert!(answer.is_err());
+    }
+    for (code, runs) in [(Code::Unavailable, 2), (Code::Internal, 1)] {
+        for before in [true, false] {
+            let count = std::sync::atomic::AtomicUsize::new(0);
+            let body = |run: CoordinatorServiceImpl| {
+                let first = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+                async move {
+                    if first && before {
+                        call(&run, Status::new(code, "not needed")).await;
+                    }
+                    let ended = if first { lose_first(&run) } else { Ok(()) };
+                    if first && !before {
+                        call(&run, Status::new(code, "not needed")).await;
+                    }
+                    ended.map(|()| Bm25SearchResponse::default())
+                }
+            };
+            let answer = fleet().serve_search(strict(), None, body).await;
+            assert_eq!(answer.is_ok(), runs == 2, "{code:?}, before {before}");
+            assert_eq!(count.into_inner(), runs, "{code:?}, before {before}");
+        }
+    }
+}
+
+/// Two shards end the search, and only one has another copy. The second run gives
+/// a partial answer, to whoever takes one.
+#[tokio::test]
+async fn one_shard_with_another_copy_is_enough_for_a_partial_answer() {
+    let both: Run = |run| {
+        run.shard_failed(2, &Status::unavailable("gone too"));
+        run.shard_failed(0, &Status::unavailable("gone"));
+        Err(Status::unavailable("gone"))
+    };
+    for (asks, count) in [(strict(), 1), (partial(), 2)] {
+        let (answer, runs) = serve(&fleet(), asks, &[both, lose_last]).await;
+        assert_eq!(runs.len(), count);
+        assert_eq!(
+            answer.ok().map(|it| it.shards_short()),
+            (count == 2).then_some(1)
+        );
+    }
+}
+
+/// The search went on without a shard and was then refused: that another copy of
+/// the shard is well does not take the refusal back.
+#[tokio::test]
+async fn a_search_refused_after_it_lost_a_shard_stays_refused() {
+    let forbidden: Run = |run| {
+        lose_first(run)?;
+        Err(Status::permission_denied("no"))
+    };
+    let moved: Run = |run| {
+        lose_first(run)?;
+        Err(crate::stats_identity::stale_stats_epoch_status("moved"))
+    };
+    for (refused, code) in [
+        (forbidden, Code::PermissionDenied),
+        (moved, Code::FailedPrecondition),
+    ] {
+        let (answer, runs) = serve(&fleet(), partial(), &[refused, whole]).await;
+        assert_eq!((answer.unwrap_err().code(), runs.len()), (code, 1));
+    }
+}
+
+/// The second run keeps the counts of the shards it reads where the first did, and
+/// what it learns of the other copy stays out of later searches.
+#[tokio::test]
+async fn the_second_run_remembers_no_counts_of_the_copy_that_failed() {
+    let version = |epoch| {
+        StatsClaim::just_read(&crate::pb::TermStatsResponse {
+            stats_epoch: epoch,
+            stats_incarnation: vec![1; 32],
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let service = fleet();
+    for shard in 0..3 {
+        service.stats_cache.note_version(shard, version(4));
+    }
+    let (_, runs) = serve(&service, strict(), &[lose_first, whole]).await;
+    let known = |of: &CoordinatorServiceImpl| [0, 1, 2].map(|it| of.stats_cache.last_version(it));
+    let four = Some(version(4));
+    assert_eq!(known(&runs[1]), [None, four, four]);
+    runs[1].stats_cache.note_version(0, version(9));
+    assert_eq!(known(&service), [four; 3]);
+}

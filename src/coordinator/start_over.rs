@@ -93,6 +93,10 @@ impl CoordinatorServiceImpl {
             return Ok(None);
         }
         let mut second = self.clone();
+        // The primary's counts would be refused by its replica, and all counts be
+        // read anew then, also those of a shard that is away and not needed.
+        let moved = others.iter().map(|other| other.shard);
+        second.stats_cache = Arc::new(self.stats_cache.without(moved));
         for other in &others {
             second.node_addrs[other.shard] = other.address.clone();
             second.replica_addrs[other.shard] = None;

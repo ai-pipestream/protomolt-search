@@ -12,11 +12,11 @@ use super::queries::of_text;
 use super::*;
 
 const PRIMARY: &str = "in-process://a";
-const REPLICA: &str = "in-process://replica";
+pub(super) const REPLICA: &str = "in-process://replica";
 
 /// One request of the three routes that start over.
 #[derive(Clone)]
-enum Search {
+pub(super) enum Search {
     Text(Box<Bm25SearchRequest>),
     Hybrid(Box<HybridSearchRequest>),
     Query(Box<QueryRequest>),
@@ -24,9 +24,9 @@ enum Search {
 
 /// What of an answer has to be the same whichever copies it was read from.
 #[derive(Debug)]
-struct Found {
-    rows: String,
-    issues: Vec<QueryIssue>,
+pub(super) struct Found {
+    pub(super) rows: String,
+    pub(super) issues: Vec<QueryIssue>,
     coverage: QueryCoverage,
 }
 
@@ -35,11 +35,11 @@ impl Found {
         self.issues.iter().map(QueryIssue::reason).collect()
     }
 
-    fn started_over(&self) -> bool {
+    pub(super) fn started_over(&self) -> bool {
         self.reasons().contains(&StartedOver)
     }
 
-    fn lacks_a_shard(&self) -> bool {
+    pub(super) fn lacks_a_shard(&self) -> bool {
         self.coverage.shards_complete < self.coverage.shards_planned
     }
 }
@@ -47,7 +47,7 @@ impl Found {
 impl Search {
     /// The request with these terms: whether a partial answer will do, and how
     /// long one shard and the whole search may take.
-    fn under(mut self, partial: bool, shard: Duration, whole: Duration) -> Self {
+    pub(super) fn under(mut self, partial: bool, shard: Duration, whole: Duration) -> Self {
         macro_rules! set {
             ($request:expr) => {{
                 $request.allow_partial_results = Some(partial);
@@ -63,7 +63,7 @@ impl Search {
         self
     }
 
-    async fn ask(&self, over: &CoordinatorServiceImpl) -> Result<Found, Status> {
+    pub(super) async fn ask(&self, over: &CoordinatorServiceImpl) -> Result<Found, Status> {
         macro_rules! found {
             ($answer:expr, $($rows:ident),+) => {{
                 let answer = $answer.await?.into_inner();
@@ -105,7 +105,7 @@ fn text(beginnings: bool) -> Search {
     }))
 }
 
-fn searches() -> Vec<(String, Search)> {
+pub(super) fn searches() -> Vec<(String, Search)> {
     let modes = [
         FusionMode::GlobalRank,
         FusionMode::ScoreBlend,
@@ -137,7 +137,7 @@ fn replicated(fleet: &Fleet, replica: &NodeLink) -> CoordinatorServiceImpl {
 }
 
 const SOON: Duration = Duration::from_millis(500);
-const LONG: Duration = Duration::from_secs(60);
+pub(super) const LONG: Duration = Duration::from_secs(60);
 
 /// The primary fails before each of `searches`, and after each call of it in
 /// turn. Every answer is the whole one, whether or not a partial one would have

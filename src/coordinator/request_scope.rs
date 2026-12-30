@@ -364,6 +364,10 @@ impl RequestScope {
     /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, error: &Status) {
         self.state().copies.ended_by(shard, error);
+        self.mark_health(shard, error);
+    }
+
+    pub(super) fn mark_health(&self, shard: usize, error: &Status) {
         let reason = shard_reason(error);
         let ended_by_its_caller = self.policy.without_query_timeout
             && reason == QueryIssueReason::ShardTimeout

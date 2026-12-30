@@ -296,7 +296,9 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   other shards are then asked up to twice. A refused request, a moved version or
   an error of the coordinator's own ends the search at once.
 - It happens only when another copy may help. A shard that ends the search and
-  has no copy left to try ends it at once, whichever other shard has one.
+  has no copy left to try ends it at once, whichever other shard has one,
+  unless a partial answer will do. A shard the search goes on without, such as one
+  its filter rules out, doesn't count here.
 - A column that no shard knows is refused only once the shard that failed was
   asked too: when a search went on without that shard, it starts over before it
   calls the column misspelled.

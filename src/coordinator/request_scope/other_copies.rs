@@ -101,6 +101,13 @@ impl RequestScope {
         self.state().copies.read = copies.to_vec();
     }
 
+    /// `shard` failed a call whose answer the request does without. That ends no
+    /// run, so it does not stand in the way of another one either.
+    pub(in crate::coordinator) fn did_without(&self, shard: usize, error: &Status) {
+        self.state().copies.failed(shard, error);
+        self.mark_health(shard, error);
+    }
+
     /// The shards of which one copy failed this request and the other did not.
     /// `replicas` names each shard's replica.
     pub(in crate::coordinator) fn other_copies(
@@ -132,7 +139,9 @@ impl RequestScope {
 
     /// Whether a second run that reads `others` may have what this one lacked: a
     /// shard it went on without or, when a copy's error `ended` it, every shard whose
-    /// failure did. A replica that answered already in this run adds nothing.
+    /// failure did. One of those is enough where a partial answer will do, since the
+    /// second run may go on without the rest. A replica that answered already in this
+    /// run adds nothing.
     pub(in crate::coordinator) fn gains_from(&self, others: &[OtherCopy], ended: bool) -> bool {
         let state = self.state();
         let is_lost =
@@ -141,6 +150,7 @@ impl RequestScope {
         let needed = state.copies.needed.iter().copied();
         let mut needed = needed.filter(|shard| !is_lost(*shard)).peekable();
         match ended && needed.peek().is_some() {
+            true if self.policy.allow_partial => needed.any(has_other),
             true => needed.all(has_other),
             false => others.iter().any(|other| is_lost(other.shard)),
         }

@@ -515,7 +515,7 @@ impl CoordinatorServiceImpl {
             }
             let mut client = self.node_client(&self.node_addrs[shard])?;
             let request = self.stats_request_of(shard, version.clone());
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call(shard, deadline).dispensable();
             let read = async move {
                 let call = client.term_stats(request);
                 asked.answer("statistics version", call).await

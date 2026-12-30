@@ -32,6 +32,8 @@ mod scanned_then_down;
 mod shard_reads;
 #[path = "vector_as_of/start_over.rs"]
 mod start_over;
+#[path = "vector_as_of/start_over_ruled_out.rs"]
+mod start_over_ruled_out;
 #[path = "vector_as_of/word_beginnings.rs"]
 mod word_beginnings;
 
