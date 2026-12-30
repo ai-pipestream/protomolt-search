@@ -82,6 +82,8 @@ pub(super) struct ShardQueryCtx {
     pub(super) shard_filters: Arc<Vec<Option<crate::pb::FilterExpr>>>,
     /// Per shard, the nodes below it the request already goes on without.
     pub(super) left_out: Arc<Vec<Vec<String>>>,
+    /// Whether a relay asks its children whatever the filter rules out.
+    pub(super) every_child: bool,
     /// Per shard, the proportional `floor_share_ppm`.
     pub(super) shard_floor_shares: Arc<Vec<Option<u32>>>,
     /// Merges every shard's published floor into the running global max.
@@ -156,6 +158,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             allow_partial_results: ctx.terms.allows_partial(),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
             shard_beam: shard_beam(shard, ctx),
+            ask_every_child: ctx.every_child,
         })),
     })
 }

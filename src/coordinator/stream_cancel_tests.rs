@@ -3,6 +3,7 @@
 use super::*;
 use crate::coordinator::stream_transport::{CopyDelivery, CopyTag, ShardDeadline};
 
+mod first_ids;
 mod topology;
 mod withheld_freeze;
 

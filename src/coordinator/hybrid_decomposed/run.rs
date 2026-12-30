@@ -92,6 +92,7 @@ impl<'a> DecomposedRun<'a> {
                 true,
             );
             request.caller_timeout_ms = Some(coordinator.fanout_timeout_ms());
+            request.ask_every_child = coordinator.asks_every_shard;
             let mut client = coordinator.node_client(node)?;
             let asked = coordinator.shard_call(shard, coordinator.fanout_deadline());
             tasks.push(tokio::spawn(async move {

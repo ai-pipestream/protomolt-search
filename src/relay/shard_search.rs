@@ -104,6 +104,7 @@ fn child_start(
         exact_fp32_scan: start.exact_fp32_scan,
         shard_beam: child_beam(start.shard_beam, start.floor_share_ppm, floor_share_ppm),
         left_out: start.left_out.clone(),
+        ask_every_child: start.ask_every_child,
     }
 }
 
@@ -450,7 +451,8 @@ impl RelayService {
             let args = ShardArgs {
                 coordinator: frozen
                     .relaying(start.allow_partial_results)
-                    .leaving_out(&start.left_out),
+                    .leaving_out(&start.left_out)
+                    .asking_every_shard(start.ask_every_child),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

@@ -54,6 +54,7 @@ pub(super) fn stamp_rows(
 ) -> Result<(), Status> {
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = start.collapse_parents && guard.parents_colocated();
+    terminal.without_vectors = guard.holds_no_vectors();
     let rows = guard.rows_read(&start.rows_since)?;
     terminal.rows_version = rows.version;
     terminal.rows_retired = rows.retired;

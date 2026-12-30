@@ -53,6 +53,8 @@ mod opportunistic_cost;
 mod primary_down;
 #[path = "hnsw/profile_data.rs"]
 mod profile_data;
+#[path = "hnsw/seed_left_out.rs"]
+mod seed_left_out;
 #[path = "hnsw/seeded_cap.rs"]
 mod seeded_cap;
 #[path = "hnsw/seeded_cap_cost.rs"]

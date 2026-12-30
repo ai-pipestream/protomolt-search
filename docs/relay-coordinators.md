@@ -221,7 +221,8 @@ The dictionaries. `ExpandTermPrefix` answers the union of the children's
 terms in byte order and its exact size while every child is within the
 cap; a child past the cap answers a count above it and no terms, and the
 relay then does the same with the largest such count, which is a lower
-bound on the subtree's and enough for the root's refusal. `SuggestTerms`
+bound on the subtree's and enough for the root's refusal. The words asked for
+with a version (`TermStatsRequest.prefixes`) are merged the same way. `SuggestTerms`
 unions the entries with each term's df summed (checked) and the
 tombstone counts added; a child past the scan bound is treated the same
 way. A field no child knows stays unknown for the root's typo rule.

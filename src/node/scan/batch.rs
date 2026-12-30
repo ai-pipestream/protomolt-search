@@ -219,6 +219,7 @@ impl AdmittedBatch {
             .zip(self.specs)
         {
             let mut stats = answer.stats;
+            stats.without_vectors = guard.holds_no_vectors();
             stats.segments_total = prune.segments_total;
             stats.segments_skipped = prune.segments_skipped;
             crate::metrics::record_scan(&stats);

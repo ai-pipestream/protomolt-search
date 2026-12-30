@@ -30,7 +30,7 @@ use pipestream_search::pb::{
     stream_search_response, AddDocumentsRequest, AddVectorsRequest, Bm25QueryRequest,
     Bm25QueryStreamRequest, Bm25SearchRequest, FacetValue, FieldTerms, FusionMode, HealthRequest,
     PhraseMatch, ScoredHit, StartStreamSearch, StopBm25Query, StopStreamSearch,
-    StreamSearchRequest, TermStatsRequest, TermStatsResponse,
+    StreamSearchRequest, StreamSearchResponse, TermStatsRequest, TermStatsResponse,
 };
 use pipestream_search::pb::{Bm25Hit, HybridHit};
 use pipestream_search::vector::{VectorIndex, EMBEDDED_TURBOVEC};

@@ -255,6 +255,7 @@ impl CoordinatorServiceImpl {
                 break;
             }
         }
+        self.seeded_passes_dropped();
         let again = VectorAsk {
             copies: CopiesAsked::AfterPass(&seed.answered_by),
             ..*ask

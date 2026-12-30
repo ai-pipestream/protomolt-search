@@ -197,6 +197,7 @@ fn build_exact_stream_summary(
         last_floor_micros: 0,
         scan_end_micros: 0,
         data_version: Vec::new(),
+        without_vectors: false,
     }
 }
 

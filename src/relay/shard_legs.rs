@@ -40,12 +40,13 @@ impl RelayService {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
             super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
-            let opened = self.open_children(
+            let mut opened = self.open_children(
                 "ShardLegs",
                 None,
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation,
             )?;
+            opened.frozen = opened.frozen.asking_every_shard(req.ask_every_child);
             let read_claims = req
                 .read_context
                 .as_ref()
@@ -232,7 +233,10 @@ fn merge_leg_shares(
                     .vector_scan
                     .as_ref()
                     .is_some_and(|s| s.candidates_collected > 0 || s.chunk_calls > 0);
-            if nonempty && share.vector_scan.as_ref().map_or(0, |s| s.parts_total) == 0 {
+            let scan = share.vector_scan.as_ref();
+            let stated = share.vector_hits.is_empty()
+                && scan.is_some_and(crate::pb::ShardScanStats::states_no_vectors);
+            if nonempty && !stated && scan.map_or(0, |s| s.parts_total) == 0 {
                 missing_parts = true;
             }
         }

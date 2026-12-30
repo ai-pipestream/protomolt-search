@@ -40,7 +40,8 @@ enum QueryIssueReason {
   QUERY_ISSUE_REASON_SHARD_TIMEOUT = 1;
   // A shard could not be reached or refused the call as unavailable.
   QUERY_ISSUE_REASON_SHARD_UNAVAILABLE = 2;
-  // A shard's primary failed and its replica answered. The rows are complete.
+  // A shard's primary failed and its replica answered. The replica can lack
+  // the rows that the primary took since the replica's last catch-up.
   QUERY_ISSUE_REASON_REPLICA_FAILOVER = 3;
   // An optional stage did not finish in time; the stage before it stands.
   QUERY_ISSUE_REASON_STAGE_TIMEOUT = 4;
@@ -89,6 +90,12 @@ enum QueryIssueReason {
   // backend's settings do not name the shard. The answer leaves the shard's
   // rows out until the backend is rebuilt from it.
   QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE = 15;
+  // A shard's replica answered before its primary did, which had not failed:
+  // the coordinator asks both when the primary is slower than the hedge delay.
+  // The replica can lack the rows that the primary took since the replica's
+  // last catch-up. One issue for each such shard, at the first stage that the
+  // replica answered, and none beside `REPLICA_FAILOVER` of that shard.
+  QUERY_ISSUE_REASON_REPLICA_ANSWERED = 16;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;

@@ -138,7 +138,8 @@ pub fn stage_reason(status: &Status) -> QueryIssueReason {
 /// the request is malformed, not allowed, or asks for a state the shard is
 /// not in, and a copy that said otherwise would hide that. A copy of a shard
 /// that is bringing back rows lacks them as well. Every other
-/// failure is the copy's own, and the other copy holds the same rows.
+/// failure is the copy's own, and the other copy holds the same rows, but for the
+/// newest ones that it has not caught up on.
 pub fn replica_may_answer(error: &Status) -> bool {
     let refused = matches!(
         shard_reason(error),
@@ -157,6 +158,7 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
         QueryIssueReason::ShardTimeout
             | QueryIssueReason::ShardUnavailable
             | QueryIssueReason::ReplicaFailover
+            | QueryIssueReason::ReplicaAnswered
             | QueryIssueReason::StageTimeout
             | QueryIssueReason::StageUnavailable
             | QueryIssueReason::MissingCandidate
@@ -233,7 +235,24 @@ impl crate::pb::StreamWidening {
     }
 }
 
+impl crate::pb::ShardScanStats {
+    /// Whether the scan had no part to count because the shard holds no row
+    /// with a vector. One that found rows all the same is not believed.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.candidates_collected == 0
+    }
+}
+
 impl crate::pb::StreamSearchSummary {
+    /// As [`crate::pb::ShardScanStats::states_no_vectors`], for a stream.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.emitted == 0
+    }
+
     /// Whether the shard certified its whole scan.
     pub fn certified(&self) -> bool {
         self.status == QueryStatus::Success as i32
@@ -367,9 +386,13 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
 /// replica answered for it is not one, nor is one that answers without rows
 /// it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
-    issue.shard.is_some()
-        && issue.reason != QueryIssueReason::ReplicaFailover as i32
-        && !lacks_rows(issue)
+    issue.shard.is_some() && !is_by_replica(issue) && !lacks_rows(issue)
+}
+
+/// Whether `issue` names a shard whose replica answered for it.
+pub fn is_by_replica(issue: &QueryIssue) -> bool {
+    use QueryIssueReason::{ReplicaAnswered, ReplicaFailover};
+    [ReplicaAnswered, ReplicaFailover].contains(&issue.reason())
 }
 
 /// Whether `issue` names a shard that is still bringing back rows.

@@ -381,6 +381,7 @@ fn build_stream_summary(
         widening: None,
         best_scores: Vec::new(),
         data_version: Vec::new(),
+        without_vectors: false,
     }
 }
 
