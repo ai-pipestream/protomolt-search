@@ -137,3 +137,46 @@ async fn a_queue_that_moves_ends_the_silence_until_it_is_empty() {
     assert!(!is_dead(&mut watching, &tcp).await);
     assert_eq!(watching.silent, LOOK);
 }
+
+/// Both ends of a connection that the far one does not know of: it lost its place while it
+/// was to be taken, so nothing on it is ever confirmed. The first stream is the lost one.
+#[cfg(target_os = "linux")]
+async fn lost() -> (TcpStream, TcpStream, tokio::net::TcpListener) {
+    use std::os::fd::AsRawFd;
+
+    let gate = tokio::net::TcpSocket::new_v4().unwrap();
+    gate.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    // A connection takes its place in the queue only with its first byte, and there is one.
+    let seconds: libc::c_int = 60;
+    let (value, size) = (std::ptr::from_ref(&seconds).cast(), size_of_val(&seconds));
+    let size = libc::socklen_t::try_from(size).unwrap();
+    let option = libc::TCP_DEFER_ACCEPT;
+    // SAFETY: the kernel reads `size` bytes from where `value` leads, and the socket is open.
+    let set = unsafe { libc::setsockopt(gate.as_raw_fd(), libc::IPPROTO_TCP, option, value, size) };
+    assert_eq!(set, 0);
+    let gate = gate.listen(0).unwrap();
+    let addr = gate.local_addr().unwrap();
+    let lost = TcpStream::connect(addr).await.unwrap();
+    let mut taken = TcpStream::connect(addr).await.unwrap();
+    taken.write_all(b"first").await.unwrap();
+    while is_unanswered(&taken) {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    (lost, taken, gate)
+}
+
+/// Much was sent to it just before, and yet nobody waits for a proxy.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_that_is_gone_is_found_out_soon_after_much_was_sent() {
+    let (mut tcp, _taken, _gate) = lost().await;
+    let (peer, _server) = crate::harness::start_empty_node(Default::default()).await;
+    let peer = Endpoint::from_shared(peer).unwrap();
+    let mut watching = Watch { peer, limit: LIMIT }.begin();
+    tcp.write_all(&[0; 1000]).await.unwrap();
+    watching.written = 30 * SLOWEST;
+    assert!(!is_dead(&mut watching, &tcp).await);
+    let dead = poll_fn(|cx| watching.poll_dead(&tcp, cx));
+    let dead = tokio::time::timeout(Duration::from_secs(12), dead).await;
+    dead.expect("it is taken for a slow line");
+}
