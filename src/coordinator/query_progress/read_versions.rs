@@ -130,7 +130,12 @@ impl CoordinatorServiceImpl {
                 prefixes: lookups.to_vec(),
                 ..Default::default()
             };
-            let request = self.stats_request_of(shard, request);
+            let mut request = self.stats_request_of(shard, request);
+            let claim = remembered.get(shard).copied().flatten();
+            // One that the search has a version of is not needed, and a part of
+            // it would only make the answer look short.
+            request.allow_partial_results =
+                pinning && claim.is_none() && self.may_read_partly(shard);
             let hedge_delay = self.knobs.hedge_delay();
             let started = std::time::Instant::now();
             let read = async move {
@@ -141,7 +146,7 @@ impl CoordinatorServiceImpl {
                 let late = || failed.timed_out(shard as u32, version_read_timed_out());
                 by_deadline(deadline, attempt, late).await
             };
-            let Some(claim) = remembered.get(shard).copied().flatten() else {
+            let Some(claim) = claim else {
                 tasks.spawn(async move {
                     let read = read.await;
                     (shard, started.elapsed(), read)
@@ -231,8 +236,9 @@ impl CoordinatorServiceImpl {
                 *known |= present;
             }
             let version = StatsClaim::just_read(&response)?;
+            self.first_read_told(shard, response.coverage, response.issues)?;
             // A copy numbers its versions on its own.
-            if address == self.node_addrs[shard] && self.left_out(shard).is_empty() {
+            if address == self.node_addrs[shard] && self.known_left_out(shard).is_empty() {
                 self.stats_cache.note_version(shard, version);
             }
             versions[shard] = (address, version);
@@ -541,22 +547,6 @@ impl CoordinatorServiceImpl {
             }
         }
         Ok(())
-    }
-
-    /// The answer of `read`, the version of the shard at `addr`, within the
-    /// version check timeout, and within `at_most` when that is shorter. One
-    /// that comes later goes to `heard`.
-    pub(crate) fn version_in_time<T: Send + 'static>(
-        &self,
-        addr: &str,
-        at_most: Option<Duration>,
-        read: impl std::future::Future<Output = T> + Send + 'static,
-        heard: impl FnOnce(T) + Send + 'static,
-    ) -> impl std::future::Future<Output = Option<T>> + Send + 'static {
-        let (late, addr) = (self.late_versions.clone(), addr.to_string());
-        let limit = self.limits.version_check_timeout;
-        let wait = at_most.map_or(limit, |at_most| limit.min(at_most));
-        async move { late.within(&addr, wait, read, heard).await }
     }
 
     /// Whether each shard of this request named the rows it held at the pin.

@@ -25,7 +25,8 @@ impl BackendsAtPin {
                         || StatsClaim::required(at.read_epoch, &at.read_incarnation)
                             .is_ok_and(|claim| claims.get(read.shard) == Some(&claim))
                 }
-                Err(_) => true,
+                // It may have failed for a node that the pin goes on without.
+                Err(_) => pinned.left_out(read.shard).is_empty(),
             })
     }
 }
@@ -46,7 +47,7 @@ impl CoordinatorServiceImpl {
             if let Ok((at, _)) = &read.backend {
                 // True of the target whichever version it answered at.
                 let addr = &self.node_addrs[read.shard];
-                self.health.leaves_reported(addr, at.leaf_shards);
+                self.keep_leaf_shards(addr, at.leaf_shards, at.issues.is_empty());
             }
         }
         let backends = BackendsAtPin(backends);

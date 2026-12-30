@@ -18,6 +18,7 @@ mod diagnostics;
 mod expand_parents;
 mod fanout;
 mod fetch;
+mod first_reads;
 mod floors_seen;
 mod health;
 mod lexical;
@@ -249,26 +250,47 @@ impl RelayService {
         Ok(self.token_tuple(token)?.epochs)
     }
 
-    /// One request per child with the parent's claim translated into
-    /// that child's, or the stale-epoch refusal when the token is not
-    /// one this relay can translate under the current map.
+    /// The parent's claim on each of `children`, or the stale-epoch refusal when
+    /// the token is not one this relay can translate under the current map.
+    ///
+    /// A child that was lost to the read the token comes from has no version
+    /// under it. Only a request that leaves it out, by its address in
+    /// `left_out`, may go by that token: any other would take the child's rows
+    /// under counts that lack them. It is refused as if the child were away, so
+    /// that a parent that can do without this relay does.
     pub(super) fn child_claims(
         &self,
-        token: u64,
-        incarnation: &[u8],
-        children: usize,
+        (token, incarnation): (u64, &[u8]),
+        children: &[String],
+        left_out: &[String],
     ) -> Result<Vec<StatsClaim>, Status> {
         self.stats_incarnation.check(token, token, incarnation)?;
         let claims = self.translate_epoch(token)?;
-        if claims.len() != children {
+        if claims.len() != children.len() {
             return Err(stale_stats_epoch_status(format!(
-                "relay token {token} names {} children and the map has {children}; refetch \
-                 TermStats",
-                claims.len()
+                "relay token {token} names {} children and the map has {}; refetch TermStats",
+                claims.len(),
+                children.len()
             )));
         }
-        Ok(claims)
+        let lost = |(child, claim): &(&String, &StatsClaim)| {
+            token != 0 && claim.epoch == 0 && !left_out.contains(child)
+        };
+        match children.iter().zip(&claims).find(lost) {
+            None => Ok(claims),
+            Some((child, _)) => Err(Status::unavailable(format!(
+                "relay: {child} did not answer when the request began, so no call of it can \
+                 take the child in"
+            ))),
+        }
     }
+}
+
+/// How long the parent waits for this relay: as it said in the request, or by the
+/// deadline of the call, whichever ends first. None when it said neither.
+fn parent_waits(said_ms: Option<u32>, deadline: Option<Duration>) -> Option<Duration> {
+    let said = said_ms.map(|ms| Duration::from_millis(u64::from(ms)));
+    said.into_iter().chain(deadline).min()
 }
 
 /// The gRPC deadline of a request, from its `grpc-timeout` header.

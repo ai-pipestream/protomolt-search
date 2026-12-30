@@ -4,19 +4,17 @@ use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
 use crate::pb::{
-    Bm25PhraseQueryRequest, Bm25QueryRequest, Bm25QueryResponse, TermStatsRequest,
+    Bm25PhraseQueryRequest, Bm25QueryRequest, Bm25QueryResponse, QueryStage, TermStatsRequest,
     TermStatsResponse,
 };
 use crate::stats_identity::StatsClaim;
 
-use super::fanout::{
-    claimed_requests, echo_known, fan_out, fan_out_claimed, same_requests, shares_only,
-};
+use super::fanout::{echo_known, fan_out, fan_out_claimed, same_requests, shares_only};
+use super::first_reads::{ask_children, tell_parent, Terms};
 use super::merge_dictionary::{merge_prefix_expansions, merge_suggest_terms};
 use super::merge_lexical::{
     merge_bm25_responses, merge_term_stats, refuse_as_of, refuse_unmerged_bm25,
 };
-use super::values::set_claim;
 use super::{grpc_timeout, RelayService};
 
 impl RelayService {
@@ -29,33 +27,48 @@ impl RelayService {
             let req = request.into_inner();
             crate::visibility::validate_stats_request(&req)?;
             refuse_as_of("TermStats", req.as_of.as_ref())?;
-            let opened = self.open_children_without(
+            let opened = self.open_for_first_read(
                 "TermStats",
                 req.visibility.as_ref(),
                 (req.expected_stats_epoch, &req.expected_stats_incarnation),
                 &req.left_out,
             )?;
-            let shares = shares_only(
-                fan_out(
-                    &opened.frozen,
-                    &opened.children,
-                    claimed_requests(&req, &opened, set_claim!()),
-                    timeout,
-                    "term stats",
-                    |mut link, request| async move { link.term_stats(request).await },
-                )
-                .await?,
-            );
-            let mut merged = merge_term_stats(&req, &shares)?;
+            let terms = Terms {
+                allow_partial: req.allow_partial_results,
+                caller_timeout_ms: req.caller_timeout_ms,
+                timeout,
+                left_out: &req.left_out,
+            };
+            let relaying = terms.applied_to(opened.frozen.clone());
+            let requests = opened.requests(std::iter::repeat(()), |(), claim| TermStatsRequest {
+                expected_stats_epoch: claim.epoch,
+                expected_stats_incarnation: claim.incarnation(),
+                caller_timeout_ms: Some(relaying.fanout_timeout_ms()),
+                ..req.clone()
+            });
+            let stage = match req.version_only {
+                true => QueryStage::Admission,
+                false => QueryStage::Lexical,
+            };
+            let answered = ask_children(
+                &relaying,
+                requests,
+                "term stats",
+                stage,
+                |mut link, request| async move { link.term_stats(request).await },
+            )
+            .await?;
+            // A child left out keeps its version, or its mark that it has none; the
+            // others give their own.
+            let mut epochs = opened.claims;
+            for (child, share) in &answered {
+                epochs[*child] = StatsClaim::required(share.stats_epoch, &share.stats_incarnation)?;
+            }
+            let mut merged = merge_term_stats(&req, &shares_only(answered))?;
             merged.stats_incarnation = self.stats_incarnation.bytes()?;
             self.still_current(&opened.pinned, "TermStats")?;
-            // A child left out keeps its version; the others give their own.
-            let mut epochs = opened.claims;
-            let asked = epochs.iter_mut().zip(&opened.left_out);
-            for ((claim, _), share) in asked.filter(|(_, left_out)| !**left_out).zip(&shares) {
-                *claim = StatsClaim::required(share.stats_epoch, &share.stats_incarnation)?;
-            }
             merged.stats_epoch = self.allocate_token(&opened.pinned, opened.children, epochs)?;
+            tell_parent(&relaying, &mut merged, req.allow_partial_results)?;
             Ok(Response::new(merged))
         })
         .await

@@ -77,6 +77,9 @@ struct ScopeState {
     lost_targets: HashSet<String>,
     /// The nodes a relay's caller already goes on without.
     told_left_out: Vec<String>,
+    /// The relays that say what their first reads lack: they take the names
+    /// of nodes to leave out without a version.
+    says_what_it_lacks: Vec<bool>,
     issues: Vec<QueryIssue>,
     stats: Vec<ShardQueryStats>,
     /// Rows kept from shards that stopped answering, each with the
@@ -116,6 +119,7 @@ impl ScopeState {
             relay_timed_out: vec![false; shards],
             lost_targets: HashSet::new(),
             told_left_out: Vec::new(),
+            says_what_it_lacks: vec![false; shards],
             issues: Vec::new(),
             stats: Vec::new(),
             retained: HashMap::new(),
@@ -156,6 +160,8 @@ impl ScopeState {
             timed_out: false,
         };
         let coverage = match (self.shards[shard], self.below[shard]) {
+            // Lost to a first read, and then not asked for rows: it is missing still.
+            (Coverage::Unplanned, Some(below)) if below.shards_missing > 0 => below,
             (Coverage::Unplanned, _) if told.is_none() => return None,
             (Coverage::Complete | Coverage::Partial, Some(below)) => below,
             (Coverage::Unplanned | Coverage::Complete, _) => counted(leaves, 0, 0),
@@ -172,6 +178,8 @@ pub(crate) struct RequestScope {
     query_deadline: Instant,
     /// Each shard's primary address, in fan-out order.
     primaries: Vec<String>,
+    /// Whether each shard has another copy that this run was not told to read.
+    copied: Vec<bool>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
     /// The memory of the rows its finished streams collected.
@@ -192,6 +200,7 @@ impl RequestScope {
             ledger,
             results: Mutex::default(),
             state: Mutex::new(ScopeState::new(&primaries)),
+            copied: vec![false; primaries.len()],
             primaries,
         }
     }
@@ -357,24 +366,6 @@ impl RequestScope {
         state.copies.failed(loss.shard, loss.error);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
-    }
-
-    /// Mark the health of a shard whose failure fails the request. Nothing
-    /// of the request changes: no answer goes on without the shard. A request with no
-    /// limit but its caller's deadline says nothing about a shard when that ends it.
-    pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.state().copies.ended_by(shard, error);
-        self.mark_health(shard, error);
-    }
-
-    pub(super) fn mark_health(&self, shard: usize, error: &Status) {
-        let reason = shard_reason(error);
-        let ended_by_its_caller = self.policy.without_query_timeout
-            && reason == QueryIssueReason::ShardTimeout
-            && self.ends_the_budget(Instant::now());
-        if !ended_by_its_caller {
-            self.ledger.issue(&self.primaries[shard], reason);
-        }
     }
 
     /// Record that the answer dropped a lost shard's primary rows that had

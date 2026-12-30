@@ -57,6 +57,22 @@ impl CoordinatorServiceImpl {
             .collect()
     }
 
+    /// The answer of `read`, the version of the shard at `addr`, within the
+    /// version check timeout, and within `at_most` when that is shorter. One
+    /// that comes later goes to `heard`.
+    pub(crate) fn version_in_time<T: Send + 'static>(
+        &self,
+        addr: &str,
+        at_most: Option<Duration>,
+        read: impl std::future::Future<Output = T> + Send + 'static,
+        heard: impl FnOnce(T) + Send + 'static,
+    ) -> impl std::future::Future<Output = Option<T>> + Send + 'static {
+        let (late, addr) = (self.late_versions.clone(), addr.to_string());
+        let limit = self.limits.version_check_timeout;
+        let wait = at_most.map_or(limit, |at_most| limit.min(at_most));
+        async move { late.within(&addr, wait, read, heard).await }
+    }
+
     /// What to do with the version of `shard` that comes too late for the
     /// search under `claim`: forget the one it proves out of date, and note it
     /// for the next search.
@@ -66,7 +82,7 @@ impl CoordinatorServiceImpl {
         claim: StatsClaim,
     ) -> impl FnOnce(Result<crate::pb::TermStatsResponse, Status>) + Send + 'static {
         let cache = Arc::clone(&self.stats_cache);
-        let whole = self.left_out(shard).is_empty();
+        let whole = self.known_left_out(shard).is_empty();
         move |answer| {
             let now = answer.and_then(|stats| StatsClaim::just_read(&stats));
             if let Some(now) = now.ok().filter(|now| *now != claim) {

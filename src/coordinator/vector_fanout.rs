@@ -154,6 +154,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             prune_floor: ctx.filters.prune_floor,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
+            caller_timeout_ms: Some(ctx.terms.wait_ms()),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
             ask_every_child: ctx.every_child,
         })),

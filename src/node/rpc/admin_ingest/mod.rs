@@ -170,6 +170,8 @@ impl NodeServiceImpl {
                 leaf_shards: 1,
                 vector_embedding,
                 shard: Some(self.shard_identity()),
+                coverage: None,
+                issues: Vec::new(),
             }));
         };
         let config = index
@@ -190,6 +192,8 @@ impl NodeServiceImpl {
             leaf_shards: 1,
             vector_embedding,
             shard: Some(self.shard_identity()),
+            coverage: None,
+            issues: Vec::new(),
         }))
     }
 

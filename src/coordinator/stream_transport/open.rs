@@ -94,7 +94,7 @@ impl<'a> StreamOpen<'a> {
         as_of: Option<crate::pb::RowsAsOf>,
         floor_token: u64,
         asked: ShardAsk,
-        allow_partial_results: bool,
+        terms: &FanoutTerms,
     ) -> StreamSearchRequest {
         let filters = self.filters;
         StreamSearchRequest {
@@ -130,7 +130,8 @@ impl<'a> StreamOpen<'a> {
                 prune_floor: filters.prune_floor,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
-                allow_partial_results,
+                allow_partial_results: terms.allows_partial(),
+                caller_timeout_ms: Some(terms.wait_ms()),
                 exact_fp32_scan: filters.exact_fp32_scan,
             })),
         }
@@ -280,12 +281,12 @@ impl CoordinatorServiceImpl {
                 self.pinned_rows(shard),
                 token,
                 ShardAsk {
-                    left_out: self.left_out(shard),
+                    left_out: self.known_left_out(shard),
                     every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
                 },
-                open.terms.allows_partial(),
+                open.terms,
             ))
         };
         let primary = self.node_addrs[shard].as_str();

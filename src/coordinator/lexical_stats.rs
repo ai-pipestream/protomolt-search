@@ -179,7 +179,7 @@ impl CoordinatorServiceImpl {
     /// cache may hold them: not when the request goes on without the shard,
     /// or without a node below it.
     fn stats_are_shared(&self, shard: usize) -> bool {
-        !self.shard_lost(shard) && self.left_out(shard).is_empty()
+        !self.shard_lost(shard) && self.known_left_out(shard).is_empty()
     }
 
     /// The claim of cached statistics as this request may use it: its pinned
@@ -200,7 +200,8 @@ impl CoordinatorServiceImpl {
         shard: usize,
         mut request: TermStatsRequest,
     ) -> TermStatsRequest {
-        request.left_out = self.left_out(shard);
+        request.left_out = self.known_left_out(shard);
+        request.caller_timeout_ms = Some(self.fanout_timeout_ms());
         if let Some(claims) = self
             .query_read_versions
             .as_ref()

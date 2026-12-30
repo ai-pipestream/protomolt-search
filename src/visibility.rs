@@ -26,8 +26,9 @@ pub fn validate_stats_request(request: &crate::pb::TermStatsRequest) -> Result<(
             "as_of names the rows of one shard to count: not with left_out or a version-only probe",
         ));
     }
-    let names_version = request.as_of.is_some() || !request.left_out.is_empty();
-    if names_version != (request.expected_stats_epoch != 0) {
+    let named = request.expected_stats_epoch != 0;
+    let may_name = request.as_of.is_some() || !request.left_out.is_empty();
+    if (named && !may_name) || (!named && request.as_of.is_some()) {
         return Err(Status::invalid_argument(
             "the expected version goes with left_out, where it stands for the shards left out, or \
              with as_of, which it was given with",
