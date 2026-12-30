@@ -5,7 +5,7 @@
 
 use super::seeded_cap::identified_coordinator;
 use super::seeded_changes::relay;
-use super::widen_together::{ask, shard};
+use super::widen_together::{ask, rows_of, shard};
 use super::*;
 use pipestream_search::pb::{FloorPruneMode, SearchRequest};
 
@@ -46,9 +46,11 @@ async fn a_stalled_shard_behind_relays_costs_only_its_own_rows() {
                 .faults
                 .slow_start("StreamSearch", Duration::from_secs(5)),
         }
+        // The rows of each kind without a relay, which every route gives.
+        let mut direct = Vec::new();
         for (route, leaves) in &routes {
             let coordinator = identified_coordinator(leaves.clone()).with_stream_search(true);
-            for (kind, request) in kinds(3) {
+            for (at_kind, (kind, request)) in kinds(3).into_iter().enumerate() {
                 let at = format!("{stall}, {route}, {kind}");
                 let answer = coordinator.search(Request::new(request)).await;
                 let answer = answer.unwrap_or_else(|e| panic!("{at}: {e}")).into_inner();
@@ -56,6 +58,12 @@ async fn a_stalled_shard_behind_relays_costs_only_its_own_rows() {
                 let lost = coverage.shards_missing + coverage.shards_partial;
                 assert_eq!(lost, 1, "{at}: {coverage:?}");
                 assert_eq!(answer.hits.len(), 10, "{at}");
+                let rows = (rows_of(&answer), answer.seeded_cap_dropped);
+                if *route == "direct" {
+                    direct.push(rows);
+                } else {
+                    assert_eq!(rows, direct[at_kind], "{at}");
+                }
             }
         }
         shards[2].faults.heal();

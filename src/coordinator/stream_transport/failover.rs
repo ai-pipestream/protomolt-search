@@ -125,6 +125,8 @@ impl StreamFanout {
         if let Some(stream_search_request::Payload::Start(open)) = start.payload.as_mut() {
             open.initial_floor = raised_floor(open.initial_floor, floor);
             open.floor_token = super::open::lane_token(lane);
+            // The time left now, not the time the first copy was given.
+            open.caller_timeout_ms = Some(super::open::millis_until(failover.receipt_by));
         }
         let (requests_tx, requests) = mpsc::channel(64);
         requests_tx

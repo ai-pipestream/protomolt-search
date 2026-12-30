@@ -384,7 +384,7 @@ pub(in crate::coordinator) fn check_open_mask(
 }
 
 /// The whole milliseconds from now until `at`, at least 1.
-fn millis_until(at: tokio::time::Instant) -> u32 {
+pub(super) fn millis_until(at: tokio::time::Instant) -> u32 {
     let left = at.saturating_duration_since(tokio::time::Instant::now());
     let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
     left.as_millis().clamp(1, max) as u32
