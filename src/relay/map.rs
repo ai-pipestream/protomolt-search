@@ -67,6 +67,15 @@ impl TokenRegistry {
         Ok(token)
     }
 
+    /// Forget every token under which `child` stands at `claim`: the child has
+    /// moved on, so a parent that holds one has to read statistics again.
+    pub(super) fn outdated(&mut self, child: &str, claim: StatsClaim) {
+        self.entries.retain(|(_, tuple)| {
+            let mut stands = tuple.children.iter().zip(&tuple.epochs);
+            !stands.any(|(addr, epoch)| addr == child && *epoch == claim)
+        });
+    }
+
     pub(super) fn lookup(&self, token: u64) -> Option<&TokenTuple> {
         self.entries
             .iter()

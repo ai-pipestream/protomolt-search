@@ -16,8 +16,7 @@ async fn a_child_that_does_not_open_leaves_the_other_serving() {
     let mut served = ready.agent.shard_ids();
     served.sort();
     assert_eq!(served, ["s0-0", "s0-1"]);
-    ready.agent.stop();
-    tokio::time::sleep(Duration::from_millis(200)).await;
+    stop_agent(&ready.agent, &["s0-0", "s0-1"]).await;
     let record = data_dir.join("collection/books/shards/s0-0/placed.toml");
     std::fs::write(&record, "not toml [[[").unwrap();
 

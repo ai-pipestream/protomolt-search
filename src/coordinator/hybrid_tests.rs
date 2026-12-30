@@ -239,7 +239,8 @@ fn hybrid_receipts_cannot_be_silently_accepted_without_admission() {
     assert_eq!(error.message(), "mismatch");
     let claim = StatsClaim::from_wire(9, &[7; 32]).unwrap();
     let admission =
-        crate::vector_read::VectorReadBarrier::new("body".into(), None, vec![Some(claim)]).unwrap();
+        crate::vector_read::VectorReadBarrier::new(Some("body".into()), None, vec![Some(claim)])
+            .unwrap();
     assert_eq!(
         super::hybrid::accept_hybrid_receipt(&Some(admission), 0, None, "missing")
             .unwrap_err()

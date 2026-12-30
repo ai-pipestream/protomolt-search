@@ -28,9 +28,9 @@ continues to govern that message, not explicitly authorized lineage columns.
 
 Every reply includes the physical epoch/incarnation, canonical document-view
 fingerprint and authority-column-known flags. A bound public Query's lineage
-reads must match the versions admitted before selection. Mutation, compaction
-or node replacement fails the read; Query also validates the complete read set
-before returning its result. Standalone lineage helpers validate complete
+reads name the rows of the versions admitted before selection (`as_of`), so rows
+added or deleted since do not change them; compaction or node replacement fails
+the read ([queries under writes](query-read-versions.md#queries-under-writes)). Standalone lineage helpers validate complete
 response versions but do not establish a multi-shard snapshot on their own.
 
 The collector validates metadata, the exact field selection, zero values for

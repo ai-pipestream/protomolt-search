@@ -18,7 +18,7 @@ pub(super) struct Writes {
     leads: bool,
     /// Its node knows that another one has the primary, and takes nothing from
     /// clients.
-    follows: bool,
+    pub(super) follows: bool,
 }
 
 impl Writes {
@@ -90,6 +90,7 @@ impl Cluster {
                 let writes = node.writes.get(shard_id);
                 node.reach != Reach::Nobody
                     && held.is_some_and(takes_a_write)
+                    && node.may_write(shard_id, self.now)
                     && !writes.is_some_and(|writes| writes.follows)
             })
         });
@@ -113,8 +114,6 @@ impl Cluster {
         writes.all.push(written);
         self.had.note(&node_id, &shard_id, &writes.all);
         self.tell(format!("{shard_id} of {node_id} takes a write,"));
-        let is_late = !is_primary(&plan, &node_id, &shard_id);
-        self.tally.late_writes += u64::from(is_late);
     }
 
     /// Someone compacts a shard on the node that takes writes.
@@ -158,32 +157,29 @@ impl Cluster {
 
     /// The disk of the node is nearly full, or it has room again.
     pub(super) fn fill_the_disk(&mut self, at: usize) {
+        if self.nodes[at].reach != Reach::Everyone {
+            return;
+        }
         let lease = &self.nodes[at].lease;
         let plan = self.plan();
         let mut nodes = plan.nodes.iter();
         let node = nodes.find(|node| node.node_id == lease.node_id);
         let capacity = node.and_then(|node| node.capacity.clone()).unwrap();
         let used_disk_bytes = capacity.disk_bytes * 9 / 10 - capacity.used_disk_bytes;
-        let request = RenewNodeLeaseRequest {
-            node_id: lease.node_id.clone(),
-            lease_token: lease.lease_token,
-            capacity: Some(NodeCapacity {
-                used_disk_bytes,
-                ..capacity
-            }),
-            lease_ms: 10_000,
-            ..Default::default()
-        };
         let told = format!("{} has {used_disk_bytes} bytes,", lease.node_id);
-        if self.plane.renew(request, self.now).is_ok() {
-            self.tell(told);
-        }
+        self.tell(told);
+        let capacity = NodeCapacity {
+            used_disk_bytes,
+            ..capacity
+        };
+        self.renew(at, Some(capacity));
     }
 
     /// The node stops taking writes for each shard that another one has caught up
     /// with, or taken over, as far as `plan` knows. It takes them again when the
     /// plane agrees that nobody does.
     pub(super) fn settle_moves(&mut self, at: usize, plan: &ClusterPlan) {
+        self.take_what_is_due(at, plan);
         let lease = self.nodes[at].lease.clone();
         let node_id = &lease.node_id;
         let shard_ids: Vec<String> = self.nodes[at].disk.keys().cloned().collect();

@@ -97,13 +97,14 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    /// Whether every shard has said before what it holds, and no failure
-    /// stands against one. The shares of the common floor come from what the
-    /// shards said, and a scan beside a shard that is known to fail would
-    /// only run twice.
+    /// Whether every shard has said before what it holds, and none failed when it
+    /// was last asked. The shares of the common floor come from what the shards
+    /// said, and a scan beside a shard that is known to fail would only run twice.
+    /// The mark in the fleet's health can stand for longer than that: it waits for
+    /// a health probe, which nobody may ever send.
     fn knows_every_shard(&self) -> bool {
-        let healthy = |addr: &String| self.health.standing(addr).is_none();
-        if self.any_shard_lost() || !self.node_addrs.iter().all(healthy) {
+        let failing = |addr: &String| self.health.failed_last(addr);
+        if self.any_shard_lost() || self.node_addrs.iter().any(failing) {
             return false;
         }
         let rows = self.shard_vector_rows.lock();

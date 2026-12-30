@@ -61,7 +61,7 @@ impl NodeAgent {
             placed.ready || placed.installed && record.is_some_and(|record| record.ready)
         };
         let is_ready = self.placed(shard_id).is_some_and(is_counted_on);
-        let turn = match self.follow_for_the_image(shard_id, plan, node).await {
+        let turn = match self.follow_for_the_image(source, plan, node).await {
             Ok(turn) => turn,
             Err(error) => {
                 image.discard().await;
@@ -131,10 +131,11 @@ impl NodeAgent {
     /// decide its role; the turn that the image is laid in by.
     async fn follow_for_the_image(
         &self,
-        shard_id: &str,
+        source: &ShardReplicaState,
         plan: &ClusterPlan,
         node: &NodeServiceImpl,
     ) -> Result<Option<u64>, String> {
+        let (shard_id, primary_addr) = (&source.shard_id, Some(source.addr.as_str()));
         let mut role = self.role_of(shard_id).await;
         if !role.admits(plan, self) {
             return Err(format!(
@@ -143,8 +144,8 @@ impl NodeAgent {
             ));
         }
         match self.served(shard_id) {
-            Some(shard) => self.follow(&shard).await?,
-            None => super::moves::follow(node).await?,
+            Some(shard) => self.follow(&shard, primary_addr).await?,
+            None => super::moves::follow(node, primary_addr).await?,
         };
         role.decided(plan);
         Ok(node.follow_turn())

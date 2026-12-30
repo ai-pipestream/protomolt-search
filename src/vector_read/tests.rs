@@ -31,7 +31,7 @@ fn setup() -> (Arc<VectorReadBarrier>, Vec<VectorReadReceipt>) {
         .collect();
     (
         VectorReadBarrier::new(
-            "semantic".into(),
+            Some("semantic".into()),
             view,
             claims.into_iter().map(Some).collect(),
         )
@@ -268,7 +268,7 @@ async fn a_shard_left_out_opens_the_barrier_for_the_rest_and_never_for_itself() 
     let (_, receipts) = setup();
     let claim = StatsClaim::required(4, &[1; 32]).unwrap();
     let barrier = VectorReadBarrier::new(
-        "semantic".into(),
+        Some("semantic".into()),
         barrier.visibility.clone(),
         vec![Some(claim), None],
     )
@@ -276,7 +276,7 @@ async fn a_shard_left_out_opens_the_barrier_for_the_rest_and_never_for_itself() 
     assert!(barrier.context(1).is_err());
     barrier.accept(0, &receipts[0]).unwrap();
     assert!(barrier.wait().await.is_ok());
-    assert!(VectorReadBarrier::new("semantic".into(), None, vec![None, None]).is_err());
+    assert!(VectorReadBarrier::new(Some("semantic".into()), None, vec![None, None]).is_err());
 }
 
 #[tokio::test]

@@ -1,5 +1,7 @@
 //! The hybrid legs composed over a relay's children.
 
+use std::time::Duration;
+
 use tonic::{Request, Response, Status};
 
 use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
@@ -37,6 +39,7 @@ impl RelayService {
         crate::metrics::timed(Route::ShardLegs, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "ShardLegs",
                 None,
@@ -63,7 +66,15 @@ impl RelayService {
                 .collect();
             let scope = LegScope::new(&opened.frozen, &req);
             let claims = read_claims.as_deref();
-            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout).await?;
+            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout);
+            let unasked = self.check_unasked_children(
+                &opened,
+                scope.mask.as_ref(),
+                timeout,
+                req.caller_timeout_ms
+                    .map(|ms| Duration::from_millis(ms.into())),
+            );
+            let (shares, ()) = tokio::try_join!(shares, unasked)?;
             let (mut merged, receipts, binding) =
                 merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
             let cut = LegCut::raw(req.k as usize, req.tie_complete);
@@ -119,7 +130,7 @@ async fn shard_legs_shares(
     req: &ShardLegsRequest,
     scope: &LegScope,
     read_claims: Option<&[StatsClaim]>,
-    timeout: Option<std::time::Duration>,
+    timeout: Option<Duration>,
 ) -> Result<Vec<(usize, ShardLegsResponse)>, Status> {
     let requests = opened
         .claims

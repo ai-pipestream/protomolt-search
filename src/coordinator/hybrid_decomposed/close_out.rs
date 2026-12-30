@@ -58,8 +58,17 @@ impl DecomposedRun<'_> {
     ) -> Result<Vec<HybridHit>, Status> {
         let (mut exact, unknown) = self.exact_and_unknown();
         let (ids, docs) = self.rescore_candidates(&exact, unknown);
+        // The lexical legs were read at the round's claims, so the shards were
+        // there: the rest may name those rows.
+        let read = coordinator.query_read_versions.as_deref();
+        let claims = match read.filter(|_| coordinator.reads_at_pin) {
+            Some(read) => read,
+            None => self.round.claims(),
+        };
+        let mask = coordinator.vector_scan_mask(self.round.query().input().filters().tree.as_ref());
         let rescored = coordinator
-            .fanout_bm25_rescore_scores(self.round.lexical(), self.round.claims(), ids, &[])
+            .ruling_out(mask)
+            .fanout_bm25_rescore_scores(self.round.lexical(), claims, ids, &[])
             .await?;
         for (doc, shard, vector) in docs {
             exact.push((

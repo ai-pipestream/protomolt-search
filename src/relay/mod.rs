@@ -42,6 +42,7 @@ mod stream_state;
 mod stream_widen;
 #[cfg(test)]
 mod tests;
+mod unasked;
 mod values;
 mod vector;
 

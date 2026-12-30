@@ -5,6 +5,7 @@
 //! gives without that shard. And a shard written to between its two calls.
 
 use super::*;
+use common::in_process_node::serve_in_process;
 use pipestream_search::pb::{HybridHit, HybridSearchResponse, QueryIssueReason, QueryStatus};
 use tonic::Code;
 
@@ -46,6 +47,24 @@ fn told(hits: &[HybridHit]) -> Vec<Told> {
         )
     };
     hits.iter().map(told).collect()
+}
+
+/// A coordinator over the fleet's shards or, when `relayed`, over a relay
+/// that stands before them. A shard names the rows its statistics counted, so
+/// both calls read those. A relay names none, so a write between the calls
+/// makes the search start again.
+fn above(fleet: &FaultyFleet, relayed: bool, stream: bool) -> CoordinatorServiceImpl {
+    let shards = fleet.coordinator().with_stream_search(stream);
+    if !relayed {
+        return shards;
+    }
+    let relay = pipestream_search::relay::RelayService::new(std::sync::Arc::new(shards));
+    let relay = relay.into_server(pipestream_search::MAX_MESSAGE_BYTES);
+    let (link, _task) = serve_in_process(relay);
+    CoordinatorServiceImpl::new(vec!["in-process://relay".into()])
+        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default())
+        .with_link("in-process://relay", link)
+        .with_stream_search(stream)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -130,19 +149,31 @@ async fn the_first_hybrid_search_of_a_coordinator_streams_its_full_scan() {
     }
 }
 
+/// The call of a shard's two that a write comes before, and whether a relay
+/// stands between.
+const HELD_UP: [(&str, bool); 4] = [
+    ("StreamSearch", false),
+    ("ShardLegs", false),
+    ("StreamSearch", true),
+    ("ShardLegs", true),
+];
+
 /// A row deleted between a shard's two calls would be in one leg of the
-/// answer and not in the other. The search asks again instead, whichever
-/// call came first, and answers as one that began after the delete.
+/// answer and not in the other. Whichever call came first, the search answers
+/// as one that ended before the delete or, always over a relay, as one that
+/// began after it.
 #[tokio::test(start_paused = true)]
-async fn a_row_deleted_between_the_two_calls_is_in_neither_leg() {
+async fn a_row_deleted_between_the_two_calls_is_in_both_legs_or_neither() {
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
-        for held_up in ["StreamSearch", "ShardLegs"] {
+        for (held_up, relayed) in HELD_UP {
             let fleet = FaultyFleet::start().await;
             let request = request(&fleet, mode, 8);
-            let coordinator = fleet.coordinator().with_stream_search(true);
+            let coordinator = above(&fleet, relayed, true);
             let before = ask(&coordinator, &request).await.unwrap();
             let both = |hit: &&HybridHit| {
-                hit.shard == 1 && hit.vector_rank.is_some() && hit.bm25_rank.is_some()
+                hit.doc_id >= SHARD_DOCS as u64
+                    && hit.vector_rank.is_some()
+                    && hit.bm25_rank.is_some()
             };
             let row = before.hits.iter().find(both).expect("a row of both legs");
             let row = row.doc_id;
@@ -150,15 +181,20 @@ async fn a_row_deleted_between_the_two_calls_is_in_neither_leg() {
             fleet.faults.change_after(held_up, 0, late);
             let got = ask(&coordinator, &request).await.unwrap();
             assert!(fleet.faults.changed(), "{held_up}");
-            let unary = fleet.coordinator().with_stream_search(false);
+            let unary = above(&fleet, relayed, false);
             let want = ask(&unary, &request).await.unwrap();
             assert!(want.hits.iter().all(|hit| hit.doc_id != row));
-            assert_eq!(told(&got.hits), told(&want.hits), "{mode:?} {held_up}");
+            let as_before = !relayed && told(&got.hits) == told(&before.hits);
+            assert!(
+                as_before || told(&got.hits) == told(&want.hits),
+                "{mode:?} {held_up} {relayed}: {:?}",
+                got.hits
+            );
         }
     }
 }
 
-/// A search fetches stale statistics again once. One whose vector leg
+/// Over a relay, a search fetches stale statistics again once. One whose vector leg
 /// streams and that a write spoils after that asks for both legs in one
 /// call, and has to fetch them again for it: the statistics it holds are
 /// older than the write.
@@ -168,7 +204,7 @@ async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
         for held_up in ["StreamSearch", "ShardLegs"] {
             let fleet = FaultyFleet::start().await;
             let request = request(&fleet, mode, 8);
-            let coordinator = fleet.coordinator().with_stream_search(true);
+            let coordinator = above(&fleet, true, true);
             ask(&coordinator, &request).await.unwrap();
             // The statistics the coordinator holds are stale from here on.
             let row = SHARD_DOCS as u64;
@@ -181,7 +217,7 @@ async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
             });
             let got = ask(&coordinator, &request).await.unwrap();
             assert!(fleet.faults.changed(), "{held_up}");
-            let unary = fleet.coordinator().with_stream_search(false);
+            let unary = above(&fleet, true, false);
             let want = ask(&unary, &request).await.unwrap();
             assert!(want
                 .hits
@@ -192,7 +228,7 @@ async fn a_search_whose_every_streamed_round_meets_a_write_is_still_answered() {
     }
 }
 
-/// The one call that follows a write starts with new statistics and has the
+/// Over a relay, the one call that follows a write starts with new statistics and has the
 /// two tries of any search, also when the streamed rounds had used theirs up:
 /// a second write before it goes out is survived.
 #[tokio::test(start_paused = true)]
@@ -200,7 +236,7 @@ async fn the_call_after_a_write_survives_one_more() {
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
         let fleet = FaultyFleet::start().await;
         let request = request(&fleet, mode, 8);
-        let coordinator = fleet.coordinator().with_stream_search(true);
+        let coordinator = above(&fleet, true, true);
         ask(&coordinator, &request).await.unwrap();
         // The statistics the coordinator holds are stale from here on.
         let row = SHARD_DOCS as u64;
@@ -221,7 +257,7 @@ async fn the_call_after_a_write_survives_one_more() {
         });
         let got = ask(&coordinator, &request).await.unwrap();
         assert!(fleet.faults.changed(), "{mode:?}: both writes were made");
-        let unary = fleet.coordinator().with_stream_search(false);
+        let unary = above(&fleet, true, false);
         let want = ask(&unary, &request).await.unwrap();
         assert_eq!(told(&got.hits), told(&want.hits), "{mode:?}");
     }
@@ -229,13 +265,13 @@ async fn the_call_after_a_write_survives_one_more() {
 
 /// A row added between a shard's two calls is in both legs or in neither.
 #[tokio::test(start_paused = true)]
-async fn a_row_added_between_the_two_calls_is_in_both_legs() {
+async fn a_row_added_between_the_two_calls_is_in_both_legs_or_neither() {
     for mode in [FusionMode::GlobalRank, FusionMode::ScoreBlend] {
-        for held_up in ["StreamSearch", "ShardLegs"] {
+        for (held_up, relayed) in HELD_UP {
             let fleet = FaultyFleet::start().await;
             let request = request(&fleet, mode, 8);
-            let coordinator = fleet.coordinator().with_stream_search(true);
-            ask(&coordinator, &request).await.unwrap();
+            let coordinator = above(&fleet, relayed, true);
+            let before = ask(&coordinator, &request).await.unwrap();
             let (mut node, vector) = (fleet.steady_link(), fleet.qvec.clone());
             fleet.faults.change_after(held_up, 0, async move {
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -249,9 +285,14 @@ async fn a_row_added_between_the_two_calls_is_in_both_legs() {
             });
             let got = ask(&coordinator, &request).await.unwrap();
             assert!(fleet.faults.changed(), "{held_up}");
-            let unary = fleet.coordinator().with_stream_search(false);
+            let unary = above(&fleet, relayed, false);
             let want = ask(&unary, &request).await.unwrap();
-            assert_eq!(told(&got.hits), told(&want.hits), "{mode:?} {held_up}");
+            let as_before = !relayed && told(&got.hits) == told(&before.hits);
+            assert!(
+                as_before || told(&got.hits) == told(&want.hits),
+                "{mode:?} {held_up} {relayed}: {:?}",
+                got.hits
+            );
         }
     }
 }

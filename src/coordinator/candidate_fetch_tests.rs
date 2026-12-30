@@ -70,9 +70,10 @@ pub(super) fn public_color_access() -> AccessDecision {
 async fn pin_fresh_read_versions(reader: &mut CoordinatorServiceImpl) {
     reader.query_read_versions = Some(Arc::new(
         reader
-            .read_query_versions(false)
+            .pin_read_versions()
             .await
             .unwrap()
+            .1
             .into_iter()
             .map(|(_, claim)| claim)
             .collect(),

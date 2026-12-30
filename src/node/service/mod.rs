@@ -6,11 +6,13 @@ use crate::node::*;
 mod attach;
 mod builder;
 mod fence;
+mod grants;
 mod hand_over;
 mod layout_diagnostics;
 mod open;
 
 pub(in crate::node) use self::fence::Brings;
+pub use self::grants::{HostTime, WriteGrants};
 pub use self::hand_over::Closing;
 
 /// The memory the paused graph walks of a node process may hold together,

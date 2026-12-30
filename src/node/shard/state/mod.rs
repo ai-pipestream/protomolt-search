@@ -11,82 +11,6 @@ pub(crate) use self::parents::{KeptParents, ParentMap};
 pub(in crate::node) use self::reads::VectorRead;
 pub(crate) use self::rows_history::RowsHistory;
 
-/// Corpus shares after tombstones and the mandatory document view.
-pub(in crate::node) fn live_field_stats(
-    index: &dyn Bm25Index,
-    terms: &[String],
-    live_docs: &LiveDocs,
-    slots: u32,
-    visibility: Option<&crate::boolean_bits::Bits>,
-) -> (u64, Vec<u32>) {
-    if let Some(visibility) = visibility {
-        let admitted =
-            |slot: u32| !live_docs.is_deleted(slot as usize) && visibility.test(slot as usize);
-        let total_doc_length = (0..slots)
-            .filter(|slot| admitted(*slot))
-            .map(|slot| u64::from(index.doc_length(slot)))
-            .sum();
-        let dfs = terms
-            .iter()
-            .map(|term| {
-                let mut df = 0;
-                index.for_each_doc_tf(term, &mut |doc, _| {
-                    if admitted(doc) {
-                        df += 1;
-                    }
-                });
-                df
-            })
-            .collect();
-        return (total_doc_length, dfs);
-    }
-    if !live_docs.has_deletes() {
-        return (
-            index.total_doc_length(),
-            terms.iter().map(|term| index.df(term)).collect(),
-        );
-    }
-    // Retain the unrestricted path's sparse tombstone length subtraction;
-    // summing live lengths would fault in every mapped length page needlessly.
-    let deleted_length: u64 = (0..slots)
-        .filter(|slot| live_docs.is_deleted(*slot as usize))
-        .map(|slot| u64::from(index.doc_length(slot)))
-        .sum();
-    let dfs = terms
-        .iter()
-        .map(|term| {
-            let mut live_df = 0u32;
-            index.for_each_doc_tf(term, &mut |doc, _tf| {
-                if !live_docs.is_deleted(doc as usize) {
-                    live_df += 1;
-                }
-            });
-            live_df
-        })
-        .collect();
-    (index.total_doc_length().saturating_sub(deleted_length), dfs)
-}
-
-pub(in crate::node) fn live_document_count(
-    store: &Bm25Shard,
-    live_docs: &LiveDocs,
-    visibility: Option<&crate::boolean_bits::Bits>,
-) -> u64 {
-    if !live_docs.has_deletes() && visibility.is_none() {
-        return store.doc_count();
-    }
-    let views: Vec<_> = (0..store.field_count())
-        .map(|field| store.field_view(field))
-        .collect();
-    (0..store.next_doc_id())
-        .filter(|slot| {
-            !live_docs.is_deleted(*slot as usize)
-                && visibility.is_none_or(|allow| allow.test(*slot as usize))
-                && views.iter().any(|view| view.doc_length(*slot) > 0)
-        })
-        .count() as u64
-}
-
 pub(in crate::node) fn active_artifact_rows(guard: &ShardState) -> Vec<u64> {
     [
         guard.index.as_ref().map(|index| index.len() as u64),
@@ -322,14 +246,12 @@ impl ShardState {
     /// Materializes a single-pass [`crate::pb::RerankCandidatePayload`] (stored
     /// document text, lineage, and stored sentence spans) for `local_slot` under
     /// the caller's existing shard read guard, avoiding any Stage-2
-    /// `GetDocuments` round-trip.
+    /// `GetDocuments` round-trip. The slot is one the caller's own read found:
+    /// a read of an earlier version may find a row deleted since.
     pub(crate) fn rerank_candidate_for(
         &self,
         local_slot: u32,
     ) -> Option<crate::pb::RerankCandidatePayload> {
-        if self.live_docs.is_deleted(local_slot as usize) {
-            return None;
-        }
         let store = self.bm25.as_ref()?.as_index();
         let text = store.text(local_slot)?;
         let lineage = store.lineage(local_slot).map(|l| crate::pb::DocLineage {

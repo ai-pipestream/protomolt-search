@@ -65,6 +65,7 @@ impl Cluster {
                     lease_token: lease.lease_token,
                     capacity: None,
                     lease_ms: 10_000,
+                    grants_revision: 0,
                 };
                 self.plane.renew(request, LATER).unwrap();
             }
@@ -319,6 +320,7 @@ fn a_full_node_is_relieved_although_the_node_that_was_to_do_it_is_lost() {
                 ..Default::default()
             }),
             lease_ms: 10_000,
+            grants_revision: 0,
         };
         cluster.plane.renew(request, 200).unwrap();
     }
