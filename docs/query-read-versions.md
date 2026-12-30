@@ -76,8 +76,9 @@ everything no longer fails it.
 - A query through a relay still takes the closing probe. A relay names no rows,
   because each child holds a version of its own. So does any query over a
   clustered vector provider.
-- `Aggregate`, and a `HybridSearch` with a boost, pin the versions of their
-  shards and read them the same way. Beside a relay both read the versions again
+- `Aggregate`, a `HybridSearch` with a boost, and a `HybridSearch` or
+  `Bm25Search` for the words that begin with a prefix, pin the versions of their
+  shards and read them the same way. Beside a relay they read the versions again
   at their end.
 - The next page of a cursor still needs unchanged data.
 - With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
