@@ -257,7 +257,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<(Self, Vec<(String, StatsClaim)>), Status> {
         let remembered = self.remembered_versions(mask);
         let (reads, unheard) = self.read_versions_or(true, &remembered).await?;
-        let mut pinned = self.pinned_at(&reads, unheard);
+        let (mut pinned, reads) = self.pinned_at(reads, &unheard);
         pinned.reads_at_pin = pinned.names_pinned_rows();
         Ok((pinned, reads))
     }
@@ -356,17 +356,25 @@ impl CoordinatorServiceImpl {
         let ruled_out = self.ruled_out.clone();
         let remembered = self.remembered_versions(ruled_out.as_deref());
         let (reads, unheard) = self.read_versions_or(true, &remembered).await?;
-        Ok((self.pinned_at(&reads, unheard), reads))
+        Ok(self.pinned_at(reads, &unheard))
     }
 
-    fn pinned_at(&self, reads: &[(String, StatsClaim)], unheard: Vec<bool>) -> Self {
+    fn pinned_at(
+        &self,
+        mut reads: Vec<(String, StatsClaim)>,
+        unheard: &[bool],
+    ) -> (Self, Vec<(String, StatsClaim)>) {
         let mut pinned = self.clone();
-        pinned.unheard = Some(Arc::new(unheard));
+        let silent = reads.iter_mut().zip(unheard).enumerate();
+        let kept = silent.map(|(shard, ((_, claim), unheard))| {
+            unheard.then(|| self.remembered_counts(shard, claim))
+        });
+        pinned.unheard = Some(Arc::new(kept.collect()));
         pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
         pinned.replica_addrs.clear();
         pinned.query_read_versions =
             Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
-        pinned
+        (pinned, reads)
     }
 
     /// This request with every shard read at the rows its claim in `claims`

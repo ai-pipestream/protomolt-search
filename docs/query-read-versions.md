@@ -58,7 +58,9 @@ everything no longer fails it.
   and to say that a column it names exists on no shard.
   A shard that was away or silent when the query pinned its versions is asked
   nothing more, so it costs the query one version check timeout in all. Only the
-  counts of new words are still read from it, at the remembered version. If the
+  counts of new words are still read from it, at the remembered version. The
+  counts that were remembered at the pin serve the whole query, also when the
+  shard tells another version meanwhile. If the
   shard has ended that one, by a restart or a compaction, the query is refused
   once: the version is then forgotten, and the next query waits for the shard.
 - The shard keeps no copy of anything. A scan is cut at the last row of the

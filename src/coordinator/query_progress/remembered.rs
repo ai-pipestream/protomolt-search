@@ -2,13 +2,40 @@
 //! shard out: which one it is, and when it is forgotten.
 
 use super::*;
+use crate::stats_cache::HeldCounts;
 
 impl CoordinatorServiceImpl {
     /// Whether this request asks `shard` nothing it can do without: its filter
     /// rules the shard out, and the shard was silent or away at the pin. Each
     /// call would wait for it anew.
     pub(in crate::coordinator) fn leaves_alone(&self, shard: usize) -> bool {
-        self.rules_out(shard) && self.unheard.as_ref().is_some_and(|unheard| unheard[shard])
+        self.rules_out(shard)
+            && self
+                .unheard
+                .as_ref()
+                .is_some_and(|unheard| unheard[shard].is_some())
+    }
+
+    /// The counts this request keeps of a shard that was silent at the pin. The
+    /// shard may tell its version later in the request, and is then no longer
+    /// remembered at the pinned one.
+    pub(in crate::coordinator) fn kept_counts(&self, shard: usize) -> Option<&HeldCounts> {
+        self.unheard.as_ref()?.get(shard)?.as_ref()
+    }
+
+    /// What is remembered of `shard`, which is silent, to pin it at: its counts,
+    /// with `claim` made theirs. The shard may have told its version while this
+    /// request waited for it, so `claim` may no longer be the one remembered.
+    pub(super) fn remembered_counts(&self, shard: usize, claim: &mut StatsClaim) -> HeldCounts {
+        if let Some(kept) = self.kept_counts(shard) {
+            return kept.clone();
+        }
+        let kept = self.stats_cache.held(shard);
+        let counted = kept.claim().map(StatsClaim::naming);
+        if let Some(now) = counted.or_else(|| self.stats_cache.last_version(shard)) {
+            *claim = now;
+        }
+        kept
     }
 
     /// For each shard that `mask` rules out, the version of the statistics

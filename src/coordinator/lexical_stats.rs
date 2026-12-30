@@ -242,7 +242,11 @@ impl CoordinatorServiceImpl {
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
                 if self.stats_are_shared(i) {
-                    let cached = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                    let kept = self
+                        .kept_counts(i)
+                        .and_then(|kept| kept.body(terms, &scope));
+                    let cached =
+                        kept.or_else(|| self.stats_cache.lookup_body_scoped(i, terms, &scope));
                     *share = cached.and_then(|share| {
                         let epoch = self.claim_at_pin(i, share.epoch)?;
                         Some(crate::stats_cache::BodyShare { epoch, ..share })

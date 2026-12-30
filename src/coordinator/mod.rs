@@ -381,8 +381,9 @@ pub struct CoordinatorServiceImpl {
     /// its candidates. Only these may stay silent about their counts.
     ruled_out: Option<Arc<crate::placement::ShardMask>>,
     /// Of those, the ones that did not say how they stand when this request
-    /// pinned its versions. It asks them nothing more that it can do without.
-    unheard: Option<Arc<Vec<bool>>>,
+    /// pinned its versions, each with the counts remembered of it then. It asks
+    /// them nothing more that it can do without.
+    unheard: Option<Arc<Vec<Option<crate::stats_cache::HeldCounts>>>>,
     /// The version checks that go on after their search gave them up.
     late_versions: crate::version_check::LateVersions,
     document_visibility: Option<crate::pb::DocumentVisibility>,

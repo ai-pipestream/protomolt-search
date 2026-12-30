@@ -78,6 +78,25 @@ async fn refuses_none(relay: bool) {
     }
 }
 
+/// The shard tells its new version while the query is under way. What the query
+/// pinned stays good for it, though the next one is to read the new version.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_version_told_in_the_middle_of_a_query_does_not_refuse_it() {
+    let fleets = Restarts::new().await;
+    for (name, query) in shapes() {
+        let service = placed(&fleets.0.links);
+        let whole = answer(&service, &query).await.expect(name);
+        fleets.come_back();
+        // The other shard is asked again only after the answer has come.
+        let other = &fleets.0.faults[1];
+        other.change_after_any(1, tokio::time::sleep(LATE * 2));
+        let found = answer(&service, &query).await.expect(name);
+        assert_eq!(found, whole, "{name}");
+        other.heal();
+        fleets.as_before();
+    }
+}
+
 /// A query for words nobody asked for yet needs the shard's counts at the
 /// version it pinned. The shard has ended the remembered one, which refuses the
 /// query once: the next one waits for the shard.
