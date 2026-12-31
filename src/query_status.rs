@@ -405,11 +405,14 @@ pub fn kept_row_needs(stage: &str, id: u64) -> Status {
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose
 /// replica answered for it is not one, nor is one whose failure started the
-/// search over, nor one that answers without rows it is still bringing back.
+/// search over, nor one that answers without rows it is still bringing back,
+/// nor one whose whole first walk is in the answer and whose wider one was
+/// skipped.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
     issue.shard.is_some()
         && !is_by_replica(issue)
         && issue.reason != QueryIssueReason::StartedOver as i32
+        && issue.reason != QueryIssueReason::WideningSkipped as i32
         && !lacks_rows(issue)
 }
 

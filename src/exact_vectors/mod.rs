@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 mod append;
+pub use append::End;
 mod cursor;
 mod dot;
 mod open;

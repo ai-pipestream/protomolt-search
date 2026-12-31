@@ -244,13 +244,21 @@ pub(super) fn failed_after_rows(answer: http::Response<Body>, code: Code) -> htt
     })
 }
 
+/// Whether `message` of a `SearchShard` answer is its last one, with the rows.
+fn is_list(message: &[u8]) -> bool {
+    use search_shard_response::Payload;
+    let answer = SearchShardResponse::decode(message).expect("an answer");
+    matches!(answer.payload, Some(Payload::Done(_)))
+}
+
 /// `answer`, a `StreamSearch` answer, up to and with its first batch of
 /// rows, and then nothing more, not even its end. A scan that has no row to
 /// send first stalls before what would end it or pause it: its summary, its
-/// pause or its trailers. Messages are forwarded whole however the node's
-/// frames split them.
-pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response<Body> {
+/// pause or its trailers. A `SearchShard` answer stalls before its list. Messages are
+/// forwarded whole however the node's frames split them.
+pub(super) fn stalled_after_rows(rpc: &str, answer: http::Response<Body>) -> http::Response<Body> {
     use stream_search_response::Payload;
+    let one_list = rpc == "SearchShard";
     answer.map(|mut body| {
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
@@ -264,18 +272,24 @@ pub(super) fn stalled_after_rows(answer: http::Response<Body>) -> http::Response
                         break;
                     }
                     let message = pending.split_to(5 + len).freeze();
-                    let answer = StreamSearchResponse::decode(&message[5..]).expect("an answer");
-                    let ends = matches!(
-                        answer.payload,
-                        Some(Payload::Summary(_) | Payload::Unsettled(_))
-                    );
-                    if ends {
+                    if one_list && is_list(&message[5..]) {
+                        break 'frames;
+                    }
+                    let payload = match one_list {
+                        true => None,
+                        false => {
+                            StreamSearchResponse::decode(&message[5..])
+                                .expect("an answer")
+                                .payload
+                        }
+                    };
+                    if let Some(Payload::Summary(_) | Payload::Unsettled(_)) = payload {
                         break 'frames;
                     }
                     let _ = tx
                         .send(Ok::<_, Status>(http_body::Frame::data(message)))
                         .await;
-                    if let Some(Payload::Batch(_)) = answer.payload {
+                    if let Some(Payload::Batch(_)) = payload {
                         break 'frames;
                     }
                 }

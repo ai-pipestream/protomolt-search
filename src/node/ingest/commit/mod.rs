@@ -6,6 +6,7 @@ mod store;
 mod vector;
 
 use self::columns::ValidatedColumns;
+use self::vector::PreparedVector;
 use crate::node::*;
 use crate::postings::AnalyzedDoc;
 
@@ -46,10 +47,113 @@ impl<'a> DocumentCommit<'a> {
     }
 }
 
+/// A checked document with its place in the shard.
+struct Row {
+    doc: AddDocumentsRequest,
+    analyzed: AnalyzedDoc,
+    vector: Option<PreparedVector>,
+    routing_key: Option<Vec<u8>>,
+    doc_id: u32,
+    global_id: u64,
+}
+
+impl Row {
+    fn document_record(&self) -> wal_record::Op {
+        wal_record::Op::AddDocuments(LoggedAddDocuments {
+            first_id: self.global_id,
+            documents: vec![self.doc.clone()],
+            stable_routing_keys: self.routing_key.clone().into_iter().collect(),
+            source_references: Vec::new(),
+        })
+    }
+
+    /// The row in the log, and then in the shard. What the shard does not take is not in
+    /// the log after an error either.
+    fn log_and_apply(mut self, guard: &mut ShardState) -> Result<(), Status> {
+        let documents = guard.bm25.as_ref().expect("builder just ensured");
+        let columns = ValidatedColumns::validate(documents, &self.doc)?;
+        let vector = self.vector.iter();
+        let vector = vector.map(|it| it.record(self.global_id, self.routing_key.as_ref()));
+        let records = std::iter::once_with(|| self.document_record()).chain(vector);
+        let staged = stage(&mut guard.wal, records)?;
+
+        let end = match &self.vector {
+            Some(vector) => match vector.keep_exact(guard) {
+                Ok(end) => Some(end),
+                Err(status) => {
+                    settle(&mut guard.wal, staged, false);
+                    return Err(status);
+                }
+            },
+            None => None,
+        };
+        let shard = guard.bm25.as_mut().expect("builder just ensured");
+        let analyzed = std::mem::take(&mut self.analyzed);
+        let applied = store::apply_bm25_row(shard, self.doc_id, &self.doc, analyzed, &columns);
+        let has_landed = shard.next_doc_id() > self.doc_id;
+        let mut stored = applied;
+        if has_landed {
+            self.note_scattered_parent(shard);
+            stored = stored.and(self.keep_routing_key(shard));
+        }
+        if let (Ok(()), Some(vector)) = (&stored, self.vector.take()) {
+            let dim = vector.dim();
+            stored = vector.commit(guard);
+            if stored.is_ok() {
+                return settle_vectors(guard, staged, dim);
+            }
+        }
+        if let (Err(_), Some(end)) = (&stored, end) {
+            let exact = guard.exact_vectors.as_mut();
+            exact.expect("it took the vector").go_back(end);
+            settle(&mut guard.wal, staged, false);
+            if has_landed {
+                // The document is there without its vector, so the log says that.
+                let alone = [self.document_record()];
+                let alone = stage(&mut guard.wal, alone)
+                    .map_err(|refusal| lacks_the_document(guard, &refusal))?;
+                settle(&mut guard.wal, alone, true);
+            }
+            return stored;
+        }
+        settle(&mut guard.wal, staged, has_landed);
+        stored
+    }
+
+    fn keep_routing_key(&self, shard: &mut Bm25Shard) -> Result<(), Status> {
+        let Some(key) = &self.routing_key else {
+            return Ok(());
+        };
+        (shard.set_routing_key(self.doc_id, key)).map_err(Status::internal)
+    }
+
+    fn note_scattered_parent(&self, shard: &mut Bm25Shard) {
+        if let Bm25Shard::Segmented(shard) = shard {
+            let keyed = self.routing_key.is_some();
+            if !crate::colocation::row_proves_parent_colocated(&self.doc, keyed) {
+                shard.note_scattered_parent();
+            }
+        }
+    }
+}
+
+/// Neither the vector nor a record of the document could be stored. The log lacks a row of
+/// the shard then, so it takes nothing that would follow it.
+fn lacks_the_document(guard: &ShardState, refusal: &Status) -> Status {
+    if let Some(wal) = guard.wal.as_ref() {
+        wal.lacks_a_row(refusal.message());
+    }
+    Status::internal(format!(
+        "the document is in the shard without its vector, and not in the log, so it is gone \
+         after a restart: {}",
+        refusal.message()
+    ))
+}
+
 impl NodeServiceImpl {
     /// Apply a materialized document against a caller-held [`ShardState`]:
-    /// id assignment, BM25 store insert, mapped vector commit, WAL manifest
-    /// lock, and WAL record appends in lockstep.
+    /// id assignment, its records in the log, BM25 store insert and mapped
+    /// vector commit in lockstep.
     pub(crate) fn apply_document_locked(
         &self,
         guard: &mut ShardState,
@@ -79,41 +183,30 @@ impl NodeServiceImpl {
         // creation; a refused append must not leave old files marked current.
         guard.advance_stats_epoch_keeping_rows();
 
-        let prepared_vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;
+        let had = (guard.index.is_some(), guard.exact_vectors.is_some());
+        let vector = self.prepare_mapped_vector(guard, req.vector, vector_tip)?;
         self.ensure_bm25_builder(guard)?;
         let documents = guard.bm25.as_ref().expect("builder just ensured");
         let doc_id = vector_tip.max(documents.next_doc_id());
         self.config.check_slot_room(u64::from(doc_id), 1)?;
         self.validate_and_record_analysis(guard, &req.doc, &req.analyzed)?;
 
-        let global_id = self.config.slot_offset + u64::from(doc_id);
-        {
-            let shard = guard.bm25.as_ref().expect("builder just ensured");
-            let columns = ValidatedColumns::validate(shard, &req.doc)?;
-            if *req.added == 0 {
-                *req.first_id = global_id;
-            }
-            let shard = guard.bm25.as_mut().expect("builder just ensured");
-            store::apply_bm25_row(shard, doc_id, &req.doc, req.analyzed, &columns)?;
-            if let Some(key) = &req.stable_routing_key {
-                (shard.set_routing_key(doc_id, key)).map_err(Status::internal)?;
-            }
-            let keyed = req.stable_routing_key.is_some();
-            if let Bm25Shard::Segmented(shard) = shard {
-                if !crate::colocation::row_proves_parent_colocated(&req.doc, keyed) {
-                    shard.note_scattered_parent();
-                }
-            }
+        let row = Row {
+            doc: req.doc,
+            analyzed: req.analyzed,
+            vector,
+            routing_key: req.stable_routing_key,
+            doc_id,
+            global_id: self.config.slot_offset + u64::from(doc_id),
+        };
+        if *req.added == 0 {
+            *req.first_id = row.global_id;
         }
-
-        let logged_vector = vector::apply_and_lock_mapped_vector(guard, prepared_vector)?;
-        vector::append_committed_wal_ops(
-            &mut guard.wal,
-            global_id,
-            req.doc,
-            req.stable_routing_key,
-            logged_vector,
-        );
+        let stored = row.log_and_apply(guard);
+        if stored.is_err() && guard.index.as_ref().is_some_and(VectorIndex::is_empty) {
+            guard.drop_stores_beyond(had);
+        }
+        stored?;
         *req.added += 1;
         Ok(())
     }

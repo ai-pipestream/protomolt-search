@@ -290,6 +290,13 @@ other write behind the last seal, deletes included. A note beside the log
 (`kept-rows.toml`) names the last record, and the node says how many rows
 that are.
 
+A stop that can't keep every row, for example because the disk takes nothing any
+more, says `ROWS LOST` on stderr with the number of rows and the first id, and
+the process ends with exit code 1. The same holds for rows that no flush has
+sealed when `save_on_shutdown` is off. Rows that an earlier stop has kept are
+not counted: they come back. If the shard can't tell what the next start has,
+the message says "up to" and asks you to look before you send a row again.
+
 The next start serves the sealed rows at once and counts the others: a
 `Health` reply has the shard's old `document_slots` from the first moment
 on. The node then adds the rows again in the background, in the order of the

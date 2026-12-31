@@ -172,7 +172,7 @@ async fn the_seal_of_a_full_tail_leaves_a_row_open() {
             append_row(node, "one part".to_string(), None);
             Ok(())
         });
-        assert!(!fixture.node.seal_if_due_blocking().unwrap(), "{flushed}");
+        assert!(!fixture.node.seal_if_due_blocking(), "{flushed}");
         fixture.vector().unwrap();
         fixture.node.flush_index().unwrap();
         assert_eq!(fixture.sealed_rows(), 3, "{flushed}");

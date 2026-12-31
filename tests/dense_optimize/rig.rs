@@ -5,6 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use pipestream_search::dense_policy::local_host_profile;
 use pipestream_search::harness::nodelay_incoming;
@@ -14,7 +15,7 @@ use pipestream_search::pb::node_service_server::{NodeService, NodeServiceServer}
 use pipestream_search::pb::{DenseHostProfile, GetVectorBackendRequest, GetVectorBackendResponse};
 use pipestream_search::vector::VectorIndex;
 use pipestream_search::MAX_MESSAGE_BYTES;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tonic::codegen::{http, Service};
 use tonic::{Request, Response, Status};
 
@@ -57,6 +58,28 @@ impl CallGate {
     }
 }
 
+/// The calls of a sweep that reached its shard: `looks` read a version, and
+/// `backends` what the vector backend serves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Arrived {
+    searches: usize,
+    looks: usize,
+    backends: usize,
+}
+
+impl Arrived {
+    /// What a sweep has sent once each of its `searches` has its questions out.
+    /// The sweep profiles the fleet once. Each query then looks once, at the
+    /// version and at the backend, and reads the backend again beside its scan.
+    fn asked_for(searches: usize) -> Self {
+        Self {
+            searches,
+            looks: searches,
+            backends: 1 + 2 * searches,
+        }
+    }
+}
+
 /// Wait for `sweep` to park on its armed gate. A sweep that ends without
 /// reaching the gate fails the test here; waiting on the gate alone would
 /// hang it.
@@ -80,6 +103,7 @@ struct InterceptedNode {
     search_gate: Arc<CallGate>,
     term_gate: Arc<CallGate>,
     rescore_gate: Arc<CallGate>,
+    arrived: Arc<watch::Sender<Arrived>>,
 }
 
 impl tonic::server::NamedService for InterceptedNode {
@@ -108,6 +132,14 @@ where
         let node = self.node.clone();
         let path = request.uri().path().to_string();
         let searches = path.ends_with("/SearchShard") || path.ends_with("/StreamSearch");
+        // Read before the call counts: a test may change them once it does.
+        let host_override = self.host_override.lock().unwrap().clone();
+        let withdrawn = *self.withdrawn.lock().unwrap();
+        self.arrived.send_modify(|arrived| {
+            arrived.searches += usize::from(searches);
+            arrived.looks += usize::from(path.ends_with("/TermStats"));
+            arrived.backends += usize::from(path.ends_with("/GetVectorBackend"));
+        });
         if searches && self.fail_search.load(Ordering::SeqCst) {
             let mut host = local_host_profile();
             host.logical_cores += 16;
@@ -116,8 +148,6 @@ where
                 Ok(Status::unavailable("injected shard search failure").into_http())
             });
         }
-        let host_override = self.host_override.lock().unwrap().clone();
-        let withdrawn = *self.withdrawn.lock().unwrap();
         if path.ends_with("/GetVectorBackend") && (host_override.is_some() || withdrawn.is_some()) {
             return Box::pin(override_backend(node, host_override, withdrawn, request));
         }
@@ -197,7 +227,25 @@ pub(crate) struct ControlledShard {
     pub(crate) search_gate: Arc<CallGate>,
     pub(crate) term_gate: Arc<CallGate>,
     pub(crate) rescore_gate: Arc<CallGate>,
+    arrived: Arc<watch::Sender<Arrived>>,
     pub(crate) handle: NodeTask,
+}
+
+impl ControlledShard {
+    /// Wait until every search of the shard's first sweep has its questions here
+    /// too. A query searches while it asks the shard what it serves, so a parked
+    /// search does not say that its query was told. While it is parked no later
+    /// query asks, so what a test changes now is news to the next query alone.
+    pub(crate) async fn every_search_has_asked(&self) {
+        let mut arrived = self.arrived.subscribe();
+        let expected = Arrived::asked_for(arrived.borrow().searches);
+        let all = arrived
+            .wait_for(|now| now.looks >= expected.looks && now.backends >= expected.backends);
+        let all = tokio::time::timeout(Duration::from_secs(30), all).await;
+        let now = all.map(|now| *now.expect("the shard holds the sender"));
+        let now = now.unwrap_or_else(|_| *self.arrived.borrow());
+        assert_eq!(now, expected, "the calls of the sweep up to its parked one");
+    }
 }
 
 /// An HNSW shard of 1,200 flushed rows.
@@ -223,6 +271,7 @@ pub(crate) async fn start_shard_with(
     let search_gate = Arc::new(CallGate::default());
     let term_gate = Arc::new(CallGate::default());
     let rescore_gate = Arc::new(CallGate::default());
+    let arrived = Arc::new(watch::Sender::new(Arrived::default()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
     let svc = InterceptedNode {
@@ -233,6 +282,7 @@ pub(crate) async fn start_shard_with(
         search_gate: Arc::clone(&search_gate),
         term_gate: Arc::clone(&term_gate),
         rescore_gate: Arc::clone(&rescore_gate),
+        arrived: Arc::clone(&arrived),
     };
     let handle = tokio::spawn(
         tonic::transport::Server::builder()
@@ -248,6 +298,7 @@ pub(crate) async fn start_shard_with(
         search_gate,
         term_gate,
         rescore_gate,
+        arrived,
         handle,
     }
 }

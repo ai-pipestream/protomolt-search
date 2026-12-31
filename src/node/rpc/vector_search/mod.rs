@@ -4,6 +4,7 @@ mod exact_scan;
 mod exact_stream;
 mod own_parents;
 mod own_top;
+mod paused_walks;
 mod scan_stamps;
 mod search_shard;
 mod stream_scan;
@@ -11,9 +12,9 @@ mod stream_search;
 mod stream_widen;
 
 pub(crate) use own_top::check_kept;
+pub(in crate::node) use paused_walks::{PausedWalks, WalkBytes};
 pub(crate) use search_shard::collapse_conflict;
 pub(crate) use stream_widen::{check_widen_offer, BarSlot};
-pub(in crate::node) use stream_widen::{PausedWalks, WalkBytes};
 
 use crate::node::*;
 

@@ -21,6 +21,8 @@ mod kept_rows;
 mod last_flush;
 #[path = "late_calibration_tests.rs"]
 mod late_calibration;
+#[path = "log_trouble_tests.rs"]
+mod log_trouble;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
 #[path = "overlapping_compactions_tests.rs"]

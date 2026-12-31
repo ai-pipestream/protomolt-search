@@ -70,6 +70,24 @@ pub(crate) struct WriteCalls {
     last_document: Option<(Vec<u8>, u64)>,
 }
 
+/// What a record of the log changes about the calls.
+pub(super) enum Change {
+    Note(LoggedWriteCall),
+    Rows { documents: u64, vectors: u64 },
+}
+
+impl Change {
+    pub(super) fn by(op: &wal_record::Op) -> Option<Self> {
+        let (documents, vectors) = match op {
+            wal_record::Op::WriteCall(note) => return Some(Self::Note(note.clone())),
+            wal_record::Op::AddDocuments(add) => (add.documents.len() as u64, 0),
+            wal_record::Op::AddVectors(add) => (0, rows_of(add)),
+            _ => return None,
+        };
+        Some(Self::Rows { documents, vectors })
+    }
+}
+
 impl WriteCall {
     fn first(&self) -> u64 {
         match self.first_try {
@@ -153,11 +171,15 @@ impl WriteCalls {
 
     /// Follow a record of the log.
     pub(super) fn follow(&mut self, op: &wal_record::Op) {
-        let (documents, vectors) = match op {
-            wal_record::Op::WriteCall(note) => return self.note(note),
-            wal_record::Op::AddDocuments(add) => (add.documents.len() as u64, 0),
-            wal_record::Op::AddVectors(add) => (0, rows_of(add)),
-            _ => return,
+        if let Some(change) = Change::by(op) {
+            self.change(&change);
+        }
+    }
+
+    pub(super) fn change(&mut self, change: &Change) {
+        let (documents, vectors) = match change {
+            Change::Note(note) => return self.note(note),
+            Change::Rows { documents, vectors } => (*documents, *vectors),
         };
         if documents > 0 {
             self.last_document.clone_from(&self.current);

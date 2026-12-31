@@ -103,6 +103,8 @@ pub(super) struct ShardQueryCtx {
     /// The clock every wait on a shard runs on, and whether the request
     /// goes on without a shard that fails.
     pub(super) terms: super::request_entry::FanoutTerms,
+    /// Where the copy of the shard that is asked first is served.
+    pub(super) asked: Arc<str>,
     /// When the clock that the two copies of the shard have together runs out.
     pub(super) until: Option<tokio::time::Instant>,
 }
@@ -214,6 +216,13 @@ fn observe_shard_floor(shard: u32, leg: Leg, ctx: &ShardQueryCtx, floor: f32) {
     }
 }
 
+/// A shard did not say in time which version of its rows it reads.
+fn no_receipt(shard: usize) -> Status {
+    Status::deadline_exceeded(format!(
+        "shard {shard} sent no read receipt within the shard timeout"
+    ))
+}
+
 fn shard_timed_out(shard: u32) -> Status {
     Status::deadline_exceeded(format!("shard {shard} exceeded the shard timeout"))
 }
@@ -248,18 +257,14 @@ pub(super) async fn run_shard_stream(
         admission.receipt(shard as usize, &mut responses).await?;
         Ok::<_, Status>(responses)
     };
-    let responses = tokio::time::timeout_at(ctx.terms.deadline(), receipt)
-        .await
-        .unwrap_or_else(|_| {
-            Err(Status::deadline_exceeded(format!(
-                "shard {shard} sent no read receipt within the shard timeout"
-            )))
-        })?;
+    let (asked, terms) = ((shard as usize, &*ctx.asked), &ctx.terms);
+    let late = move || no_receipt(shard as usize);
+    let responses = terms.awaited(asked, terms.deadline(), receipt, late);
+    let responses = responses.await?;
     admission.wait().await?;
     let answer = pump_shard_stream((shard, leg), responses, req_tx, &ctx);
-    tokio::time::timeout_at(ctx.terms.deadline(), answer)
-        .await
-        .unwrap_or_else(|_| Err(shard_timed_out(shard)))
+    let late = move || shard_timed_out(shard);
+    terms.awaited(asked, terms.deadline(), answer, late).await
 }
 
 /// Relay floors both ways until the shard's terminal Done.

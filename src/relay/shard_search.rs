@@ -104,7 +104,7 @@ fn child_start(
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
         shard_beam: child_beam(start.shard_beam, start.floor_share_ppm, floor_share_ppm),
-        left_out: start.left_out.clone(),
+        left_out: args.coordinator.scan_left_out(child),
         ask_every_child: start.ask_every_child,
     }
 }

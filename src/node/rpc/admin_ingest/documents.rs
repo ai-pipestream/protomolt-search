@@ -132,7 +132,11 @@ impl NodeServiceImpl {
                 .await
                 .map_err(nothing_stored)?;
             self.ingest_streamed(session, first, source, addr, &mut added, &mut first_id)
-                .await?;
+                .await
+                .map_err(|error| match follows_a_log {
+                    true => error,
+                    false => stored_a_part(error, stored.documents, added, first_id),
+                })?;
         }
         let guard = read_shard(&self.state);
         let total = guard.bm25.as_ref().map_or(0, |b| b.doc_count());

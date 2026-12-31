@@ -12,6 +12,16 @@ use super::*;
 pub(in crate::coordinator) struct BackendsAtPin(Vec<ShardRead>);
 
 impl BackendsAtPin {
+    /// Whether every shard answered here for itself, as it did in `other`.
+    pub(in crate::coordinator) fn agree_with(&self, other: &Self) -> bool {
+        let same = |(one, other): (&ShardRead, &ShardRead)| {
+            let answers = (&one.backend, &other.backend);
+            one.shard == other.shard
+                && matches!(answers, (Ok((one, None)), Ok((other, None))) if one == other)
+        };
+        self.0.len() == other.0.len() && self.0.iter().zip(&other.0).all(same)
+    }
+
     /// Whether every shard of `pinned` that answered did so at the version
     /// and address `pinned` holds for it.
     fn stand_for(&self, asked: &[String], pinned: &CoordinatorServiceImpl) -> bool {

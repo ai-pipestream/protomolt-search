@@ -355,17 +355,18 @@ pub fn write_manifest(gen_dir: &Path, manifest: &WalManifest) -> io::Result<()> 
         std::process::id(),
         TMP_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(
-            toml::to_string(manifest)
-                .map_err(io::Error::other)?
-                .as_bytes(),
-        )?;
-        f.sync_all()?;
-    }
+    let text = toml::to_string(manifest).map_err(io::Error::other)?;
     let dst = manifest_path(gen_dir);
-    std::fs::rename(&tmp, &dst)?;
+    let written = (|| {
+        #[cfg(test)]
+        super::faults::before_open(&tmp)?;
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, &dst)
+    })();
+    // A log that can't be written tries again and again.
+    written.inspect_err(|_: &io::Error| drop(std::fs::remove_file(&tmp)))?;
     crate::postings::fsync_parent(&dst)
 }
 
