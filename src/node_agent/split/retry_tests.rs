@@ -112,7 +112,7 @@ pub(in crate::node_agent) async fn empty(index: PathBuf) -> (NodeServiceImpl, St
 }
 
 /// Set the vector backend of `s0` on the shard at `addr`.
-async fn configure(addr: &str) -> Result<(), Status> {
+pub(in crate::node_agent) async fn configure(addr: &str) -> Result<(), Status> {
     let mut client = client_of(addr).await?;
     let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 7));
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);

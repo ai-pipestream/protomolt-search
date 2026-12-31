@@ -1,47 +1,65 @@
-//! A copy is taken only where the node states the embedding of the
-//! source's vectors.
+//! A copy is taken only where the node declares the vector field of the
+//! source's mapped binding and states the embedding of its vectors.
 
 use super::host::node_health;
 use super::NodeAgent;
-use crate::pb::{PlacementAction, ShardReplicaState};
+use crate::pb::{HealthResponse, PlacementAction, ShardReplicaState};
 
 impl NodeAgent {
-    /// Refuse, before any image is fetched, a copy of a source whose vectors
-    /// came from another embedding than this node states: the install would
-    /// refuse the image, and the next round would fetch it again. The empty
-    /// copy stays placed and not ready, so the plan makes the copy elsewhere,
-    /// and the node takes its image once it starts with the source's
-    /// embedding. A source without vectors, or one or a node that states
-    /// none, is left to the check of the image itself, which is the one that
-    /// counts.
-    pub(super) async fn refuse_another_embedding(
+    /// Refuse, before any image is fetched, a copy of a source that this node
+    /// could not serve: one whose mapped binding names another vector field
+    /// than this node declares, or whose vectors came from another embedding
+    /// than it states. The install would refuse the image, and the next round
+    /// would fetch it again. The empty copy stays placed and not ready, so the
+    /// plan makes the copy elsewhere, and the node takes its image once it
+    /// starts with the source's settings. A source that states none of these,
+    /// or a node that states no embedding, is left to the check of the image
+    /// itself, which is the one that counts.
+    pub(super) async fn refuse_unservable_source(
         &self,
         action: &PlacementAction,
         source: &ShardReplicaState,
     ) -> Result<(), String> {
-        let Some(stated) = &self.inner.config.template.vector_embedding else {
-            return Ok(());
-        };
         // A source that does not answer is the fetch's to report.
         let Ok(live) = node_health(&source.addr, self.keepalive()).await else {
             return Ok(());
         };
-        let Some(held) = live.vector_embedding.filter(|_| live.num_vectors > 0) else {
-            return Ok(());
-        };
-        if &held == stated {
-            return Ok(());
+        let refused = self
+            .another_field(&live)
+            .or_else(|| self.another_embedding(&live));
+        match refused {
+            None => Ok(()),
+            Some(what) => Err(format!(
+                "the source {} of shard {:?} {what}; no copy is taken here until node {:?} \
+                 starts with the source's settings",
+                source.addr, action.shard_id, self.inner.config.node_id
+            )),
         }
-        let reason = format!(
-            "the source {} of shard {:?} holds vectors of {}, but node {:?} states {}; no copy \
-             is taken here until the node states the source's embedding \
-             (--vector-embedding-*)",
-            source.addr,
-            action.shard_id,
-            crate::mapped_vector::describe(&held),
-            self.inner.config.node_id,
-            crate::mapped_vector::describe(stated)
-        );
-        Err(reason)
+    }
+
+    /// How the source's mapped binding names another field than this node.
+    fn another_field(&self, live: &HealthResponse) -> Option<String> {
+        let declared = &self.inner.config.template.vector_field;
+        let bound = &live.bound_vector_field;
+        (!bound.is_empty() && bound != declared).then(|| {
+            format!("is bound to vector field {bound:?}, but this node declares {declared:?} (--vector-field)")
+        })
+    }
+
+    /// How the source's vectors came from another embedding than this node
+    /// states.
+    fn another_embedding(&self, live: &HealthResponse) -> Option<String> {
+        let stated = self.inner.config.template.vector_embedding.as_ref()?;
+        let held = live
+            .vector_embedding
+            .as_ref()
+            .filter(|_| live.num_vectors > 0)?;
+        (held != stated).then(|| {
+            format!(
+                "holds vectors of {}, but this node states {} (--vector-embedding-*)",
+                crate::mapped_vector::describe(held),
+                crate::mapped_vector::describe(stated)
+            )
+        })
     }
 }

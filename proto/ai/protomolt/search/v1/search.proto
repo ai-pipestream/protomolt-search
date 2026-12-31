@@ -1605,6 +1605,10 @@ message HealthResponse {
   // then, and goes on with its searches. Of a relay: that of the first child
   // with one.
   LogTrouble log_trouble = 40;
+  // The vector field the shard's mapped binding names; empty without a
+  // binding. A node that declares another field takes no copy of the shard,
+  // and asks this before it fetches the image.
+  string bound_vector_field = 41;
 }
 
 // What keeps a shard from logging, and so from taking writes.
