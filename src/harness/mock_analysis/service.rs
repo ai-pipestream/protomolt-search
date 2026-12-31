@@ -186,6 +186,7 @@ impl AnalysisService for MockAnalysis {
             devices: Vec::new(),
             backends: Vec::new(),
             concept_schemes: Vec::new(),
+            pii_rewritten_text_allowed: None,
         }))
     }
 
