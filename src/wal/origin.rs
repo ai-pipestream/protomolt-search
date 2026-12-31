@@ -55,6 +55,10 @@ pub struct MadeFrom {
     /// its end: a position in one of them is in the log before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<EarlierLog>,
+    /// Where the log before was quiet when this one took over
+    /// ([`WalWriter::quiet_since`]), in its clocks. `None` when that was not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet_since: Option<u64>,
 }
 
 impl From<MadeFrom> for LogOrigin {
@@ -70,6 +74,7 @@ impl From<MadeFrom> for LogOrigin {
                     end_clock: it.end_clock,
                 })
                 .collect(),
+            quiet_since: from.quiet_since,
         }
     }
 }
@@ -88,6 +93,7 @@ impl MadeFrom {
                     end_clock: it.end_clock,
                 })
                 .collect(),
+            quiet_since: from.quiet_since,
         })
     }
 }
@@ -181,6 +187,7 @@ impl WalWriter {
             end_clock,
             clock: end_clock,
             earlier: self.manifest.earlier.clone(),
+            quiet_since: self.quiet_since().filter(|quiet| *quiet <= end_clock),
         })
     }
 
@@ -221,6 +228,22 @@ impl WalWriter {
             self.manifest = manifest;
         }
         Ok(())
+    }
+
+    /// The clock since which this log holds no record that changes what the shard
+    /// serves, when that is where it took other logs in: its rows are those it had
+    /// there. A takeover that wrote nothing since, and a compaction, are such places.
+    ///
+    /// Read from the records on disk, not kept apart: the first record that changes
+    /// the shard ends it in the same write, and a recovery that loses that record
+    /// loses its row too. `None` after a restart since the place, because a
+    /// recovery may have cut back records that a client was told of.
+    pub fn quiet_since(&self) -> Option<u64> {
+        let place = self.manifest.took_in.iter().map(|log| log.clock).max()?;
+        let restarted =
+            self.reopened || (self.manifest.earlier.iter()).any(|log| log.end_clock >= place);
+        let quiet = self.last_change <= place && place <= self.high_watermark();
+        (quiet && !restarted).then_some(place)
     }
 
     /// The other logs that this one has taken in ([`WalManifest::took_in`]).

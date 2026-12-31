@@ -237,6 +237,7 @@ pub(super) fn log_position_of(
             made_from: health.wal_made_from.clone(),
             earlier: health.wal_earlier_logs.clone(),
             took_in: health.wal_took_in.clone(),
+            quiet_since: health.wal_quiet_since,
         });
     }
     let known = |placed: &&PlacedShard| !placed.cursor_log.is_empty() && !placed.leads;

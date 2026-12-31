@@ -42,6 +42,7 @@ impl NodeAgent {
             made_from: live.wal_made_from.clone(),
             earlier: live.wal_earlier_logs.clone(),
             took_in: live.wal_took_in.clone(),
+            quiet_since: live.wal_quiet_since,
         };
         self.lacks_rows_here(node, &of_source, source).await?;
         Ok(Some(live))
@@ -176,6 +177,7 @@ fn position_here(placed: &PlacedShard, health: &HealthResponse) -> Option<LogPos
             made_from: health.wal_made_from.clone(),
             earlier: health.wal_earlier_logs.clone(),
             took_in: health.wal_took_in.clone(),
+            quiet_since: health.wal_quiet_since,
         });
     }
     (!placed.cursor_log.is_empty()).then(|| placed.cursor())
@@ -196,6 +198,7 @@ fn position_of_image(image: &StagedImage, live: &HealthResponse) -> LogPosition 
         took_in: (manifest.wal_took_in.iter().cloned())
             .map(Into::into)
             .collect(),
+        quiet_since: None,
     }
 }
 

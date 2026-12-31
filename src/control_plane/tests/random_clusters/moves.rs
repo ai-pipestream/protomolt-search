@@ -164,6 +164,7 @@ impl Cluster {
                 end_clock: Some(position.clock),
                 clock: Some(0),
                 earlier: Vec::new(),
+                quiet_since: None,
             }));
             // It names the logs it took in and the one it compacted, as
             // `shadow::tail` does, so a copy from before an earlier compaction

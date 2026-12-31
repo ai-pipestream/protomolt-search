@@ -19,6 +19,7 @@ fn at(log_id: &str, clock: u64, earlier: &[(&str, u64)]) -> LogPosition {
             })
             .collect(),
         took_in: Vec::new(),
+        quiet_since: None,
     }
 }
 
@@ -115,9 +116,11 @@ fn compacted(lineage: bool) -> LogPosition {
             end_clock: Some(11),
             clock: Some(1),
             earlier,
+            quiet_since: None,
         }),
         earlier: Vec::new(),
         took_in: Vec::new(),
+        quiet_since: None,
     }
 }
 
@@ -206,6 +209,7 @@ fn positions_of_one_shard_and_of_two() {
             made_from: None,
             earlier: ends(earlier),
             took_in: ends(took_in),
+            quiet_since: None,
         }
     };
     let cases = [

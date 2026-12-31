@@ -222,6 +222,7 @@ fn lacks_of(image: &RepositoryManifest, copy: &ShardReplicaState) -> Option<Stri
             .map(Into::into)
             .collect(),
         took_in: image.wal_took_in.iter().cloned().map(Into::into).collect(),
+        quiet_since: None,
     };
     let known = copy.log_position.as_ref();
     let had = format!(

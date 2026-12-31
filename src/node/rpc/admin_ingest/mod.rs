@@ -171,6 +171,7 @@ impl NodeServiceImpl {
                 wal.took_in().into_iter().map(Into::into).collect()
             }),
             wal_first_log_id: wal.map_or_else(String::new, |wal| wal.first_log_id().to_string()),
+            wal_quiet_since: wal.and_then(WalWriter::quiet_since),
             document_slots,
             shard: Some(self.shard_identity()),
             open_rows,

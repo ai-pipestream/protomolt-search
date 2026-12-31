@@ -167,6 +167,7 @@ impl PlacedShard {
                 })
                 .collect(),
             took_in: Vec::new(),
+            quiet_since: None,
         }
     }
 

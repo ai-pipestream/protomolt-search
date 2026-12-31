@@ -28,6 +28,7 @@ fn from_the_log_before(clock: u64) -> Option<MadeFrom> {
         end_clock: 9,
         clock,
         earlier: Vec::new(),
+        quiet_since: None,
     })
 }
 

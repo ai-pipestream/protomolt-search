@@ -96,6 +96,11 @@ pub(super) struct StoredLogPosition {
     /// image or a compaction named.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) took_in: Vec<EarlierLog>,
+    /// The clock of this log since which it holds no record that changes what the
+    /// shard serves, at a place where it took other logs in, as its node showed it.
+    /// `None` when that was not shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) quiet_since: Option<u64>,
 }
 
 impl StoredLogPosition {
@@ -305,6 +310,7 @@ impl From<LogPosition> for StoredLogPosition {
                 })
                 .collect(),
             took_in: position.took_in.into_iter().map(Into::into).collect(),
+            quiet_since: position.quiet_since,
         }
     }
 }
@@ -323,6 +329,7 @@ impl From<StoredLogPosition> for LogPosition {
                 })
                 .collect(),
             took_in: position.took_in.into_iter().map(Into::into).collect(),
+            quiet_since: position.quiet_since,
         }
     }
 }

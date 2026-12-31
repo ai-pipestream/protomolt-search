@@ -99,6 +99,7 @@ fn replica_state(
             made_from: None,
             earlier: Vec::new(),
             took_in: Vec::new(),
+            quiet_since: None,
         }),
         ..Default::default()
     }
@@ -235,6 +236,7 @@ fn action_output(
             made_from: None,
             earlier: Vec::new(),
             took_in: Vec::new(),
+            quiet_since: None,
         }),
         ..Default::default()
     }

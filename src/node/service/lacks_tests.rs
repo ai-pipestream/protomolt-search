@@ -15,6 +15,7 @@ fn copy(node_id: &str, rows: u64, clock: u64) -> ShardReplicaState {
             made_from: None,
             earlier: Vec::new(),
             took_in: Vec::new(),
+            quiet_since: None,
         }),
         ..Default::default()
     }

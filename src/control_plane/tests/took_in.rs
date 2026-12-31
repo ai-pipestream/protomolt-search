@@ -24,6 +24,7 @@ fn at(log: &str, clock: u64, took_in: &[(&str, u64)]) -> LogPosition {
                 end_clock: *end_clock,
             })
             .collect(),
+        quiet_since: None,
     }
 }
 
