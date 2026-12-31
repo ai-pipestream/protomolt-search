@@ -419,9 +419,21 @@ async fn a_copy_that_refuses_leaves_the_search_to_the_part_of_the_other() {
         (answer.unwrap_err().code(), seen.len()),
         (Code::FailedPrecondition, 1)
     );
+    // Rows that come back are a state of the copy as well. A version that has moved on is
+    // not, and says that the search has to be asked again.
     let forbids: Run = |run| lose(run, 0, Status::permission_denied("no"));
-    let (_, seen) = serve(&fleet(), partial(), &[lacks, forbids, whole]).await;
-    assert_eq!(seen.len(), 2);
+    let moved: Run = |run| {
+        let moved = crate::stats_identity::stale_stats_epoch_status("moved");
+        lose(run, 0, moved)
+    };
+    let coming_back: Run = |run| {
+        let told = crate::pb::RowsComingBack { rows: 1, shards: 1 };
+        lose(run, 0, told.refusal(0, "http://a2"))
+    };
+    for (second, runs) in [(forbids, 2), (moved, 2), (coming_back, 3)] {
+        let (_, seen) = serve(&fleet(), partial(), &[lacks, second, whole]).await;
+        assert_eq!(seen.len(), runs);
+    }
 }
 
 /// The second run keeps the counts of the shards it reads where the first did, and
