@@ -30,7 +30,6 @@ use crate::replication::{is_behind_within, ReplicaCursor};
 use super::files::{is_absent, remove_mark};
 use super::host::node_health;
 use super::reports::Turn;
-use super::state::OpenedWith;
 use super::state::{check_path_component, collection_root, load_toml, publish_toml, MOVES_DIR};
 use super::{NodeAgent, PlacedShard, ServedShard};
 
@@ -292,56 +291,6 @@ impl NodeAgent {
         self.lead(shard).await
     }
 
-    /// The copy here is the primary one. From now on it can have rows that no other
-    /// has, so its node writes that down before it lets clients in; what an image
-    /// or a catch-up writes after that does not say otherwise, because it goes by
-    /// the turn that this ends. Whether the copy followed another before. The
-    /// caller holds the shard's [`super::roles::Role`]. Production paths call it
-    /// through [`Self::lead_reported`]; a test opens a copy without a plane.
-    pub(super) async fn lead(&self, shard: &ServedShard) -> Result<bool, String> {
-        let placed = self.placed(&shard.shard_id);
-        let followed = placed
-            .as_ref()
-            .filter(|placed| !placed.leads)
-            .map(|placed| (placed.cursor_log.clone(), placed.cursor_generation));
-        let wrote = placed
-            .is_some_and(|placed| !placed.leads || !placed.open || placed.closed_for_move != 0);
-        if wrote {
-            self.update_placed(&shard.shard_id, |placed| {
-                placed.leads = true;
-                placed.open = true;
-                placed.closed_for_move = 0;
-            })?;
-        }
-        let node = shard.node.clone();
-        let led = tokio::task::spawn_blocking(move || node.lead_holding()).await;
-        let held = led.map_err(|error| format!("open the shard: {error}"))?;
-        // The copy leads from here on, so no error. Without the counts the copy
-        // action of the old primary waits for an operator, as it did before.
-        let opened = held
-            .zip(followed)
-            .filter(|((vectors, documents, _), _)| vectors + documents > 0);
-        if let Some(((vector_slots, document_slots, deleted), (log, generation))) = opened {
-            let held = OpenedWith {
-                log,
-                generation,
-                vector_slots,
-                document_slots,
-                deleted,
-            };
-            let noted = |placed: &mut PlacedShard| placed.opened_with = Some(held);
-            if let Err(error) = self.update_placed(&shard.shard_id, noted) {
-                eprintln!(
-                    "node {:?}: shard {:?} leads, and what it held then is not written down: \
-                     {error}. A copy action that the opening cut off waits for an operator",
-                    self.node_id(),
-                    shard.shard_id
-                );
-            }
-        }
-        Ok(held.is_some() || wrote)
-    }
-
     /// The plane hears of it first, and refuses when the shard has moved: `plan`
     /// can be older than that.
     async fn open_again(
@@ -522,7 +471,7 @@ impl NodeAgent {
 impl NodeAgent {
     /// Why the node at `addr` may have rows that the copy lacks, if it may. A
     /// catch-up that the opening cut off leaves the cursor behind what the copy
-    /// applied; [`OpenedWith`] says why the counts in the same log tell what the
+    /// applied; [`super::state::OpenedWith`] says why the counts in the same log tell what the
     /// cursor does not, and why they tell nothing in another.
     async fn why_the_source_has_more(
         &self,

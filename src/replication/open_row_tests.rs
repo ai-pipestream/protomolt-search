@@ -15,7 +15,7 @@ async fn rows(shard: &Shard) -> (u64, u64) {
     (health.num_vectors, health.document_slots)
 }
 
-async fn add_row(shard: &mut Shard, row: u64) {
+pub(super) async fn add_row(shard: &mut Shard, row: u64) {
     shard.add_document(row, format!("text of row {row}")).await;
     shard.add_vector(row).await;
 }
@@ -137,7 +137,7 @@ async fn delete(shard: &mut Shard, row: u64) {
 }
 
 /// Rows, live rows and deleted rows of a shard with whole rows alone.
-async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
+pub(super) async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
     let health = health(shard).await;
     assert_eq!(health.num_vectors, health.document_slots);
     (health.num_vectors, health.live_docs, health.deleted_docs)

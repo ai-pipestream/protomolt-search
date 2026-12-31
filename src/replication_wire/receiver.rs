@@ -24,6 +24,10 @@ pub const REPLICA_WRITE_METADATA: &str = "x-protomolt-replica-write";
 /// the copy's role changed gets in.
 pub const FOLLOW_TURN_METADATA: &str = "x-protomolt-follow-turn";
 
+/// Metadata entry on a stream of [`WAL_REPLAY_METADATA`]: the primary has vectors for
+/// its documents, which come later in the same round.
+pub const VECTORS_FOLLOW_METADATA: &str = "x-protomolt-vectors-follow";
+
 /// The [`WAL_REPLAY_METADATA`] value for a stream starting at `first_id`.
 #[cfg(feature = "net")]
 pub fn encode_replay_first_id(first_id: u64) -> [u8; 8] {

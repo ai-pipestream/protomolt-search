@@ -6,7 +6,7 @@ use tonic::{Code, Status};
 use super::written_shards::write_failed;
 use crate::pb::shard_write_outcome::Outcome;
 use crate::pb::{IngestMappedResponse, RoutedShardIngest, RoutedWriteFailure, ShardWriteOutcome};
-use crate::write_outcome::{has_stored_nothing, routed_write_failed};
+use crate::write_outcome::{has_stored_nothing, routed_write_failed, Wording};
 
 /// What one shard got of a write, and how it answered.
 pub(super) struct Part {
@@ -58,17 +58,17 @@ fn failure_of(parts: &[Part]) -> Status {
         error.code()
     };
     let shown = write_failed(part.shard, &part.addr, error.clone());
-    let message = if nothing_is_stored {
-        format!("{}. No shard has stored any of this write", shown.message())
-    } else {
-        format!("{}. {}", shown.message(), in_words(&outcomes))
+    let words = Wording {
+        cause: shown.message().into(),
+        outcome: in_words(&outcomes, nothing_is_stored, |shards| {
+            let shards: Vec<_> = shards.iter().map(u32::to_string).collect();
+            shards.join(", ")
+        }),
+        short_outcome: in_words(&outcomes, nothing_is_stored, |shards| {
+            format!("{} of {}", shards.len(), parts.len())
+        }),
     };
-    routed_write_failed(
-        error,
-        code,
-        &message,
-        RoutedWriteFailure { shards: outcomes },
-    )
+    routed_write_failed(error, code, &words, RoutedWriteFailure { shards: outcomes })
 }
 
 /// Whether clients send a call again that failed with `code`.
@@ -105,14 +105,18 @@ fn outcome_of(part: &Part) -> ShardWriteOutcome {
     told
 }
 
-fn in_words(outcomes: &[ShardWriteOutcome]) -> String {
+fn in_words(
+    outcomes: &[ShardWriteOutcome],
+    nothing_is_stored: bool,
+    name: impl Fn(&[u32]) -> String,
+) -> String {
+    if nothing_is_stored {
+        return "No shard has stored any of this write".into();
+    }
     let with = |outcome: Outcome, what: &str| {
-        let shards: Vec<_> = outcomes
-            .iter()
-            .filter(|it| it.outcome() == outcome)
-            .map(|it| it.shard.to_string())
-            .collect();
-        (!shards.is_empty()).then(|| format!("{what}: {}", shards.join(", ")))
+        let of_it = outcomes.iter().filter(|it| it.outcome() == outcome);
+        let shards: Vec<_> = of_it.map(|it| it.shard).collect();
+        (!shards.is_empty()).then(|| format!("{what}: {}", name(&shards)))
     };
     let lists = [
         with(Outcome::Stored, "shards that have stored their part"),

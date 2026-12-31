@@ -1,6 +1,7 @@
 //! Document write RPCs: plain and mapped ingest, deletion, and replacement.
 
 use crate::node::*;
+use crate::replication_wire::VECTORS_FOLLOW_METADATA;
 use crate::write_outcome::nothing_stored;
 
 /// What a call has added.
@@ -140,6 +141,9 @@ impl NodeServiceImpl {
             let keys = StreamKeys::from_metadata(request.metadata())?;
             if let Some(claimed) = replay {
                 self.require_document_tip(claimed)?;
+                if request.metadata().contains_key(VECTORS_FOLLOW_METADATA) {
+                    self.note_vectors_follow();
+                }
             }
             let mut inbound = request.into_inner();
             let mut source = IngestSource::Plain {

@@ -75,7 +75,8 @@ have the vectors ready before the first one: whatever a client does between its
 calls, the others wait for it.
 
 If a client is gone for good between its two calls, its documents go on waiting.
-Nothing removes them by itself. `Health` names the first of them
+Nothing removes them from the primary copy by itself. (A copy that takes over from a
+lost node is another matter: see below.) `Health` names the first of them
 (`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). On a
 shard that holds vectors, where they keep the others out, the metric
 `turbovec_shard_held_up_seconds` shows for how long, and the first write refused
@@ -90,6 +91,12 @@ after five minutes puts a line in the node's log. There are two ways on:
   all deleted rows, and a compaction removes them. On a shard that has no vector
   yet, leave out the rows of clients that are still there; the first vectors of
   such a client then get past the deleted ones.
+
+A node can also be lost between the two calls, and another copy of the shard takes over.
+That copy has no document that still waited for its vector, and it deletes the ones that
+the lost node was just sending to it, if their vectors did not come. `AddVectors` for
+such a row fails with `FAILED_PRECONDITION`. Send the document again, and then its
+vector with the new `first_row`.
 
 ## Protobuf-native ingest
 
@@ -140,7 +147,10 @@ before the deadline of the call, and its error says in a `RoutedWriteFailure`
 not known. `UNAVAILABLE`, `ABORTED` and `RESOURCE_EXHAUSTED` mean that no shard
 has stored any of it, so the same call can be sent again. After every other
 error, send again only the documents of the shards that have stored nothing.
-Look first for the ones of which it is not known.
+Look first for the ones of which it is not known. The error stays below the 8 KiB of
+headers that gRPC for Java takes by default. So with many shards it leaves out their
+messages, then their addresses, and with some hundred the whole `RoutedWriteFailure`;
+its text then says how many shards have stored their part.
 
 A write that ends with an error because its connection was lost can have been
 stored all the same: only the answer is missing. Sending the rows again adds them

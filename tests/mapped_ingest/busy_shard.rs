@@ -206,3 +206,31 @@ async fn a_shard_that_does_not_answer_is_named_before_the_caller_gives_up() {
     assert_eq!(told, [(0, Outcome::Stored), (1, Outcome::Unknown)]);
     assert_eq!(documents_of(&nodes[0]).await, 1);
 }
+
+/// The node stores documents while the others still come. So a part that breaks off after
+/// some of them is not one that stored nothing.
+#[tokio::test]
+async fn a_routed_part_that_breaks_off_in_the_middle_is_not_known() {
+    let (nodes, analysis) = routed_nodes().await;
+    let mut pair = RoutedPair::over(nodes.clone(), analysis).await;
+    let to_first =
+        |key: &Vec<u8>| pipestream_search::coordinator::stable_routing_hash(key) <= SPLIT;
+    let mut keys = (0..).map(|at: u64| format!("law.v1.Case/case-{at}").into_bytes());
+    let key = keys.find(to_first).unwrap();
+    let document = |document: Vec<u8>| RoutedIngestMappedRequest {
+        payload: Some(routed_ingest_mapped_request::Payload::Document(
+            RoutedMappedDocument {
+                stable_key: key.clone(),
+                document,
+            },
+        )),
+    };
+    let mut stream = vec![routed_bind(10, bind())];
+    stream.extend((0..600).map(|at| document(doc(at % 6).encode())));
+    stream.push(document(vec![0xff; 7]));
+    let broken = pair.client.routed_ingest_mapped(tokio_stream::iter(stream));
+    let error = broken.await.unwrap_err();
+    let told = routed_write_failure(&error).unwrap().shards;
+    assert_eq!(told[0].outcome(), Outcome::Unknown, "{error:?}");
+    assert!(documents_of(&nodes[0]).await > 0);
+}
