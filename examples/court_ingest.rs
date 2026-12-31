@@ -451,21 +451,6 @@ fn document(chunk: Chunk, spec: &AnalysisSpec, columns: &Columns) -> AddDocument
     );
     let (facets, integers, timestamps) = cluster_columns(&columns.cluster_meta, chunk.cluster_id);
     AddDocumentsRequest {
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        nlp_materialization: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
-        map_numerics: Vec::new(),
-        map_facets: Vec::new(),
-        numerics: Vec::new(),
         facets,
         text: chunk.text,
         analysis: Some(spec.clone()),
@@ -478,14 +463,7 @@ fn document(chunk: Chunk, spec: &AnalysisSpec, columns: &Columns) -> AddDocument
         fields,
         integers,
         timestamps,
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     }
 }
 

@@ -60,7 +60,10 @@ impl StreamRun<'_> {
             }
         };
         let rows = match std::mem::replace(&mut self.collector, empty) {
-            StreamCollector::Rows(rows) => {
+            StreamCollector::Rows(mut rows) => {
+                // No floor counted these, so none of a lost shard's stay.
+                let mut extras = rows.take_opportunistic();
+                extras.retain(|(shard, _)| lost[*shard as usize].is_none());
                 let all = rows.finish()?;
                 for HeldRow { hit, identity } in &all {
                     keep(hit.shard, hit.vector_id, identity.as_deref());
@@ -68,6 +71,11 @@ impl StreamRun<'_> {
                 result.shards = all.iter().map(|row| row.hit.shard).collect();
                 let rows = all.iter().map(|row| row.hit).collect();
                 result.hits = all.into_iter().map(streamed_hit).collect();
+                result.opportunistic = crate::coordinator::opportunistic::beside(
+                    &result.hits,
+                    self.query.k,
+                    extras.into_iter().map(|(_, hit)| hit),
+                );
                 rows
             }
             StreamCollector::Parents(parents) => {
@@ -124,7 +132,11 @@ impl StreamRun<'_> {
         Resolved { result, kept }: Resolved,
     ) -> StreamRunResult {
         self.fanout.hand_over_held();
-        let shared_floor = self.shared_floor();
+        // Not `shared_floor()`: a seeded cap is proven before the run gets
+        // here (k rows at or over it), so only the last shared cutoff can
+        // leave the answer short. Taking the max with the cap again would
+        // count a proven answer as short.
+        let shared_floor = self.completion.last_floor;
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);
         let short = above.count() < self.query.k as usize;
@@ -141,6 +153,7 @@ fn streamed_hit(HeldRow { hit, identity }: HeldRow) -> ScoredHit {
         parent_id: 0,
         identity: identity.map(|identity| *identity),
         rerank_candidate: None,
+        ..Default::default()
     }
 }
 
@@ -181,12 +194,12 @@ impl HitExchange<'_> {
 impl StreamCompletion {
     /// Tell the request what each asked shard did: answered its scan in
     /// full, or was left out with `kept` of its rows still in the answer.
-    /// A shared floor or a seeded cap proves that k rows score above it, so
-    /// an answer `short` of k such rows after rows that raised it were set
-    /// aside is short because of them: a graph walk of the replica may miss
-    /// a row its primary had found. The place may stay empty, or go to a row
-    /// below the floor that a shard had sent before the floor reached it,
-    /// while the floor pruned better ones.
+    /// A shared floor proves that k rows score above it, so an answer `short`
+    /// of k such rows after rows that raised it were set aside is short
+    /// because of them: a graph walk of the replica may miss a row its
+    /// primary had found. The place may stay empty, or go to a row below the
+    /// floor that a shard had sent before the floor reached it, while the
+    /// floor pruned better ones.
     pub(super) fn report(
         &self,
         coordinator: &CoordinatorServiceImpl,

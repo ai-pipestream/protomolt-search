@@ -68,6 +68,7 @@ pub mod metrics;
 pub mod node;
 #[cfg(feature = "net")]
 pub mod node_agent;
+pub mod open_files;
 pub mod pb;
 pub mod phrases;
 pub mod placement;
@@ -104,6 +105,7 @@ pub mod visibility;
 pub mod vocab;
 pub mod wal;
 mod write_calls;
+pub mod write_outcome;
 
 // Implementation modules exposed for integration tests.
 #[doc(hidden)]

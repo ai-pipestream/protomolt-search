@@ -78,9 +78,8 @@ async fn kept_shard(dir: &Path, first: u64, years: [i64; 2], columns: &[&str]) -
         DIM as u32,
         crate::harness::TEST_MODEL,
     );
-    link.add_vectors(tokio_stream::iter([vectors]))
-        .await
-        .unwrap();
+    let vectors = crate::harness::beside(&link, tokio_stream::iter([vectors])).await;
+    link.add_vectors(vectors).await.unwrap();
     link
 }
 

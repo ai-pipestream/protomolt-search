@@ -64,36 +64,8 @@ struct Fixture {
 /// A document request with its text and every other field empty.
 fn text_only(text: String) -> AddDocumentsRequest {
     AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
-        map_numerics: Vec::new(),
-        map_facets: Vec::new(),
-        numerics: Vec::new(),
-        facets: Vec::new(),
         text,
-        analysis: None,
-        lineage: None,
-        fields: Vec::new(),
-        integers: Vec::new(),
-        timestamps: Vec::new(),
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -138,7 +110,9 @@ async fn start_fixture() -> Fixture {
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
         addrs.push(addr);
         handles.push(handle);
     }

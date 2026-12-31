@@ -50,10 +50,13 @@ async fn ingest_keyed(
             dim: DIM as u32,
             source_spans: vec![span(i)],
             embedding_model: TEST_MODEL.into(),
+            first_row: None,
         })
         .collect();
     let stream = tokio_stream::iter(batches);
-    client.add_vectors(keyed(stream, rows)).await.unwrap();
+    pipestream_search::harness::add_vectors(client, keyed(stream, rows))
+        .await
+        .unwrap();
 }
 
 /// The live reshard tail sends each logged row to its child with that

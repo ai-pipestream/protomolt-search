@@ -22,6 +22,8 @@ mod append;
 mod batch;
 mod binding;
 mod child_tail;
+#[cfg(test)]
+pub(crate) mod cut_off_round_tests;
 mod cutover;
 #[cfg(test)]
 mod half_row_tests;
@@ -401,5 +403,6 @@ fn vector_row(
             .into_iter()
             .collect(),
         embedding_model: String::new(),
+        first_row: None,
     }
 }

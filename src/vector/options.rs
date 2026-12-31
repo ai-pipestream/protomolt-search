@@ -97,6 +97,18 @@ impl Default for FloorPruneSpec {
 }
 
 impl FloorPruneSpec {
+    /// Whether a request's floor controls turn pruning on: `floor_prune =
+    /// true`, or a greediness or a clamp with `floor_prune` absent. Every
+    /// layer asks this, so the two spellings prune alike.
+    pub fn asked(
+        floor_prune: Option<bool>,
+        greediness: Option<u32>,
+        clamp_min: Option<u32>,
+    ) -> bool {
+        let tuned = greediness.is_some() || clamp_min.is_some();
+        floor_prune == Some(true) || (floor_prune.is_none() && tuned)
+    }
+
     pub const OFF: Self = Self {
         enabled: false,
         floor_k: 0,
@@ -197,9 +209,31 @@ pub struct VectorSearchOptions<'a> {
     /// deterministic rows and never counted in a local floor. Requires
     /// enabled floor pruning; `Some(0)` is refused.
     pub opportunistic_hops: Option<usize>,
+    /// Trial: the candidates a graph walk asks for in place of
+    /// `max(k, candidate_depth)`; it still returns at most `k` rows.
+    pub beam: Option<usize>,
+    /// How many of the best rows the reader of a stream keeps. A stream may
+    /// leave out a row that scores under this many others it has scored for
+    /// the same query; it sends a row that ties. A provider that does not
+    /// keep track sends every row.
+    pub top_rows: Option<usize>,
     /// Select by staged top-k on a provider that advertises
     /// `VectorCapability::StagedTopK`; ignored by every other provider.
     pub staged: bool,
+    /// Trial: a streamed graph walk under enabled floor pruning first runs
+    /// a beam sized to this shard's share of the answer, sends it, and only
+    /// then widens to `candidate_depth` with the live floor pruning the
+    /// walk. Ignored by every other search.
+    pub share_first: Option<ShareFirst>,
+}
+
+/// The share-sized first beam of a streamed walk:
+/// `k·p + lambda·sqrt(k·p·(1−p)) + spare·sqrt(rows)`, with `k` and `p` from
+/// the request's [`FloorPruneSpec`] and `rows` the rows the walk can reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShareFirst {
+    pub lambda: f32,
+    pub spare: f32,
 }
 
 impl<'a> VectorSearchOptions<'a> {
@@ -250,6 +284,11 @@ impl<'a> VectorSearchOptions<'a> {
         self
     }
 
+    pub fn with_top_rows(mut self, rows: usize) -> Self {
+        self.top_rows = Some(rows);
+        self
+    }
+
     pub fn with_filter_routing(mut self, routing: FilterRouting) -> Self {
         self.filter_routing = routing;
         self
@@ -267,6 +306,11 @@ impl<'a> VectorSearchOptions<'a> {
 
     pub fn with_patience(mut self, patience: PatienceSpec) -> Self {
         self.patience = Some(patience);
+        self
+    }
+
+    pub fn with_share_first(mut self, share_first: ShareFirst) -> Self {
+        self.share_first = Some(share_first);
         self
     }
 

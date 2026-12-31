@@ -42,7 +42,9 @@ async fn write_vector(shard: &mut Client, key: &[u8]) {
     request
         .metadata_mut()
         .insert_bin(STABLE_KEYS_METADATA, keys);
-    shard.add_vectors(request).await.unwrap();
+    pipestream_search::harness::add_vectors(shard, request)
+        .await
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

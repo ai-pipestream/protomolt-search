@@ -13,6 +13,7 @@ use super::{resolve_gen, split_stable_logs_with, SplitRequest, StableReshardOutp
 use crate::analyzer::{analyze_batch_streams, body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
+    StatesHealth,
 };
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
@@ -103,6 +104,7 @@ impl Source {
         let document = AddDocumentsRequest {
             text,
             analysis: Some(body_spec()),
+            open_from: self.client.health_now().await.waits_for_vector,
             ..Default::default()
         };
         let document = keyed(document, row);
@@ -116,7 +118,8 @@ impl Source {
             embedding_model: crate::harness::TEST_MODEL.into(),
             ..Default::default()
         };
-        self.client.add_vectors(keyed(vector, row)).await.unwrap();
+        let vector = crate::harness::beside(&self.client, keyed(vector, row)).await;
+        self.client.add_vectors(vector).await.unwrap();
     }
 
     /// Write `rows`, each a document and its vector, and have them on disk.

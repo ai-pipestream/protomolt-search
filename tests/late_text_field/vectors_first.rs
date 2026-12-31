@@ -48,7 +48,8 @@ async fn write(shard: &mut Client, at: usize, with_document: bool) {
         pipestream_search::harness::TEST_MODEL,
     );
     let vectors = tokio_stream::iter([vector]);
-    shard.add_vectors(vectors).await.unwrap();
+    let added = pipestream_search::harness::add_vectors(shard, vectors).await;
+    added.unwrap();
 }
 
 /// The rows from `from` on, and a flush after each group of them that has a

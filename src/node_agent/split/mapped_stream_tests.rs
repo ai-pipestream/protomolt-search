@@ -44,7 +44,7 @@ fn article() -> Vec<u8> {
 }
 
 /// The mapping and one row.
-fn mapped_row() -> [IngestMappedRequest; 2] {
+pub(super) fn mapped_row() -> [IngestMappedRequest; 2] {
     let descriptor_set = article();
     let plan = crate::mapping::derive_plan(&descriptor_set, MESSAGE).unwrap();
     let bind = MappedBind {

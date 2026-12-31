@@ -42,6 +42,7 @@
 mod anew;
 mod append;
 mod bucket;
+mod calls;
 mod crc;
 #[cfg(test)]
 pub(crate) mod faults;
@@ -66,6 +67,7 @@ mod tests;
 pub(crate) use anew::Anew;
 #[cfg(test)]
 pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
+pub(crate) use calls::{CallRows, Known, WriteCalls};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};

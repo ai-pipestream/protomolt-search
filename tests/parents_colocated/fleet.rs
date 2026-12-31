@@ -103,14 +103,16 @@ impl Shard {
             ..Default::default()
         };
         let id = append_doc(&mut self.client, doc, routed.then(|| opinion_key(p))).await;
-        self.client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &self.client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 chunk_vector(row),
                 DIM as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
         id
     }
 }

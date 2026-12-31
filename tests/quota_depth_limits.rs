@@ -77,8 +77,7 @@ async fn setup_fixture() -> Fixture {
         .await
         .unwrap();
     drop(vec_tx);
-    client
-        .add_vectors(ReceiverStream::new(vec_rx))
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vec_rx))
         .await
         .unwrap();
     let coord = CoordinatorServiceImpl::new(vec![addr])

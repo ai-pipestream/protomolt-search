@@ -254,8 +254,7 @@ fn of_two_relays_with_silent_children_the_one_with_more_left_is_in_the_answer() 
 
 /// Shard 1 is silent in both copies of its relay, and shard 2 only at the relay that is
 /// asked first. The other copies are asked for what they have, not for a whole answer
-/// first, so there is one wait at each copy and no more. Some searches ask the relay for
-/// its state and then scan it, and wait for shard 2 both times in their first run.
+/// first, so there is one wait at each copy and no more.
 #[test]
 fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay() {
     let ways = [(false, false), (false, true), (true, false), (true, true)];
@@ -283,12 +282,38 @@ fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay
         let waited = began.elapsed();
         let without_it = (0..4).chain(8..20).collect::<Vec<u64>>();
         assert_eq!(answer, (without_it, (4, 1)), "{case}");
-        let asks_first = match by {
-            By::Vector | By::Both => !heard,
-            By::Words => stream && heard,
-            By::Cascade | By::Listing => false,
+        // A hybrid's first question goes to both copies at once. The one that is well
+        // answers it, and nobody learns that the other is silent.
+        let waits = if matches!(by, By::Both) && !heard {
+            12
+        } else {
+            9
         };
-        let waits = if asks_first { 12 } else { 9 };
         assert!(waited < shard_timeout * waits / 4, "{case}: {waited:?}");
+    });
+}
+
+/// Each of two relays has a silent child, and neither has a copy. Both say so at the same
+/// time, and a search that takes what one says and not the other waits for that again.
+#[test]
+fn two_relays_that_wait_for_a_silent_child_are_waited_for_together() {
+    let cells = SEARCHES.map(|by| [false, true].map(|stream| (by, stream)));
+    each_by_its_own_clock(cells.as_flattened(), |(by, stream)| async move {
+        let case = format!("{by:?}, stream {stream}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false).with_replicas(vec![None, None]);
+        by.ask(&over, &fleet.vectors).await.expect(&case);
+        fleet.copies[0][1].freeze();
+        fleet.copies[0][2].freeze();
+        let began = tokio::time::Instant::now();
+        let answer = by.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_them = (0..4).chain(12..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_them, (3, 2)), "{case}");
+        assert!(waited < shard_timeout, "{case}: {waited:?}");
     });
 }

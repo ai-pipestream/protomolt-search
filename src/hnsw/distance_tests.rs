@@ -196,6 +196,33 @@ fn score_nodes_matches_single_row_dot_across_lengths_and_list_sizes() {
     }
 }
 
+/// The first part of a query scores against the same part of each row, not
+/// against the rest of the row or the row after it.
+#[test]
+fn a_shorter_query_scores_the_same_part_of_every_row() {
+    const ROWS: usize = 9;
+    for d in [1usize, 5, 16, 33, 64, 70, 128, 256] {
+        let (query, _) = rows(0x4A1F_0000 + d as u64, d);
+        let (table, _) = rows(0x4A1F_8000 + d as u64, d * ROWS);
+        let nodes: Vec<u32> = (0..ROWS as u32).rev().collect();
+        for part in [1, d / 3, d / 2, d - 1]
+            .into_iter()
+            .filter(|part| *part > 0)
+        {
+            for kernel in Kernel::available() {
+                let mut got = [f32::NAN; ROWS];
+                kernel.score_nodes(&query[..part], &table, d, &nodes, 0, &mut got);
+                for (got, &node) in got.iter().zip(&nodes) {
+                    let row = &table[node as usize * d..][..part];
+                    let want = kernel.dot(&query[..part], row);
+                    let case = format!("{} {part} of {d}", kernel.name());
+                    assert_eq!(got.to_bits(), want.to_bits(), "{case}, row {node}");
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn subnormal_products_stay_within_kernel_row_slack_and_simd_score_floor() {
     let d = 64usize;

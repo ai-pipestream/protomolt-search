@@ -9,7 +9,7 @@
 use crate::pb::wal::{LoggedAddDocuments, LoggedAddVectors};
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 
-use super::batch::{Held, Piece, Run, MAX_STREAM_ROWS};
+use super::batch::{Piece, Run, MAX_STREAM_ROWS};
 use super::sync::ReplicaWriter;
 use super::{from_source_model, to_replica, vector_row};
 use crate::replication_wire::{
@@ -127,25 +127,27 @@ impl ReplicaWriter {
     }
 
     /// Hold an admitted vector piece, joining the held vector run when it
-    /// fits and sending whatever is held first when it does not. The first
-    /// row that has no document starts a run of its own: a document opens a
-    /// new row, so none comes for a row that is already there.
+    /// fits and sending whatever is held first when it does not. The first row that
+    /// has no document starts a run of its own: a document opens a new row, so none
+    /// comes for a row that is already there.
     async fn hold_vectors(
         &mut self,
         first_id: u64,
         mut piece: Piece<AddVectorsRequest>,
     ) -> Result<(), String> {
-        let without_document = self.document_tip();
-        if let Held::Vectors(run) = &mut self.held {
-            if first_id != without_document {
-                match run.extend(piece) {
-                    None => return Ok(()),
-                    Some(refused) => piece = refused,
-                }
+        let opens_a_row = first_id == self.document_tip();
+        if let Some(run) = &mut self.held.vectors {
+            let refused = match opens_a_row {
+                true => Some(piece),
+                false => run.extend(piece),
+            };
+            match refused {
+                None => return Ok(()),
+                Some(refused) => piece = refused,
             }
+            self.send_held().await?;
         }
-        self.send_held().await?;
-        self.held = Held::Vectors(Run::of(first_id, piece));
+        self.held.vectors = Some(Run::of(first_id, piece));
         Ok(())
     }
 
@@ -183,7 +185,8 @@ impl ReplicaWriter {
         if add.first_id > tip && add.first_id == self.vector_tip() {
             // It opens a row behind vectors alone. One segment takes them
             // together with this row, so nothing is sealed before them.
-            self.send().await?;
+            self.send_documents().await?;
+            self.send_vectors().await?;
             tip = add.first_id;
         }
         // Also for one that is already there: an earlier attempt may have
@@ -209,14 +212,14 @@ impl ReplicaWriter {
         first_id: u64,
         mut piece: Piece<AddDocumentsRequest>,
     ) -> Result<(), String> {
-        if let Held::Documents(run) = &mut self.held {
+        if let Some(run) = &mut self.held.documents {
             match run.extend(piece) {
                 None => return Ok(()),
                 Some(refused) => piece = refused,
             }
+            self.send_held().await?;
         }
-        self.send_held().await?;
-        self.held = Held::Documents(Run::of(first_id, piece));
+        self.held.documents = Some(Run::of(first_id, piece));
         Ok(())
     }
 
@@ -230,43 +233,45 @@ impl ReplicaWriter {
         self.target.slot_offset + self.target.num_vectors
     }
 
-    /// Send the held run. No segment takes a document before a row that ends
-    /// the tail with a vector alone, so when the run starts with the first
-    /// such row, the replica seals its documents before it gets the run.
+    /// Send what is held. No segment takes a document before a row that ends
+    /// the tail with a vector alone, so when the vectors start with the first
+    /// such row, the replica seals its documents before it gets them.
     pub(super) async fn send_held(&mut self) -> Result<(), String> {
-        if let Held::Vectors(run) = &self.held {
+        self.send_documents().await?;
+        if let Some(run) = &self.held.vectors {
             if self.unsealed_documents && run.first_id == self.document_tip() {
                 self.flush().await?;
             }
         }
-        self.send().await
+        self.send_vectors().await
     }
 
-    /// Send the held run as one stream and hold the replica to the ids
-    /// and row count the run was admitted under.
-    async fn send(&mut self) -> Result<(), String> {
-        match std::mem::replace(&mut self.held, Held::Nothing) {
-            Held::Nothing => Ok(()),
-            Held::Documents(run) => {
-                let mut request = keyed_stream(run.requests, &run.keys, self.turn)?;
-                request.metadata_mut().insert_bin(
-                    WAL_REPLAY_METADATA,
-                    tonic::metadata::MetadataValue::from_bytes(&encode_replay_first_id(
-                        run.first_id,
-                    )),
-                );
-                self.add_documents(request, run.required, run.first_id, run.rows)
-                    .await
-            }
-            Held::Vectors(run) => {
-                let request = keyed_stream(run.requests, &run.keys, self.turn)?;
-                let response = self.add_vectors(request).await?;
-                if response.first_id != run.first_id || response.added != run.rows {
-                    return Err(DIFFERENT_VECTOR_IDS.to_string());
-                }
-                Ok(())
-            }
+    /// Send the held documents as one stream and hold the replica to the ids
+    /// and row count they were admitted under.
+    async fn send_documents(&mut self) -> Result<(), String> {
+        let Some(run) = self.held.documents.take() else {
+            return Ok(());
+        };
+        let mut request = keyed_stream(run.requests, &run.keys, self.turn)?;
+        request.metadata_mut().insert_bin(
+            WAL_REPLAY_METADATA,
+            tonic::metadata::MetadataValue::from_bytes(&encode_replay_first_id(run.first_id)),
+        );
+        self.add_documents(request, run.required, run.first_id, run.rows)
+            .await
+    }
+
+    /// [`Self::send_documents`] for the held vectors.
+    async fn send_vectors(&mut self) -> Result<(), String> {
+        let Some(run) = self.held.vectors.take() else {
+            return Ok(());
+        };
+        let request = keyed_stream(run.requests, &run.keys, self.turn)?;
+        let response = self.add_vectors(request).await?;
+        if response.first_id != run.first_id || response.added != run.rows {
+            return Err(DIFFERENT_VECTOR_IDS.to_string());
         }
+        Ok(())
     }
 
     /// Append documents and check the replica assigned `(first_id, rows)`

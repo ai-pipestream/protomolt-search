@@ -13,6 +13,7 @@ fn row_batch(rows: &[(u64, f32)]) -> StreamSearchBatch {
     StreamSearchBatch {
         hits: row_bytes(rows),
         identities: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -31,6 +32,7 @@ fn identified_batch(rows: &[(u64, f32, &[u8])]) -> StreamSearchBatch {
     StreamSearchBatch {
         hits: row_bytes(&scored),
         identities: rows.iter().map(|(_, _, key)| identity(key)).collect(),
+        ..Default::default()
     }
 }
 
@@ -49,6 +51,7 @@ fn parent_batch(rows: &[(u64, f32, u64)]) -> StreamSearchBatch {
     StreamSearchBatch {
         hits: parent_bytes(rows),
         identities: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -317,10 +320,12 @@ fn collectors_reject_the_other_wire_record_width() {
     let wide = StreamSearchBatch {
         hits: parent_bytes(&[(1, 2.0, 3)]),
         identities: Vec::new(),
+        ..Default::default()
     };
     let narrow = StreamSearchBatch {
         hits: row_bytes(&[(1, 2.0)]),
         identities: Vec::new(),
+        ..Default::default()
     };
     assert!(RowCollector::new(1, false).batch(0, wide).is_err());
     assert!(ParentCollector::new(1, false).batch(0, narrow, 1).is_err());
@@ -584,3 +589,6 @@ fn a_parent_collector_without_a_shard_ranks_its_parents_anew() {
         .collect();
     assert_eq!(ranked, vec![(100, 2), (200, 3)]);
 }
+
+#[path = "stream_run/opportunistic_batch_tests.rs"]
+mod opportunistic_batch;

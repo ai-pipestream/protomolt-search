@@ -11,15 +11,16 @@ use super::*;
 
 /// Add one row with this text and vector.
 pub(super) async fn one(node: &Arc<NodeServiceImpl>, text: &str, vector: Vec<f32>) {
+    let mut link = NodeLink::local(node.clone());
     let row = AddDocumentsRequest {
+        open_from: link.health_now().await.waits_for_vector,
         text: text.into(),
         analysis: Some(body_spec()),
         ..Default::default()
     };
-    let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter([row])).await.unwrap();
     let vectors = AddVectorsRequest::vectors_only(vector, DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
 }

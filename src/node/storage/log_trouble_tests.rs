@@ -7,6 +7,7 @@ use crate::node::storage::log_healing::look_after;
 use crate::pb::wal::wal_record::Op;
 use crate::pb::{AddVectorsRequest, LogState, LogTrouble};
 use crate::wal::faults::{self, Step};
+use crate::write_outcome::has_stored_nothing;
 
 #[path = "log_healing_tests.rs"]
 mod healing;
@@ -105,6 +106,7 @@ fn a_write_that_cannot_be_logged_is_refused_whole() {
             }
             let refusal = outcome.expect_err(name);
             assert_eq!(refusal.code(), tonic::Code::Unavailable, "{name}");
+            assert!(has_stored_nothing(&refusal), "{name}");
             assert!(
                 refusal
                     .message()

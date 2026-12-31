@@ -115,11 +115,7 @@ fn doc_op(id: u64) -> wal_record::Op {
             }],
             phrase_fingerprint: 0x1234_5678,
             phrase_field: "phrases".to_string(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
+            ..Default::default()
         }],
         stable_routing_keys: Vec::new(),
         source_references: Vec::new(),
@@ -225,6 +221,7 @@ fn invalid_vector_bindings_leave_no_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+mod calls;
 mod clocked;
 mod frames;
 mod identity;

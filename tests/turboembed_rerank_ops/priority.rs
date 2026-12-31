@@ -54,11 +54,14 @@ async fn node(
         .await
         .unwrap();
     let start = shard * 2 * DIM;
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-        vectors[start..start + 2 * DIM].to_vec(),
-        DIM as u32,
-        TEST_MODEL,
-    )]))
+    pipestream_search::harness::add_vectors(
+        &link,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
+            vectors[start..start + 2 * DIM].to_vec(),
+            DIM as u32,
+            TEST_MODEL,
+        )]),
+    )
     .await
     .unwrap();
     node

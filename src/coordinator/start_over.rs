@@ -1,6 +1,7 @@
 //! A search that starts over when a copy of a shard fails under it and
 //! the shard has another.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::time::Duration;
 
@@ -9,7 +10,9 @@ use tokio::time::Instant;
 use super::request_policy::RequestAsks;
 use super::request_scope::other_copies::OtherCopy;
 use super::*;
-use crate::query_status::{redact_issue, replica_may_answer, StatesOutcome};
+use crate::query_status::{
+    may_degrade, redact_issue, replica_may_answer, shard_reason, StatesOutcome,
+};
 
 impl CoordinatorServiceImpl {
     /// As [`Self::serve_request`], for a search whose calls read one copy of
@@ -23,6 +26,10 @@ impl CoordinatorServiceImpl {
     /// other copy, asked for all of them, lost one too, the search runs once more and
     /// takes the part of the one that has more. A run that a relay refused has ended
     /// before its scan.
+    ///
+    /// A shard that fails once the rows are merged can't be taken out of them. When it has
+    /// no copy left to try and the request takes a partial answer, the search runs once
+    /// more without it.
     ///
     /// The answer tells of it. When the last run fails too, the caller gets what
     /// the ones before had: their partial answer, or the first one's error, which
@@ -51,8 +58,18 @@ impl CoordinatorServiceImpl {
         let mut ended_by = answer.as_ref().err().cloned();
         let mut replicas = entered.replica_addrs.clone();
         let mut run = entered;
-        let (mut runs, mut too_busy) = (1, false);
-        while let Some((others, next)) = run.with_other_copies(ended_by.as_ref(), &replicas)? {
+        let (mut runs, mut busy_runs, mut relays) = (1, 0, BTreeMap::new());
+        let mut on = "";
+        loop {
+            let error = ended_by.as_ref();
+            let (others, next) = match run.with_other_copies(error, &replicas)? {
+                Some(next) => next,
+                None if busy_runs > 1 => break,
+                None => match run.without_late_losses(error, &mut relays)? {
+                    Some(next) => (Vec::new(), next),
+                    None => break,
+                },
+            };
             // A partial answer in hand has to reach the caller in time.
             let left = until.saturating_duration_since(Instant::now());
             let until = match &answer {
@@ -60,8 +77,12 @@ impl CoordinatorServiceImpl {
                 Err(_) => until,
             };
             let busy = |error: &Status| error.code() == tonic::Code::ResourceExhausted;
-            too_busy |= ended_by.as_ref().is_some_and(busy);
+            busy_runs += usize::from(error.is_some_and(busy));
             runs += 1;
+            on = match others[..] {
+                [] => "without the shard that failed",
+                _ => "on the shard's other copy",
+            };
             let work = Box::pin(body(next.clone()));
             let ended = next.answer_by(until, work).await;
             ended_by = ended.as_ref().err().cloned();
@@ -74,7 +95,7 @@ impl CoordinatorServiceImpl {
             // A search without an answer goes on as long as each run moves another shard
             // to its other copy: a run ends with the first shard that fails it, and says
             // nothing of the next one.
-            let goes_on = answer.is_err() && !too_busy;
+            let goes_on = answer.is_err() && busy_runs == 0;
             let again = |shard| match others.iter().find(|it| it.shard == shard) {
                 Some(moved) => moved.beside_a_part,
                 None => goes_on,
@@ -85,7 +106,7 @@ impl CoordinatorServiceImpl {
             run = next;
         }
         match (answer, ended_by) {
-            (Err(first), Some(last)) if runs > 1 => Err(no_run_answered(first, &last, runs)),
+            (Err(first), Some(last)) if runs > 1 => Err(no_run_answered(first, &last, runs, on)),
             (answer, _) => answer,
         }
     }
@@ -100,6 +121,9 @@ impl CoordinatorServiceImpl {
         replicas: &[Option<String>],
     ) -> Result<Option<(Vec<OtherCopy>, Self)>, Status> {
         let scope = self.entered()?;
+        if !self.may_start_over()? {
+            return Ok(None);
+        }
         // A run that went on without a shard has a partial answer, or refused a
         // column that perhaps only that shard knows.
         let went_on = match error {
@@ -108,13 +132,7 @@ impl CoordinatorServiceImpl {
         };
         let copy_failed = |error| replica_may_answer(error) && !is_stale_stats(error);
         let may_help = went_on || error.is_some_and(copy_failed) || scope.refused_beside_a_part();
-        // Rows that a client was shown are not taken back without a word: such
-        // a stream ends as its first run did.
-        let shown = self
-            .query_progress
-            .as_ref()
-            .is_some_and(|it| it.has_shown());
-        if !may_help || shown || Instant::now() >= scope.query_deadline() {
+        if !may_help {
             return Ok(None);
         }
         let Some(others) = scope.to_read_instead(replicas, !went_on) else {
@@ -131,6 +149,37 @@ impl CoordinatorServiceImpl {
         }
         second.request_scope = Some(Arc::new(scope.started_over(&others)));
         Ok(Some((others, second)))
+    }
+
+    /// Whether there is time for another run, and no row of this one was shown. Rows that
+    /// a client was shown are not taken back without a word: such a stream ends as its
+    /// first run did.
+    fn may_start_over(&self) -> Result<bool, Status> {
+        let progress = self.query_progress.as_ref();
+        let shown = progress.is_some_and(|it| it.has_shown());
+        Ok(!shown && Instant::now() < self.entered()?.query_deadline())
+    }
+
+    /// This request without the shards that failed it after its rows were merged, when
+    /// `error`, which ended the run, is one an answer may stand without. `relays` is of
+    /// [`RequestScope::lost_late`](super::request_scope::RequestScope::lost_late).
+    fn without_late_losses(
+        &self,
+        error: Option<&Status>,
+        relays: &mut BTreeMap<usize, u32>,
+    ) -> Result<Option<Self>, Status> {
+        let away = |error| replica_may_answer(error) && may_degrade(shard_reason(error));
+        if !error.is_some_and(away) || !self.may_start_over()? {
+            return Ok(None);
+        }
+        let scope = self.entered()?;
+        let Some(late) = scope.lost_late(relays) else {
+            return Ok(None);
+        };
+        let mut next = self.clone();
+        next.stats_cache = Arc::new(self.stats_cache.without(late.shards()));
+        next.request_scope = Some(Arc::new(scope.started_over_without(&late)));
+        Ok(Some(next))
     }
 
     /// The answer of a search that ran twice: the first run's, unless the second
@@ -180,11 +229,11 @@ impl CoordinatorServiceImpl {
 }
 
 /// The `first` run's error, which says too that the search started over, and how the
-/// `last` of the `runs` ended.
-fn no_run_answered(first: Status, last: &Status, runs: usize) -> Status {
+/// `last` of the `runs` ended, which read the shards as `on` tells.
+fn no_run_answered(first: Status, last: &Status, runs: usize, on: &str) -> Status {
     let again = match runs {
-        2 => "on the shard's other copy".to_string(),
-        _ => format!("{} times on other copies, the last time", runs - 1),
+        2 => on.to_string(),
+        _ => format!("{} times, the last time {on}", runs - 1),
     };
     let message = format!(
         "{}; the search started over {again}: {}",
@@ -195,5 +244,7 @@ fn no_run_answered(first: Status, last: &Status, runs: usize) -> Status {
     Status::with_details_and_metadata(first.code(), message, details, first.metadata().clone())
 }
 
+#[cfg(test)]
+mod late_loss_tests;
 #[cfg(test)]
 mod tests;

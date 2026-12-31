@@ -130,7 +130,7 @@ async fn wait_ready(addr: &str) {
 }
 
 async fn add_vectors(addr: &str, vectors: Vec<f32>) -> pipestream_search::pb::AddVectorsResponse {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     // Two batches, to exercise the streaming path.
     let half = vectors.len() / 2;
@@ -149,8 +149,7 @@ async fn add_vectors(addr: &str, vectors: Vec<f32>) -> pipestream_search::pb::Ad
     .await
     .unwrap();
     drop(tx);
-    client
-        .add_vectors(ReceiverStream::new(rx))
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()
@@ -392,13 +391,15 @@ async fn write_a_row_over_a_restart(dir: &Path, args: &[String], addr: &str) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let added = once_it_takes_writes(|| {
-        let mut client = client.clone();
+        let client = client.clone();
         let vectors = AddVectorsRequest::vectors_only(
             unit_vectors(1, DIM, 0x9C33_2000),
             0,
             "multiprocess-unit-vectors",
         );
-        async move { client.add_vectors(tokio_stream::iter([vectors])).await }
+        async move {
+            pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors])).await
+        }
     });
     let row = added.await.first_id;
     assert_eq!(row, 0);
@@ -564,6 +565,7 @@ async fn add_vectors_in_one_call(
 ) -> u64 {
     // The model the nodes of this file state (`node_args`).
     let request = AddVectorsRequest::vectors_only(vectors, 0, "multiprocess-unit-vectors");
-    let added = client.add_vectors(tokio_stream::iter([request])).await;
+    let added =
+        pipestream_search::harness::add_vectors(client, tokio_stream::iter([request])).await;
     added.unwrap().into_inner().first_id
 }

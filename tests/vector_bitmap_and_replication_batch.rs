@@ -1,7 +1,7 @@
 //! Two equivalences. A chunked scan under a word-packed bitmap allowlist
 //! is the scan under the same allowlist as one flag per row. A replica
-//! caught up through coalesced append streams holds, byte for byte, the log
-//! a record-at-a-time catch-up writes: keyed rows keep their key each, and
+//! caught up through coalesced append streams holds, byte for byte, the
+//! documents and the vectors a record-at-a-time catch-up writes: keyed rows keep their key each, and
 //! logged derived values replay without being derived again.
 
 mod common;
@@ -155,6 +155,7 @@ fn a_bitmap_batch_shares_passes_exactly_like_its_flags() {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             })
             .collect();
         let mut passes = Vec::new();
@@ -168,7 +169,7 @@ fn a_bitmap_batch_shares_passes_exactly_like_its_flags() {
         );
         let results: Vec<_> = results
             .into_iter()
-            .map(|(hits, stats)| (hits, timeless(stats)))
+            .map(|answer| (answer.hits, timeless(answer.stats)))
             .collect();
         (results, passes)
     };

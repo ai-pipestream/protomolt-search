@@ -1,7 +1,10 @@
 //! Mapped document ingestion under topology and write barriers.
 
-use super::written_shards::write_failed;
+use super::write_parts::{stored_by_all, Part};
 use super::*;
+use std::future::Future;
+use std::time::Duration;
+use tokio::time::Instant;
 
 impl CoordinatorServiceImpl {
     /// Read the opening `RoutedMappedBind` message naming the target collection
@@ -26,6 +29,20 @@ impl CoordinatorServiceImpl {
     pub async fn routed_ingest_mapped_bound<S>(
         &self,
         bind: crate::pb::RoutedMappedBind,
+        inbound: S,
+    ) -> Result<RoutedIngestMappedResponse, Status>
+    where
+        S: tokio_stream::Stream<Item = Result<RoutedIngestMappedRequest, Status>> + Unpin + Send,
+    {
+        self.routed_ingest_mapped_by(None, bind, inbound).await
+    }
+
+    /// [`Self::routed_ingest_mapped_bound`], waiting for the shards until `until` at the
+    /// latest ([`answers_by`]).
+    pub(crate) async fn routed_ingest_mapped_by<S>(
+        &self,
+        until: Option<Instant>,
+        bind: crate::pb::RoutedMappedBind,
         mut inbound: S,
     ) -> Result<RoutedIngestMappedResponse, Status>
     where
@@ -40,7 +57,7 @@ impl CoordinatorServiceImpl {
             None
         };
         if let Some(snapshot) = self.request_snapshot() {
-            return Box::pin(snapshot.routed_ingest_mapped_bound(bind, inbound)).await;
+            return Box::pin(snapshot.routed_ingest_mapped_by(until, bind, inbound)).await;
         }
         if bind.required_topology_generation == 0 {
             return Err(Status::invalid_argument(
@@ -71,7 +88,7 @@ impl CoordinatorServiceImpl {
         let batches = self
             .route_mapped_documents(&mapped_bind, placer.as_ref(), &mut inbound)
             .await?;
-        self.send_routed_batches(&shards, batches).await
+        self.send_routed_batches(&shards, batches, until).await
     }
 
     /// Route every document of the stream to its shard's batch, each batch
@@ -131,69 +148,79 @@ impl CoordinatorServiceImpl {
     }
 
     /// Send each non-empty batch to its shard, by name, and total the answers
-    /// in shard order.
+    /// in shard order. Each shard stores its part by itself, so the answers of all
+    /// are awaited, until `until` at the latest: the error says what each one has.
     async fn send_routed_batches(
         &self,
         shards: &[crate::pb::ShardIdentity],
         batches: Vec<Vec<crate::pb::IngestMappedRequest>>,
+        until: Option<Instant>,
     ) -> Result<RoutedIngestMappedResponse, Status> {
-        let mut tasks = tokio::task::JoinSet::new();
-        let is_alone = batches.iter().filter(|batch| !batch.is_empty()).count() == 1;
+        if until.is_some_and(|until| until <= Instant::now()) {
+            return Err(Status::deadline_exceeded(
+                "the time that the caller gave this write was over before any shard got its part",
+            ));
+        }
+        let mut calls = Vec::new();
+        let mut parts = Vec::new();
         for (shard, batch) in batches.into_iter().enumerate() {
             if batch.is_empty() {
                 continue;
             }
             let addr = self.node_addrs[shard].clone();
             let mut client = self.node_client(&addr)?;
-            let batch = crate::shard_name::meant_for(&shards[shard], tokio_stream::iter(batch));
-            tasks.spawn(async move {
-                let response = client
-                    .ingest_mapped(batch)
-                    .await
-                    .map_err(|error| part_failed(shard, &addr, error, is_alone))?
-                    .into_inner();
-                Ok::<_, Status>((shard, addr, response))
-            });
+            let name = shards[shard].clone();
+            parts.push((shard, addr));
+            calls.push(async move { super::sent_again::ingest(&mut client, &name, batch).await });
         }
-        let mut shards = Vec::new();
-        let mut added = 0u64;
-        let mut parents = 0u64;
-        while let Some(result) = tasks.join_next().await {
-            let (shard, addr, response) = result.map_err(|error| {
-                Status::internal(format!("routed ingest task failed: {error}"))
-            })??;
-            added = added.saturating_add(response.added);
-            parents = parents.saturating_add(response.parents);
-            shards.push(RoutedShardIngest {
-                shard: shard as u32,
-                addr,
-                added: response.added,
-                parents: response.parents,
-                first_id: response.first_id,
-            });
+        let mut tasks = tokio::task::JoinSet::new();
+        for (part, call) in calls.into_iter().enumerate() {
+            tasks.spawn(async move { (part, by(until, call).await) });
         }
-        shards.sort_by_key(|result| result.shard);
+        let mut answers: Vec<_> = parts.iter().map(|_| None).collect();
+        while let Some(ended) = tasks.join_next().await {
+            if let Ok((part, answer)) = ended {
+                answers[part] = Some(answer);
+            }
+        }
+        let answered = |((shard, addr), answer): (_, Option<_>)| Part {
+            shard,
+            addr,
+            answer: answer.unwrap_or_else(|| Err(Status::internal("routed ingest task failed"))),
+        };
+        let shards = stored_by_all(parts.into_iter().zip(answers).map(answered).collect())?;
         Ok(RoutedIngestMappedResponse {
-            added,
-            parents,
+            added: shards.iter().map(|shard| shard.added).sum(),
+            parents: shards.iter().map(|shard| shard.parents).sum(),
             served_topology_generation: self.topology_generation,
+            already_stored: shards.iter().map(|shard| shard.already_stored).sum(),
             shards,
         })
     }
 }
 
-/// `error` of the shard that a part of a routed write went to. A shard that took nothing says
-/// that the call can be sent again, which holds for the whole write only if that part
-/// `is_alone`: another shard can have stored its own.
-fn part_failed(shard: usize, addr: &str, error: Status, is_alone: bool) -> Status {
-    let error = write_failed(shard, addr, error);
-    if is_alone || error.code() != tonic::Code::Aborted {
-        return error;
-    }
-    Status::failed_precondition(format!(
-        "{}; other shards can have stored their part of this write",
-        error.message()
-    ))
+/// When a write that its caller gives up after `timeout` stops waiting for its shards, so
+/// that there is time left to say what each of them has.
+pub(crate) fn answers_by(timeout: Option<Duration>) -> Option<Instant> {
+    let timeout = timeout?;
+    let reserve = (timeout / 10).min(super::request_policy::ASSEMBLY_RESERVE);
+    Instant::now().checked_add(timeout - reserve)
+}
+
+/// The answer of `call`, if it comes before `until`.
+async fn by<T>(
+    until: Option<Instant>,
+    call: impl Future<Output = Result<T, Status>>,
+) -> Result<T, Status> {
+    let Some(until) = until else {
+        return call.await;
+    };
+    let answer = tokio::time::timeout_at(until, call).await;
+    answer.unwrap_or_else(|_| {
+        Err(Status::deadline_exceeded(
+            "the shard has not answered within the time that the caller gave this write",
+        ))
+    })
 }
 
 /// Refuse a routed bind whose embedding no shard would accept, before any
@@ -209,22 +236,4 @@ fn check_routed_embedding(bind: &crate::pb::MappedBind) -> Result<(), Status> {
     let derived = derived.ok_or_else(|| Status::internal("the plan derived no vector binding"))?;
     crate::mapped_vector::bind(derived, bind.vector_embedding.as_ref())?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tonic::Code;
-
-    #[test]
-    fn only_a_write_to_one_shard_can_be_sent_again() {
-        let busy = || Status::aborted("it takes one stream at a time");
-        let of_one = part_failed(1, "node", busy(), true);
-        assert_eq!(of_one.code(), Code::Aborted);
-        let of_many = part_failed(1, "node", busy(), false);
-        assert_eq!(of_many.code(), Code::FailedPrecondition);
-        assert!(of_many.message().contains("shard 1 (node)"), "{of_many}");
-        let down = part_failed(1, "node", Status::unavailable("down"), false);
-        assert_eq!(down.code(), Code::Unavailable);
-    }
 }

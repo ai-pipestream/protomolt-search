@@ -102,7 +102,9 @@ pub(super) async fn add(addr: &str, documents: Vec<AddDocumentsRequest>, vectors
         pipestream_search::harness::TEST_MODEL,
     );
     let vectors = tokio_stream::iter([vectors]);
-    client.add_vectors(vectors).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, vectors)
+        .await
+        .unwrap();
 }
 
 pub(super) async fn compact(addr: &str) {

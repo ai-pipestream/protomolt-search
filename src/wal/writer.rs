@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::bucket::BucketWriter;
+use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::frames::scan_records;
 use super::kept::{remove_note, reserve_note, KeptRows, Noted};
@@ -21,6 +22,7 @@ use super::recover::cut_to_durable_point;
 use super::sources;
 use super::stage::Touched;
 use super::trouble::Trouble;
+use crate::pb::wal::LoggedWriteCall;
 use crate::vector::VectorBackendConfig;
 
 /// How long a first-open waits for a concurrent creator's manifest to
@@ -116,6 +118,10 @@ fn resume_at_durable_point(
     };
     let mut writer = WalWriter::resume(gen, manifest)?;
     writer.fence = ledger.retiring(recovery.tombstones);
+    writer.calls = match kept.as_mut() {
+        Some(kept) => kept.take_calls(),
+        None => recovery.calls,
+    };
     writer.hold_kept(kept);
     Ok(writer)
 }
@@ -155,6 +161,10 @@ pub struct WalWriter {
     /// How the vectors of the log are stored, while the manifest can't say it.
     pub(super) owed_state: Option<(u32, VectorBackendConfig)>,
     pub(super) trouble: Arc<Trouble>,
+    /// The write calls whose rows are here, those of the kept records included.
+    pub(super) calls: WriteCalls,
+    /// What goes in front of the next row.
+    pub(super) next_call: Option<LoggedWriteCall>,
 }
 
 impl WalWriter {
@@ -200,6 +210,8 @@ impl WalWriter {
             owes_cut: false,
             owed_state: None,
             trouble: Arc::default(),
+            calls: WriteCalls::default(),
+            next_call: None,
         })
     }
 
@@ -269,6 +281,8 @@ impl WalWriter {
                         owes_cut: false,
                         owed_state: None,
                         trouble: Arc::default(),
+                        calls: WriteCalls::default(),
+                        next_call: None,
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
@@ -338,6 +352,8 @@ impl WalWriter {
             owes_cut: false,
             owed_state: None,
             trouble: Arc::default(),
+            calls: WriteCalls::default(),
+            next_call: None,
         })
     }
 

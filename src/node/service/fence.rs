@@ -7,7 +7,11 @@ use super::grants::WriteGrants;
 use super::hand_over::HandsOver;
 use crate::node::*;
 use crate::replication_wire::{FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA};
+use crate::wal::CallRows;
+use crate::write_outcome::nothing_stored;
 
+#[path = "fence_leads.rs"]
+mod leads;
 #[path = "fence_of_closed.rs"]
 mod of_closed;
 
@@ -281,30 +285,6 @@ impl NodeServiceImpl {
         took_rows
     }
 
-    /// This is the primary copy, and clients write to it. A record of another
-    /// log that is being applied is in the shard before this returns; any that
-    /// comes after is refused. Whether the shard did not lead before.
-    pub fn lead(&self) -> bool {
-        self.lead_holding().is_some()
-    }
-
-    /// [`Self::lead`], with what the shard held as it began to lead: its vector
-    /// slots, document slots and deleted rows, as its health counts them. `None`
-    /// when it led already.
-    pub fn lead_holding(&self) -> Option<(u64, u64, u64)> {
-        if matches!(self.ingest_fence.borrow().role, Role::Leads(_)) {
-            return None;
-        }
-        let guard = self.write_awaited();
-        let (vectors, documents) = guard.vector_and_document_slots();
-        let held = (vectors, documents, guard.deleted_with_the_log());
-        self.ingest_fence.send_modify(|fences| {
-            fences.role = Role::Leads(next_turn());
-            fences.primary_addr = None;
-        });
-        Some(held)
-    }
-
     /// Refuse a call of a catch-up whose turn is not the shard's now. Any other
     /// call passes.
     pub(in crate::node) fn check_replay_turn(&self, brings: Brings) -> Result<(), Status> {
@@ -508,7 +488,8 @@ impl NodeServiceImpl {
         &self,
         served: impl std::future::Future<Output = Result<T, Status>>,
     ) -> Result<T, Status> {
-        self.check_fence_for(self.stream_brings)?;
+        self.check_fence_for(self.stream_brings)
+            .map_err(nothing_stored)?;
         let answer = tokio::select! {
             biased;
             refused = self.end_of_stream() => Err(refused),
@@ -576,8 +557,12 @@ impl NodeServiceImpl {
                 "another ingest stream is active on this shard, which has taken nothing of this one",
             ));
         }
-        let claimed = IngestGuard(self.ingest_busy.clone());
+        let mut claimed = IngestGuard {
+            busy: self.ingest_busy.clone(),
+            stored: CallRows::default(),
+        };
         self.check_fence_for(brings)?;
+        claimed.stored = self.rows_of_earlier_tries()?;
         Ok(claimed)
     }
 }

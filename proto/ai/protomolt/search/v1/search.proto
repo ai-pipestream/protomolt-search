@@ -92,6 +92,11 @@ service NodeService {
   // its config entry) in turbovec's atomic .tv format. A restarted node
   // with the same config comes back with all ingested vectors. On a shard
   // with no persistence path configured this is a no-op (`written=false`).
+  //
+  // Documents that wait for their vectors are FAILED_PRECONDITION on a shard
+  // that holds vectors: the next AddVectors call brings them. On a shard that
+  // has held none they are sealed as they are, and it takes no vector from
+  // then on.
   rpc Flush(FlushRequest) returns (FlushResponse);
 
   // Installs a centrally built shard image (the atomic .tv index plus its
@@ -179,7 +184,10 @@ service NodeService {
   // Doc ids are SERVER-ASSIGNED and share the shard's positional id space
   // with ingested vectors: the next id is max(vectors, documents) so the
   // vector side can later attach the same id. Global id = slot_offset +
-  // local id, as everywhere else.
+  // local id, as everywhere else. The AddVectors call that brings the vectors
+  // names the first of these rows (AddDocumentsResponse.first_row). Until it
+  // does, a shard that holds vectors takes no other rows, so IngestMapped,
+  // which brings both parts in one call, is the way for writers side by side.
   //
   // Fails UNAVAILABLE when the shard has no analysis sidecar configured,
   // INVALID_ARGUMENT on empty or oversized text.
@@ -187,6 +195,9 @@ service NodeService {
 
   // Idempotently hides immutable rows from every read path. IDs are global
   // and must belong to this shard. The overlay becomes durable at Flush.
+  // Documents whose vectors never came (HealthResponse.waits_for_vector) hold
+  // the shard's next rows up. Once all that one AddDocuments call brought
+  // are deleted, it goes on.
   rpc DeleteDocuments(DeleteDocumentsRequest) returns (DeleteDocumentsResponse);
 
   // Atomically retires old rows for replacements that have already been
@@ -1547,8 +1558,9 @@ message HealthResponse {
   SealedRows sealed_rows = 30;
   // The last rows of the shard, when they lack a part that can still come.
   // A copy or a split of the shard waits for it. Each parallel append leaves
-  // some for a moment; rows that stay here were given up by their client, and
-  // a Flush call seals them without their vectors. Unset on a relay.
+  // some for a moment; rows that stay here were given up by their client.
+  // AddVectors takes the vectors that are missing from anybody who names the
+  // rows. Unset on a relay.
   OpenRows open_rows = 31;
   // The log that a compaction made the live one from. Unset for a log that
   // starts in any other way.
@@ -1573,6 +1585,16 @@ message HealthResponse {
   // before its node took the shard over. A copy that stands in one of them, not
   // past that clock, has no row that this shard lacks.
   repeated LogEnd wal_took_in = 36;
+  // The first document that has no vector, for an AddVectors call that brings
+  // it when nobody has the answer to the AddDocuments call any more
+  // (AddVectorsRequest.first_row). Unset when each document has one, on a
+  // relay, and while rows are on their way back from the log.
+  RowRef waits_for_vector = 38;
+  // Since when that document is the first that waits, in milliseconds of Unix
+  // time, as this process has seen it. A client that is between its two calls
+  // is there for a moment. A shard that holds vectors takes no other rows until
+  // AddVectors brings what is missing, or DeleteDocuments gives those rows up.
+  optional uint64 waits_since_unix_ms = 39;
   // The first log of the shard: the identity of the one that it began with when
   // it had no row. A compaction and a restart leave it as it is, and a copy
   // names that of the shard whose rows it has. So a shard that names another
@@ -1851,6 +1873,13 @@ message StartShardSearch {
   // returned rows. Absent = none. Requires `floor_prune = true`; a NaN or
   // infinite value is refused.
   optional float prune_floor = 25;
+  // How many more candidates each layer-0 walk may expand after its
+  // deterministic end, looking for rows the pruning skipped. What it finds
+  // is tagged `opportunistic` and reported apart. Absent = none. Requires
+  // `floor_prune = true`; 0 is refused, and so are `collapse_parents`,
+  // `exact_fp32_scan` and `include_rerank_candidate`, which do not carry
+  // the tag.
+  optional uint32 max_opportunistic_hops = 27;
   // When true, each returned ScoredHit carries inline stored text, lineage,
   // and stored sentence spans so Stage-2 reranking and highlighting run in a
   // single retrieval pass without a follow-up GetDocuments RPC (#105).
@@ -1874,6 +1903,13 @@ message StartShardSearch {
   repeated string left_out = 28;
   // As `StartStreamSearch.allow_partial_results`.
   bool allow_partial_results = 22;
+  // A `SearchShardDone.rows_version` this shard gave before. The answer then
+  // names the rows that have gone since (`rows_retired`). Empty asks nothing.
+  bytes rows_since = 26;
+  // The candidates this shard's graph walk asks for in place of k, from
+  // SearchRequest.shard_beam_multiple. The shard returns at most the rows of
+  // its final beam, this many plus the index's spare, and never more than k.
+  optional uint32 shard_beam = 40;
   // As `StartStreamSearch.caller_timeout_ms`.
   optional uint32 caller_timeout_ms = 41;
   // Read the rows the shard held when it gave this, whatever was added or
@@ -1944,10 +1980,40 @@ message SearchShardDone {
   // Names the shard copy that answered and the state of its rows, read
   // under the scan's own lock. Two answers with equal, nonempty values came
   // from one copy in one lifetime, between which no row was deleted,
-  // replaced or numbered anew; rows may have been appended. Opaque. A relay
-  // combines its children's, and leaves it empty when any child it asked
-  // gave none or was left out. Empty proves nothing.
+  // replaced or numbered anew; rows may have been appended. Opaque: a node's
+  // own encoding, or a relay's `RelayRowsVersion`. Empty proves nothing.
   bytes rows_version = 9;
+  // Present when the start's `rows_since` is a version of this very copy and
+  // the copy remembers every change to its rows since then. Every row it
+  // held at `rows_since` and does not name here is still live, under the
+  // same id. Absent proves nothing.
+  RowsRetired rows_retired = 10;
+  // The rows found past the deterministic end of this shard's walks
+  // (`StartShardSearch.max_opportunistic_hops`), each tagged
+  // `opportunistic`, score descending, ties by vector id. None of them is
+  // in `hits`, and no floor this shard published counts them.
+  repeated ScoredHit opportunistic_hits = 11;
+}
+
+// The rows of one shard that were deleted or replaced between two reads.
+message RowsRetired {
+  // Global vector ids, as in `ScoredHit.vector_id`.
+  repeated uint64 vector_ids = 1;
+}
+
+// A relay's `rows_version`: that of each child that answered it. Empty when
+// one of them gave none.
+message RelayRowsVersion {
+  message Child {
+    // The child's place in the relay's shard map.
+    uint32 child = 1;
+    bytes rows_version = 2;
+  }
+  // In order of `child`, each once. A child the filter rules out, or that
+  // the relay went on without, is not among them.
+  repeated Child children = 1;
+  // How many children the relay has.
+  uint32 children_total = 2;
 }
 
 // Per-scan counters a node reports in `SearchShardDone`. These exist so the
@@ -2007,6 +2073,21 @@ message ShardScanStats {
   uint64 fp32_logical_bytes = 19;
   uint64 fp32_pages_touched = 20;
   uint32 fp32_tasks = 21;
+  // The most candidates a graph walk of this shard kept for the query: the
+  // rows it was asked for and a spare that grows with the graph
+  // (docs/hnsw.md, "The beam"). Zero when no graph was walked.
+  uint32 widest_beam = 40;
+  // Rows the shard's graph walks scored, summed over its parts; zero on a
+  // scan provider. Rows scored by enumeration are in tail_enumerated_rows.
+  uint64 graph_rows_scored = 41;
+  // How often a graph walk of this shard doubled its beam, because it was
+  // still finding many of its best rows when the beam was done; `widest_beam`
+  // is the beam after that. Zero when no walk widened.
+  uint32 beam_doublings = 42;
+  // How often a graph walk of this shard set out again from the graph's
+  // entry, because it ran out of links or closed a group of rows larger than
+  // its beam; summed over the queries and parts walked.
+  uint32 entry_restarts = 43;
   // The shard holds no row with a vector, though it may hold documents, so
   // it had no part to count. Without it, a `parts_total` of 0 from a shard
   // that is known to hold vectors means that its counts are missing. A relay
@@ -2040,6 +2121,15 @@ message ScoredHit {
   DocumentIdentity identity = 4;
   // Present when requested via `include_rerank_candidate`.
   RerankCandidatePayload rerank_candidate = 5;
+  // Found by the bounded extra work a walk does past its deterministic end
+  // (`max_opportunistic_hops`), so whether the row is here can depend on
+  // timing. Rows without the tag are the answer the request gets on every
+  // run.
+  bool opportunistic = 6;
+  // On `SearchResponse.hits` under FLOOR_PRUNE_MODE_BOUNDED_SHARED, the
+  // row's place, from 1, among the untagged rows; 0 on an `opportunistic`
+  // row and everywhere else.
+  uint32 baseline_rank = 7;
 }
 
 // One message on the client-to-shard leg of `StreamSearch`.
@@ -2060,6 +2150,10 @@ message StreamSearchRequest {
     // Only after IdentityReady, exactly once. Select the final winning IDs
     // from this stream's scan snapshot; an empty selection releases it.
     ResolveStreamIdentities resolve_identities = 4;
+    // Answers `StreamUnsettled`: whether the shard's paused walks go on.
+    // Ignored once the shard has given its Summary, which it does without
+    // this message when its wait ends first.
+    StreamWidenBar widen_bar = 6;
   }
   reserved 5;
   reserved "finish";
@@ -2145,6 +2239,9 @@ message StartStreamSearch {
   optional uint32 floor_clamp_min = 18;
   // As `StartShardSearch.prune_floor`.
   optional float prune_floor = 28;
+  // As `StartShardSearch.max_opportunistic_hops`; the rows arrive in
+  // batches tagged `StreamSearchBatch.opportunistic`.
+  optional uint32 max_opportunistic_hops = 31;
   // When true, `StreamIdentity` responses also carry `rerank_candidate` for
   // each selected winner (#105).
   bool include_rerank_candidate = 19;
@@ -2180,6 +2277,16 @@ message StartStreamSearch {
   // are in the same answer. Absent, a shard goes by the floor alone. At least
   // 1, and refused with `collapse_parents`, whose caller keeps parents.
   optional uint32 keep_rows = 29;
+  // As `StartShardSearch.rows_since`.
+  bytes rows_since = 30;
+  // As `SearchRequest.share_first_lambda` and `share_first_spare`.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
+  // Set by a caller that will answer `StreamUnsettled`. A provider that
+  // walks no graph ignores it. Not served with `collapse_parents`,
+  // `identity_limits`, `floor_prune`, `max_opportunistic_hops`,
+  // `exact_fp32_scan` or a share-first walk.
+  StreamWidenOffer widen_together = 42;
   // With `collapse_parents`: the most parents the caller keeps. A shard may
   // then go by a floor of its own, one float step under the best chunk of the
   // `keep_parents`-th best parent it has found itself. As many parents of the
@@ -2290,7 +2397,58 @@ message StreamSearchResponse {
     StreamIdentities identities = 4;
     // Exactly once and first when the Start supplies read_context.
     VectorReadReceipt read_ready = 5;
+    // At most once, and only when the Start supplies `widen_together`:
+    // Batch* -> Unsettled -> Batch* -> Summary.
+    StreamUnsettled unsettled = 6;
   }
+}
+
+// Offers a shard to decide with the other shards of the query whether a
+// graph walk that was still finding good rows when its beam was done goes on
+// with a wider one (docs/hnsw.md, "Widening together"). Without the offer a
+// shard decides alone, by what it has found itself.
+message StreamWidenOffer {
+  // How long the shard keeps a paused walk, counted from the Start's
+  // arrival. At least 1. Its answer up to the pause stands after that.
+  uint32 max_wait_ms = 1;
+  // How many of its best scores the shard reports in its summary, whatever
+  // the floor kept it from sending. At most `candidate_depth`. Zero when the
+  // caller can tell the bar from the rows it was sent.
+  uint32 best_scores = 2;
+}
+
+// A shard's first beam is done and some of its walks have not settled. They
+// wait, holding no lock, for a `StreamWidenBar`.
+message StreamUnsettled {
+  // The scan up to here, certified as its Summary would be: the caller may
+  // take it for the shard's answer when the shard gives no other.
+  StreamSearchSummary scan = 1;
+}
+
+// What a row has to score to matter to the whole answer, once every shard of
+// the query has finished its first beam.
+message StreamWidenBar {
+  // Only a walk that found a row this good late goes on. Absent when the
+  // shards have too few rows between them: every paused walk then goes on.
+  optional float score = 1;
+}
+
+// What became of the shards that could widen together. A shard counts once,
+// whatever number of its walks paused; a relay adds up its children.
+message StreamWidening {
+  // Shards that paused and asked.
+  uint32 paused = 1;
+  // Of those, the shards that went on past the bar. A shard in none of the
+  // other counts found that its late rows could not matter.
+  uint32 went_on = 2;
+  // Of those, the shards whose wait ended without a bar.
+  uint32 skipped_wait_ended = 3;
+  // Of those, the shards that failed while they waited or went on; their
+  // answer up to the pause stands.
+  uint32 skipped_failed = 4;
+  // Shards that widened at once, on what they knew alone, because the node
+  // held as many paused walks as it may, or cannot keep this one.
+  uint32 at_once = 5;
 }
 
 // Every candidate of one calibration block scoring at or above the
@@ -2318,6 +2476,11 @@ message StreamSearchBatch {
   // no imported identity. A receiver can therefore keep a row and its
   // identity from a shard whose stream never reaches its summary.
   repeated DocumentIdentity identities = 2;
+  // Every row of this batch was found past the deterministic end of the
+  // walk that scored it (`StartStreamSearch.max_opportunistic_hops`). A
+  // receiver keeps such rows apart: they take no place in a top k and
+  // raise no floor. A node sends all its untagged rows first.
+  bool opportunistic = 3;
 }
 
 // What the scan did; terminal message of a `StreamSearch` stream.
@@ -2396,8 +2559,31 @@ message StreamSearchSummary {
   // Collapse streams only: whether every row this scan could score carries
   // the shard's colocation proof, as `SearchShardDone.parents_colocated`.
   bool parents_colocated = 25;
-  // As `SearchShardDone.rows_version`.
+  // As `SearchShardDone.rows_version` and `rows_retired`.
   bytes rows_version = 29;
+  RowsRetired rows_retired = 34;
+  // As `ShardScanStats.widest_beam`; on a relay's summary, the widest of its
+  // children.
+  uint32 widest_beam = 31;
+  // On the shard's own clock from when the request reached it: when the
+  // first and the last raised floor reached the scan, the first floor's
+  // value, and when the scan ended. Zero when no floor arrived.
+  uint64 first_floor_micros = 40;
+  float first_floor = 41;
+  uint64 last_floor_micros = 42;
+  uint64 scan_end_micros = 43;
+  // As `ShardScanStats.beam_doublings`; on a relay's summary, the most of its
+  // children.
+  uint32 beam_doublings = 32;
+  // As `ShardScanStats.entry_restarts`; on a relay's summary, the sum over
+  // its children.
+  uint32 entry_restarts = 33;
+  // Set when the Start supplies `widen_together` and the scan walks graphs.
+  StreamWidening widening = 44;
+  // The scores `StreamWidenOffer.best_scores` asks for, best first: those of
+  // the rows found before any walk widened. A relay merges its children's
+  // and keeps twice as many as were asked of each.
+  repeated float best_scores = 45;
   // As `ShardScanStats.without_vectors`.
   bool without_vectors = 30;
   // As `ShardLegsResponse.data_version`, read under this scan's lock. Empty
@@ -2572,7 +2758,8 @@ message ConfigureVectorBackendResponse {
 // gives the connection up. With this entry the next call says that the earlier one is over:
 // the node ends it, finishes what it had begun to store, and goes on with the new one. The
 // rows of the earlier call that had arrived by then are stored, although nobody told the
-// writer so.
+// writer so. If the writer sends the same stream again, it says so in `first_try`, and none
+// of them is stored twice.
 message WriteCall {
   // REQUIRED: 16 random bytes that the writer keeps for as long as it runs. Only who knows
   // them can end its calls. A process can be one writer for each address that it writes to.
@@ -2581,11 +2768,34 @@ message WriteCall {
   uint64 number = 2;
   // The earlier calls whose answers the writer still waits for. All the others up to
   // `number` are over. Metadata has little room, so a writer with very many of them sends
-  // no WriteCall.
+  // no WriteCall with a new stream, and then never sends that stream again.
   repeated uint64 still_open = 3;
+  // This call is the same stream again, from its first row on, because the writer has lost
+  // the answer to an earlier try. The number of the first try; 0 in the first try itself. The
+  // shard goes on behind the rows that the earlier tries have stored. If it can't tell how
+  // many those are, it refuses the call with FAILED_PRECONDITION and takes nothing of it.
+  // Until the writer gives the stream up, its later calls name the earlier tries among
+  // `still_open`; a try does not name those of its own stream.
+  uint64 first_try = 4;
+  // `still_open` of the first try, with `first_try` alone. A shard that has nothing of the
+  // stream tells by it whether its log goes back to before the first try.
+  repeated uint64 open_at_first_try = 5;
 }
 
 // One batch on the `AddVectors` stream.
+// A row of a shard, named so that no other row is ever taken for it. A
+// compaction numbers the rows anew and a restored copy goes on in a log of its
+// own, so the number alone does not say which row is meant.
+message RowRef {
+  // The global id.
+  uint64 id = 1;
+  // The log that held the row under that id (HealthResponse.wal_log_id). On a
+  // shard without a log, what it calls itself until its next start.
+  string log_id = 2;
+  // A clock of that log at which the row was in it; 0 without a log.
+  uint64 clock = 3;
+}
+
 message AddVectorsRequest {
   // Flat row-major batch: `vectors.len()` must be a multiple of the shard
   // dim. Every coordinate must be finite and |value| < 1e16 (turbovec's
@@ -2615,6 +2825,16 @@ message AddVectorsRequest {
   // declares no embedding is FAILED_PRECONDITION naming both. The node
   // checks it on receipt and does not store it with each vector.
   string embedding_model = 5;
+  // The row that the first vector of the stream belongs to, on the first
+  // message that carries vectors. REQUIRED when the vector joins a document
+  // that is there: AddDocumentsResponse.first_row names it. The node puts
+  // vectors on the documents that wait for one in order, so a missing name
+  // and that of another row are FAILED_PRECONDITION, nothing of the stream
+  // is stored, and the message names the rows that wait. When only the
+  // documents before the named row still wait, the code is UNAVAILABLE and
+  // the same call can be sent again. Without it the vectors open rows of
+  // their own.
+  RowRef first_row = 6;
 }
 
 // Terminal response of an `AddVectors` stream.
@@ -2632,6 +2852,9 @@ message AddVectorsResponse {
   // install renumbers the rows, and id-addressed mutations may claim
   // the generation they were issued under (docs/mutations.md).
   uint64 wal_generation = 4;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 5;
 }
 
 // Empty: flush whatever the shard holds.
@@ -2811,10 +3034,13 @@ message InstallSnapshotFromRequest {
 // Which deterministic floor an HNSW walk may prune against when
 // `floor_prune = true` (docs/hnsw.md, "Shared floor pruning"). In every mode
 // the floor other shards raise while the search runs only filters which rows
-// a shard sends back: it never changes which rows a walk reaches, so the same
-// request returns the same rows on every run.
+// a shard sends back: it never changes which rows a walk reaches before its
+// deterministic end, so the same request returns the same rows on every run,
+// apart from rows tagged `opportunistic`.
 enum FloorPruneMode {
-  // The same as FLOOR_PRUNE_MODE_LOCAL_ONLY.
+  // No mode named. A request that turns pruning on runs SEEDED_CAP, or
+  // LOCAL_ONLY where SEEDED_CAP cannot run (`collapse_parents`, an exact
+  // fp32 scan); `SearchResponse.floor_prune_mode_choice` says which and why.
   FLOOR_PRUNE_MODE_UNSPECIFIED = 0;
   // Each shard prunes against its own floor: the local `k`-th best of the
   // segments it has already searched. No extra round trip.
@@ -2829,9 +3055,18 @@ enum FloorPruneMode {
   // rows proves no cap, and the main pass runs as LOCAL_ONLY. A shard the
   // request goes on without during the seed pass is reported under
   // `QUERY_STAGE_DENSE_SEED` and makes the answer WARN, or fails it when
-  // partial results are not allowed. The cap is a row floor: refused with
-  // `collapse_parents` and with an exact fp32 scan.
+  // partial results are not allowed. The cap is a row floor: named, it is
+  // refused with `collapse_parents` and with an exact fp32 scan.
   FLOOR_PRUNE_MODE_SEEDED_CAP = 2;
+  // SEEDED_CAP, then a bounded look past each walk's deterministic end for
+  // rows the pruning skipped. `hits` holds exactly the SEEDED_CAP rows,
+  // ranked by `baseline_rank`, plus every row the extra work found that
+  // scores at or above the last of them, tagged `opportunistic`, in one
+  // list by score. Dropping the tagged rows leaves the SEEDED_CAP answer.
+  // Which tagged rows arrive can depend on timing. Requires
+  // `max_opportunistic_hops`; refused where SEEDED_CAP is, and with
+  // `include_rerank_candidate`.
+  FLOOR_PRUNE_MODE_BOUNDED_SHARED = 3;
 }
 
 message SearchRequest {
@@ -2889,8 +3124,22 @@ message SearchRequest {
   optional uint32 floor_greediness_ppm = 15;
   optional uint32 floor_clamp_min = 16;
   // Which deterministic floor a pruning walk may cut against. Requires
-  // `floor_prune = true` unless it is UNSPECIFIED.
+  // `floor_prune = true` unless it is UNSPECIFIED. Pruning is on with
+  // `floor_prune = true`, or with `floor_greediness_ppm` or `floor_clamp_min`
+  // and `floor_prune` absent; UNSPECIFIED then runs SEEDED_CAP where it can
+  // (FloorPruneMode).
   FloorPruneMode floor_prune_mode = 26;
+  // How deep the SEEDED_CAP seed pass looks in each shard, in percent of the
+  // rows a shard is expected to give the answer with a wide margin (`gateK`),
+  // and never past `k`. Deeper finds more of the best rows and takes longer;
+  // at `k` a shard is searched as deep as LOCAL_ONLY searches it. At least
+  // 100, which absent means. Requires SEEDED_CAP or BOUNDED_SHARED, by name
+  // or as the mode pruning with none named runs.
+  optional uint32 seed_depth_percent = 27;
+  // The most candidates each walk may expand past its deterministic end.
+  // Required, and at least 1, with BOUNDED_SHARED; refused with any other
+  // mode.
+  optional uint32 max_opportunistic_hops = 28;
   // Requests inline Stage-1 `RerankCandidatePayload` on each returned `ScoredHit`
   // so coordinator Stage-2 reranking and highlighting run in a single pass (#105).
   bool include_rerank_candidate = 17;
@@ -2918,6 +3167,25 @@ message SearchRequest {
   optional uint32 query_timeout_ms = 23;
   // Return `shard_stats`: one entry per shard and stage.
   bool include_shard_stats = 24;
+  // Trial: a streamed HNSW walk first runs a beam sized to the shard's
+  // share, k*p + lambda*sqrt(k*p*(1-p)) + spare*sqrt(rows), sends it, then
+  // widens with the shared floor pruning the walk. Needs floor_prune.
+  optional float share_first_lambda = 40;
+  optional float share_first_spare = 41;
+  // Trial: each shard walks a beam of shard_beam_multiple * k * its share
+  // of the rows (plus the graph's own spare), with no cutoff, and returns
+  // the rows of that final beam, never more than k. Where that beam is
+  // narrower than k, a shard holding more of the best k than its beam loses
+  // the rest; the answer then carries QUERY_ISSUE_REASON_SHARD_BEAM_FULL.
+  // Refused when pruning is on. Runs on the unary route, which the
+  // receipt names (DENSE_UNARY_REASON_SHARD_BEAM).
+  optional float shard_beam_multiple = 42;
+  // Each shard decides alone whether a graph walk that is still finding good
+  // rows goes on with a wider beam, on what it has found itself. False lets
+  // the shards of a streamed search decide together (docs/hnsw.md, "Widening
+  // together"): that finds slightly less, and scores far fewer rows where
+  // the shards hold different topics.
+  bool widen_alone = 43;
 }
 
 // Client-facing search response.
@@ -2925,7 +3193,9 @@ message SearchResponse {
   // Echoes `SearchRequest.request_id` (or the assigned one).
   string request_id = 1;
   // Global top-k: score descending, ties broken by stable vector id. Fewer
-  // than k entries when the whole corpus holds fewer than k vectors.
+  // than k entries when the whole corpus holds fewer than k vectors. Only
+  // FLOOR_PRUNE_MODE_BOUNDED_SHARED adds rows beyond the k, each tagged
+  // `opportunistic`.
   repeated ScoredHit hits = 2;
   // Document-mode only (`collapse_parents` on a coordinator running the
   // streaming path): one group per returned parent, parallel to `hits`
@@ -2983,18 +3253,57 @@ message SearchResponse {
   repeated QueryIssue issues = 15;
   // Present when the request set `include_shard_stats`.
   repeated ShardQueryStats shard_stats = 16;
-  // The mode the returned rows were found under, for a request with
-  // `floor_prune = true`; UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
-  // a SEEDED_CAP request was dropped (below). SEEDED_CAP says the seed pass
-  // ran, not that it found the `k` rows a cap needs.
+  // The mode the returned rows were found under, for a request that turned
+  // pruning on (`SearchRequest.floor_prune_mode`); UNSPECIFIED otherwise. LOCAL_ONLY when the cap of
+  // a SEEDED_CAP request was dropped (below). A BOUNDED_SHARED request keeps
+  // its name then: it still looks past the end of each walk. SEEDED_CAP says
+  // the seed pass ran, not that it found the `k` rows a cap needs.
   FloorPruneMode floor_prune_mode = 17;
-  // True when a SEEDED_CAP request ran its main pass again without the cap.
-  // The cap and the seed pass's rows hold for the shard copy and the rows
-  // they were read from (`SearchShardDone.rows_version`). When the main pass
-  // reads another copy of a shard, or a copy on which rows were deleted,
-  // replaced or numbered anew in between, or loses the shard, nothing of
-  // the seed pass is used.
+  // True when a SEEDED_CAP or BOUNDED_SHARED request ran its main pass again
+  // without a cap.
+  // The seed pass's rows hold for the shard copy and the rows they were read
+  // from (`SearchShardDone.rows_version`). Rows that were deleted or replaced
+  // since are set aside. The cap is dropped when a shard cannot account for
+  // its rows: another copy answered, the shard was restarted or compacted, or
+  // it was lost. It is also dropped when `k` rows at or over it cannot be
+  // shown twice (below).
   bool seeded_cap_dropped = 18;
+  // True when a SEEDED_CAP or BOUNDED_SHARED request ran its main pass a
+  // second time under a lower cap: rows went away between the passes, and fewer than `k` of the
+  // others scored at or over the first cap, so a row it pruned could have
+  // belonged in the answer. The second cap was measured on the seed rows that
+  // were left.
+  bool seeded_cap_lowered = 19;
+  // The most candidates a graph walk kept for the query on any shard; zero
+  // when no graph was walked.
+  uint32 widest_beam = 20;
+  // The most often a graph walk doubled its beam for the query on any shard;
+  // zero when none did.
+  uint32 beam_doublings = 21;
+  // Shards that would have searched further for this query but could not be
+  // told to: their first answer stands (docs/hnsw.md, "Widening together").
+  uint32 widenings_skipped = 22;
+  // How often a graph walk set out again from the graph's entry, summed
+  // over the shards (`ShardScanStats.entry_restarts`).
+  uint32 entry_restarts = 23;
+  // Why `floor_prune_mode` is the mode it is; UNSPECIFIED when the request
+  // did not prune.
+  FloorPruneModeChoice floor_prune_mode_choice = 24;
+}
+
+// Why a pruning search ran under its mode.
+enum FloorPruneModeChoice {
+  FLOOR_PRUNE_MODE_CHOICE_UNSPECIFIED = 0;
+  // The request named the mode.
+  FLOOR_PRUNE_MODE_CHOICE_NAMED = 1;
+  // The request named none, and SEEDED_CAP is the default.
+  FLOOR_PRUNE_MODE_CHOICE_DEFAULT = 2;
+  // The request named none, and LOCAL_ONLY ran because a seeded cap is a
+  // row floor and the request collapses rows to parents.
+  FLOOR_PRUNE_MODE_CHOICE_LOCAL_FOR_COLLAPSE = 3;
+  // The request named none, and LOCAL_ONLY ran because a seeded cap prunes
+  // a walk and the request runs an exact fp32 scan.
+  FLOOR_PRUNE_MODE_CHOICE_LOCAL_FOR_EXACT_SCAN = 4;
 }
 
 // One parent document's chunks in a document-mode search response.
@@ -3392,6 +3701,13 @@ message AddDocumentsRequest {
   // Versioned NLP mapping fingerprint written after materialization, including
   // empty extraction results. Replay keeps concrete columns and skips NLP.
   string nlp_materialization = 30;
+  // On the first message of a stream: the first row that this writer stored a
+  // document for and still owes the vector of (AddDocumentsResponse.first_row).
+  // A shard that holds vectors refuses a stream of documents while others wait
+  // for theirs (UNAVAILABLE, nothing stored), because the vectors behind them
+  // could not be stored. A writer that sends several streams of documents before
+  // their vectors says so here. Not stored with the document.
+  RowRef open_from = 31;
 }
 
 // One canonical concept posting derived from a glossary match. Aliases share
@@ -3469,6 +3785,15 @@ message AddDocumentsResponse {
   // Receiver's document contract used to admit this stream. Acknowledges
   // semantics, not fsync; durability still requires a successful Flush.
   uint32 document_contract_version = 5;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 6;
+  // The first document of this stream, for the AddVectors call that brings
+  // the vectors of the same rows (AddVectorsRequest.first_row). Of a stream that
+  // was sent again it is the first one of all tries. Unset when the stream has none,
+  // and when documents of others came between two tries, which only a shard without
+  // vectors lets in.
+  RowRef first_row = 7;
 }
 
 message DeleteDocumentsRequest {
@@ -4730,7 +5055,9 @@ message FacetFieldCounts {
   optional string map_key = 5;
 }
 
-// Reads raw texts from the doc store.
+// Reads raw texts from the doc store. The answer is one message, so all the
+// documents together have to fit into the largest one that the node sends and
+// the caller takes; ask for many documents in several calls.
 message GetDocumentsRequest {
   // Global doc ids.
   repeated uint64 doc_ids = 1;
@@ -7338,6 +7665,17 @@ message DenseExecutionOutcome {
   bool policy_qualified = 27;
   // Why the resolved mode differs from the requested one; empty otherwise.
   string fallback_reason = 28;
+  // The most candidates a graph walk kept for the query on any shard, at
+  // least candidate_depth; zero when no graph was walked. Withheld when
+  // physical execution details are redacted: it tells the size of a graph.
+  uint32 widest_beam = 31;
+  // The most often a graph walk doubled its beam for the query on any shard.
+  // Withheld with `widest_beam`.
+  uint32 beam_doublings = 32;
+  // As `SearchResponse.widenings_skipped`. Withheld with `widest_beam`.
+  uint32 widenings_skipped = 33;
+  // As `SearchResponse.entry_restarts`. Withheld with `widest_beam`.
+  uint32 entry_restarts = 34;
   // The transport the dense selection ran over: STREAMING (shards emit
   // rows above a floor the coordinator shares) or UNARY (each shard
   // answers once).
@@ -7366,6 +7704,9 @@ enum DenseUnaryReason {
   // The plan walks an HNSW graph, and the coordinator streams no walks
   // (`--stream-hnsw=false`).
   DENSE_UNARY_REASON_HNSW_WALK = 5;
+  // The request names `SearchRequest.shard_beam_multiple`, whose fixed
+  // reply per shard exists on the unary route only.
+  DENSE_UNARY_REASON_SHARD_BEAM = 6;
 }
 
 // One measured point of a dense execution policy
@@ -7435,8 +7776,10 @@ enum DenseExecutionShape {
 // corpus generation and shape; AUTO selects approximation only through a
 // point whose measured recall meets `target_recall_ppm`.
 message DenseExecutionPolicyDocument {
-  // Must be 3: version 2 predates max_speed_ratio_ppm and
-  // min_measured_queries and is not read.
+  // Must be 4. Version 2, which predates max_speed_ratio_ppm and
+  // min_measured_queries, is not read, nor is version 3: its points were
+  // measured with graph walks that kept no spare candidates
+  // (docs/hnsw.md, "The beam").
   uint32 format_version = 1;
   string policy_id = 2;
   string embedding_model = 3;
@@ -8142,6 +8485,9 @@ message IngestMappedResponse {
   // The WAL generation the rows were logged in; see
   // AddVectorsResponse.wal_generation.
   uint64 wal_generation = 6;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 7;
 }
 
 // First message on a routed mapped-ingest stream.
@@ -8177,13 +8523,59 @@ message RoutedShardIngest {
   uint64 added = 3;
   uint64 parents = 4;
   uint64 first_id = 5;
+  // Rows that the shard had stored when the coordinator lost its connection and sent the
+  // part again. They come on top of `added`, and `first_id` is the first row after them.
+  uint64 already_stored = 6;
 }
+
+// The detail of a failed RoutedIngestMapped, in the google.rpc.Status of the call as
+// type.googleapis.com/ai.protomolt.search.v1.RoutedWriteFailure. Each shard stores
+// its part by itself, so some can have theirs while others failed. The call may be
+// sent again as it is only under UNAVAILABLE, ABORTED or RESOURCE_EXHAUSTED: then no
+// shard has stored anything of it.
+message RoutedWriteFailure {
+  // Every shard that the call had rows for, in the order of the topology. An error
+  // has room for some kilobytes only (gRPC for Java takes 8 KiB of headers), so the
+  // messages are left out where they would take more, and then the addresses. With
+  // some hundred shards the whole detail can be missing. The code is always right.
+  repeated ShardWriteOutcome shards = 1;
+}
+
+message ShardWriteOutcome {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // The shard has stored its part.
+    STORED = 1;
+    // The shard has stored nothing of it.
+    NOTHING_STORED = 2;
+    // The shard failed in the middle, its connection broke, or it did not answer
+    // before the caller's deadline. It can have stored some rows, all or none.
+    UNKNOWN = 3;
+  }
+  uint32 shard = 1;
+  string addr = 2;
+  Outcome outcome = 3;
+  // What a shard that has STORED its part answered, as in RoutedShardIngest.
+  uint64 added = 4;
+  uint64 parents = 5;
+  uint64 first_id = 6;
+  uint64 already_stored = 9;
+  // The gRPC code and the message that the shard failed with.
+  uint32 code = 7;
+  string message = 8;
+}
+
+// The detail of a node's refusal that has stored nothing of the call, as
+// type.googleapis.com/ai.protomolt.search.v1.NothingStored.
+message NothingStored {}
 
 message RoutedIngestMappedResponse {
   uint64 added = 1;
   uint64 parents = 2;
   uint64 served_topology_generation = 3;
   repeated RoutedShardIngest shards = 4;
+  // The sum over the shards. They come on top of `added`.
+  uint64 already_stored = 5;
 }
 
 message FreezeTopologyWritesRequest {

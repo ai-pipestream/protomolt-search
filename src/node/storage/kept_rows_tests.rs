@@ -299,9 +299,13 @@ async fn the_vocabulary_counts_no_document_twice() {
         logged: false,
     };
     let mut next = IngestSource::Kept([next].into());
-    node.run_ingest_source(NATIVE_ANALYSIS_BACKEND, &mut next)
-        .await
-        .unwrap();
+    node.run_ingest_source(
+        NATIVE_ANALYSIS_BACKEND,
+        &mut next,
+        crate::wal::CallRows::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(counted(), 1);
     drop(node);
     remove_shard(&config);

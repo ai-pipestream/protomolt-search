@@ -80,11 +80,14 @@ async fn seed(cfg: &NodeConfig) -> Arc<NodeServiceImpl> {
     })))
     .await
     .unwrap();
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-        (0..3).flat_map(raw).collect(),
-        16,
-        TEST_MODEL,
-    )]))
+    pipestream_search::harness::add_vectors(
+        &link,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
+            (0..3).flat_map(raw).collect(),
+            16,
+            TEST_MODEL,
+        )]),
+    )
     .await
     .unwrap();
     node
@@ -164,15 +167,13 @@ async fn repository_install_replaces_retained_rows_instead_of_reusing_old_slots(
     assert_eq!(manifest.format_version, 2);
     let cfg = config(&dir.0.join("target"));
     let target = seed(&cfg).await;
-    let mut target_link = NodeLink::local(Arc::clone(&target));
-    target_link
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            raw(3),
-            16,
-            TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+    let target_link = NodeLink::local(Arc::clone(&target));
+    pipestream_search::harness::add_vectors(
+        &target_link,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(raw(3), 16, TEST_MODEL)]),
+    )
+    .await
+    .unwrap();
     assert!(target.multi_res_row(3).is_some());
     drop(target_link);
     target
@@ -228,11 +229,10 @@ async fn prefix_only_configuration_reopens_the_full_active_dimension() {
     let index = pipestream_search::harness::seeded_index(16, 4, &[0.0; 16], &[1.0; 16]);
     let node = Arc::new(NodeServiceImpl::new(Some(index), cfg.clone()));
     let mut link = NodeLink::local(Arc::clone(&node));
-    link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-        raw(0),
-        16,
-        TEST_MODEL,
-    )]))
+    pipestream_search::harness::add_vectors(
+        &link,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(raw(0), 16, TEST_MODEL)]),
+    )
     .await
     .unwrap();
     let before = node.multi_res_row(0).unwrap();

@@ -61,14 +61,16 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
         .any(|c| c == "candidate_stream"));
     assert_eq!(report.config, request.config);
 
-    client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(8, DIM, 0xBACC_E002),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     let error = client.configure_vector_backend(request).await.unwrap_err();
     assert_eq!(error.code(), tonic::Code::FailedPrecondition);
     handle.abort();
@@ -88,15 +90,17 @@ async fn coordinator_broadcasts_provider_config_and_reports_partial_failure() {
         TEST_MODEL, DIM,
     ))
     .await;
-    let mut occupied = NodeServiceClient::connect(addr_c.clone()).await.unwrap();
-    occupied
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    let occupied = NodeServiceClient::connect(addr_c.clone()).await.unwrap();
+    pipestream_search::harness::add_vectors(
+        &occupied,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(4, DIM, 0xBACC_E003),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
 
     let request = configured_request();
     let coordinator = CoordinatorServiceImpl::new(vec![addr_a, addr_b, addr_c]);
@@ -131,14 +135,16 @@ async fn first_batch_completes_generic_wal_provider_metadata() {
     })
     .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
-    client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(8, DIM, 0xBACC_E004),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     client
         .flush(pipestream_search::pb::FlushRequest {})
         .await
@@ -167,14 +173,16 @@ async fn calibrate_and_load(addr: &str, shift: &[f32], scale: &[f32], rows: &[f3
         ))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             rows.to_vec(),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
 }
 
 fn health_request() -> tonic::Request<pipestream_search::pb::ClusterHealthRequest> {

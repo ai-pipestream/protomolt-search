@@ -194,10 +194,9 @@ async fn add_vectors(
     vectors: Vec<f32>,
     dim: u32,
 ) -> Result<(), tonic::Status> {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batch = pipestream_search::pb::AddVectorsRequest::vectors_only(vectors, dim, model);
-    client
-        .add_vectors(tokio_stream::iter([batch]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([batch]))
         .await
         .map(|_| ())
 }
