@@ -8804,6 +8804,10 @@ message ShardReplicaState {
   uint64 rows = 8;
   uint64 bytes = 9;
   ShardReplicaRole role = 10;
+  // The copy has its data and may be chosen to take over or be forced; it does
+  // not say that searches go to it (the published routes say that). A copy made
+  // before another one took over stays ready while it lacks the new primary's
+  // rows, because it can hold the only copy of a row.
   bool ready = 11;
   string scoring_fingerprint = 12;
   string analysis_fingerprint = 13;
@@ -8880,6 +8884,13 @@ message ShardReplicaState {
   // anew. Unset while the copy waits for its first image, from a node without a
   // log, and from one that does not know the field: nothing can be said of those.
   optional string first_log_id = 25;
+  // The node turned the primary's image down and keeps this copy's rows, because they
+  // can hold records that the image lacks (its log is apart from the primary's, or one
+  // the primary's log no longer names). The copy is not ready until an image goes in or
+  // an operator gives it up: the plane plans no image for it, gives the copy the shard
+  // lacks to another node, and names this one with give-up-copy. A copy that is not
+  // ready for another reason, such as one that is still catching up, leaves it false.
+  bool keeps_its_rows = 27;
 }
 
 // A position in a shard's write-ahead log. Two positions compare only

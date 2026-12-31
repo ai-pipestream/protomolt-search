@@ -4,7 +4,7 @@ use super::*;
 use crate::harness::unit_vectors;
 use crate::node_agent::lifecycle_tests::channel_to;
 use crate::node_agent::split::retry_tests::{
-    add_rows, agent_with, copied, directory, empty, filled, keyed, DIM, ROWS,
+    agent_with, copied, directory, empty, filled, keyed, DIM, ROWS,
 };
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::node_service_client::NodeServiceClient;
@@ -77,9 +77,11 @@ fn copy_from(node_id: &str, addr: &str) -> (PlacementAction, ShardReplicaState) 
 }
 
 /// `a` got two rows that `b` lacks, and `b` two others when it took over. The
-/// logs have the same length, so neither the clock nor the counts tell.
+/// logs have the same length, so neither the clock nor the counts tell. `c` copied
+/// `a`, so its rows include two that `b` lacks: no image of `b` goes over them, and
+/// the refusal names the way out (`old_copy_tests` follows that way).
 #[tokio::test]
-async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
+async fn a_copy_begun_from_a_lost_primary_keeps_its_rows_from_the_next() {
     let dir = directory("next-primary");
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
     let (b, b_addr, _b_server) = copied(dir.join("b"), &a_addr).await;
@@ -87,33 +89,37 @@ async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
     add(&b_addr, ["one of b", "two of b"]).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
     let plan = crate::node_agent::named_plan();
+    let (action, source) = copy_from("a", &a_addr);
+    // The second time goes on with what is there.
     let mut copied = Vec::new();
-    for (node_id, addr) in [("a", a_addr), ("b", b_addr.clone())] {
-        let (action, source) = copy_from(node_id, &addr);
-        // The second time goes on with what is there.
-        for _ in 0..2 {
-            let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-            let caught_up = agent.catch_up("s0", &source, 3, None);
-            assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
-            copied.push(documents_of(&node).await);
-        }
+    for _ in 0..2 {
+        let node = agent.install_copy(&action, &source, &plan).await.unwrap();
+        let caught_up = agent.catch_up("s0", &source, 3, None);
+        assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
+        copied.push(documents_of(&node).await);
     }
-    let documents = documents_of(&b).await;
-    assert_eq!(documents.len(), ROWS as usize + 2);
-    assert_eq!(copied[2..], [documents.clone(), documents]);
-    assert_ne!(copied[0], copied[2]);
-    let installs = agent.inner.stats.installs.load(Ordering::Relaxed);
-    assert_eq!(installs, 2);
+    assert_eq!(copied[0], copied[1]);
+    assert_ne!(copied[0], documents_of(&b).await);
 
-    // An image that does not come leaves the copy as it is.
+    let (action, source) = copy_from("b", &b_addr);
+    for _ in 0..2 {
+        let refused = agent
+            .install_copy(&action, &source, &plan)
+            .await
+            .err()
+            .unwrap();
+        assert!(refused.contains("give-up-copy"), "{refused}");
+        let node = agent.served("s0").unwrap().node;
+        assert_eq!(documents_of(&node).await, copied[0]);
+    }
+    // A source that does not answer leaves the copy as it is.
     let (action, source) = copy_from("a", "http://127.0.0.1:1");
     let stopped = agent.install_copy(&action, &source, &plan).await.err();
-    assert!(stopped.unwrap().contains("install from"));
-    let (action, source) = copy_from("b", &b_addr);
-    let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-    assert_eq!(documents_of(&node).await, copied[2]);
+    assert!(stopped.is_some());
+    let node = agent.served("s0").unwrap().node;
+    assert_eq!(documents_of(&node).await, copied[0]);
     let installs = agent.inner.stats.installs.load(Ordering::Relaxed);
-    assert_eq!(installs, 2);
+    assert_eq!(installs, 1);
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -154,9 +160,11 @@ async fn no_image_goes_over_the_rows_of_a_primary() {
 }
 
 /// `c` was the primary for a while, and the plane has no record of its copy any
-/// more. It says nothing of who has the primary before the next copy is there.
+/// more. It says nothing of who has the primary before the next copy is there. The
+/// rows that `c` took as the primary are on no other node: no image of `a` goes over
+/// them, and the refusal names the way out.
 #[tokio::test]
-async fn a_copy_that_has_led_begins_anew_with_an_image() {
+async fn a_copy_that_has_led_keeps_its_rows_from_an_image() {
     let dir = directory("image-that-follows");
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
     let agent = agent_with(&dir, "c", "http://127.0.0.1:1", Vec::new());
@@ -168,12 +176,15 @@ async fn a_copy_that_has_led_begins_anew_with_an_image() {
     add(&addr, ["one of c", "two of c"]).await;
     assert!(!agent.placed("s0").unwrap().goes_on_from("a"));
 
-    let node = agent.install_copy(&action, &source, &none).await.unwrap();
-    assert_eq!(documents_of(&node).await.len(), ROWS as usize);
-    assert!(agent.placed("s0").unwrap().goes_on_from("a"));
-    let refused = add_rows(&addr, &["another of c".to_string()]).await;
-    let refused = refused.unwrap_err();
-    assert!(refused.message().contains("another node has the primary"));
+    let refused = agent
+        .install_copy(&action, &source, &none)
+        .await
+        .err()
+        .unwrap();
+    assert!(refused.contains("give-up-copy"), "{refused}");
+    let node = agent.served("s0").unwrap().node;
+    assert_eq!(documents_of(&node).await.len(), ROWS as usize + 2);
+    assert!(!agent.placed("s0").unwrap().goes_on_from("a"));
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

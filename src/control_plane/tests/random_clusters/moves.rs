@@ -13,12 +13,23 @@ pub(super) struct Writes {
     /// The number of its log. An image and a compaction begin the next one.
     log: usize,
     /// How far it has read which log of which node.
-    from: Option<(String, usize, usize)>,
+    pub(super) from: Option<(String, usize, usize)>,
     /// It was the primary since its last image.
-    leads: bool,
+    pub(super) leads: bool,
     /// Its node knows that another one has the primary, and takes nothing from
     /// clients.
     pub(super) follows: bool,
+    /// Its node turned an image down for rows that the source lacks
+    /// (`PlacedShard::keeps_its_rows`), until one goes in.
+    pub(super) kept: bool,
+}
+
+impl Writes {
+    /// Whether the node reports the copy as ready, as `replica_state` does: not
+    /// one that its node keeps from an image.
+    pub(super) fn may_be_ready(&self) -> bool {
+        !self.kept
+    }
 }
 
 impl Writes {
@@ -139,6 +150,10 @@ impl Cluster {
         node.writes.entry(shard_id.clone()).or_default().log = self.named;
         let held = node.disk.get_mut(&shard_id).unwrap();
         if let Some(position) = held.log_position.as_mut().filter(|_| leads) {
+            let compacted = crate::pb::LogEnd {
+                log_id: position.log_id.clone(),
+                end_clock: position.clock,
+            };
             // One that has taken nothing since the last one keeps where that is
             // from, as `WalWriter::origin_at` does.
             let unchanged = position.made_from.clone();
@@ -150,6 +165,10 @@ impl Cluster {
                 clock: Some(0),
                 earlier: Vec::new(),
             }));
+            // It names the logs it took in and the one it compacted, as
+            // `shadow::tail` does, so a copy from before an earlier compaction
+            // stays comparable after the next one.
+            position.took_in.push(compacted);
             (position.log_id, position.clock) = (format!("log-{shard_id}-{}", self.named), 0);
         }
         let told = format!("{} compacts {shard_id},", node.lease.node_id);
@@ -208,7 +227,7 @@ impl Cluster {
                 continue;
             }
             if closed_for == 0 {
-                writes.lead();
+                self.take_the_lead(at, &shard_id);
                 continue;
             }
             let opened = ReportShardRequest {
@@ -226,7 +245,7 @@ impl Cluster {
                 Ok(()) => {
                     let node = &mut self.nodes[at];
                     node.disk.get_mut(&shard_id).unwrap().closed_for = 0;
-                    node.writes.entry(shard_id.clone()).or_default().lead();
+                    self.take_the_lead(at, &shard_id);
                     self.tell(format!("{shard_id} of {node_id} is open again,"));
                     self.tally.opened_again += 1;
                 }
@@ -312,6 +331,22 @@ impl Cluster {
         // A copy made again from an image follows another log.
         self.named += 1;
         let fresh = self.named;
+        let here = self.writes_of(at, shard_id);
+        if !here.goes_on_from(from, source.log) {
+            // The node's last check (`node_agent::overwrite`): a copy that led, or
+            // followed another node, takes the image only if it lacks nothing of
+            // it. The plane here cannot see that, since every copy of a shard
+            // numbers one log, so the rows stand in for the logs.
+            let follows_the_source =
+                !here.leads && here.from.as_ref().is_some_and(|it| it.0 == *from);
+            if !follows_the_source && here.all.iter().any(|row| !source.all.contains(row)) {
+                self.tally.kept_by_the_node += 1;
+                let node = &mut self.nodes[at];
+                node.writes.entry(shard_id.clone()).or_default().kept = true;
+                return None;
+            }
+            self.assert_no_image_replaces_the_only_copy(at, shard_id, &source);
+        }
         let node = &mut self.nodes[at];
         node.removed.remove(shard_id);
         node.disk.insert(shard_id.clone(), copied.clone());
@@ -326,7 +361,7 @@ impl Cluster {
         }
         self.had.note(&node.lease.node_id, shard_id, &writes.all);
         writes.from = Some((from.clone(), source.log, source.all.len()));
-        (writes.leads, writes.follows) = (false, true);
+        (writes.leads, writes.follows, writes.kept) = (false, true, false);
         (writes.all.len() == source.all.len()).then_some(copied)
     }
 
@@ -433,6 +468,35 @@ impl Cluster {
         }
     }
 
+    /// The writes of `shard_id` that the node at `at` has, as a copy that has none yet.
+    fn writes_of(&self, at: usize, shard_id: &str) -> Writes {
+        let writes = self.nodes[at].writes.get(shard_id);
+        writes.cloned().unwrap_or_default()
+    }
+
+    /// An image of `source` goes over the copy at `at`: no row that it has goes with
+    /// the image unless the source or another node has it too.
+    fn assert_no_image_replaces_the_only_copy(
+        &mut self,
+        at: usize,
+        shard_id: &str,
+        source: &Writes,
+    ) {
+        let node_id = self.nodes[at].lease.node_id.clone();
+        let mut only_here = self.writes_on(&node_id, shard_id);
+        only_here.retain(|row| !source.all.contains(row));
+        for other in self.nodes.iter().filter(|one| one.lease.node_id != node_id) {
+            let others = self.writes_on(&other.lease.node_id, shard_id);
+            only_here.retain(|row| !others.contains(row));
+        }
+        self.tally.replaced_only_here += only_here.len() as u64;
+        assert!(
+            only_here.is_empty(),
+            "an image of {shard_id} went over rows {only_here:?} that only {node_id} had\n{}",
+            self.told
+        );
+    }
+
     /// The writes of `shard_id` on the node now.
     pub(super) fn writes_on(&self, node_id: &str, shard_id: &str) -> BTreeSet<usize> {
         let mut nodes = self.nodes.iter();
@@ -477,8 +541,15 @@ impl Cluster {
                 refused.shard_id == copy.shard_id
                     && refused.kind() == PlacementActionKind::PromoteReplica
             });
+            // A primary lost before its first client write: the copy lacks only the
+            // records of its takeover, and the plane still waits. Or a copy stands
+            // past where the lost primary took its log in, and the plane waits.
+            let waits = primary.is_some_and(|it| {
+                !lacks
+                    && (self.waits_for_lead_records(it) || self.waits_past_the_takeover(it, &plan))
+            });
             assert!(
-                lacks && named,
+                named && (lacks || waits),
                 "nobody can write to {}, although {} has it (lacks a write: {lacks}, \
                  refusal named: {named}): {primary:?}\n{}\n{:?}",
                 copy.shard_id,

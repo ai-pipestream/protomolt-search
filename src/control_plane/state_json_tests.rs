@@ -108,6 +108,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         given_up: false,
         configured: false,
         is_of_an_earlier_primary: false,
+        keeps_its_rows: false,
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -136,6 +137,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         given_up: true,
         configured: true,
         is_of_an_earlier_primary: true,
+        keeps_its_rows: false,
     };
     (replica_a, replica_b)
 }
