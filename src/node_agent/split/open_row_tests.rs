@@ -4,10 +4,10 @@
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::compaction::{CommitFault, FAIL_COMMIT};
+use crate::harness::StatesHealth;
 use crate::pb::{
     CommitReplacementsRequest, CompactShardRequest, DeleteDocumentsRequest, Replacement,
 };
-use crate::replication::LiveChild;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::Channel;
 
@@ -34,12 +34,17 @@ pub(super) fn vector(row: u64) -> AddVectorsRequest {
 }
 
 pub(super) async fn add_document(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
-    let request = keyed(vec![document(row)], &[key_of(row)]);
+    let document = AddDocumentsRequest {
+        open_from: client.health_now().await.waits_for_vector,
+        ..document(row)
+    };
+    let request = keyed(vec![document], &[key_of(row)]);
     client.add_documents(request).await.map(|_| ())
 }
 
 pub(super) async fn add_vector(client: &mut Client, row: u64) -> Result<(), tonic::Status> {
     let request = keyed(vec![vector(row)], &[key_of(row)]);
+    let request = crate::harness::beside(client, request).await;
     client.add_vectors(request).await.map(|_| ())
 }
 
@@ -122,25 +127,32 @@ async fn a_source_with_an_open_row_is_not_fenced() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// The client says with a `Flush` call that no vector comes. The document goes
-/// to the children alone, and nothing waits for its vector any more.
+/// A client that is gone can't hold the source up for good: deleting its document ends
+/// the waiting, and the source goes on. The split can't, as after any delete.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_flush_call_ends_the_waiting_of_a_split() {
-    let dir = directory("open-row-flushed");
+async fn deleting_an_open_row_ends_the_waiting_of_a_split() {
+    let dir = directory("open-row-deleted");
     let agent = agent_over(&dir, source(&dir).await);
     let planned = planned("a", 1);
     let (mut split, mut client) = tailed(&agent, &planned).await;
     add_document(&mut client, ROWS).await.unwrap();
     let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
     assert_open(&refused, &split);
-    client.flush(FlushRequest {}).await.unwrap();
-    let source = agent.fence_and_drain(&mut split).await.unwrap();
-    assert_eq!(source.document_slots, ROWS + 1);
-    let live = split.state.live.as_ref().unwrap().children.iter();
-    let documents = |child: &LiveChild| child.base_document_slots + child.applied_documents;
-    assert_eq!(live.map(documents).sum::<u64>(), ROWS + 1);
-    let late = add_vector(&mut client, ROWS).await.unwrap_err();
-    assert!(late.message().contains("fenced"), "{late}");
+    let flushed = client.flush(FlushRequest {}).await.unwrap_err();
+    assert_eq!(flushed.code(), tonic::Code::FailedPrecondition, "{flushed}");
+    let delete = DeleteDocumentsRequest {
+        doc_ids: vec![ROWS],
+        ..Default::default()
+    };
+    client.delete_documents(delete).await.unwrap();
+    let refused = agent.fence_and_drain(&mut split).await.unwrap_err();
+    assert!(refused.contains("were deleted"), "{refused}");
+    add_document(&mut client, ROWS + 1).await.unwrap();
+    add_vector(&mut client, ROWS + 1).await.unwrap();
+    let health = node_health(&split.source.addr, Default::default());
+    let health = health.await.unwrap();
+    assert_eq!((health.live_docs, health.deleted_docs), (ROWS + 1, 1));
+    assert_eq!(health.num_vectors, ROWS + 2);
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

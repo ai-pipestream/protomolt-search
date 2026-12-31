@@ -337,7 +337,9 @@ async fn ingest_block(
     let model = pipestream_search::security::embedding_model_flag()
         .expect("run checks --embedding-model before any ingest");
     let vf = tokio::spawn(async move {
+        let mut first_row = docs.first_row;
         for batch in court::vector_batches(&vectors, &spans, dim, 512, &model).unwrap() {
+            let batch = batch.beside(first_row.take());
             tx.send(batch).await.unwrap();
         }
     });

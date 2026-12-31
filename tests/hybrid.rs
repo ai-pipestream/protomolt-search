@@ -71,19 +71,7 @@ async fn add_documents(addr: &str, texts: &[String]) {
                 numerics: Vec::new(),
                 facets: Vec::new(),
                 text,
-                analysis: None,
-                lineage: None,
-                fields: Vec::new(),
-                integers: Vec::new(),
-                timestamps: Vec::new(),
-                geo_points: Vec::new(),
-                quality: None,
-                geography: None,
-                phrases: Vec::new(),
-                phrase_fingerprint: 0,
-                phrase_field: String::new(),
-                position_fields: Vec::new(),
-                bigram_fields: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -94,7 +82,7 @@ async fn add_documents(addr: &str, texts: &[String]) {
 }
 
 async fn add_vectors(addr: &str, vectors: Vec<f32>) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let (tx, rx) = mpsc::channel(4);
     // dim is sent explicitly: harmless when the shard already knows it
     // (validated then), required for a from-scratch shard.
@@ -104,7 +92,9 @@ async fn add_vectors(addr: &str, vectors: Vec<f32>) {
     .await
     .unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
 }
 
 fn legs_default() -> HybridLegs {

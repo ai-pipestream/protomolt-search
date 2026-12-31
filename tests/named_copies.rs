@@ -97,7 +97,9 @@ async fn write(addr: &str, rows: u64) {
         client.add_documents(keyed(row, document)).await.unwrap();
         let vector =
             AddVectorsRequest::vectors_only(unit_vectors(1, DIM, row + 1), DIM as u32, TEST_MODEL);
-        client.add_vectors(keyed(row, vector)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, keyed(row, vector))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }

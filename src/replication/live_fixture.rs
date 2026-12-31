@@ -1,6 +1,7 @@
 //! Served shards and keyed rows for the tests of the live tail, and of a
 //! shard that stops and starts.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::http2::Channel;
@@ -14,7 +15,7 @@ use crate::node::{write_shard, NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{
     AddDocumentsRequest, AddVectorsRequest, ExactVectorRescoreRequest, ExportSnapshotRequest,
-    HealthResponse, SnapshotRepositoryManifest,
+    HealthResponse, RowRef, SnapshotRepositoryManifest,
 };
 
 /// A served shard without rows, removed on drop.
@@ -24,6 +25,8 @@ pub(super) struct Shard {
     pub(super) addr: String,
     pub(super) client: NodeServiceClient<Channel>,
     pub(super) node: NodeServiceImpl,
+    /// The rows of the documents that wait for their vectors, as the shard named them.
+    pub(super) waiting: BTreeMap<u64, RowRef>,
     server: tokio::task::JoinHandle<Result<(), tonic::transport::Error>>,
 }
 
@@ -89,6 +92,7 @@ impl Shard {
             client: client(&addr, Default::default()).unwrap(),
             addr,
             node,
+            waiting: BTreeMap::new(),
             server,
         }
     }
@@ -141,11 +145,14 @@ impl Shard {
 
     pub(super) async fn add_document(&mut self, row: u64, text: String) {
         let request = keyed_request(document(text), &key(row)).unwrap();
-        self.client.add_documents(request).await.unwrap();
+        let added = self.client.add_documents(request).await.unwrap();
+        let named = added.into_inner().first_row.map(|name| (row, name));
+        self.waiting.extend(named);
     }
 
     pub(super) async fn add_vector(&mut self, row: u64) {
-        let request = keyed_request(vector(row), &key(row)).unwrap();
+        let vector = vector(row).beside(self.waiting.remove(&row));
+        let request = keyed_request(vector, &key(row)).unwrap();
         self.client.add_vectors(request).await.unwrap();
     }
 

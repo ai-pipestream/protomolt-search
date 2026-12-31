@@ -272,6 +272,8 @@ impl NodeServiceImpl {
                 pending_compaction: None,
                 half_installed: None,
                 unsealed: crate::node::UnsealedRows::in_shadow(),
+                renumbered: None,
+                waiting: Default::default(),
             },
             id_map: BTreeMap::new(),
             staged: staged.to_vec(),

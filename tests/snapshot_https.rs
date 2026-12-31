@@ -148,8 +148,7 @@ async fn write_and_flush_400_rows(client: &mut NodeServiceClient<tonic::transpor
             .unwrap();
     });
     assert_eq!(
-        client
-            .add_vectors(ReceiverStream::new(rx))
+        pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
             .await
             .unwrap()
             .into_inner()

@@ -2,6 +2,18 @@
 
 use crate::node::*;
 
+/// What a call has added.
+pub(in crate::node) struct Ingested {
+    added: u64,
+    /// The id that its first row got.
+    first_id: u64,
+    /// The first row as it is named now. A compaction can have numbered it anew.
+    first_row: Option<crate::pb::RowRef>,
+    /// The documents of the shard.
+    total: u64,
+    wal_generation: u64,
+}
+
 impl NodeServiceImpl {
     /// WAL replay requires ADMIN, except on a verified cluster-member channel.
     pub(in crate::node) fn authorize_wal_replay<T>(
@@ -80,12 +92,16 @@ impl NodeServiceImpl {
         &self,
         addr: &str,
         source: &mut IngestSource<'a>,
-    ) -> Result<(u64, u64, u64, u64), Status> {
+    ) -> Result<Ingested, Status> {
         let mut added = 0u64;
         let mut first_id = 0u64;
         // One analysis stream covers the whole call; documents apply in
         // arrival order so ids and WAL order stay deterministic.
-        if let Some(first) = source.next().await? {
+        if let Some(mut first) = source.next().await? {
+            let own = first.req.open_from.take();
+            if source.brings_new_rows() {
+                self.check_documents_go_on(own.as_ref()).await?;
+            }
             let session = self
                 .open_analysis_stream_or_refuse(addr, &first.req)
                 .await?;
@@ -95,7 +111,13 @@ impl NodeServiceImpl {
         let guard = read_shard(&self.state);
         let total = guard.bm25.as_ref().map_or(0, |b| b.doc_count());
         let wal_generation = guard.wal.as_ref().map_or(0, WalWriter::generation);
-        Ok((added, first_id, total, wal_generation))
+        Ok(Ingested {
+            added,
+            first_id,
+            first_row: self.first_of_the_last(&guard, added)?,
+            total,
+            wal_generation,
+        })
     }
 
     pub(in crate::node::rpc) async fn handle_add_documents(
@@ -120,8 +142,13 @@ impl NodeServiceImpl {
                 logged: replay.is_some(),
                 replay_permit: replay_permit.clone().map(Box::new),
             };
-            let (added, first_id, total, wal_generation) =
-                self.run_ingest_source(&addr, &mut source).await?;
+            let Ingested {
+                added,
+                first_id,
+                first_row,
+                total,
+                wal_generation,
+            } = self.run_ingest_source(&addr, &mut source).await?;
             crate::metrics::add_ingested(added, 0);
             self.seal_if_due().await?;
             if let Some(permit) = &replay_permit {
@@ -133,6 +160,7 @@ impl NodeServiceImpl {
                 total,
                 first_id,
                 wal_generation,
+                first_row,
             }))
         })
         .await
@@ -149,6 +177,10 @@ impl NodeServiceImpl {
             let mut guard = self.write_unfenced(brings)?;
             let generation = req.expected_wal_generation;
             let deleted = self.delete_documents_locked(&mut guard, &req.doc_ids, generation)?;
+            drop(guard);
+            if !matches!(brings, Brings::Replay(_)) {
+                self.close_deleted_rows_between_streams()?;
+            }
             self.confirmed(brings, Response::new(deleted))
         })
         .await
@@ -218,8 +250,13 @@ impl NodeServiceImpl {
                     payload: Vec::new(),
                 },
             }));
-            let (added, first_id, total, wal_generation) =
-                self.run_ingest_source(&addr, &mut source).await?;
+            let Ingested {
+                added,
+                first_id,
+                total,
+                wal_generation,
+                ..
+            } = self.run_ingest_source(&addr, &mut source).await?;
             // Each mapped row carries exactly one vector.
             crate::metrics::add_ingested(added, added);
             let parents = match &source {

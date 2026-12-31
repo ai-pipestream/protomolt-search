@@ -421,7 +421,8 @@ async fn resume_shard(
             paired_vectors(&cp, &ep, skip.as_ref(), shard, from..from + count, dim)
         });
         let (values, spans) = vf.await??;
-        let batches = court::vector_batches(&values, &spans, dim, 512, &plan.model)?;
+        let mut batches = court::vector_batches(&values, &spans, dim, 512, &plan.model)?;
+        batches[0].first_row = health.waits_for_vector;
         let response = client
             .add_vectors(tokio_stream::iter(batches))
             .await?

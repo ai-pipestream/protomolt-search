@@ -785,10 +785,9 @@ first round that finds every row whole, or one round later if a call is still un
 way. When no row has become whole for a round, what is missing may never come: the
 node takes new rows again, and the target reports 0 as `asks_to_close_for` until more
 rows become whole. Meanwhile both nodes do their other work, the action keeps its
-number, and the target keeps its image. A `Flush` to the old node seals documents
-without vectors, and ends the wait as well. A copy that also has rows with vectors to
-take in cannot follow such documents yet. The move stops there then, while the old node
-takes writes. A node that has just started closes no shard before the rows that its log kept
+number, and the target keeps its image. Deleting the documents that wait ends the wait
+as well. On a shard that has held no vector, a `Flush` to the old node does it too, and
+seals the documents without them. A node that has just started closes no shard before the rows that its log kept
 are back, because `open_rows` is not set until then.
 
 A copy to a node that is itself to be emptied is called off, and the shard goes to

@@ -89,7 +89,9 @@ fn keyed<T>(row: usize, message: T) -> Request<tokio_stream::Iter<std::array::In
 
 pub async fn add_vector(shard: &mut Client, row: usize) {
     let vector = AddVectorsRequest::vectors_only(vector(row), DIM as u32, TEST_MODEL);
-    shard.add_vectors(keyed(row, vector)).await.unwrap();
+    pipestream_search::harness::add_vectors(shard, keyed(row, vector))
+        .await
+        .unwrap();
 }
 
 pub async fn add_document(shard: &mut Client, row: usize) {

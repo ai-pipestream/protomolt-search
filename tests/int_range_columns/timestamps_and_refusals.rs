@@ -65,14 +65,7 @@ async fn timestamps_land_as_epoch_micros_in_the_integer_column() {
             field: "filed_at".to_string(),
             value: Some(prost_types::Timestamp { seconds, nanos }),
         }],
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     };
     send(
         addr.clone(),

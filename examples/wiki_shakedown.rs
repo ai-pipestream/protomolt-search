@@ -93,18 +93,7 @@ async fn add_documents(addr: &str, texts: Vec<String>, spec: &AnalysisSpec, shar
                 facets: Vec::new(),
                 text,
                 analysis: Some(spec.clone()),
-                lineage: None,
-                fields: Vec::new(),
-                integers: Vec::new(),
-                timestamps: Vec::new(),
-                geo_points: Vec::new(),
-                quality: None,
-                geography: None,
-                phrases: Vec::new(),
-                phrase_fingerprint: 0,
-                phrase_field: String::new(),
-                position_fields: Vec::new(),
-                bigram_fields: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -120,7 +109,7 @@ async fn add_documents(addr: &str, texts: Vec<String>, spec: &AnalysisSpec, shar
 }
 
 async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: usize) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let model = pipestream_search::security::embedding_model_flag()
         .expect("main checks --embedding-model before any ingest");
     let (tx, rx) = mpsc::channel(8);
@@ -135,8 +124,7 @@ async fn add_vectors(addr: &str, vectors: Vec<f32>, dim: usize) {
             .unwrap();
         }
     });
-    let response = client
-        .add_vectors(ReceiverStream::new(rx))
+    let response = pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner();

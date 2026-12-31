@@ -77,7 +77,9 @@ async fn start_shard(
     .await
     .unwrap();
     drop(vtx);
-    client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+        .await
+        .unwrap();
     (addr, handle)
 }
 

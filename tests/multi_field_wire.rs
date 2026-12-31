@@ -79,16 +79,7 @@ fn doc_request(body: &str, name: Option<&str>) -> AddDocumentsRequest {
                 }]
             })
             .unwrap_or_default(),
-        integers: Vec::new(),
-        timestamps: Vec::new(),
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -200,16 +191,7 @@ async fn multi_field_ingest_validation_refuses_bad_fields() {
             text: text.to_string(),
             analysis: None,
         }],
-        integers: Vec::new(),
-        timestamps: Vec::new(),
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     };
     for (req, why) in [
         (bad("docket", "x"), "unknown field"),
@@ -283,19 +265,7 @@ async fn shard_legs_bm25_params_reach_scoring() {
             numerics: Vec::new(),
             facets: Vec::new(),
             text: text.to_string(),
-            analysis: None,
-            lineage: None,
-            fields: Vec::new(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
-            geo_points: Vec::new(),
-            quality: None,
-            geography: None,
-            phrases: Vec::new(),
-            phrase_fingerprint: 0,
-            phrase_field: String::new(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap();

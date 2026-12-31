@@ -47,7 +47,7 @@ async fn write_two_rows(port: u16) {
     );
     let documents = tokio_stream::iter([document.clone(), document]);
     client.add_documents(documents).await.unwrap();
-    let vectors = tokio_stream::iter([vector]);
+    let vectors = crate::harness::beside(&client, tokio_stream::iter([vector])).await;
     client.add_vectors(vectors).await.unwrap();
 }
 

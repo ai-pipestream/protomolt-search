@@ -111,7 +111,9 @@ async fn add_vector(shard: &mut Client) {
         pipestream_search::harness::TEST_MODEL,
     );
     let vectors = tokio_stream::iter([vector]);
-    shard.add_vectors(vectors).await.unwrap();
+    pipestream_search::harness::add_vectors(shard, vectors)
+        .await
+        .unwrap();
 }
 
 async fn flush(shard: &mut Client) {

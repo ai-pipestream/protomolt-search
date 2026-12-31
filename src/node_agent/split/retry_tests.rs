@@ -14,6 +14,7 @@ use tonic::{Request, Status};
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::{
     embedded_backend_request, fit_calibration, serve_node, test_embedding, unit_vectors,
+    StatesHealth,
 };
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::install_snapshot_from_request::Source;
@@ -180,13 +181,17 @@ pub(in crate::node_agent) async fn add_documents_of(
     addr: &str,
     keys: &[String],
 ) -> Result<(), Status> {
+    let mut client = client_of(addr).await?;
+    // Every document that waits is one of the same writer.
+    let mut own = client.health_now().await.waits_for_vector;
     let documents = keys.iter().map(|key| AddDocumentsRequest {
         text: format!("document {key}"),
         analysis: Some(body_spec()),
+        open_from: own.take(),
         ..Default::default()
     });
     let request = keyed(documents.collect(), &bytes_of(keys));
-    client_of(addr).await?.add_documents(request).await?;
+    client.add_documents(request).await?;
     Ok(())
 }
 
@@ -201,7 +206,9 @@ pub(in crate::node_agent) async fn add_vectors_of(
         ..Default::default()
     });
     let request = keyed(vectors.collect(), &bytes_of(keys));
-    client_of(addr).await?.add_vectors(request).await?;
+    let mut client = client_of(addr).await?;
+    let request = crate::harness::beside(&client, request).await;
+    client.add_vectors(request).await?;
     Ok(())
 }
 

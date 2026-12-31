@@ -426,8 +426,10 @@ async fn ingest_protomolt() -> Result<(), Error> {
     let model = pipestream_search::security::embedding_model_flag()?;
     let (vec_tx, vec_rx) = mpsc::channel(4);
     let vector_sender = tokio::spawn(async move {
+        let mut first_row = doc_response.first_row;
         for batch in vectors.chunks(dim * 256) {
-            let request = AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32, &model);
+            let request = AddVectorsRequest::vectors_only(batch.to_vec(), dim as u32, &model)
+                .beside(first_row.take());
             vec_tx.send(request).await?;
         }
         Ok::<_, Error>(())

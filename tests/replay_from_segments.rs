@@ -233,7 +233,9 @@ async fn source_shard_at(
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     client
         .delete_documents(DeleteDocumentsRequest {
@@ -1082,7 +1084,9 @@ async fn sources_with_different_analyzers_are_refused() {
     .await
     .unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     let gens = vec![
         reshard::resolve_gen(&pipestream_search::wal::wal_dir(&a_path)).unwrap(),

@@ -241,8 +241,8 @@ async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
 
 async fn vector(node: &Arc<NodeServiceImpl>) {
     let vectors = AddVectorsRequest::vectors_only(target(), DIM as u32, TEST_MODEL);
-    let mut link = NodeLink::local(node.clone());
-    link.add_vectors(tokio_stream::iter([vectors]))
+    let link = NodeLink::local(node.clone());
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
 }

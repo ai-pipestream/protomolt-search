@@ -43,6 +43,48 @@ different model, or a node that declares no embedding, is
 `FAILED_PRECONDITION` naming both. Replication and live split copies name the
 source shard's model the same way.
 
+### Documents and vectors in two calls
+
+`AddDocuments` followed by `AddVectors` stores the two parts of a row one after
+the other. In between, the documents wait for their vectors. The first vectors
+of a stream therefore say which row they begin at:
+
+1. `AddDocumentsResponse.first_row` names the first document of the call.
+2. The first `AddVectors` message repeats it as `first_row`. If that row isn't
+   the one that the shard's next vector goes on, the call is refused with
+   `FAILED_PRECONDITION` and nothing is stored. If the row is there and only
+   the documents before it still wait, the code is `UNAVAILABLE`: send the call
+   again. That happens while several clients write the first rows of a shard,
+   which takes documents freely until it holds a vector. On a shard where no document
+   waits, vectors may go in without a name.
+3. A writer that sends more documents before the vectors of its earlier ones
+   names its own first waiting row as `AddDocumentsRequest.open_from`.
+
+While documents wait on a shard that holds vectors, `AddDocuments` and
+`IngestMapped` refuse the rows of anyone else with `UNAVAILABLE`. Usually the
+other client is between its two calls, so send the call again. A `Flush` in that
+moment refuses too, because a segment holds documents and vectors of the same
+rows. **`IngestMapped` with a document and its vector in each message has none of
+this:** both parts are stored together, and no writer waits for another one's
+second call. Use it whenever several clients write to one shard. With two calls,
+have the vectors ready before the first one: whatever a client does between its
+calls, the others wait for it.
+
+If a client is gone for good between its two calls, its documents go on waiting.
+Nothing removes them by itself. `Health` names the first of them
+(`waits_for_vector`) and says since when it waits (`waits_since_unix_ms`). There
+are two ways on:
+
+- **Complete them.** Read the texts with `GetDocuments`, embed them, and send the
+  vectors with `AddVectors` and `first_row` set to `waits_for_vector`. Any client
+  can do that.
+- **Give them up.** One `DeleteDocuments` call with the ids from
+  `waits_for_vector.id` to the shard's last row. Once none of the documents of
+  that `AddDocuments` call is live, the shard goes on. The rows stay hidden like
+  all deleted rows, and a compaction removes them. On a shard that has no vector
+  yet, leave out the rows of clients that are still there; the first vectors of
+  such a client then get past the deleted ones.
+
 ## Protobuf-native ingest
 
 `NodeService.IngestMapped` takes your serialized protobuf messages as they

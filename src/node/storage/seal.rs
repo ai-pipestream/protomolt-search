@@ -19,12 +19,17 @@ pub(in crate::node) use self::seal_flush::persist_live_docs;
 /// What a seal does with a tail that stops inside a row: its last
 /// documents have no vectors yet ([`stops_inside_a_row`]). A segment that
 /// holds them alone ends vector ingest on the shard, so only a caller of
-/// `Flush` decides that no vectors come.
+/// `Flush` decides that no vectors come, and only on a shard that has none.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::node) enum TailSeal {
     /// Seal a documents-only tail; refuse documents and vectors that
-    /// disagree (the `Flush` call).
+    /// disagree (the `Flush` of a copy that follows a log: its primary has sealed
+    /// them so).
     Any,
+    /// Seal a documents-only tail only on a shard that has held no vector (the
+    /// `Flush` call of a client). On one that has, its client ended before it sent the
+    /// vectors, and a seal would end vector ingest.
+    Whole,
     /// Refuse it: the caller needs every row sealed (compaction).
     Aligned,
     /// Leave it in place for the next flush (a compaction's closing flush,
@@ -113,26 +118,37 @@ pub(super) fn stops_inside_a_row(takes_vectors: bool, docs: usize, vectors: usiz
 /// when `mode` defers it; any other mode refuses that tail by name.
 fn rows_to_freeze(
     mode: TailSeal,
-    takes_vectors: bool,
+    provider: Option<&SegmentedProvider>,
     docs: usize,
-    vectors: usize,
 ) -> Result<Option<usize>, Status> {
+    let vectors = provider.map_or(0, |p| p.tail().len());
     if docs == 0 && vectors == 0 {
         return Ok(None);
     }
-    let closed_by_the_caller = mode == TailSeal::Any && vectors == 0;
+    let takes_vectors = provider.is_some_and(takes_vectors);
+    let holds_vectors = provider.is_some_and(|p| !p.vector_rows().is_empty());
+    let closed_by_the_caller = vectors == 0
+        && match mode {
+            TailSeal::Any => true,
+            TailSeal::Whole => !holds_vectors,
+            TailSeal::Aligned | TailSeal::Deferred => false,
+        };
     if closed_by_the_caller || !stops_inside_a_row(takes_vectors, docs, vectors) {
         return Ok(Some(docs.max(vectors)));
     }
     if mode == TailSeal::Deferred {
         return Ok(None);
     }
-    let without_vectors = match vectors {
-        0 => {
-            ". Where no vectors are to come, a Flush call seals the documents without them, \
-              and the shard takes none from then on"
+    let without_vectors = match (holds_vectors, docs > vectors) {
+        (true, true) => {
+            ". If no vectors are to come, give the documents that wait for them up with \
+              DeleteDocuments, all of them, and flush again"
         }
-        _ => "",
+        (false, true) => {
+            ". On a shard that has held no vector, a Flush call seals the documents without \
+              them, and the shard takes none from then on"
+        }
+        (_, false) => "",
     };
     Err(Status::failed_precondition(format!(
         "the tail has {docs} documents and {vectors} vectors; a segment's \
@@ -424,9 +440,7 @@ impl TailSealer {
             None => {
                 let base = shard.tail_base() as usize;
                 let docs = shard.tail().next_doc_id() as usize;
-                let vectors = provider.as_deref().map_or(0, |p| p.tail().len());
-                let takes_vectors = provider.as_deref().is_some_and(takes_vectors);
-                let Some(rows) = rows_to_freeze(mode, takes_vectors, docs, vectors)? else {
+                let Some(rows) = rows_to_freeze(mode, provider.as_deref(), docs)? else {
                     return Ok(None);
                 };
                 let fresh = heap_store(&self.config).map_err(Status::failed_precondition)?;

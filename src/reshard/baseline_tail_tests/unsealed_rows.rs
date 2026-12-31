@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::compaction::segment_staging_hook::{install_at, Point};
-use crate::pb::{GetDocumentsRequest, HealthRequest};
+use crate::pb::{DeleteDocumentsRequest, GetDocumentsRequest, HealthRequest};
 use crate::reshard::bucket_of;
 
 /// More text than the log's write buffer holds: the document is on disk
@@ -61,6 +61,34 @@ async fn a_row_whose_vector_follows_the_cutoff_reaches_its_child_whole() {
         let held = tailed(&source, &baseline).await;
         assert_eq!(held, (written, sealed as u64 + 1), "{sealed} rows sealed");
     }
+}
+
+/// The vector that stands in for the one of a deleted document has its routing key.
+/// Without it no baseline could read the log.
+#[tokio::test]
+async fn a_baseline_reads_past_a_document_that_was_given_up() {
+    let scratch = Scratch::new("given-up-row");
+    let mut source = Source::start(&scratch).await;
+    source.write(0..2).await;
+    source.add_document(2, "document 2".to_string()).await;
+    let request = DeleteDocumentsRequest {
+        doc_ids: vec![2],
+        ..Default::default()
+    };
+    source.client.delete_documents(request).await.unwrap();
+    source.write(3..5).await;
+    let baseline = source.baseline(&scratch, || {}).await.unwrap();
+    let state = source.live_tail(&baseline).await;
+    let mut rows = 0;
+    for child in &state.children {
+        let mut client = NodeServiceClient::connect(child.addr.clone())
+            .await
+            .unwrap();
+        let health = client.health(HealthRequest {}).await.unwrap().into_inner();
+        assert_eq!(health.num_vectors, health.document_slots);
+        rows += health.live_docs;
+    }
+    assert_eq!(rows, 4);
 }
 
 /// Every bucket of the log has a buffer of its own, so a later row can be

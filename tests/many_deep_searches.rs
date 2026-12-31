@@ -83,7 +83,7 @@ async fn shard_of_documents(backlog: StreamBacklog) -> NodeServiceImpl {
     let vectors = sorted
         .chunks(8192 * DIM)
         .map(|rows| AddVectorsRequest::vectors_only(rows.to_vec(), DIM as u32, TEST_MODEL));
-    link.add_vectors(tokio_stream::iter(vectors.collect::<Vec<_>>()))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter(vectors.collect::<Vec<_>>()))
         .await
         .unwrap();
     let exact = ExactVectorStore::from_values(DIM, sorted).unwrap();

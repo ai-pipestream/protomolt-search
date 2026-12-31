@@ -127,9 +127,9 @@ async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>
 }
 
 async fn add_vectors(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>) {
-    let mut link = NodeLink::local(node.clone());
+    let link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
 }
@@ -521,7 +521,7 @@ async fn documents_that_follow_their_vectors_end_a_version_for_filters_only() {
     let node = node(0, None).await;
     let mut link = NodeLink::local(node.clone());
     let vectors = AddVectorsRequest::vectors_only(target(), DIM as u32, TEST_MODEL);
-    link.add_vectors(tokio_stream::iter([vectors]))
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([vectors]))
         .await
         .unwrap();
     let first = version(&node).await;

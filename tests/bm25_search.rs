@@ -56,18 +56,7 @@ async fn add_documents(
             facets: Vec::new(),
             text: text.to_string(),
             analysis: spec.clone(),
-            lineage: None,
-            fields: Vec::new(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
-            geo_points: Vec::new(),
-            quality: None,
-            geography: None,
-            phrases: Vec::new(),
-            phrase_fingerprint: 0,
-            phrase_field: String::new(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap();

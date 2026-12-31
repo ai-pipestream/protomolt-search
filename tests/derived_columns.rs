@@ -242,7 +242,9 @@ async fn ingest_aligned(addr: &str, docs: Vec<AddDocumentsRequest>) {
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
 }
 

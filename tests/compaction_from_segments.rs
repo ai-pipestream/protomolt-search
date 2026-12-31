@@ -233,7 +233,9 @@ async fn seed(addr: &str, rows: usize) {
         let (tx, rx) = mpsc::channel(2);
         tx.send(spans::vector_batch(start..end)).await.unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }
@@ -600,7 +602,9 @@ async fn reference_shard(
         .await
         .unwrap();
         drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
     (addr, handle)

@@ -185,7 +185,9 @@ async fn ingest(addr: &str, p: &Params, vectors: &[f32]) {
                 tx.send(batch).await.unwrap();
             }
         });
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+            .await
+            .unwrap();
         sender.await.unwrap();
         seq = end;
     }

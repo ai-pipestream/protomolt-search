@@ -93,8 +93,7 @@ pub(crate) async fn append_rows(addr: &str, vectors: &[f32], start_id: usize, co
         .await
         .unwrap();
     let batch = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32, TEST_MODEL);
-    client
-        .add_vectors(tokio_stream::iter(vec![batch]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter(vec![batch]))
         .await
         .unwrap();
 }

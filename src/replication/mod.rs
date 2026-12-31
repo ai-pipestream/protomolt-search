@@ -399,5 +399,6 @@ fn vector_row(
             .into_iter()
             .collect(),
         embedding_model: String::new(),
+        first_row: None,
     }
 }

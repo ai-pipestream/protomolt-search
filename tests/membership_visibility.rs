@@ -43,14 +43,16 @@ async fn seed(client: &mut NodeServiceClient<Channel>, rows: usize) {
             }]))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vector.to_vec(),
                 16,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
     }
 }
 async fn membership(
@@ -240,12 +242,12 @@ async fn vector_only_rows_have_no_authorized_document_membership() {
         ))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vectors, 16, TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(vectors, 16, TEST_MODEL)]),
+    )
+    .await
+    .unwrap();
     let all = client
         .resolve_vector_bitmap(VectorBitmapRequest {
             field: "vector".into(),

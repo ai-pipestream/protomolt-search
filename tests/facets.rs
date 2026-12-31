@@ -92,16 +92,7 @@ async fn add_documents_faceted(
                     value: value.to_string(),
                 })
                 .collect(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
-            geo_points: Vec::new(),
-            quality: None,
-            geography: None,
-            phrases: Vec::new(),
-            phrase_fingerprint: 0,
-            phrase_field: String::new(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap();

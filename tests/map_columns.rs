@@ -98,16 +98,7 @@ async fn add_documents_mapped(
                     value: *value,
                 })
                 .collect(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
-            geo_points: Vec::new(),
-            quality: None,
-            geography: None,
-            phrases: Vec::new(),
-            phrase_fingerprint: 0,
-            phrase_field: String::new(),
-            position_fields: Vec::new(),
-            bigram_fields: Vec::new(),
+            ..Default::default()
         })
         .await
         .unwrap();
@@ -620,17 +611,7 @@ async fn distributed_map_stages_and_ingest_refusals() {
             key: key.to_string(),
             value: value.to_string(),
         }],
-        map_numerics: Vec::new(),
-        integers: Vec::new(),
-        timestamps: Vec::new(),
-        geo_points: Vec::new(),
-        quality: None,
-        geography: None,
-        phrases: Vec::new(),
-        phrase_fingerprint: 0,
-        phrase_field: String::new(),
-        position_fields: Vec::new(),
-        bigram_fields: Vec::new(),
+        ..Default::default()
     };
     let send = |addr: String, req: AddDocumentsRequest| async move {
         let mut client = NodeServiceClient::connect(addr).await.unwrap();

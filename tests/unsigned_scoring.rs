@@ -361,14 +361,16 @@ async fn write_row(client: &mut NodeServiceClient<tonic::transport::Channel>, ro
         }]))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 412 + row as u64),
             8,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
