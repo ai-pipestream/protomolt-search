@@ -99,9 +99,11 @@ pub(super) enum Search {
     /// Not in `SEARCHES`: it needs every shard.
     Decomposed,
     Composite,
+    Cascade,
+    CascadeQuery,
 }
 
-pub(super) const SEARCHES: [Search; 15] = [
+pub(super) const SEARCHES: [Search; 17] = [
     Search::Vector,
     Search::Dense,
     Search::Filtered,
@@ -117,6 +119,8 @@ pub(super) const SEARCHES: [Search; 15] = [
     Search::Blend,
     Search::BoostedRank,
     Search::Composite,
+    Search::Cascade,
+    Search::CascadeQuery,
 ];
 
 /// Every document of the fleet has the first word, and one of the shard that fails
@@ -131,7 +135,7 @@ pub(super) struct Answer {
     /// The shards that answered, and those that did not.
     pub(super) shards: (u32, u32),
     /// The nodes it names as lost.
-    lost: Vec<String>,
+    pub(super) lost: Vec<String>,
     /// Its groups, and how many of them say that none of their rows is missing.
     groups: (usize, usize),
 }
@@ -147,6 +151,7 @@ impl Search {
             Self::Words | Self::FilteredWords | Self::Prefix | Self::Bm25 => 3,
             Self::Rank | Self::Blend | Self::BoostedRank => 3,
             Self::Decomposed | Self::Composite => 3,
+            Self::Cascade | Self::CascadeQuery => 3,
             Self::Collapsed => 2,
             _ => 8,
         }
@@ -164,6 +169,7 @@ impl Search {
         let fusion_mode = match self {
             Self::Blend => FusionMode::ScoreBlend,
             Self::Decomposed => FusionMode::Decomposed,
+            Self::Cascade => FusionMode::Cascade,
             _ => FusionMode::GlobalRank,
         };
         let boosted = matches!(self, Self::BoostedRank);
@@ -262,7 +268,7 @@ impl Search {
                     answer.issues,
                 )
             }
-            Self::Rank | Self::Blend | Self::BoostedRank | Self::Decomposed => {
+            Self::Rank | Self::Blend | Self::BoostedRank | Self::Decomposed | Self::Cascade => {
                 let request = self.hybrid(vector, partial);
                 let answer = over.hybrid_search(Request::new(request)).await?;
                 let answer = answer.into_inner();
@@ -272,6 +278,12 @@ impl Search {
                     boost => hit.fused_score.to_bits() ^ boost.to_bits(),
                 };
                 let rows = rows.map(|hit| (hit.doc_id, scores(hit)));
+                // Of its two scores, which are never fused, both.
+                let ranked = answer.cascade_hits.iter().map(|hit| {
+                    let scores = [hit.bm25_score, hit.vector_score].map(f32::to_bits);
+                    (hit.doc_id, scores[0] ^ scores[1].rotate_left(1))
+                });
+                let rows = rows.chain(ranked);
                 (
                     rows.collect(),
                     answer.status,
@@ -314,6 +326,13 @@ impl Search {
                 SelectionOperator::Or,
                 vec![dense_leaf("d", vector), lexical_leaf("w", WORDS)],
                 Some(selection_score_strategy::Strategy::Rrf(Default::default())),
+            ),
+            Self::CascadeQuery => composite(
+                SelectionOperator::Unspecified,
+                vec![dense_leaf("d", vector), lexical_leaf("w", WORDS)],
+                Some(selection_score_strategy::Strategy::Cascade(CascadeScore {
+                    gate_id: "d".into(),
+                })),
             ),
             _ => dense_leaf("d", vector),
         };
@@ -467,6 +486,14 @@ const LATE: Fails = ("lost after its rows", |faults| {
     faults.bm25_rows_then_fail(Code::Unavailable)
 });
 
+/// The second step of a cascade, whose rows the first step has found by then.
+const SCORING: [Fails; 2] = [
+    ("scoring refused", |faults| {
+        faults.refuse("Bm25Rescore", Code::Unavailable);
+    }),
+    ("scoring hangs", |faults| faults.hang("Bm25Rescore")),
+];
+
 /// Run `cell` over each of `cells`, four at a time. Each has a clock of its own, which
 /// runs only while nothing else is left to do: so a silent shard costs no time, and a
 /// busy machine makes no answer late.
@@ -498,6 +525,11 @@ where
 fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let late = SEARCHES.into_iter().filter(|search| search.streams_words());
     let mut cells: Vec<_> = late.map(|search| (true, LATE, search)).collect();
+    for fails in SCORING {
+        for search in [Search::Cascade, Search::CascadeQuery] {
+            cells.extend([true, false].map(|stream| (stream, fails, search)));
+        }
+    }
     for stream in [false, true] {
         for fails in FAILS {
             cells.extend(SEARCHES.map(|search| (stream, fails, search)));

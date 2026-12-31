@@ -179,7 +179,9 @@ the child whose slot range holds it; an id in no child's range is
 another shard's and is dropped, as a node drops an id outside its own
 range (the boolean planner and the FP32 rerank send every shard every
 candidate; the cascade routes by shard, and a relay is one shard to it).
-`Bm25Rescore` follows the same rule. Hits merge in the order a node
+`Bm25Rescore` follows the same rule, except that a parent that takes a partial
+answer has every child sent every id: a child that is down tells no range. A child that the cascade's filter rules
+out is asked only for its version, and is not missed when it is down. Hits merge in the order a node
 answers in (score descending, then id; request order for the exact
 route), and the exact route's byte and page counts are summed with a
 check.

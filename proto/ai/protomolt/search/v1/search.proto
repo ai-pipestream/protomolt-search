@@ -6071,6 +6071,14 @@ message Bm25RescoreRequest {
   // deleted since. The global statistics and the claim must be of the same
   // version; it is what the answer states. A relay refuses it.
   RowsAsOf as_of = 16;
+  // As `Bm25QueryRequest.allow_partial_results`.
+  bool allow_partial_results = 17;
+  // As `Bm25QueryRequest.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 18;
+  // The filter the candidates were found under. A relay asks a node that it
+  // rules out only for its version, and does without one that is down. A node
+  // does not read it.
+  FilterExpr filter = 19;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -6085,6 +6093,9 @@ message Bm25RescoreResponse {
   bytes stats_incarnation = 4;
   bytes visibility_fingerprint = 5;
   repeated bool visibility_columns_known = 6;
+  // As `Bm25QueryResponse.coverage` and `issues`.
+  QueryCoverage coverage = 7;
+  repeated QueryIssue issues = 8;
 }
 
 // Candidate-scoped value evaluation (see NodeService.FetchValues).

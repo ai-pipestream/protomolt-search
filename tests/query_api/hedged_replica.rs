@@ -202,8 +202,8 @@ async fn down_after_a_hedge(search: Search, (relays, stream): (bool, bool)) {
         let whole = ((2, 0), search.rows_of(2));
         assert_eq!((answer.shards, answer.rows.len()), whole, "{case}");
         if !went_down {
-            // One vector search over nodes hedges its scan alone.
-            let scans_alone = !relays && matches!(search, Search::Vector);
+            // Over nodes these hedge a scan alone, which is not slow here.
+            let scans_alone = !relays && matches!(search, Search::Vector | Search::Cascade);
             assert!(calls > 0 || scans_alone, "{case}: the replica was not read");
             break;
         }

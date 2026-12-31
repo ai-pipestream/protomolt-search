@@ -7,7 +7,9 @@ use std::time::Duration;
 use tonic::{Request, Response, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{Bm25QueryRequest, QueryCoverage, QueryIssue, QueryStage, ShardLegsRequest};
+use crate::pb::{
+    Bm25QueryRequest, Bm25RescoreRequest, QueryCoverage, QueryIssue, QueryStage, ShardLegsRequest,
+};
 use crate::placement::ShardMask;
 
 use super::stream_search::child_error;
@@ -34,6 +36,16 @@ impl<'a> Terms<'a> {
 
     /// Those of a hybrid round.
     pub(super) fn of_legs(req: &'a ShardLegsRequest, timeout: Option<Duration>) -> Self {
+        Self {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
+            timeout,
+            left_out: &req.left_out,
+        }
+    }
+
+    /// Those of the scoring of a cascade's pool.
+    pub(super) fn of_rescoring(req: &'a Bm25RescoreRequest, timeout: Option<Duration>) -> Self {
         Self {
             allow_partial: req.allow_partial_results,
             caller_timeout_ms: req.caller_timeout_ms,
@@ -79,6 +91,7 @@ says_what_it_lacks!(
     crate::pb::Bm25QueryResponse,
     crate::pb::Bm25StreamCompletion,
     crate::pb::ShardLegsResponse,
+    crate::pb::Bm25RescoreResponse,
 );
 
 /// Ask each child of `relaying` that is not left out for its share, by the

@@ -287,21 +287,19 @@ async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     assert_eq!(queried.code(), down, "{queried}");
 }
 
-fn assert_only_a_cascade_fails(route: &str, partial: Result<HybridSearchResponse, tonic::Status>) {
-    if route == "cascade" {
-        let error = partial.expect_err("a cascade needs every shard");
-        assert_eq!(error.code(), tonic::Code::Unavailable, "{error}");
-        return;
-    }
-    let partial = partial.unwrap();
+fn assert_without_shard_1(route: &str, partial: HybridSearchResponse) {
     assert_eq!(partial.status, QueryStatus::Warn as i32, "{route}");
     assert_eq!(partial.coverage, coverage(2, 1, 1), "{route}");
-    let mut ids = partial.hits.iter().map(|hit| hit.doc_id);
-    assert!(ids.all(|id| id < SHARD_DOCS as u64), "{route}");
+    let fused = partial.hits.iter().map(|hit| hit.doc_id);
+    let ids: Vec<u64> = fused
+        .chain(partial.cascade_hits.iter().map(|hit| hit.doc_id))
+        .collect();
+    assert!(!ids.is_empty(), "{route}");
+    assert!(ids.iter().all(|id| *id < SHARD_DOCS as u64), "{route}");
 }
 
-/// A strict hybrid fails, and so does a cascade, which needs every shard on
-/// any backend. A hybrid that accepts a partial answer goes on without it.
+/// A strict hybrid fails. One that accepts a partial answer goes on without the
+/// shard, also when a cascade finds it gone once its rows are to be scored.
 #[tokio::test]
 async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for() {
     let fleet = FaultyFleet::start().await;
@@ -366,13 +364,20 @@ async fn a_clustered_hybrid_needs_the_label_range_of_each_shard_it_answers_for()
         fleet
             .faults
             .refuse("CheckBackendRows", tonic::Code::Unavailable);
-        let partial = HybridSearchRequest {
+        let accepting = HybridSearchRequest {
             allow_partial_results: Some(true),
             ..request.clone()
         };
-        let partial = coordinator.hybrid_search(Request::new(partial)).await;
+        let partial = coordinator.hybrid_search(Request::new(accepting.clone()));
+        let partial = partial.await;
         fleet.faults.heal();
-        assert_only_a_cascade_fails(route, partial.map(|response| response.into_inner()));
+        assert_without_shard_1(route, partial.unwrap().into_inner());
+        if route == "cascade" {
+            fleet.faults.refuse("Bm25Rescore", tonic::Code::Unavailable);
+            let partial = coordinator.hybrid_search(Request::new(accepting)).await;
+            fleet.faults.heal();
+            assert_without_shard_1("scoring", partial.unwrap().into_inner());
+        }
     }
 }
 
