@@ -55,6 +55,12 @@ none, or only some.
   the copy elsewhere, and the node takes the image once it starts with the
   source's settings. An image it installs, and a placed copy it opens, is
   held to the whole binding: field, embedding and width.
+- A source of an older release states neither the bound field nor whether
+  it holds vectors, and its vectors record no model. A node of this release
+  refuses its image when it holds vectors, but can't tell before the fetch,
+  so it fetches the whole image again in every round. When upgrading,
+  upgrade the node that leads each shard first, so that a large shard is
+  not sent round after round for nothing.
 - A relay, a dense query, a dense quality profile, a dense execution policy
   and a profile measurement hold every shard to one embedding. Shards that
   state different ones, or one that states none beside one that states

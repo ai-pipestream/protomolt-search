@@ -18,18 +18,20 @@ use crate::pb::{
 };
 
 /// A node of another model than the source's vectors fetches no image, in
-/// no round: its copy stays placed, empty and not ready.
+/// no round: its copy stays placed, empty and not ready, and over three
+/// rounds fewer bytes come from the source than one image of it holds.
 #[tokio::test]
 async fn a_node_of_another_model_fetches_no_image() {
     let dir = directory("copy-of-another-model");
     let (_a, a_addr, _a_server) = filled(dir.join("a")).await;
+    let (relay, fetched) = counting_relay(&a_addr).await;
     let mut config = agent_config(&dir, "c", "http://127.0.0.1:1");
     config.template.vector_embedding = Some(crate::harness::embedding("model-b", DIM));
     let agent = NodeAgent::new(config, Vec::new());
     agent.inner.grants.stand_still();
-    let (action, source) = copy_of_s0(a_addr);
+    let (action, source) = copy_of_s0(relay.clone());
     let plan = crate::node_agent::named_plan();
-    for _ in 0..2 {
+    for _ in 0..3 {
         let refused = agent.install_copy(&action, &source, &plan).await.err();
         let refused = refused.expect("a copy of another model");
         assert!(
@@ -43,6 +45,13 @@ async fn a_node_of_another_model_fetches_no_image() {
         assert_eq!(health.await.unwrap().into_inner().num_vectors, 0);
         assert!(agent.closed_shards().is_empty());
     }
+    let rounds = fetched.load(Ordering::Relaxed);
+    take_one_image(&relay).await;
+    let image = fetched.load(Ordering::Relaxed) - rounds;
+    assert!(
+        rounds < image,
+        "{rounds} bytes in three rounds; one image takes {image}"
+    );
     agent.stop();
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -199,3 +199,25 @@ async fn a_node_of_another_model_takes_a_copy_of_words_only() {
     takes_its_copy(&mut led).await;
     let _ = std::fs::remove_dir_all(&led.dir);
 }
+
+/// A copy whose node starts again under another vector field than the mapped
+/// shard's binding is closed and named, so it cannot take the shard over and
+/// refuse its vector reads; under the binding's field it is ready again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_copy_started_again_under_another_vector_field_is_closed() {
+    let mut led = a_leads("copy-later-another-field", Rows::Bound).await;
+    let right = Proc::spawn(&member_b(&led.dir, led.ports));
+    takes_its_copy(&mut led).await;
+    right.terminate();
+    let wrong = Proc::spawn(&b_with(&led, "--vector-field", "other"));
+    plan_until(&mut led.control, 20, "b's copy is closed", |plan| {
+        let mut copies = plan.replicas.iter();
+        let copy = copies.find(|it| it.shard_id == "s0" && it.node_id == "b");
+        copy.is_some_and(|it| !it.ready && it.closed.contains("vector field \"vector\""))
+    })
+    .await;
+    wrong.terminate();
+    let _b = Proc::spawn(&member_b(&led.dir, led.ports));
+    takes_its_copy(&mut led).await;
+    let _ = std::fs::remove_dir_all(&led.dir);
+}
