@@ -10,6 +10,12 @@ use crate::pb::VectorEmbedding;
 pub struct SegmentEmbedding {
     pub protobuf: Vec<u8>,
     pub sha256: String,
+    /// The operator wrote the record into a shard built before shards
+    /// recorded one (`record-embedding`), and no seal has added vectors
+    /// under it since: its model is the operator's word alone, and the
+    /// operator may correct it. A record a node saved never has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_operator: bool,
 }
 
 impl SegmentEmbedding {
@@ -18,9 +24,18 @@ impl SegmentEmbedding {
         let value = Self {
             sha256: turbo_sha256::sha256(&protobuf).to_hex(),
             protobuf,
+            by_operator: false,
         };
         value.decode()?;
         Ok(value)
+    }
+
+    /// The record `record-embedding` writes.
+    pub(super) fn by_operator(embedding: &VectorEmbedding) -> Result<Self, String> {
+        Ok(Self {
+            by_operator: true,
+            ..Self::encode(embedding)?
+        })
     }
 
     pub fn decode(&self) -> Result<VectorEmbedding, String> {
@@ -75,6 +90,14 @@ pub(super) fn record_embedding(
             manifest.embedding = Some(SegmentEmbedding::encode(embedding)?);
             Ok(())
         }
+    }
+}
+
+/// `manifest` publishes vectors a node added: a record the operator wrote
+/// is the node's from now on too, and no longer the operator's to correct.
+pub(super) fn vectors_added(manifest: &mut SegmentSetManifest) {
+    if let Some(record) = manifest.embedding.as_mut() {
+        record.by_operator = false;
     }
 }
 

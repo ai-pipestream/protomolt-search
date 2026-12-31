@@ -9,6 +9,7 @@ mod publication_tests;
 mod record_offline_tests;
 mod retained_tests;
 mod row_update_tests;
+mod shard_in_use_tests;
 
 use crate::postings::{AnalyzedDoc, Bm25Store};
 use crate::vector::{VectorIndex, EMBEDDED_TURBOVEC};

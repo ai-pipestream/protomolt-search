@@ -16,11 +16,35 @@ use pipestream_search::pb::{
     AddDocumentsRequest, AddVectorsRequest, FlushRequest, HealthRequest, VectorBitmapRequest,
 };
 use pipestream_search::segments::{
-    record_embedding_offline, write_manifest_file, RecordedEmbedding, SegmentCatalog,
+    write_manifest_file, OfflineRecord, RecordedEmbedding, SegmentCatalog,
 };
 use tonic::transport::Channel;
 
 const DIM: usize = 16;
+
+/// The tests here look at the host's processes, and a child that another
+/// test of this program starts holds its files between its fork and exec.
+static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn one_at_a_time() -> tokio::sync::MutexGuard<'static, ()> {
+    ONE_AT_A_TIME.lock().await
+}
+
+/// Record `embedding`, stored at its full width, looking at this host's
+/// processes.
+fn record_embedding_offline(
+    path: &Path,
+    embedding: &pipestream_search::pb::VectorEmbedding,
+) -> Result<RecordedEmbedding, String> {
+    let request = OfflineRecord {
+        embedding,
+        stored_dims: embedding.dims,
+        proc_root: Path::new("/proc"),
+        replaces: None,
+    };
+    pipestream_search::segments::record_embedding_offline(path, request)
+        .map(|recording| recording.outcome)
+}
 
 fn config(path: &Path, model: &str) -> NodeConfig {
     NodeConfig {
@@ -101,6 +125,7 @@ async fn vector_count(addr: &str) -> u64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_old_shard_opens_once_its_model_is_recorded() {
+    let _one = one_at_a_time().await;
     let dir = tempdir("old-shard");
     let path = shard(&dir, "one");
     old_shard(&path, "model-a").await;
@@ -129,6 +154,7 @@ async fn an_old_shard_opens_once_its_model_is_recorded() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_process_holding_a_shard_file_is_refused() {
+    let _one = one_at_a_time().await;
     let dir = tempdir("held");
     let path = shard(&dir, "one");
     old_shard(&path, "model-a").await;
@@ -161,6 +187,7 @@ async fn a_process_holding_a_shard_file_is_refused() {
 /// to open the copy, and a search naming the other model is refused by it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn copies_recorded_under_different_models_do_not_serve_together() {
+    let _one = one_at_a_time().await;
     let dir = tempdir("copies");
     let (first, second) = (shard(&dir, "first"), shard(&dir, "second"));
     old_shard(&first, "model-a").await;
@@ -195,6 +222,7 @@ async fn copies_recorded_under_different_models_do_not_serve_together() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_log_naming_another_model_is_refused() {
+    let _one = one_at_a_time().await;
     let dir = tempdir("log-names");
     let path = shard(&dir, "one");
     old_shard(&path, "model-a").await;
@@ -211,5 +239,113 @@ async fn a_log_naming_another_model_is_refused() {
     assert_eq!(
         record_embedding_offline(&path, &embedding("model-a", DIM)),
         Ok(RecordedEmbedding::Recorded)
+    );
+}
+
+/// A process that has a file of the shard open is seen by the file's real path, also
+/// when the operator names the shard over a link, or its segments lie on another disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_process_is_seen_when_the_shard_is_reached_over_a_link() {
+    let _one = one_at_a_time().await;
+    let dir = tempdir("linked");
+    let real = shard(&dir, "one");
+    old_shard(&real, "model-a").await;
+    let link = dir.join("link");
+    std::os::unix::fs::symlink(real.parent().unwrap(), &link).unwrap();
+    let over_link = link.join(real.file_name().unwrap());
+    let elsewhere = dir.join("elsewhere");
+    let aside = dir.join("aside");
+    std::fs::create_dir_all(&aside).unwrap();
+    let part_linked = aside.join("one.tv");
+    std::fs::rename(segments_root(&real), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, segments_root(&real)).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, segments_root(&part_linked)).unwrap();
+    for index in [&over_link, &part_linked] {
+        let mut holder = std::process::Command::new("sleep")
+            .arg("60")
+            .stdin(std::fs::File::open(SegmentCatalog::manifest_path(&elsewhere)).unwrap())
+            .spawn()
+            .unwrap();
+        let refused = record_embedding_offline(index, &embedding("model-a", DIM));
+        holder.kill().unwrap();
+        holder.wait().unwrap();
+        let error = refused.expect_err("a process has the manifest open");
+        assert!(
+            error.contains(&format!("process {} (sleep)", holder.id())),
+            "{error}"
+        );
+    }
+}
+
+/// A shard whose field is bound to a model takes no other name, though neither its
+/// catalog nor its log records one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_binding_naming_another_model_is_refused() {
+    let _one = one_at_a_time().await;
+    use pipestream_search::pb::{ApplyWalBindingRequest, MappedVectorBinding};
+    let dir = tempdir("bound");
+    let path = shard(&dir, "one");
+    let (addr, server) = harness::start_empty_node(config(&path, "model-a")).await;
+    let fingerprint = "a".repeat(64);
+    client(&addr)
+        .await
+        .apply_wal_binding(ApplyWalBindingRequest {
+            plan_fingerprint: fingerprint.clone(),
+            body_path: "body".into(),
+            vector_binding: prost::Message::encode_to_vec(&MappedVectorBinding {
+                format_version: 2,
+                field: "vector".into(),
+                source_path: "embedding".into(),
+                declared_dimensions: DIM as u32,
+                plan_fingerprint: fingerprint,
+                embedding: Some(embedding("model-a", DIM)),
+            }),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    stop(server).await;
+    old_shard(&path, "model-a").await;
+    let error = record_embedding_offline(&path, &embedding("model-b", DIM)).unwrap_err();
+    assert!(
+        error.contains("field binding") && error.contains("model-a") && error.contains("model-b"),
+        "{error}"
+    );
+    assert_eq!(
+        record_embedding_offline(&path, &embedding("model-a", DIM)),
+        Ok(RecordedEmbedding::Recorded)
+    );
+}
+
+/// A node maps its segments and can close their files: the mapping alone counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_process_that_only_maps_a_shard_file_is_refused() {
+    let _one = one_at_a_time().await;
+    let dir = tempdir("mapped");
+    let path = shard(&dir, "one");
+    old_shard(&path, "model-a").await;
+    // The loader maps the program it runs and keeps no file open.
+    let program = segments_root(&path).join("holder");
+    std::fs::copy("/bin/sleep", &program).unwrap();
+    let mut holder = std::process::Command::new(&program)
+        .arg("60")
+        .spawn()
+        .unwrap();
+    // Until the program is mapped there is nothing to see.
+    let maps = format!("/proc/{}/maps", holder.id());
+    let named = program.to_string_lossy().into_owned();
+    let mapped = || std::fs::read_to_string(&maps).is_ok_and(|text| text.contains(&named));
+    let start = std::time::Instant::now();
+    while !mapped() && start.elapsed() < std::time::Duration::from_secs(5) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(mapped(), "the holder never mapped {named}");
+    let refused = record_embedding_offline(&path, &embedding("model-a", DIM));
+    holder.kill().unwrap();
+    holder.wait().unwrap();
+    let error = refused.unwrap_err();
+    assert!(
+        error.contains(&format!("process {}", holder.id())),
+        "{error}"
     );
 }

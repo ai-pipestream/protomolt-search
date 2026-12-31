@@ -85,25 +85,49 @@ certain, write the record with the node stopped:
 
 ```text
 pipestream-search record-embedding --index=<index path> --model=<name> \
-    --dims=<n> --similarity=dot_product|max_inner_product|cosine \
-    --normalize=true|false
+    --dims=<n> --stored-dims=<n> \
+    --similarity=dot_product|max_inner_product|cosine --normalize=true|false
 ```
 
 Every value is required and is written as given. **Nothing can check the
 name against the vectors: a wrong name makes every later answer wrong
 without any sign.** The shard then opens under that name and refuses every
 other, so take the four values from how the vectors were made, not from
-what a node was started with.
+what a node was started with. `--stored-dims` is the width of the vectors
+the shard stores: `--dims`, or less for shortened vectors; a width the
+shard's vectors don't have is refused, since no setting would open the shard
+after it.
 
 - It refuses while another process on this host has any file of the shard
-  open or mapped, read from `/proc`, and when it cannot see the files of a
-  process run by the shard's owner (run it as that user or as root). It
-  does not see a node on another host that uses the same disk, so stop
-  every node of the shard first. It runs only on Linux.
-- It refuses a catalog that records another embedding (a record is never
-  replaced), a log that names another, a field binding that names another,
-  vectors wider than `--dims`, and a shard without vectors.
-- The catalog manifest is replaced atomically. A stop leaves the old
+  open or mapped, read from `/proc`. Files are compared by device and
+  inode, so a link, a `..` or a container's own path to the same file is
+  seen; mappings by inode and the mapped file. A process that has ended
+  holds nothing, and neither does a kernel thread. One whose files it may
+  not look into is refused when its command line, which anyone may read,
+  runs like a node (the `pipestream-search` program, `--index`, `--role` or
+  `--data-dir`; run as root to look into it) or is still empty because the
+  process is starting, and named in the answer otherwise. It does not see
+  a node on another host that uses the same disk, so stop every node of the
+  shard first. It runs only on Linux.
+- It refuses while a compaction that was cut off has left its commit
+  marker (`<index path>.compact-commit`): the next open settles it and would
+  undo the record. Start the node once with its old settings, stop it, and
+  run the command again.
+- Two runs at once on one shard: the second is refused while the first
+  holds the catalog.
+- It refuses a catalog that records another embedding, a log that names
+  another, a field binding that names another, vectors of another width than
+  `--stored-dims`, a `--stored-dims` over `--dims`, and a shard without
+  vectors.
+- A record it wrote by mistake is corrected with `--replaces=<the recorded
+  model>` and the right values. That works only while no seal has added
+  vectors under the record: vectors a node writes under it make the model
+  the node's too (the manifest's `by_operator` mark goes), and then only a
+  rebuild changes it. A compaction keeps the mark, and so does a copy made
+  from the shard's image; a split or a merge makes new catalogs without it.
+  A record a node saved is never replaced.
+- The catalog manifest is replaced atomically, with the old one's owner
+  and mode. A stop leaves the old
   manifest or the new one; run the command again and it records, or says
   the shard records that embedding already and writes nothing.
 - It leaves the log alone. A split from a log that names no embedding is
