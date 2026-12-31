@@ -52,6 +52,13 @@ impl CopiesRead {
         }
     }
 
+    /// The copies of `silent` failed as well, each with its error.
+    fn also_failed(&mut self, silent: &[(usize, String, Status)]) {
+        for (shard, address, error) in silent {
+            self.failed(*shard, address, error);
+        }
+    }
+
     /// The copy of `shard` at `address` answered without shards below it, as `error`
     /// tells.
     pub(super) fn gave_a_part(&mut self, shard: usize, address: &str, error: Status) {
@@ -213,7 +220,10 @@ impl RequestScope {
     /// The copy of `shard` at `address`, which was asked, failed with `error`, whatever
     /// the request then does about it.
     pub(in crate::coordinator) fn copy_failed(&self, shard: usize, address: &str, error: &Status) {
-        self.state().copies.failed(shard, address, error);
+        let silent = self.silent_with(error);
+        let mut state = self.state();
+        state.copies.failed(shard, address, error);
+        state.copies.also_failed(&silent);
     }
 
     /// Note each copy that answered without shards below it, of those asked at `asked`.
@@ -245,7 +255,11 @@ impl RequestScope {
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.
     pub(crate) fn failed(&self, shard: usize, address: &str, error: &Status) {
-        self.state().copies.ended_by(shard, address, error);
+        let silent = self.silent_with(error);
+        let mut state = self.state();
+        state.copies.ended_by(shard, address, error);
+        state.copies.also_failed(&silent);
+        drop(state);
         self.mark_health(shard, error);
     }
 
@@ -418,6 +432,7 @@ impl RequestScope {
             copied,
             ledger: std::sync::Arc::clone(&self.ledger),
             state: std::sync::Mutex::new(state),
+            awaited: std::sync::Mutex::default(),
             results: std::sync::Mutex::default(),
         };
         for other in others {

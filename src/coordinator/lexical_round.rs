@@ -370,14 +370,8 @@ impl ShardRound {
                 rx,
                 self.heap.expect("relay has heap"),
             );
-            let result = tokio::time::timeout_at(self.asked.deadline(), run)
-                .await
-                .map_err(|_| {
-                    Status::deadline_exceeded(format!(
-                        "BM25 shard {} exceeded the shard timeout",
-                        self.shard
-                    ))
-                })??;
+            let late = format!("BM25 shard {} exceeded the shard timeout", self.shard);
+            let result = self.asked.ran(run, late).await?;
             let fingerprint = Some(result.scoring_fingerprint);
             return Ok((result.told, result.response, fingerprint));
         }

@@ -1,7 +1,8 @@
 //! Fresh physical read versions and their admission around one query.
 
 use super::*;
-use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
+use crate::coordinator::request_scope::awaited_until;
+use crate::coordinator::shard_asks::FailedCopy;
 use crate::pb::QueryStage;
 use crate::query_status::{both_failed, may_degrade, replica_may_answer, shard_reason};
 use crate::stats_identity::stale_stats_epoch_status;
@@ -143,13 +144,19 @@ impl CoordinatorServiceImpl {
                 pinning && claim.is_none() && self.may_read_partly(shard);
             let hedge_delay = self.knobs.hedge_delay();
             let started = std::time::Instant::now();
+            // One that the search has a version of is not needed.
+            let scope = self.request_scope.clone().filter(|_| claim.is_none());
+            let address = node.clone();
             let read = async move {
                 // The shard's two copies have this one clock.
-                let failed = FailedCopy::until(Some(deadline));
-                let pair = (shard, &failed);
+                let failed = Arc::new(FailedCopy::until(Some(deadline)));
+                let pair = (shard, &*failed);
                 let attempt = read_version_hedged(pair, primary, replica, request, hedge_delay);
-                let late = || failed.timed_out(shard as u32, version_read_timed_out());
-                by_deadline(deadline, attempt, late).await
+                let clock = Arc::clone(&failed);
+                let late = move || clock.timed_out(shard as u32, version_read_timed_out());
+                let awaited =
+                    scope.map(|scope| scope.awaits((shard, &address), deadline, late.clone()));
+                awaited_until((deadline, awaited), attempt, late).await
             };
             let Some(claim) = claim else {
                 tasks.spawn(async move {

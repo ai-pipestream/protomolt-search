@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tonic::Status;
 
+pub(super) use self::awaited::{awaited_until, AwaitedCall};
 pub(crate) use self::lexical_basis::LexicalBasis;
 use super::health_ledger::HealthLedger;
 use super::request_policy::RequestPolicy;
@@ -183,6 +184,7 @@ pub(crate) struct RequestScope {
     copied: Vec<bool>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
+    awaited: Mutex<awaited::Awaited>,
     /// The memory of the rows its finished streams collected.
     results: Mutex<Vec<super::ResultHold>>,
 }
@@ -201,6 +203,7 @@ impl RequestScope {
             ledger,
             results: Mutex::default(),
             state: Mutex::new(ScopeState::new(&primaries)),
+            awaited: Mutex::default(),
             copied: vec![false; primaries.len()],
             primaries,
         }
@@ -569,6 +572,7 @@ impl RequestScope {
 }
 
 mod ahead;
+mod awaited;
 mod coming_back;
 mod copy_issues;
 #[cfg(test)]

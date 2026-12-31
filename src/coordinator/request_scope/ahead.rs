@@ -14,6 +14,7 @@ impl RequestScope {
             copied: self.copied.clone(),
             ledger: Arc::clone(&self.ledger),
             state: Mutex::new(ScopeState::new(&self.primaries)),
+            awaited: Mutex::default(),
             results: Mutex::default(),
         }
     }
