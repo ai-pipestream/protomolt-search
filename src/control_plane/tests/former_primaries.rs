@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::*;
 use crate::control_plane::state::{replica_key, ActionSpec};
-use crate::pb::{ClusterPlan, LogPosition, PlacementAction};
+use crate::pb::{ClusterPlan, ForcePromoteReplicaRequest, LogPosition, PlacementAction};
 use PlacementActionKind::{CopyReplica, DropReplica, PromoteReplica};
 use ShardReplicaRole::{Primary, Replica};
 
@@ -287,4 +287,20 @@ fn every_way_to_a_new_primary_leaves_old_copies_behind() {
     stops_writes(&it.plane, "b", copy.action_id);
     it.copied(&copy, BACK);
     assert_eq!(route(&it.plan(BACK)), ("a", ""));
+
+    let it = Cluster::new("a", Some("log-b"), None);
+    it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+    assert_eq!(route(&it.plan(BACK)), ("b", "c"));
+    // `c` lacks the last rows, so nobody takes over without an operator.
+    let more = took_in_log_a(copy_of(Primary, 160, it.log));
+    report_replica(&it.plane, &it.b, more, BACK);
+    assert_eq!(primary(&it.lose_b()), ("b", 160));
+    let by_an_operator = ForcePromoteReplicaRequest {
+        shard_id: "s0".into(),
+        node_id: "a".into(),
+        accept_record_loss: true,
+        ..Default::default()
+    };
+    it.plane.force_promote(by_an_operator, LATER).unwrap();
+    assert_eq!(route(&it.plan(LATER)), ("a", ""));
 }

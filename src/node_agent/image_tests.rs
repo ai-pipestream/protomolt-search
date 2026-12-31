@@ -522,3 +522,19 @@ async fn a_copy_whose_install_was_interrupted_can_take_over_and_starts_again() {
     assert!(placed.installed && placed.generation_before.is_none());
     scene.end();
 }
+
+/// A split that stopped keeps clients out of its source. Another image goes over
+/// that one under the fence that is up, and leaves it up.
+#[tokio::test]
+async fn a_fence_that_is_up_already_stays_up() {
+    let scene = Scene::new("fenced-already", |_| async {}).await;
+    let copy = scene.copy().unwrap();
+    copy.fence_clients("a split goes on elsewhere".into());
+    let plan = scene.plan().await;
+    let copied = scene.b.execute_copy(&plan.actions[0], &plan).await;
+    copied.unwrap();
+    assert_eq!(scene.b.inner.stats.installs.load(Ordering::Relaxed), 2);
+    let fence = copy.fence_of_clients();
+    assert_eq!(fence.as_deref(), Some("a split goes on elsewhere"));
+    scene.end();
+}
