@@ -1215,6 +1215,15 @@ primary last reported takes over.
 A log keeps its last 32 identities (`wal::EARLIER_LOGS`): only a restart
 followed by a record adds one, and a new generation starts with none.
 
+A copy that takes over first deletes the documents at its end whose vectors never
+came. A round of the catch-up brings documents and then their vectors, and never a
+document that waits for its client. So such a row is from a round that ended when the
+old primary was lost, and nobody can bring its vector any more: the client had its
+answer from the old primary, and that row's name is of the old log. While it stayed,
+the shard could take no other rows. The node's log says which rows went and how many.
+Until they are gone, also after a restart in between, the copy takes no client.
+On a shard whose documents have no vectors on the primary either, nothing goes.
+
 A copy that takes over names, in its own log, the log it followed, up to the
 clock where it stood there (`WalManifest::took_in`, health `wal_took_in`,
 `LogPosition.took_in`). It writes that down before its first report as the

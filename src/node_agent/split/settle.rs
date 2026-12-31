@@ -38,7 +38,7 @@ pub(in crate::node_agent) fn restore_placed_fences(
     node: &NodeServiceImpl,
 ) {
     let (shard_id, collection) = (&placed.shard_id, &placed.collection);
-    match placed.open {
+    match placed.open && !placed.may_be_cut_off {
         true => node.lead(),
         false => node.follow_a_primary(None),
     };

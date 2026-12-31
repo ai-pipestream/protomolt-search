@@ -309,8 +309,9 @@ impl NodeServiceImpl {
         Ok(first_id)
     }
 
-    /// [`Self::apply_batch`] against a caller-held [`ShardState`] (shared by
-    /// live ingest under the write lock and compaction shadow tailing).
+    /// Apply one batch to a caller-held [`ShardState`] (shared by live ingest under
+    /// the write lock and compaction shadow tailing). Returns `(added, global id of the
+    /// batch's first vector)`.
     pub(crate) fn apply_batch_locked(
         &self,
         guard: &mut ShardState,
