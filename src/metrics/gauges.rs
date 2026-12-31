@@ -183,7 +183,7 @@ pub(super) const SHARD_GAUGES: [ShardGaugeSeries; 4] = [
     ),
     (
         "turbovec_shard_cannot_log_seconds",
-        "Seconds since the shard's log stopped taking records, and the shard writes; 0 while \
+        "Seconds since the shard's log, and so the shard, stopped taking writes; 0 while \
          it takes them.",
         |s| s.cannot_log_seconds,
     ),

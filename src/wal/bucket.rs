@@ -153,7 +153,7 @@ impl BucketWriter {
     }
 
     /// Hand every frame to the kernel and return the file, whose sync makes them durable.
-    pub(super) fn to_sync(&mut self) -> io::Result<ToSync> {
+    pub(super) fn prepare_sync(&mut self) -> io::Result<ToSync> {
         self.write_out()?;
         Ok(ToSync {
             file: self.file.try_clone()?,

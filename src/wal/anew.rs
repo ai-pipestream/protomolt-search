@@ -109,7 +109,7 @@ impl Part {
 
 impl WalWriter {
     /// The files whose sync has failed. `None` while all can be trusted.
-    pub(crate) fn to_write_anew(&mut self) -> io::Result<Option<Anew>> {
+    pub(crate) fn begin_anew(&mut self) -> io::Result<Option<Anew>> {
         if !self.trouble.has_distrusted() {
             return Ok(None);
         }
@@ -162,15 +162,17 @@ impl WalWriter {
         }
         for (which, file) in anew.files {
             match which {
-                Which::Sources => match self.sources.as_mut() {
-                    Some(sources) => sources.go_on_in(file)?,
-                    None => {}
-                },
+                Which::Sources => {
+                    if let Some(sources) = self.sources.as_mut() {
+                        sources.go_on_in(file)?;
+                    }
+                }
                 Which::Markers => self.markers.go_on_in(file)?,
-                Which::Bucket(id) => match self.buckets.get_mut(&id) {
-                    Some(bucket) => bucket.go_on_in(file)?,
-                    None => {}
-                },
+                Which::Bucket(id) => {
+                    if let Some(bucket) = self.buckets.get_mut(&id) {
+                        bucket.go_on_in(file)?;
+                    }
+                }
             }
         }
         self.trouble.trust();

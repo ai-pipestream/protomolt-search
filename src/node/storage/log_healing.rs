@@ -49,7 +49,7 @@ fn go_on(shard: &SharedShard) -> io::Result<()> {
             return Ok(());
         };
         wal.catch_up()?;
-        (wal.dir().to_path_buf(), wal.to_write_anew()?)
+        (wal.dir().to_path_buf(), wal.begin_anew()?)
     };
     // The disk's part goes without the shard's lock, so searches go on.
     wal::try_disk(&dir)?;

@@ -218,7 +218,7 @@ impl Writer {
     }
 
     /// The file, whose sync makes the bytes written so far durable.
-    pub(super) fn to_sync(&self) -> io::Result<ToSync> {
+    pub(super) fn prepare_sync(&self) -> io::Result<ToSync> {
         Ok(ToSync {
             file: self.file.try_clone()?,
             syncs: Arc::clone(&self.syncs),

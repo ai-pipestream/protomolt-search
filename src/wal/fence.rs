@@ -227,16 +227,16 @@ impl WalWriter {
         self.settle_owed_state()?;
         let mut files = Vec::with_capacity(self.buckets.len() + 2);
         if let Some(sources) = self.sources.as_ref() {
-            files.push(sources.to_sync()?);
+            files.push(sources.prepare_sync()?);
         }
         for (bucket, writer) in &mut self.buckets {
             files.push(
                 writer
-                    .to_sync()
+                    .prepare_sync()
                     .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?,
             );
         }
-        files.push(self.markers.to_sync()?);
+        files.push(self.markers.prepare_sync()?);
         Ok(LogSync {
             generation: self.manifest.generation,
             through: self.high_watermark(),
