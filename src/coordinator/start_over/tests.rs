@@ -80,6 +80,20 @@ fn lose_last(run: &CoordinatorServiceImpl) -> Result<(), Status> {
 
 /// The first shard is a relay that scans without one of its three children.
 fn scan_without_a_child(run: &CoordinatorServiceImpl) -> Result<(), Status> {
+    let (coverage, lost) = without_a_child();
+    run.first_read_told(0, Some(coverage), vec![lost])?;
+    run.shard_answered(ShardReport {
+        shard: 0,
+        stage: QueryStage::Dense,
+        rows: 1,
+        elapsed: Duration::ZERO,
+        by_replica: false,
+    });
+    Ok(())
+}
+
+/// What the relay at shard 0 tells when one of its three children is gone.
+fn without_a_child() -> (QueryCoverage, QueryIssue) {
     let coverage = QueryCoverage {
         shards_planned: 3,
         shards_complete: 2,
@@ -91,15 +105,7 @@ fn scan_without_a_child(run: &CoordinatorServiceImpl) -> Result<(), Status> {
         shard: Some(1),
         ..Default::default()
     };
-    run.first_read_told(0, Some(coverage), vec![lost])?;
-    run.shard_answered(ShardReport {
-        shard: 0,
-        stage: QueryStage::Dense,
-        rows: 1,
-        elapsed: Duration::ZERO,
-        by_replica: false,
-    });
-    Ok(())
+    (coverage, lost)
 }
 
 pub(super) fn whole(_: &CoordinatorServiceImpl) -> Result<(), Status> {
@@ -503,6 +509,32 @@ async fn a_copy_that_refuses_leaves_the_search_to_the_part_of_the_other() {
     for (second, runs) in seconds {
         let (_, seen) = serve(&fleet(), partial(), &[lacks, second, whole]).await;
         assert_eq!(seen.len(), runs);
+    }
+}
+
+/// A route needs every row, and each copy of a relay gives a part. Each is asked once.
+#[tokio::test]
+async fn a_route_that_needs_every_row_asks_each_copy_of_a_relay_once() {
+    let fails: Run = |run| {
+        let silent = Status::deadline_exceeded("a child is silent");
+        let silent = lacks_a_child_status(silent, 3);
+        run.shard_failed(0, &silent);
+        Err(silent)
+    };
+    let ends: Run = |run| {
+        lose(run, 0, lacks_a_child_status(Status::unavailable("gone"), 2))?;
+        run.require_every_shard("a count")
+    };
+    let part: Run = |run| {
+        let coverage = without_a_child();
+        run.first_read_told(0, Some(coverage.0), vec![coverage.1])?;
+        run.require_every_shard("a count")
+    };
+    for first in [fails, ends, part] {
+        let (answer, runs) = serve(&fleet(), partial(), &[first, part, part, part]).await;
+        let read = runs.iter().map(|run| &run.node_addrs[0][..]);
+        assert_eq!(read.collect::<Vec<_>>(), ["http://a", "http://a2"]);
+        assert!(answer.is_err());
     }
 }
 

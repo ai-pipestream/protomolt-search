@@ -307,7 +307,12 @@ impl CoordinatorServiceImpl {
     /// request nothing is left out.
     pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
         match &self.request_scope {
-            Some(scope) => scope.require_every_shard(route),
+            Some(scope) => {
+                // One that answered without a shard below it ends the request here, and
+                // another run has to ask its other copy.
+                scope.gave_parts(&self.node_addrs);
+                scope.require_every_shard(route)
+            }
             None => Ok(()),
         }
     }

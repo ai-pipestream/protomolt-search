@@ -23,6 +23,8 @@ enum By {
     Both,
     Cascade,
     Listing,
+    /// Not in `SEARCHES`: it needs every shard.
+    Boolean,
 }
 
 const SEARCHES: [By; 5] = [By::Vector, By::Words, By::Both, By::Cascade, By::Listing];
@@ -77,10 +79,15 @@ impl By {
                 let scored = it.cascade_hits.iter().map(|hit| hit.doc_id);
                 (rows.chain(scored).collect(), shards(it.coverage))
             }
-            Self::Listing => {
+            Self::Listing | Self::Boolean => {
+                let years = common::cel_selection("years", "year >= 2000");
+                let selection = match self {
+                    Self::Boolean => boolean(vec![years], vec![], vec![]),
+                    _ => years,
+                };
                 let request = QueryRequest {
                     k,
-                    selection: Some(common::cel_selection("years", "year >= 2000")),
+                    selection: Some(selection),
                     ..Default::default()
                 };
                 let it = over.query(Request::new(request)).await?.into_inner();
@@ -293,6 +300,41 @@ fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay
     });
 }
 
+/// A Boolean query takes no part of the shards. It asks each copy of a relay once, and
+/// is refused when both lack one. The child of the first copy is lost to each of its
+/// calls in turn, and the one of the other says nothing.
+#[test]
+fn a_boolean_query_waits_once_for_each_copy_of_a_relay() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = ways.map(|way| [0, 1, 2, 3].map(|answered| (way, answered)));
+    each_by_its_own_clock(
+        cells.as_flattened(),
+        |((stream, heard), answered)| async move {
+            let case = format!("stream {stream}, heard {heard}, after {answered} calls");
+            let shard_timeout = std::time::Duration::from_secs(2);
+            let fleet = fleet(FanoutLimits {
+                shard_timeout,
+                ..Default::default()
+            });
+            let over = fleet.over(stream, false);
+            if heard {
+                let whole = By::Boolean.ask(&over, &fleet.vectors).await;
+                assert_eq!(whole.expect(&case), ((0..20).collect(), (5, 0)), "{case}");
+            }
+            let late = Code::DeadlineExceeded;
+            fleet.copies[0][2].refuse_after("TermStats", answered, late);
+            fleet.copies[1][3].freeze();
+            let began = tokio::time::Instant::now();
+            let answer = By::Boolean.ask(&over, &fleet.vectors).await;
+            let waited = began.elapsed();
+            assert!(
+                answer.is_ok() || waited < shard_timeout,
+                "{case}: {waited:?}"
+            );
+        },
+    );
+}
+
 /// Each of two relays has a silent child, and neither has a copy. Both say so at the same
 /// time, and a search that takes what one says and not the other waits for that again.
 #[test]
@@ -315,5 +357,34 @@ fn two_relays_that_wait_for_a_silent_child_are_waited_for_together() {
         let without_them = (0..4).chain(12..20).collect::<Vec<u64>>();
         assert_eq!(answer, (without_them, (3, 2)), "{case}");
         assert!(waited < shard_timeout, "{case}: {waited:?}");
+    });
+}
+
+/// A child is silent in the relay asked first, and two are in its copy. The first one has
+/// more, and scores what it found: there is one wait at each copy, not another at the first.
+#[test]
+fn a_cascade_keeps_the_part_of_a_relay_that_lacks_a_silent_child() {
+    each_by_its_own_clock(&[false, true], |stream| async move {
+        let case = format!("stream {stream}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false);
+        By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        for silent in [
+            &fleet.copies[0][2],
+            &fleet.copies[1][3],
+            &fleet.copies[1][4],
+        ] {
+            silent.freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = By::Cascade.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_it = (0..8).chain(12..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_it, (4, 1)), "{case}");
+        assert!(waited < shard_timeout * 9 / 4, "{case}: {waited:?}");
     });
 }

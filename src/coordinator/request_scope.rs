@@ -19,8 +19,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, lacks_a_child_status, lacks_rows, lost_shard_failure,
-    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, lacks_rows, lost_shard_failure, may_degrade,
+    no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,16 +379,7 @@ impl RequestScope {
                 below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
             });
         let by_primary = self.primaries[answer.shard] == answer.target;
-        if let Some(lost) = state.loss_below(answer.shard) {
-            let left = state.below[answer.shard].map_or(0, |below| below.shards_complete);
-            // It waited for a silent one: the other copy has no time to do so too.
-            let error = match lost.reason() {
-                QueryIssueReason::ShardTimeout => Status::deadline_exceeded(&lost.detail),
-                _ => Status::unavailable(&lost.detail),
-            };
-            let error = lacks_a_child_status(error, left);
-            state.copies.gave_a_part(answer.shard, answer.target, error);
-        }
+        state.note_a_part(answer.shard, answer.target);
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }
