@@ -79,8 +79,9 @@ pub(in crate::coordinator) async fn by_deadline<T>(
 #[derive(Default)]
 pub(in crate::coordinator) struct FailedCopy(std::sync::Mutex<Option<Failed>>);
 
-/// The copy that failed, with its error.
+/// The copy that failed, with its error, of the two that are asked.
 enum Failed {
+    Neither,
     Primary(Status),
     Replica(Status),
 }
@@ -96,6 +97,12 @@ impl FailedCopy {
         self.note(Failed::Replica(error.clone()));
     }
 
+    /// Both copies are asked and neither has said anything: when the clock runs out,
+    /// both have timed out.
+    pub(in crate::coordinator) fn both_awaited(&self) {
+        self.note(Failed::Neither);
+    }
+
     fn note(&self, failed: Failed) {
         *self.0.lock().expect("failed copy poisoned") = Some(failed);
     }
@@ -106,6 +113,7 @@ impl FailedCopy {
         let failed = self.0.lock().expect("failed copy poisoned").take();
         match failed {
             None => late,
+            Some(Failed::Neither) => both_failed(shard, &late, &late),
             Some(Failed::Primary(primary)) => both_failed(shard, &primary, &late),
             Some(Failed::Replica(replica)) => both_failed(shard, &late, &replica),
         }

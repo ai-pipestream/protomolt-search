@@ -67,7 +67,7 @@ fn two_shard_run_over(query: StreamQuery<'_>, lane: usize) -> (StreamRun<'_>, Sh
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
-        addresses: vec![String::new(); 2],
+        addresses: vec![SHARD_A.into(), SHARD_B.into()],
         failovers: (0..2).map(|_| None).collect(),
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
@@ -153,6 +153,11 @@ fn scoped(allow_partial: bool) -> CoordinatorServiceImpl {
         .enter_request(asks, None)
         .unwrap()
         .expect("a fresh coordinator serves no request yet")
+}
+
+/// `run` belongs to the request of `coordinator`, whose record then has its failures.
+fn in_the_request(run: &mut StreamRun<'_>, coordinator: &CoordinatorServiceImpl) {
+    run.fanout.scope.clone_from(&coordinator.request_scope);
 }
 
 /// Shard A emits 0.95 and falls silent, shard B prunes its 0.90 on the

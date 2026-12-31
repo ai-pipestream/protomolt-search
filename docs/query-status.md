@@ -304,7 +304,10 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   calls the column misspelled.
 - A search that accepts a partial answer starts over as well, so it lacks a
   shard only when both copies failed. A shard that has no replica and was lost
-  stays out of the second run, so it is not waited for again.
+  stays out of the second run, so it is not waited for again. A second run that has no
+  more shards than the first does not replace its answer.
+- A vector search asks the other copy within its run, also between its passes. When
+  that one fails as well, no copy is left to start over with.
 - A relay that answered a scan without a shard below it counts as a copy that
   failed, when the relay has a replica. The search starts over there, and the
   answer that more shards stand behind in full is returned. Until that shard is back, every

@@ -106,6 +106,7 @@ async fn a_failed_over_shard_whose_failure_ends_the_query_at_the_timeout_is_not_
     let coordinator = scoped(false);
     let filters = RequestFilters::default();
     let (mut run, shards) = two_shard_run(query(&filters, 1));
+    in_the_request(&mut run, &coordinator);
     fail_over_shard_1(&mut run);
     let collect = run.collect(&coordinator);
     tokio::pin!(collect);

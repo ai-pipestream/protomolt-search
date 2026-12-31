@@ -465,7 +465,7 @@ impl CoordinatorServiceImpl {
         let mut run = self.start_stream_run(query, mask.as_ref(), None, &known)?;
         match run.collect(self).await {
             Ok(()) => run.finish(self).await,
-            Err(status) => Err(run.end(self, status)),
+            Err(status) => Err(run.end(status)),
         }
     }
 
@@ -481,7 +481,7 @@ impl CoordinatorServiceImpl {
         self.validate_stream_query(query)?;
         let mut run = self.start_stream_run(query, mask, None, &KnownCopies::default())?;
         if let Err(status) = run.collect(self).await {
-            return Err(run.end(self, status));
+            return Err(run.end(status));
         }
         if run.completion.lost.iter().any(Option::is_some) {
             run.drop_answer(self);
