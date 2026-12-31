@@ -63,7 +63,7 @@ impl Pair {
     }
 
     /// With the shard `node` at `addr`, which has `rows` rows.
-    async fn of(
+    pub(super) async fn of(
         dir: PathBuf,
         copies: usize,
         node: NodeServiceImpl,
@@ -257,30 +257,25 @@ async fn a_shard_with_its_files_goes_on() {
 }
 
 /// An operator loads a new shard with a backup of another one before its node has read
-/// that it leads. The plane knows the shard already, and so does its copy.
+/// that it leads. The plane knows the shard already. With a copy, see
+/// `restore_tests`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_new_shard_that_gets_a_backup_goes_on() {
-    for copies in [1, 2] {
-        let dir = directory(&format!("empty-start-loaded-{copies}"));
-        let (_, backup, _other) = filled(dir.join("other")).await;
-        let (node, addr, _) = empty(dir.join("source")).await;
-        let first_log_id = node.first_log_id();
-        let it = Pair::of(dir, copies, node.clone(), addr.clone(), 0).await;
+    let dir = directory("empty-start-loaded-1");
+    let (_, backup, _other) = filled(dir.join("other")).await;
+    let (node, addr, _) = empty(dir.join("source")).await;
+    let first_log_id = node.first_log_id();
+    let it = Pair::of(dir, 1, node.clone(), addr.clone(), 0).await;
+    for _ in 0..2 {
+        install_from(&addr, &backup).await;
         for _ in 0..2 {
-            install_from(&addr, &backup).await;
-            for _ in 0..2 {
-                it.a.report_all().await.unwrap();
-                let a = it.record_of("a").await;
-                assert!(a.ready && a.closed.is_empty() && a.rows == ROWS, "{a:?}");
-                if copies > 1 {
-                    it.c.run_once().await.unwrap();
-                    assert_eq!(it.rows_of_c().await, ROWS);
-                }
-            }
-            assert_eq!(node.first_log_id(), first_log_id);
+            it.a.report_all().await.unwrap();
+            let a = it.record_of("a").await;
+            assert!(a.ready && a.closed.is_empty() && a.rows == ROWS, "{a:?}");
         }
-        it.end();
+        assert_eq!(node.first_log_id(), first_log_id);
     }
+    it.end();
 }
 
 /// It is the shard of its image, and has none yet.

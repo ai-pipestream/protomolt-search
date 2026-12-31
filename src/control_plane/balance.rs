@@ -173,7 +173,7 @@ fn assign_primaries(
                     node.shards.push((index, shard_id, addr, bytes));
                 }
             }
-        } else if replica.ready {
+        } else if replica.ready && !replica.is_of_an_earlier_primary {
             if let Some(node) = state.nodes.get(&replica.node_id) {
                 replica_domains
                     .entry(replica.shard_id.clone())

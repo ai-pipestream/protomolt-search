@@ -53,8 +53,15 @@ impl Cluster {
                 if self.an_away_copy_has_more(copy, &plan, &is_active) {
                     continue;
                 }
+                let has_every_write = self.had.of(primaries[0]).is_subset(&self.had.of(copy));
+                // The primary was lost before its first client write: the copy lacks
+                // only the records of its takeover, and the plane still refuses.
+                // A ready copy stands past the record at which the primary took its
+                // log in, and the plane still refuses.
                 assert!(
-                    !self.had.of(primaries[0]).is_subset(&self.had.of(copy)),
+                    !has_every_write
+                        || self.waits_for_lead_records(primaries[0])
+                        || self.waits_past_the_takeover(primaries[0], &plan),
                     "the copy of {} on {} has every write: {}\n{}",
                     copy.shard_id,
                     copy.node_id,
@@ -81,5 +88,89 @@ impl Cluster {
                 && !is_active(it)
         });
         away.any(|it| !self.had.of(it).is_subset(&had))
+    }
+
+    /// Once the cluster settles, a copy of a ready primary with no write of its
+    /// own waits for no person's step: no refusal names it for `give-up-copy`, and
+    /// its node keeps it from no image. One with a write the primary lacks stands
+    /// aside: no route leads to it.
+    pub(super) fn assert_no_copy_waits_for_a_person(&self) {
+        let plan = self.plan();
+        let is_here = |node_id: &str| {
+            let active = plan
+                .nodes
+                .iter()
+                .any(|node| node.node_id == node_id && node.state() == ClusterNodeState::Active);
+            let mut nodes = self.nodes.iter();
+            active
+                && nodes.any(|node| node.lease.node_id == node_id && node.reach == Reach::Everyone)
+        };
+        let ready_primary = |shard_id: &str| {
+            plan.replicas.iter().find(|it| {
+                it.shard_id == shard_id && it.role() == ShardReplicaRole::Primary && it.ready
+            })
+        };
+        // A copy whose node lost its disk is not there, whatever the plane last heard.
+        let holds = |copy: &ShardReplicaState| {
+            let mut nodes = self.nodes.iter();
+            nodes.any(|node| {
+                node.lease.node_id == copy.node_id && node.disk.contains_key(&copy.shard_id)
+            })
+        };
+        let copies = plan.replicas.iter().filter(|copy| {
+            copy.role() == ShardReplicaRole::Replica
+                && !copy.removed
+                && copy.closed.is_empty()
+                && is_here(&copy.node_id)
+                && holds(copy)
+        });
+        for copy in copies {
+            let Some(primary) = ready_primary(&copy.shard_id).filter(|it| is_here(&it.node_id))
+            else {
+                continue;
+            };
+            self.assert_waits_for_nobody(&plan, copy, primary);
+        }
+    }
+
+    /// The check of [`Self::assert_no_copy_waits_for_a_person`] for one copy.
+    fn assert_waits_for_nobody(
+        &self,
+        plan: &ClusterPlan,
+        copy: &ShardReplicaState,
+        primary: &ShardReplicaState,
+    ) {
+        let theirs = self.writes_on(&primary.node_id, &copy.shard_id);
+        let mine = self.writes_on(&copy.node_id, &copy.shard_id);
+        let (node_id, shard_id) = (&copy.node_id, &copy.shard_id);
+        let named = plan.refused_actions.iter().find(|refused| {
+            refused.shard_id == *shard_id
+                && refused.reason.contains(&format!("node {node_id:?}"))
+                && refused.reason.contains("give-up-copy")
+        });
+        let kept = self.nodes.iter().any(|node| {
+            node.lease.node_id == *node_id && node.writes.get(shard_id).is_some_and(|it| it.kept)
+        });
+        let told = &self.told;
+        match mine.is_subset(&theirs) {
+            // A copy that took the lead and lost it before its first client write has
+            // only the records of that takeover of its own: the plane still asks a
+            // person to give it up.
+            true => assert!(
+                named.is_none() && !kept || self.waits_for_lead_records(copy),
+                "the copy of {shard_id} on {node_id} has nothing of its own and waits for a \
+                 person (kept by its node: {kept}): {named:?}\n{told}\ncopy {copy:?}\nprimary \
+                 {primary:?}"
+            ),
+            false => assert!(
+                !plan
+                    .topology
+                    .iter()
+                    .any(|route| [&route.addr, &route.replica].contains(&&copy.addr)),
+                "the copy of {shard_id} on {node_id} has writes the primary on {} lacks and \
+                 a route leads to it\n{told}",
+                primary.node_id
+            ),
+        }
     }
 }
