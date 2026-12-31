@@ -122,13 +122,14 @@ macro_rules! search_service_over_collections {
                 request: Request<Streaming<RoutedIngestMappedRequest>>,
             ) -> Result<Response<RoutedIngestMappedResponse>, Status> {
                 let (_permit, principal) = self.admit(&request)?;
+                let until = crate::coordinator::ingest::answers_by(crate::relay::grpc_timeout(request.metadata()));
                 let mut inbound = MeteredIngest::new(request.into_inner(), principal.clone());
                 let mut bind = CoordinatorServiceImpl::routed_bind(&mut inbound).await?;
                 let (name, target, access) = self.resolve_authorized(principal.as_ref(), &bind.collection, AccessAction::Ingest)?;
                 let target = target.clone();
                 bind.collection = name;
                 let inbound = AuthorizedStream::new(inbound, access.clone());
-                let response = target.routed_ingest_mapped_bound(bind, inbound).await;
+                let response = target.routed_ingest_mapped_by(until, bind, inbound).await;
                 if let Some(access) = &access { access.check()?; }
                 response.map(Response::new)
             }

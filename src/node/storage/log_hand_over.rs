@@ -47,7 +47,12 @@ impl TailSealer {
         let next = slot.insert(next);
         next.put_in_place()
             .map_err(|error| failed("put the next log in its place", &error))?;
-        guard.wal = slot.take().map(wal::NextLog::into_log);
+        let mut log = slot.take().map(wal::NextLog::into_log);
+        if let (Some(log), Some(lost)) = (log.as_mut(), guard.wal.as_ref()) {
+            // A stream can have its place here and no row yet.
+            log.take_next_call(lost);
+        }
+        guard.wal = log;
         eprintln!(
             "wal: {} has a new log with every row of the lost one; copies of it get an image",
             self.name()

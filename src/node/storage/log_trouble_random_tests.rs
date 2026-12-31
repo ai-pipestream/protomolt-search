@@ -23,6 +23,9 @@ pub(super) struct Trial {
     pub(super) rows: Vec<(String, bool)>,
     pub(super) vectors: usize,
     refused: usize,
+    /// Whether the last step was a flush: it stores nothing new, so its refusal says nothing
+    /// of what is stored.
+    has_flushed: bool,
 }
 
 impl Trial {
@@ -35,6 +38,7 @@ impl Trial {
             rows: Vec::new(),
             vectors: 0,
             refused: 0,
+            has_flushed: false,
         }
     }
 
@@ -53,6 +57,7 @@ impl Trial {
         let waiting = self.rows.len() - self.vectors;
         let count = self.rows.len() as u64;
         let text = format!("row {count} common");
+        self.has_flushed = false;
         match self.random.below(10) {
             0..=2 if waiting == 0 => {
                 let vector = crate::harness::unit_vectors(1, DIM, count);
@@ -86,7 +91,10 @@ impl Trial {
                     }
                 }
             }
-            _ if waiting == 0 => self.node.flush_index().map(drop)?,
+            _ if waiting == 0 => {
+                self.has_flushed = true;
+                self.node.flush_index()?;
+            }
             _ => {}
         }
         Ok(())
@@ -140,6 +148,10 @@ impl Trial {
             let outcome = self.write();
             if let Err(refusal) = &outcome {
                 assert_eq!(refusal.code(), tonic::Code::Unavailable, "{refusal}");
+                assert!(
+                    self.has_flushed || crate::write_outcome::has_stored_nothing(refusal),
+                    "{refusal:?}"
+                );
                 self.refused += 1;
             }
             self.check();

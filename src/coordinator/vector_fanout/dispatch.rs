@@ -66,7 +66,8 @@ pub(in crate::coordinator) struct VectorAsk<'a> {
 /// Which copies of its shards a pass may ask, and which of two first.
 #[derive(Clone, Copy)]
 pub(in crate::coordinator) enum CopiesAsked<'a> {
-    /// The primary first, and its replica by failover or hedge.
+    /// The primary first, unless the request waited for it in vain, and its replica by
+    /// failover or hedge.
     Both,
     /// The copy that answered an earlier pass first, then the other.
     AfterPass(&'a AnsweredBy),
@@ -129,6 +130,15 @@ pub(in crate::coordinator) struct DroppedPasses {
 }
 
 impl DroppedPasses {
+    /// None yet, with the hedges a seed pass `fired` and those that `won`.
+    pub(super) fn after_seed((fired, won): (u64, u64)) -> Self {
+        Self {
+            hedges: fired,
+            hedge_wins: won,
+            ..Default::default()
+        }
+    }
+
     /// Count `scan`, a pass that could not stand, and those it carries.
     pub(super) fn note(&mut self, scan: &ShardDispatch) {
         self.passes += 1 + scan.dropped.passes;
@@ -177,6 +187,8 @@ pub(in crate::coordinator) struct ShardDispatch {
     pub(super) answered_by: AnsweredBy,
     /// The stage the shards' answers and losses report under.
     stage: QueryStage,
+    /// Per shard, the beam `SearchRequest.shard_beam_multiple` gave it.
+    beams: Vec<Option<u32>>,
 }
 
 impl ShardDispatch {
@@ -238,11 +250,52 @@ impl ShardDispatch {
             alone.0.extend(under_the_other_copy);
             return Ok(None);
         }
+        if let Some(top) = top {
+            self.report_full_beams(coordinator, &answered, top);
+        }
         let mut done = Vec::with_capacity(answered.len());
         for (shard, elapsed, reply) in answered {
             done.push(self.accept(coordinator, shard, elapsed, reply)?);
         }
         Ok(Some(done))
+    }
+
+    /// Report every shard that walked a beam narrower than `top`, returned
+    /// a reply as long as that beam, and whose lowest row still made the
+    /// best `top` of the pass: rows of the best `top` past its beam may be
+    /// missing. When the pass has fewer than `top` rows, every row made it.
+    fn report_full_beams(
+        &self,
+        coordinator: &CoordinatorServiceImpl,
+        answered: &[(u32, Duration, hedge::ShardAnswered)],
+        top: usize,
+    ) {
+        if self.beams.iter().all(Option::is_none) {
+            return;
+        }
+        let lists = answered.iter().map(|(shard, _, answer)| {
+            let rows = answer.done.hits.iter();
+            (*shard, rows.map(|hit| (hit.vector_id, hit.score)).collect())
+        });
+        let best = crate::merge::merge_topk(lists, top);
+        let last_kept = match best.last() {
+            Some(hit) if best.len() == top => hit.score,
+            _ => f32::NEG_INFINITY,
+        };
+        for (shard, _, answer) in answered {
+            let Some(beam) = self.beams.get(*shard as usize).copied().flatten() else {
+                continue;
+            };
+            let rows = &answer.done.hits;
+            let full = rows.len() >= beam as usize && rows.len() < top;
+            let lowest = rows
+                .iter()
+                .map(|hit| hit.score)
+                .fold(f32::INFINITY, f32::min);
+            if full && lowest >= last_kept {
+                coordinator.shard_beam_full(*shard as usize, self.stage, beam, rows.len());
+            }
+        }
     }
 
     /// Merge one answer's filter flags and report it to the request.
@@ -348,30 +401,7 @@ impl CoordinatorServiceImpl {
         self.require_a_shard_of(asked)?;
         #[cfg(test)]
         open_hooks::record_opened(ask.request_id, (0..n_nodes).map(asked).collect());
-        let ctx = ShardQueryCtx {
-            vector_field: Arc::from(self.vector_field()?),
-            embedding_model: Arc::from(self.embedding_model()?),
-            admission: self.vector_read_barrier(mask)?,
-            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
-            request_id: Arc::from(ask.request_id),
-            vector: Arc::new(ask.vector.to_vec()),
-            k: ask.k,
-            tie_complete: ask.tie_complete,
-            collapse: ask.collapse,
-            filters: Arc::new(filters.clone()),
-            share_floors: ask.stage != QueryStage::DenseSeed,
-            shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
-            left_out: Arc::new(self.left_out_by_shard()),
-            every_child: self.asks_every_shard,
-            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
-            tracker: Arc::new(Mutex::new(FloorTracker::new())),
-            gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
-            raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
-            hedges: Arc::new(AtomicU64::new(0)),
-            hedge_wins: Arc::new(AtomicU64::new(0)),
-            terms: self.fanout_terms(),
-            until: None,
-        };
+        let ctx = self.shard_query_ctx(ask, mask, n_nodes)?;
         let (hedges, hedge_wins) = (Arc::clone(&ctx.hedges), Arc::clone(&ctx.hedge_wins));
         let raised = Arc::clone(&ctx.raised);
         let known = Self::filter_known(filters, mask);
@@ -410,6 +440,41 @@ impl CoordinatorServiceImpl {
             dropped: DroppedPasses::default(),
             answered_by: AnsweredBy::new(),
             stage: ask.stage,
+            beams: shard_beams(&ctx, n_nodes),
+        })
+    }
+
+    /// What every shard worker of one dispatch shares.
+    fn shard_query_ctx(
+        &self,
+        ask: &VectorAsk<'_>,
+        mask: Option<&crate::placement::ShardMask>,
+        n_nodes: usize,
+    ) -> Result<ShardQueryCtx, Status> {
+        let filters = ask.filters;
+        Ok(ShardQueryCtx {
+            vector_field: Arc::from(self.vector_field()?),
+            embedding_model: Arc::from(self.embedding_model()?),
+            admission: self.vector_read_barrier(mask)?,
+            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
+            request_id: Arc::from(ask.request_id),
+            vector: Arc::new(ask.vector.to_vec()),
+            k: ask.k,
+            tie_complete: ask.tie_complete,
+            collapse: ask.collapse,
+            filters: Arc::new(filters.clone()),
+            share_floors: ask.stage != QueryStage::DenseSeed,
+            shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
+            left_out: Arc::new(self.left_out_by_shard()),
+            every_child: self.asks_every_shard,
+            shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
+            tracker: Arc::new(Mutex::new(FloorTracker::new())),
+            gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),
+            raised: Arc::new((0..n_nodes).map(|_| Raised::default()).collect()),
+            hedges: Arc::new(AtomicU64::new(0)),
+            hedge_wins: Arc::new(AtomicU64::new(0)),
+            terms: self.fanout_terms(),
+            until: None,
         })
     }
 
@@ -423,6 +488,10 @@ impl CoordinatorServiceImpl {
         (alone, asked): (&AskedAlone, CopiesAsked<'_>),
         done_tx: mpsc::Sender<ShardReply>,
     ) -> Result<tokio::task::JoinSet<()>, Status> {
+        let replicas_first = match asked {
+            CopiesAsked::Both => self.replicas_first(),
+            CopiesAsked::AfterPass(_) => Vec::new(),
+        };
         let mut workers = tokio::task::JoinSet::new();
         for shard in 0..self.node_addrs.len() {
             if mask.is_some_and(|m| m.skipped[shard]) || self.shard_lost(shard) {
@@ -431,7 +500,10 @@ impl CoordinatorServiceImpl {
             let primary = self.node_client(&self.node_addrs[shard])?;
             let replica = self.replica_addrs.get(shard).and_then(|r| r.as_deref());
             let replica = replica.map(|addr| self.node_client(addr)).transpose()?;
-            let first = asked.first(shard as u32);
+            let first = match replicas_first.contains(&(shard as u32)) {
+                true => Leg::Replica,
+                false => asked.first(shard as u32),
+            };
             let copies = alone.copies((shard as u32, first), primary, replica);
             let ctx = ctx.clone();
             let hedge_delay = self.knobs.hedge_delay();

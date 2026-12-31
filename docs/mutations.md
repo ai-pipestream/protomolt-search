@@ -197,8 +197,14 @@ as it does after a crash.
 ### A row caught between its two calls
 
 A row appended as `AddDocuments` then `AddVectors` leaves the tail with more
-documents than vectors until the second call lands. Compaction never waits
-for it. What it answers depends on where the run is:
+documents than vectors until the second call lands. Until then a shard that
+holds vectors takes no rows of another client, and vectors have to name the row
+they begin at, also when a compaction has numbered the rows anew in between
+([Writing data](manual/10-writing-data.md), "Documents and vectors in two
+calls"). If all waiting documents are deleted, the node gives each a stand-in
+vector, which it logs for copies and splits and which no search sees.
+Compaction never waits
+for the second call. What it answers depends on where the run is:
 
 - **At the cut, on both paths:** `FAILED_PRECONDITION` naming the tail's
   counts, before anything is built or staged. The same request runs once the
@@ -232,13 +238,26 @@ for it. What it answers depends on where the run is:
   appends in two calls has to be at a row boundary whenever such a run
   seals; mapped ingest appends both legs under one lock and is never caught.
 
+**Rows that got the vectors of other documents.** Before vectors named their
+row, those of one client could land on the documents that another one had left
+without theirs, and every later document of the shard then had the vector of an
+earlier one. The last documents still waited, so each `Flush` was refused. To
+repair such a shard without losing a confirmed row:
+
+1. Read the texts from `waits_for_vector` on, embed them, and send those vectors
+   with `first_row`. Now a `Flush` keeps every row.
+2. Save each document with a wrong vector once more, with its own vector. If it
+   isn't known where the wrong ones begin, embed the stored text again and
+   compare.
+3. Name the old and new ids in one `CommitReplacements`, and flush.
+
 Every other flush meets such a row too. A shard that sealed a document
 without its vector takes no vectors any more, so only a `Flush` call does
-that. Its caller says that the rows are as they are meant to be:
+that, and only on a shard that has held no vector:
 
 | Flush | A document that still waits for its vector |
 | --- | --- |
-| `Flush` | sealed without a vector when no unsealed row has one, else refused naming the counts |
+| `Flush` | refused naming the counts when the shard holds vectors, else sealed without a vector |
 | the seal of a full tail (`--seal-tail-docs`) | stays open; the tail seals after the call that completes the row |
 | `ReadWal`, so a round of a live reshard or of a replica | stays open; the log is handed out up to the last sealed row |
 | `ExportSnapshot`, and a copy of a shard to another node | stays open; the copy holds the sealed rows, and its manifest says how many it lacks (`unsealed_rows`) |
@@ -247,18 +266,20 @@ that. Its caller says that the rows are as they are meant to be:
 A shard waits for vectors once it has a calibration or holds one. Documents
 on any other shard wait for nothing.
 
-Once a `Flush` call has sealed a document without its vector, the shard's
-later documents wait for none. A client that adds documents without vectors
-to a shard that can take some therefore calls `Flush` once, after the first
-of them. Until then no reshard, replica or snapshot gets them, and every
+On a shard that has held no vector, a `Flush` call seals the documents without
+them, and the shard's later documents wait for none. A client that adds
+documents without vectors to a shard that can take some therefore calls `Flush`
+once, after the first of them. Until then no reshard, replica or snapshot gets them, and every
 start analyzes them again.
 
 Such rows do not end by themselves: nobody but the client knows whether their
 vectors are still to come. The shard names them in `HealthResponse.open_rows`,
-with the first id, their number and the part that is missing. A copy or a
+with the first id, their number and the part that is missing;
+`waits_since_unix_ms` says since when. A shard that holds vectors takes no other
+rows meanwhile ([Writing data](manual/10-writing-data.md)). A copy or a
 split that waits for them says at every try which rows those are, and goes on
-at the first try after the vectors have come or a `Flush` call has sealed the
-documents without them. Meanwhile the shard and its ready copies serve as
+at the first try after the vectors have come, or after the documents were
+deleted. A live split cannot go on past a delete. Meanwhile the shard and its ready copies serve as
 before; the copies lack those rows.
 
 ### Rows that wait over a stop

@@ -226,6 +226,10 @@ goes on from the last flush otherwise. Only a document that waits for its vector
 can't be sealed. The log stays lost then, and a restart goes on from the last
 flush.
 
+A client that lost the answer of a write can send it again: the next log of a
+running shard knows how many rows of each call the shard has. The log that an open
+begins after a loss doesn't, because rows can be gone, and refuses such a try.
+
 An orderly stop on a full disk keeps the rows for the next start: the note
 goes into a file whose room the log took when it was opened.
 
@@ -542,8 +546,8 @@ ranges, or mismatched scoring fingerprints fail loudly.
    A child gets whole rows. A round that runs while a writer is between the
    document of a row and its vector leaves the row open at the source and
    ends before it, and the next round goes on from there. When no vector is
-   to come, call `Flush` on the source: it seals the document without one,
-   and the children take it that way.
+   to come, delete the document. A live reshard cannot take a delete, so
+   compact the source and build the children again from a new baseline.
 
    Rows that have only a vector or only a document keep their place among
    the others. A round flushes each child once, however often the source
@@ -564,7 +568,7 @@ ranges, or mismatched scoring fingerprints fail loudly.
    after the final prefix was read, the cutover refuses, releases the freeze
    and keeps generation 7; stop that client and cut over again. It refuses
    the same way while a document of the source waits for its vector, and
-   names the counts: send the vector or call `Flush` first. After a delete
+   names the counts: send the vector first. After a delete
    or a replacement no further round is accepted, so build the children
    again from a new baseline (steps 1 to 3):
 

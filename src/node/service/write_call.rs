@@ -6,6 +6,9 @@ use tonic::Status;
 
 use super::fence::Brings;
 use super::NodeServiceImpl;
+use crate::node::write_shard;
+use crate::wal::{CallRows, Known};
+use crate::write_calls::{self, OpenWrite};
 
 impl NodeServiceImpl {
     /// This node for the stream with this `metadata`, which brings `brings`. The older calls
@@ -22,6 +25,31 @@ impl NodeServiceImpl {
         })
     }
 
+    /// The rows that earlier tries of this stream have stored. The log counts the rows that it
+    /// gets from now on for this stream.
+    pub(super) fn rows_of_earlier_tries(&self) -> Result<CallRows, Status> {
+        let name = self.write_call.as_deref().map(OpenWrite::name);
+        let mut guard = write_shard(&self.state);
+        let Some(wal) = guard.wal.as_mut() else {
+            return match name {
+                Some(name) if name.first_try != 0 => Err(unknown_rows()),
+                _ => Ok(CallRows::default()),
+            };
+        };
+        if matches!(self.stream_brings, Brings::Replay(_)) {
+            wal.next_rows_are_replayed();
+            return Ok(CallRows::default());
+        }
+        let stored = match name.map(|name| wal.write_calls().known(name)) {
+            None => CallRows::default(),
+            Some(Known::Stored(rows)) => rows,
+            Some(Known::Over) => return Err(write_calls::over()),
+            Some(Known::Unknown) => return Err(unknown_rows()),
+        };
+        wal.next_rows_are_of(name, stored);
+        Ok(stored)
+    }
+
     /// The refusal of the call that this handle serves, once it is over.
     pub(super) async fn end_of_call(&self) -> Status {
         match &self.write_call {
@@ -29,4 +57,11 @@ impl NodeServiceImpl {
             None => std::future::pending().await,
         }
     }
+}
+
+fn unknown_rows() -> Status {
+    Status::failed_precondition(
+        "this stream was sent before, and the shard cannot tell which of its rows it has stored; \
+         it has taken nothing of this try",
+    )
 }

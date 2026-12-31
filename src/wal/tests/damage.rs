@@ -97,10 +97,12 @@ fn garbage_behind_the_durable_point_is_cut_and_said() {
             let has_the_delete = |path: &Path| {
                 *path == bucket_path(&generation, crate::reshard::bucket_of(1, 4) as u32)
             };
-            if tails
-                .get(chosen)
-                .is_some_and(|(path, _)| has_the_delete(path))
-            {
+            // A wrong bit in all of them leaves that marker, which isn't the last.
+            let is_gone = match tails.get(chosen) {
+                Some((path, _)) => has_the_delete(path),
+                None => matches!(garbage, Garbage::WrongBit),
+            };
+            if is_gone {
                 refusals += 1;
                 let refusal = cut(&generation, 4).unwrap_err().to_string();
                 assert!(refusal.contains("nothing is cut"), "{label}: {refusal}");
@@ -127,7 +129,7 @@ fn garbage_behind_the_durable_point_is_cut_and_said() {
             std::fs::remove_dir_all(&dir).unwrap();
         }
     }
-    assert_eq!(refusals, 2);
+    assert_eq!(refusals, 3);
 }
 
 /// Garbage before a durable point refuses the open, in any file, and nothing is cut: also

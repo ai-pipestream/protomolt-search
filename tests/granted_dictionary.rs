@@ -115,14 +115,16 @@ async fn write_rows(
             ))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vectors[i * 2 * dim..(i * 2 + batch.len()) * dim].to_vec(),
                 dim as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
     }
 }
 

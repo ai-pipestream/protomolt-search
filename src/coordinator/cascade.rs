@@ -172,6 +172,7 @@ impl CoordinatorServiceImpl {
             ..clustered_scan_execution(rows)
         };
         let candidates = FanoutResult {
+            opportunistic: Vec::new(),
             shard_stats: vec![None; self.node_addrs.len()],
             shard_wall_ms: (0..self.node_addrs.len())
                 .map(|shard| (shard as u32, 0.0))
@@ -187,6 +188,7 @@ impl CoordinatorServiceImpl {
             parents_colocated: false,
             seeded_cap: None,
             seeded_cap_dropped: false,
+            seeded_cap_lowered: false,
         };
         Ok(CascadeStage::Done((candidates, exec)))
     }

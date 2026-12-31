@@ -28,6 +28,30 @@ pub(crate) fn graph_index() -> VectorIndex {
     VectorIndex::create(HNSW, DIM, 8).unwrap()
 }
 
+/// A graph index that links its rows one after another, so every run walks
+/// the same graph.
+pub(crate) fn fixed_graph_index() -> VectorIndex {
+    fixed_order(HnswConfig::default())
+}
+
+/// A [`fixed_graph_index`] with so few links that a pruned walk misses rows:
+/// a test can count on one being left for the work past a walk's end.
+pub(crate) fn sparse_graph_index() -> VectorIndex {
+    fixed_order(HnswConfig {
+        m: 8,
+        ef_construction: 40,
+        ..HnswConfig::default()
+    })
+}
+
+fn fixed_order(config: HnswConfig) -> VectorIndex {
+    let config = HnswConfig {
+        build_mode: BuildMode::FixedOrder,
+        ..config
+    };
+    VectorIndex::from_backend_config(DIM, &config.backend_config().unwrap()).unwrap()
+}
+
 pub(crate) async fn start_fixture() -> Fixture {
     let corpus = unit_vectors(N_DOCS, DIM, 0x4A5E_0001);
     let per_shard = N_DOCS / SHARDS;
@@ -76,7 +100,9 @@ pub(crate) async fn start_fixture() -> Fixture {
         .await
         .unwrap();
         drop(vtx);
-        client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+            .await
+            .unwrap();
         // Flush builds the HNSW graph over all appended rows; the node reports
         // the provider and its config.
         client.flush(FlushRequest {}).await.unwrap();
@@ -221,7 +247,9 @@ pub(crate) async fn start_filtered_fixture() -> (Fixture, Vec<String>) {
         .await
         .unwrap();
         drop(vtx);
-        client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+            .await
+            .unwrap();
         client.flush(FlushRequest {}).await.unwrap();
         addrs.push(addr);
         handles.push(handle);

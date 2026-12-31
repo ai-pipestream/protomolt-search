@@ -113,6 +113,8 @@ mod live_reshard_late_bind;
 mod live_reshard_sub_range;
 #[path = "mapped_ingest/live_reshard_vectors_only_child.rs"]
 mod live_reshard_vectors_only_child;
+#[path = "mapped_ingest/lost_answer.rs"]
+mod lost_answer;
 #[path = "mapped_ingest/planes_and_refusals.rs"]
 mod planes_and_refusals;
 #[path = "mapped_ingest/replication_and_routing.rs"]

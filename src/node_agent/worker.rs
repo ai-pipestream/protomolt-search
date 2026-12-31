@@ -19,8 +19,8 @@ use super::NodeAgent;
 pub(super) struct Behind {
     /// How far the primary's log is ahead of it, counted in the log's clock.
     pub(super) clocks: u64,
-    /// How long ago the primary had no more than the copy has now.
-    pub(super) since: Duration,
+    /// Whether another round would bring the copy closer.
+    pub(super) comes_closer: bool,
     /// The turn the copy followed in: that of every round.
     pub(super) turn: u64,
 }
@@ -220,10 +220,7 @@ impl NodeAgent {
             following.push(Box::pin(async move {
                 let followed =
                     match goes_on {
-                        true => self
-                            .catch_up(&shard_id, primary, 1, Duration::ZERO)
-                            .await
-                            .map(drop),
+                        true => self.catch_up(&shard_id, primary, 1, None).await.map(drop),
                         false => Err("it has rows that are not from there, so it needs its image"
                             .to_string()),
                     };
@@ -244,14 +241,16 @@ impl NodeAgent {
     }
 
     /// Run `sync_once` from the persisted cursor until the primary's
-    /// watermark is within the lag bound, or until a round took less than
-    /// `soon`, at most `rounds` times.
+    /// watermark is within the lag bound, at most `rounds` times. With `soon`
+    /// also until a round took less than that, or no less than the one before it.
+    /// What syncs the files takes the same time in every round, however few rows
+    /// are left, so on a slow disk no further round brings the copy closer.
     pub(super) async fn catch_up(
         &self,
         shard_id: &str,
         primary: &ShardReplicaState,
         rounds: u32,
-        soon: Duration,
+        soon: Option<Duration>,
     ) -> Result<Behind, String> {
         let shard = self
             .served(shard_id)
@@ -276,9 +275,10 @@ impl NodeAgent {
         };
         let mut behind = Behind {
             clocks: u64::MAX,
-            since: Duration::MAX,
+            comes_closer: true,
             turn,
         };
+        let mut last = Duration::MAX;
         for _ in 0..rounds {
             let began = Instant::now();
             cursor = sync_once_within(&cursor, self.keepalive(), Some(turn)).await?;
@@ -306,12 +306,16 @@ impl NodeAgent {
             })?;
             let source = node_health(&primary.addr, self.keepalive()).await?;
             self.note_origin_of_log(shard_id, &source)?;
+            let since = began.elapsed();
+            let is_soon = soon.is_some_and(|soon| is_close(since, last, soon));
+            last = since;
+            let clocks = source.wal_high_watermark.saturating_sub(cursor.clock);
             behind = Behind {
-                clocks: source.wal_high_watermark.saturating_sub(cursor.clock),
-                since: began.elapsed(),
+                clocks,
+                comes_closer: clocks > self.inner.config.lag_bound && !is_soon,
                 turn,
             };
-            if behind.clocks <= self.inner.config.lag_bound || behind.since < soon {
+            if !behind.comes_closer {
                 break;
             }
         }
@@ -351,4 +355,28 @@ pub(super) fn not_admitted(action: &PlacementAction, plan: &ClusterPlan) -> Stri
          here (the health of the shard says why)",
         action.action_id, action.shard_id, plan.control_revision
     )
+}
+
+/// Whether the copy is as close as catch-ups bring it, after one that took `since` and
+/// followed one that took `last`: it took less than `soon`, or no less than the one before.
+fn is_close(since: Duration, last: Duration, soon: Duration) -> bool {
+    since < soon || since >= last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_copy_comes_closer_while_each_catch_up_is_shorter_than_the_last() {
+        let is_close = |since, last| {
+            let [since, last, soon] = [since, last, 2].map(Duration::from_secs);
+            is_close(since, last, soon)
+        };
+        assert!(!is_close(30, 60));
+        assert!(!is_close(2, 30));
+        assert!(is_close(1, 30));
+        assert!(is_close(30, 30));
+        assert!(is_close(60, 30));
+    }
 }

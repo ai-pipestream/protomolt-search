@@ -183,15 +183,38 @@ impl NodeServiceImpl {
         self.confirmed(Brings::Other, false)
     }
 
-    /// Apply one ingested batch under the write lock. Returns
-    /// `(added, global id of the batch's first vector)`.
+    /// [`Self::apply_streamed_batch`] for a batch that goes behind the last vector,
+    /// whatever is there.
+    #[cfg(test)]
     pub(in crate::node) fn apply_batch(
         &self,
         batch: AddVectorsRequest,
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
+        self.apply_streamed_batch(batch, stable_routing_key, false)
+    }
+
+    /// Apply one ingested batch under the write lock. The one that `begins` the
+    /// vectors of a stream has to name the row it belongs to. Returns
+    /// `(added, global id of the batch's first vector)`.
+    pub(crate) fn apply_streamed_batch(
+        &self,
+        mut batch: AddVectorsRequest,
+        stable_routing_key: Option<Vec<u8>>,
+        begins: bool,
+    ) -> Result<(u64, u64), Status> {
+        let named = batch.first_row.take();
         let mut guard = self.write_in_stream()?;
         self.check_unmapped_vectors(&guard, &batch)?;
+        if begins {
+            check_sealed_rows_have_vectors(&guard)?;
+            self.close_rows_before(&mut guard, named.as_ref(), &batch)?;
+            self.check_vectors_join(&guard, named.as_ref())?;
+        } else if named.is_some() {
+            return Err(Status::invalid_argument(
+                "first_row goes with the first vectors of a stream",
+            ));
+        }
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }
 }

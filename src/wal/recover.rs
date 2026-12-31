@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use prost::Message;
 
+use super::calls::WriteCalls;
 use super::frames::{read_frame_limited, FrameRead, RecordReader};
 use super::kept::KeptRows;
 use super::layout::markers_path;
@@ -38,6 +39,8 @@ pub struct Recovery {
     pub tombstones: Vec<u64>,
     /// What could not be read behind the durable point, and is gone too.
     pub damage: Option<String>,
+    /// The write calls whose rows survive.
+    pub(crate) calls: WriteCalls,
 }
 
 /// A durable point: its marker's clock, and how far into every file the
@@ -46,6 +49,7 @@ struct Fence {
     clock: u64,
     positions: Vec<Position>,
     tombstones: usize,
+    calls: WriteCalls,
 }
 
 /// The row that `op` retires, if it is a delete or a replacement.
@@ -162,14 +166,17 @@ fn last_durable_point(
 ) -> io::Result<Option<Fence>> {
     let mut fence = None;
     let mut rows_before = false;
+    let mut calls = WriteCalls::default();
     while let Some(record) = log.next_through(last_seal)? {
         tombstones.extend(record.op.as_ref().and_then(retired_by));
         rows_before |= is_row(&record);
+        calls.follow_record(&record);
         if seals(&record, sealed_rows, rows_before) {
             fence = Some(Fence {
                 clock: record.clock,
                 positions: log.positions(),
                 tombstones: tombstones.len(),
+                calls: calls.clone(),
             });
         }
     }
@@ -208,6 +215,7 @@ fn read_to_durable_point(
                 clock: 0,
                 positions: from_the_start,
                 tombstones: 0,
+                calls: WriteCalls::default(),
             },
             Some(sealed_rows) => {
                 return Err(io::Error::new(
@@ -261,7 +269,8 @@ pub(super) fn cut_to_durable_point(
     tombstones.truncate(fence.tombstones);
     let files = log.files_at(&fence.positions);
     let rows = (manifest.slot_offset, sealed_rows);
-    let (kept, end) = match KeptRows::find(gen_dir, files, fence.clock, rows)? {
+    let from = (fence.clock, &fence.calls);
+    let (kept, end) = match KeptRows::find(gen_dir, files, from, rows)? {
         Some((kept, end)) => (Some(kept), end),
         None => (None, fence.positions),
     };
@@ -274,6 +283,7 @@ pub(super) fn cut_to_durable_point(
         dropped,
         tombstones,
         damage: log.damage().or(sources),
+        calls: fence.calls,
     };
     Ok((recovery, kept))
 }

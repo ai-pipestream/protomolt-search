@@ -177,6 +177,7 @@ impl PreparedVector {
                 dim: self.dim as u32,
                 source_spans: Vec::new(),
                 embedding_model: String::new(),
+                first_row: None,
             }),
             stable_routing_keys: routing_key.cloned().into_iter().collect(),
         })

@@ -19,8 +19,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, kept_row_needs, lacks_a_child_status, lacks_rows,
-    lost_shard_failure, may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, lacks_a_child_status, lacks_rows, lost_shard_failure,
+    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -368,22 +368,6 @@ impl RequestScope {
         self.ledger.issue(&self.primaries[loss.shard], reason);
     }
 
-    /// Record that the answer dropped a lost shard's primary rows that had
-    /// already raised a floor: the answer may be short.
-    pub(crate) fn pruned_by_dropped_rows(&self, shard: usize, stage: QueryStage) {
-        self.state().issues.push(QueryIssue {
-            reason: QueryIssueReason::PrunedByDroppedRows as i32,
-            stage: stage as i32,
-            shard: Some(shard as u32),
-            target: self.primaries[shard].clone(),
-            detail: "the rows of the shard's failed copy, dropped for its other copy's, had already raised the \
-                     floor that pruned the other shards: the answer may hold fewer rows than \
-                     asked"
-                .into(),
-            rows_retained: 0,
-        });
-    }
-
     /// Record a shard that answered a stage. A relay that went on without shards below
     /// it has answered, but not in full: its statistic is WARN, and only a full answer
     /// of the primary sees the primary well. Its other copy may have what it lacks.
@@ -423,6 +407,15 @@ impl RequestScope {
             self.by_replica(answer.shard, answer.stage);
         } else if whole {
             self.ledger.query_ok(answer.target);
+        }
+    }
+
+    /// `shard` has given an answer the request may stand on already, though
+    /// it goes on to give more: [`Self::answered`] follows.
+    pub(crate) fn gave_an_answer(&self, shard: usize) {
+        let mut state = self.state();
+        if state.shards[shard] == Coverage::Unplanned {
+            state.shards[shard] = Coverage::Complete;
         }
     }
 
@@ -481,10 +474,10 @@ impl RequestScope {
     /// the stage cannot be served for them, and serving it for the rest
     /// would present those rows as if it had been.
     pub(crate) fn refuse_retained(&self, ids: &[u64], stage: &str) -> Result<(), Status> {
-        let state = self.state();
+        let mut state = self.state();
         match ids.iter().find(|id| state.retained.contains_key(id)) {
             None => Ok(()),
-            Some(id) => Err(kept_row_needs(stage, *id)),
+            Some(id) => Err(state.ended_by_kept_row(stage, *id)),
         }
     }
 
@@ -496,12 +489,12 @@ impl RequestScope {
         &self,
         ids: &mut Vec<u64>,
     ) -> Result<HashMap<u64, Option<DocumentIdentity>>, Status> {
-        let state = self.state();
+        let mut state = self.state();
         let mut kept = HashMap::new();
         for id in ids.iter() {
             match state.retained.get(id) {
                 None => {}
-                Some(None) => return Err(kept_row_needs("document identity", *id)),
+                Some(None) => return Err(state.ended_by_kept_row("document identity", *id)),
                 Some(Some(identity)) => {
                     kept.insert(*id, identity.clone());
                 }
@@ -584,8 +577,10 @@ impl RequestScope {
 }
 
 mod coming_back;
+mod copy_issues;
 #[cfg(test)]
 mod coverage_tests;
+mod late_losses;
 mod left_out;
 mod lexical_basis;
 pub(super) mod other_copies;

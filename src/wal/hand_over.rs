@@ -140,7 +140,7 @@ impl WalWriter {
     /// `vectors` and `documents`, of which the catalog is going to seal every one. The shard
     /// takes no write from here on until the next log is in its place. It begins with `again`,
     /// what only this log has beside the rows: the binding of a shard without rows, and
-    /// deletes.
+    /// deletes. The write calls whose rows are here come with them.
     pub(crate) fn begin_next(
         &mut self,
         (vectors, documents): (u64, u64),
@@ -154,7 +154,9 @@ impl WalWriter {
         manifest.preexisting_vectors = vectors;
         manifest.preexisting_documents = documents;
         let mut log = WalWriter::create(&next_dir(&wal_dir), manifest)?;
-        log.say_again(again, rows)?;
+        let calls = self.calls.notes().into_iter();
+        let calls = calls.map(wal_record::Op::WriteCall);
+        log.say_again(again.into_iter().chain(calls).collect(), rows)?;
         log.take_recovered_tombstones();
         let end = self.high_watermark();
         let mut took_in = self.manifest.passed_through();

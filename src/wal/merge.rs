@@ -139,14 +139,15 @@ impl Merge {
         self.order.is_empty() && self.damage().is_none()
     }
 
-    /// The first file with a record that can't be read, and why. The merge has every record
-    /// before it, and none behind it in that file.
+    /// The files with a record that can't be read, and why. The merge has every record of
+    /// them before it, and none behind it.
     pub(super) fn damage(&self) -> Option<String> {
         let damaged = |cursor: &Cursor| {
             let error = cursor.damage.as_ref()?;
             Some(format!("{}: {error}", cursor.path.display()))
         };
-        self.cursors.iter().find_map(damaged)
+        let damaged: Vec<_> = self.cursors.iter().filter_map(damaged).collect();
+        (!damaged.is_empty()).then(|| damaged.join("; "))
     }
 
     /// Up to where the records read so far need the file of sources.

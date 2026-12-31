@@ -36,8 +36,10 @@ async fn engine(limit: u64, vectors: &[f32]) -> EmbeddedSearch {
         analysis: Some(body_spec()),
         ..Default::default()
     };
-    engine.add_documents(0, vec![document; ROWS]).await.unwrap();
+    let documents = vec![document; ROWS];
+    let documents = engine.add_documents(0, documents).await.unwrap();
     let vectors = AddVectorsRequest::vectors_only(vectors.to_vec(), DIM as u32, TEST_MODEL);
+    let vectors = vectors.beside(documents.first_row);
     engine.add_vectors(0, vec![vectors]).await.unwrap();
     engine
 }

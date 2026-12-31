@@ -110,7 +110,9 @@ async fn add_documents(node: &mut NodeLink, documents: Vec<AddDocumentsRequest>)
 async fn add_vectors(node: &mut NodeLink, vectors: Vec<f32>) {
     let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     let vectors = tokio_stream::iter([vectors]);
-    node.add_vectors(vectors).await.unwrap();
+    pipestream_search::harness::add_vectors(node, vectors)
+        .await
+        .unwrap();
 }
 
 async fn found(

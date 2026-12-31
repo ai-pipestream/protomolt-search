@@ -59,8 +59,7 @@ async fn a_staged_selection_answers_from_the_version_named() {
     let backend = embedded_backend_request(DIM, 4, &shift, &scale);
     client.configure_vector_backend(backend).await.unwrap();
     let rows = AddVectorsRequest::vectors_only(corpus, DIM as u32, TEST_MODEL);
-    client
-        .add_vectors(tokio_stream::iter([rows]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([rows]))
         .await
         .unwrap();
     let vector = unit_vectors(1, DIM, 0x57A6_0002);
@@ -78,8 +77,7 @@ async fn a_staged_selection_answers_from_the_version_named() {
         let mut more = [&vector[..], &vector].concat();
         more.extend(unit_vectors(500, DIM, 0x57A6_0100 + u64::from(k)));
         let more = AddVectorsRequest::vectors_only(more, DIM as u32, TEST_MODEL);
-        client
-            .add_vectors(tokio_stream::iter([more]))
+        pipestream_search::harness::add_vectors(&client, tokio_stream::iter([more]))
             .await
             .unwrap();
         let gone = DeleteDocumentsRequest {

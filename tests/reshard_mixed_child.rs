@@ -100,8 +100,7 @@ async fn add_vectors(client: &mut NodeServiceClient<tonic::transport::Channel>, 
         .await
         .unwrap();
     });
-    let added = client
-        .add_vectors(ReceiverStream::new(rx))
+    let added = pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()

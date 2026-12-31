@@ -9,10 +9,10 @@ use crate::vector::{
     VectorProvider, VectorSearchOptions,
 };
 
-use super::graph::{Filter, FloorPrune, Patience, Route};
+use super::graph::{Filter, FloorPrune, Patience, Route, Settle};
 use super::{
-    HnswIndex, ENUMERATE_ROWS_PER_PLAIN_ROW, ENUMERATE_ROWS_PER_WALK_ROW, HNSW, PLAIN_LOCAL_SHARE,
-    WALK_WORK_ENUMERATE_ROWS,
+    HnswIndex, EF_FLOOR, ENUMERATE_ROWS_PER_PLAIN_ROW, ENUMERATE_ROWS_PER_WALK_ROW, HNSW,
+    MIN_SETTLE_ROWS, PLAIN_LOCAL_SHARE, SPARE_CANDIDATES_PER_SQRT_ROW, WALK_WORK_ENUMERATE_ROWS,
 };
 
 /// The mask of one search with what the regimes need of it.
@@ -34,6 +34,12 @@ pub(super) struct Plan<'a> {
     /// Expansions past the deterministic walk's floor stop
     /// (`VectorSearchOptions::opportunistic_hops`).
     pub(super) opportunistic_hops: Option<usize>,
+    /// Suspend the opportunistic phase at the deterministic end instead of
+    /// running it (`FloorPrune::defer_opportunistic`).
+    pub(super) defer_opportunistic: bool,
+    /// What a walk that has not settled does (`Steering::settle`); set where
+    /// the width is this provider's choice.
+    pub(super) settle: Option<Settle>,
 }
 
 impl Plan<'_> {
@@ -46,6 +52,8 @@ impl Plan<'_> {
         patience: PatienceSpec::OFF,
         floor_prune_gate: None,
         opportunistic_hops: None,
+        defer_opportunistic: false,
+        settle: None,
     };
 
     /// An unfiltered walk over `eligible` rows.
@@ -102,6 +110,7 @@ impl Plan<'_> {
                 gate,
                 slack_per_norm,
                 opportunistic_hops: self.opportunistic_hops,
+                defer_opportunistic: self.defer_opportunistic,
             },
             None => FloorPrune::OFF,
         }
@@ -158,6 +167,20 @@ impl HnswIndex {
             }
         }
         Ok(())
+    }
+
+    /// How many candidates a walk keeps when it is asked for `depth` rows:
+    /// those, and a spare that grows with the index
+    /// ([`SPARE_CANDIDATES_PER_SQRT_ROW`]), never fewer than [`EF_FLOOR`].
+    pub(super) fn query_beam(&self, depth: usize) -> usize {
+        let spare = (self.len() as f64).sqrt() * SPARE_CANDIDATES_PER_SQRT_ROW;
+        depth.saturating_add(spare as usize).max(EF_FLOOR)
+    }
+
+    /// The rows by which a walk for `depth` rows is judged settled: those,
+    /// and never so few that one late row decides.
+    pub(super) fn settle_rows(depth: usize) -> usize {
+        depth.max(MIN_SETTLE_ROWS)
     }
 
     pub(super) fn m0(&self) -> usize {
@@ -296,6 +319,8 @@ impl HnswIndex {
             patience,
             floor_prune_gate,
             opportunistic_hops,
+            defer_opportunistic: false,
+            settle: None,
         })
     }
 

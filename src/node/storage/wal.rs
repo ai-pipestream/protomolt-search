@@ -1,7 +1,8 @@
-//! Write-ahead log manifest validation, opening, and append degradation.
+//! Write-ahead log manifest validation, opening, and refusals of writes it can't take.
 
 use super::held_rows::HeldInFiles;
 use crate::node::*;
+use crate::write_outcome::{a_part_is_stored, nothing_stored};
 
 pub(in crate::node) fn wire_backend_config(
     config: &VectorBackendConfig,
@@ -274,32 +275,41 @@ pub(in crate::node) fn open_wal(
 /// so the client can send it again.
 pub(in crate::node) fn refuse_unstored(what: &str, error: &std::io::Error) -> Status {
     if error.kind() == std::io::ErrorKind::InvalidInput {
-        return Status::invalid_argument(format!(
+        return nothing_stored(Status::invalid_argument(format!(
             "this shard can't {what}: {error}. Nothing of it is stored"
-        ));
+        )));
     }
-    Status::unavailable(format!(
+    nothing_stored(Status::unavailable(format!(
         "this shard can't {what} at the moment: {error}. Nothing of it is stored; send it again"
-    ))
+    )))
 }
 
-/// `error` of a call that has stored `added` rows already, from `first_id` on. A client that
-/// sent all of it again would have them twice, so the code no longer invites it to.
-pub(in crate::node) fn stored_a_part(error: Status, added: u64, first_id: u64) -> Status {
-    if added == 0 {
-        return error;
-    }
+/// `error` of a call that has stored rows already: `earlier` ones by the tries before this one,
+/// and `added` ones from `first_id` on by this. A client that sent all of it again as a new
+/// call would have them twice, so the code no longer invites it to.
+pub(in crate::node) fn stored_a_part(
+    error: Status,
+    earlier: u64,
+    added: u64,
+    first_id: u64,
+) -> Status {
+    let whose = match (earlier, added) {
+        (0, 0) => return error,
+        (0, _) => format!(", from id {first_id} on"),
+        (_, 0) => ", all by earlier tries".into(),
+        _ => format!(", {earlier} by earlier tries and the others from id {first_id} on"),
+    };
     let code = match error.code() {
         tonic::Code::Unavailable => tonic::Code::Aborted,
         code => code,
     };
     let message = format!(
-        "{added} rows of this call are stored, from id {first_id} on; send only those behind \
-         them. The next one failed: {}",
+        "{} rows of this call are stored{whose}; send only those behind them. The next one \
+         failed: {}",
+        earlier + added,
         error.message()
     );
-    let details = error.details().to_vec().into();
-    Status::with_details_and_metadata(code, message, details, error.metadata().clone())
+    a_part_is_stored(&error, code, &message)
 }
 
 /// Have the records of a write in the shard's log, before the shard applies it. `None`

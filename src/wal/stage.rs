@@ -9,21 +9,30 @@
 use std::io;
 
 use super::bucket::{BucketWriter, Place};
+use super::calls::Change;
 use super::fence::FenceMark;
 use super::trouble::CannotLog;
 use super::writer::WalWriter;
-use crate::pb::wal::wal_record;
+use crate::pb::wal::{wal_record, LoggedWriteCall};
 
 /// The files that a write has gone to, each with its end before.
 #[derive(Default)]
-pub(super) struct Touched(Vec<(Option<u32>, Place)>);
+pub(super) struct Touched {
+    files: Vec<(Option<u32>, Place)>,
+    /// What the write changes about the calls, once it is applied.
+    calls: Vec<Change>,
+}
 
 impl Touched {
     /// `bucket` is `None` for the marker file.
     pub(super) fn note(&mut self, bucket: Option<u32>, place: Place) {
-        if !self.0.iter().any(|(noted, _)| *noted == bucket) {
-            self.0.push((bucket, place));
+        if !self.files.iter().any(|(noted, _)| *noted == bucket) {
+            self.files.push((bucket, place));
         }
+    }
+
+    pub(super) fn note_call(&mut self, op: &wal_record::Op) {
+        self.calls.extend(Change::by(op));
     }
 }
 
@@ -37,6 +46,7 @@ pub(crate) struct Staged {
     holds_vectors: bool,
     dirty: bool,
     fence: FenceMark,
+    next_call: Option<LoggedWriteCall>,
     touched: Touched,
 }
 
@@ -63,6 +73,7 @@ impl WalWriter {
             holds_vectors: self.holds_vectors,
             dirty: self.dirty,
             fence: self.fence.mark(),
+            next_call: self.next_call.clone(),
             touched: Touched::default(),
         };
         self.touched = Some(Touched::default());
@@ -88,9 +99,16 @@ impl WalWriter {
         Err(error)
     }
 
+    /// The rows of an applied write are ones of their call.
+    pub(super) fn count_calls(&mut self, staged: &Staged) {
+        for change in &staged.touched.calls {
+            self.calls.change(change);
+        }
+    }
+
     /// The shard has applied the write.
     pub(crate) fn commit(&mut self, staged: Staged) {
-        drop(staged);
+        self.count_calls(&staged);
         self.trouble.is_over(&self.dir);
     }
 
@@ -103,7 +121,8 @@ impl WalWriter {
         self.holds_vectors = staged.holds_vectors;
         self.dirty = staged.dirty;
         self.fence.go_back(staged.fence);
-        for (bucket, place) in staged.touched.0 {
+        self.next_call = staged.next_call;
+        for (bucket, place) in staged.touched.files {
             // A file that can't be cut now is cut before the log takes anything else, and
             // before a sync.
             if let Err(error) = self.file(bucket).go_back(place) {
@@ -121,7 +140,7 @@ impl WalWriter {
     }
 
     fn write_out(&mut self, touched: &Touched) -> io::Result<()> {
-        for (bucket, _) in &touched.0 {
+        for (bucket, _) in &touched.files {
             self.file(*bucket).write_out()?;
         }
         Ok(())

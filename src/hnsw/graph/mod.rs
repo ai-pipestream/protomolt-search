@@ -35,6 +35,7 @@ mod build;
 #[cfg(test)]
 mod build_tests;
 mod enumerate;
+mod first_part;
 mod hooks;
 mod policy;
 mod probe;
@@ -42,6 +43,7 @@ mod ranked;
 mod scratch;
 mod search_layer;
 mod select;
+mod settle;
 mod store;
 mod view;
 mod visited;
@@ -50,11 +52,16 @@ mod walk;
 pub(in crate::hnsw) use beam::LayerSearch;
 pub(super) use build::LinkBuilder;
 pub(in crate::hnsw) use enumerate::EnumerateQuery;
+pub(in crate::hnsw) use first_part::FirstPart;
 pub use hooks::{FloorHook, Hook, NoHook};
-pub use policy::{Filter, FloorPrune, Patience, Route, Steering, Walk};
+pub use policy::{Filter, FloorPrune, Patience, Route, Settle, Steering, Unsettled, Walk};
+pub(in crate::hnsw) use ranked::Key;
+pub(in crate::hnsw) use scratch::Suspended;
 pub use scratch::{with_scratch, Scratch};
+pub(in crate::hnsw) use settle::PausedWalk;
 pub use store::{level_for, GraphLinks, Store};
 pub use view::{Locks, View};
+pub(in crate::hnsw) use walk::Frontier;
 
 /// The absent node: an empty graph's entry, a level-0 node's upper slot.
 pub const NO_NODE: u32 = u32::MAX;
@@ -156,8 +163,12 @@ pub struct SearchStats {
     pub scored: u64,
     /// Disallowed rows a filter-aware walk looked through without scoring.
     pub bridges: u64,
+    /// How often the walk doubled its beam because it had not settled.
+    pub doublings: u32,
     /// Rows the far probe looked at (links and mask only, never scored).
     pub probed: u64,
+    /// How often the walk set out again from the graph's entry.
+    pub restarts: u32,
 }
 
 #[cfg(test)]

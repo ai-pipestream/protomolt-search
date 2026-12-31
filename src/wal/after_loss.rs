@@ -131,7 +131,9 @@ impl Comparison<'_> {
             }
             // It can't have sealed more than there was.
             wal_record::Op::Flush(marker) => marker.sealed_rows <= self.documents.max(self.vectors),
-            wal_record::Op::Snapshot(_) => true,
+            // Whose rows follow is no row. The next log doesn't say it: without some of the rows
+            // it can't tell what the shard has of a call.
+            wal_record::Op::Snapshot(_) | wal_record::Op::WriteCall(_) => true,
         }
     }
 

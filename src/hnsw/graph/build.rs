@@ -256,6 +256,8 @@ impl<'a> LinkBuilder<'a> {
                 allow: None,
                 patience: Patience::OFF,
                 floor_prune: FloorPrune::OFF,
+                start_over: false,
+                settle: None,
                 locks,
             };
             view.search_layer(&search, &[ep], scratch, &mut NoHook, &mut stats);

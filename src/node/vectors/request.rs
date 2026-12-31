@@ -15,6 +15,15 @@ impl crate::pb::AddVectorsRequest {
             dim,
             source_spans: Vec::new(),
             embedding_model: model.to_string(),
+            first_row: None,
         }
+    }
+
+    /// The same batch, whose first vector belongs to `row`: the first message of
+    /// a stream that brings the vectors of documents that are there.
+    #[must_use]
+    pub fn beside(mut self, row: Option<crate::pb::RowRef>) -> Self {
+        self.first_row = row;
+        self
     }
 }

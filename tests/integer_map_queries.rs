@@ -388,14 +388,16 @@ async fn exact_map_queries_survive_sealing_reopen_and_nested_relays() {
             .add_documents(tokio_stream::iter(input[range.clone()].to_vec()))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
                 vectors[range.start * 8..range.end * 8].to_vec(),
                 8,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
         if range.end == 2 {
             client.flush(pb::FlushRequest {}).await.unwrap();
         }

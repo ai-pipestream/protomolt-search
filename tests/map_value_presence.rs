@@ -325,15 +325,17 @@ async fn seed_map_presence_shard(
         .unwrap()
         .into_inner();
     assert_eq!(documents.first_id, config.slot_offset);
-    let vectors = client
-        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+    let vectors = pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(rows, 16, 135),
             16,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap()
-        .into_inner();
+        )]),
+    )
+    .await
+    .unwrap()
+    .into_inner();
     assert_eq!(vectors.first_id, documents.first_id);
     assert_eq!(vectors.added, documents.added);
     (config, address, server)

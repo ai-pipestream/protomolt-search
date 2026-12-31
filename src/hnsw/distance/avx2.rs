@@ -137,6 +137,7 @@ pub unsafe fn score_nodes_avx2_fma(
     out: &mut [f32],
 ) {
     let row_cap = rows.len() / dim;
+    let width = q.len();
     let pq = q.as_ptr();
     let rows_ptr = rows.as_ptr();
     if lines > 0 {
@@ -155,8 +156,8 @@ pub unsafe fn score_nodes_avx2_fma(
         let p1 = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 1]);
         let p2 = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 2]);
         let p3 = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 3]);
-        let (s0, s1) = dot_pair_avx2_fma_ptr(pq, p0, p1, dim);
-        let (s2, s3) = dot_pair_avx2_fma_ptr(pq, p2, p3, dim);
+        let (s0, s1) = dot_pair_avx2_fma_ptr(pq, p0, p1, width);
+        let (s2, s3) = dot_pair_avx2_fma_ptr(pq, p2, p3, width);
         out[at] = s0;
         out[at + 1] = s1;
         out[at + 2] = s2;
@@ -166,14 +167,14 @@ pub unsafe fn score_nodes_avx2_fma(
     if at + 2 <= nodes.len() {
         let p0 = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at]);
         let p1 = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at + 1]);
-        let (s0, s1) = dot_pair_avx2_fma_ptr(pq, p0, p1, dim);
+        let (s0, s1) = dot_pair_avx2_fma_ptr(pq, p0, p1, width);
         out[at] = s0;
         out[at + 1] = s1;
         at += 2;
     }
     while at < nodes.len() {
         let pb = checked_row_ptr(rows_ptr, dim, row_cap, nodes[at]);
-        out[at] = dot_avx2_fma_ptr(pq, pb, dim);
+        out[at] = dot_avx2_fma_ptr(pq, pb, width);
         at += 1;
     }
 }

@@ -1,6 +1,6 @@
-//! A replica was faster than its primary in the seed pass, and the answer has
-//! nothing of that pass. It names the replica only when the replica gave rows to
-//! the pass that ran again.
+//! A replica was faster than its primary in the seed pass. An answer that has
+//! nothing of that pass names the replica only when the replica gave rows to
+//! the pass that ran again; one that keeps the seed names it for the seed.
 
 use super::seeded_cap::{identified_coordinator, query_vector, seeded_request, IDENTIFIED};
 use super::seeded_pass::{check_cap, check_whole, documents, local_only, search, TwoCopies};
@@ -62,9 +62,12 @@ async fn a_replica_whose_seed_is_left_out_is_not_named() {
     }
 }
 
-/// The replica's rows change after the seed, and it answers again without it.
+/// The replica loses a row after it answered the seed. Its main answer names
+/// the row it retired, so the seed's other rows still stand and the cap
+/// stays; the answer names the replica for the seed it gave. A change that
+/// numbers rows anew drops the cap instead (`seeded_changes`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replica_that_answers_again_without_its_seed_is_named() {
+async fn a_replica_that_loses_a_row_after_its_seed_keeps_the_cap_and_is_named() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let (primary, replica) = (&shards.primary_faults, &shards.replica_faults);
     for (row, (scans, coordinator)) in (0..).zip(hurried(&shards)) {
@@ -84,9 +87,10 @@ async fn a_replica_that_answers_again_without_its_seed_is_named() {
         primary.heal();
         assert!(replica.changed(), "{scans}");
         check_whole(scans, &answer);
-        check_cap(scans, &answer, true);
+        check_cap(scans, &answer, false);
+        assert!(!answer.seeded_cap_lowered, "{scans}");
         let by_the_replica = QueryIssueReason::ReplicaAnswered;
-        let want = [(by_the_replica, QueryStage::Dense, Some(1))];
+        let want = [(by_the_replica, QueryStage::DenseSeed, Some(1))];
         assert_eq!(named(&answer), want, "{scans}");
         assert_eq!(answer.status(), QueryStatus::Warn, "{scans}");
     }

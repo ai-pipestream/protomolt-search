@@ -22,10 +22,11 @@ async fn push_batches(
         tx.send(batch).await.unwrap();
     }
     drop(tx);
-    Ok(client
-        .add_vectors(ReceiverStream::new(rx))
-        .await?
-        .into_inner())
+    Ok(
+        pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
+            .await?
+            .into_inner(),
+    )
 }
 
 fn batch(vectors: Vec<f32>) -> AddVectorsRequest {

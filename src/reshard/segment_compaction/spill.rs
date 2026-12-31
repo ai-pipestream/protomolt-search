@@ -310,6 +310,7 @@ impl<'a> CutSpill<'a> {
                     dim: self.shape.dim as u32,
                     source_spans: span,
                     embedding_model: String::new(),
+                    first_row: None,
                 }),
                 stable_routing_keys: Vec::new(),
             }))

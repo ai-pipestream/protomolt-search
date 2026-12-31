@@ -164,14 +164,16 @@ async fn spawn_selective_node(
         )))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             slice.to_vec(),
             DIM as u32,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     (addr, h)
 }
 

@@ -115,7 +115,7 @@ async fn ingest_in_document_order(
     documents: &[&str],
     doc_vectors: &[Vec<f32>],
 ) {
-    runtime
+    let added = runtime
         .add_documents(
             0,
             documents
@@ -129,16 +129,14 @@ async fn ingest_in_document_order(
         )
         .await
         .unwrap();
-    // Vectors stream in DOCUMENT ORDER: AddVectors assigns ids by position,
-    // and this ordering is the entire doc/vector alignment contract.
+    // The vectors come in the order of the documents, from the first one on.
     runtime
         .add_vectors(
             0,
-            vec![AddVectorsRequest::vectors_only(
-                doc_vectors.concat(),
-                DIM as u32,
-                TEST_MODEL,
-            )],
+            vec![
+                AddVectorsRequest::vectors_only(doc_vectors.concat(), DIM as u32, TEST_MODEL)
+                    .beside(added.first_row),
+            ],
         )
         .await
         .unwrap();

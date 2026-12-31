@@ -156,16 +156,19 @@ async fn add_vectors(
     vectors: Vec<f32>,
     spans: Vec<OffsetSpan>,
 ) -> Result<u64, tonic::Status> {
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest {
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([AddVectorsRequest {
             materialized_rows: Vec::new(),
             vectors,
             dim: DIM as u32,
             source_spans: spans,
             embedding_model: TEST_MODEL.into(),
-        }]))
-        .await
-        .map(|r| r.into_inner().added)
+            first_row: None,
+        }]),
+    )
+    .await
+    .map(|r| r.into_inner().added)
 }
 
 /// Ingest every row: documents, then vectors with their spans.

@@ -143,13 +143,14 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
     })))
     .await
     .unwrap();
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+    let model = pipestream_search::harness::TEST_MODEL;
+    let vectors = [AddVectorsRequest::vectors_only(
         corpus.clone(),
         DIM as u32,
-        pipestream_search::harness::TEST_MODEL,
-    )]))
-    .await
-    .unwrap();
+        model,
+    )];
+    let added = pipestream_search::harness::add_vectors(&node, tokio_stream::iter(vectors));
+    added.await.unwrap();
     let deleted = node
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: vec![129, 64, 0],
@@ -337,11 +338,14 @@ async fn replace_row_1_once_its_vector_lands(
         .unwrap_err();
     assert_eq!(incomplete.code(), tonic::Code::FailedPrecondition);
     assert!(incomplete.message().contains("every active"));
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-        corpus[4 * DIM..].to_vec(),
-        DIM as u32,
-        pipestream_search::harness::TEST_MODEL,
-    )]))
+    pipestream_search::harness::add_vectors(
+        node,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            corpus[4 * DIM..].to_vec(),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        )]),
+    )
     .await
     .unwrap();
     let replacement = node
@@ -434,11 +438,14 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     })))
     .await
     .unwrap();
-    node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-        corpus[..4 * DIM].to_vec(),
-        DIM as u32,
-        pipestream_search::harness::TEST_MODEL,
-    )]))
+    pipestream_search::harness::add_vectors(
+        &node,
+        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+            corpus[..4 * DIM].to_vec(),
+            DIM as u32,
+            pipestream_search::harness::TEST_MODEL,
+        )]),
+    )
     .await
     .unwrap();
     node.flush(FlushRequest {}).await.unwrap();

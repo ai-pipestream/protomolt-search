@@ -19,6 +19,7 @@ mod every_column;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
+mod floor_mode;
 #[cfg(all(test, feature = "net"))]
 mod hanging_shard_tests;
 mod health_ledger;
@@ -28,7 +29,7 @@ mod hybrid_decomposed;
 mod hybrid_reduce;
 #[cfg(test)]
 mod hybrid_tests;
-mod ingest;
+pub(crate) mod ingest;
 mod leaf_clause;
 mod lexical;
 mod lexical_context;
@@ -48,6 +49,7 @@ mod lineage;
 mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
+mod opportunistic;
 mod phrase;
 mod placement;
 mod query_progress;
@@ -69,6 +71,7 @@ mod rpc_query;
 mod rpc_query_stream;
 #[cfg(test)]
 mod scoped_fold_tests;
+mod sent_again;
 mod shard_asks;
 mod signals;
 mod start_over;
@@ -94,6 +97,7 @@ mod vector_fanout;
 #[cfg(test)]
 mod vector_field_read_tests;
 mod vector_rows;
+mod write_parts;
 mod written_shards;
 
 #[doc(hidden)]
@@ -147,11 +151,11 @@ use crate::pb::{
     FreezeTopologyWritesRequest, FreezeTopologyWritesResponse, FusionMode, HealthRequest,
     HybridDebug, HybridHit, HybridSearchRequest, HybridSearchResponse, HybridShardDebug,
     HybridShardRequest, ParentGroup, PublishTopologyRequest, PublishTopologyResponse,
-    RoutedIngestMappedRequest, RoutedIngestMappedResponse, RoutedShardIngest, ScoredHit,
-    SearchRequest, SearchResponse, SearchShardDone, SearchShardRequest, SearchShardResponse,
-    ShardHealth, ShardLegsRequest, ShardScanStats, StartShardSearch, StartStreamSearch,
-    StopStreamSearch, StreamSearchRequest, StreamSearchResponse, StreamSearchSummary,
-    TermStatsRequest, VectorBackendApplyResult, VectorRescoreRequest,
+    RoutedIngestMappedRequest, RoutedIngestMappedResponse, ScoredHit, SearchRequest,
+    SearchResponse, SearchShardDone, SearchShardRequest, SearchShardResponse, ShardHealth,
+    ShardLegsRequest, ShardScanStats, StartShardSearch, StartStreamSearch, StopStreamSearch,
+    StreamSearchRequest, StreamSearchResponse, StreamSearchSummary, TermStatsRequest,
+    VectorBackendApplyResult, VectorRescoreRequest,
 };
 use crate::pb::{
     search_variant, InterleaveTeam, Interleaving, RankedHit, RankingDiff, VariantResult,
@@ -196,7 +200,7 @@ pub(crate) use filters::BooleanFanoutPlan;
 use filters::FilterKnown;
 pub use filters::MembershipSet;
 pub(crate) use filters::PercentileScope;
-pub use filters::RequestFilters;
+pub use filters::{RequestFilters, RowsSince};
 pub use fleet_readiness::FleetReadiness;
 pub use hybrid_context::{CascadeQuery, HybridQuery};
 use lexical_context::LexicalExpansions;
@@ -217,7 +221,6 @@ use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
 use results::summed_filter_regimes;
-use results::summed_patience_stopped;
 use results::summed_segments;
 use results::summed_tail_enumerated_rows;
 pub use results::CollapseStreamResult;
@@ -226,10 +229,14 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
+use results::{
+    beam_doublings, entry_restarts, summed_patience_stopped, widenings_skipped, widest_beam,
+};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;
 pub(crate) use stream_transport::{closed_after_summary, Inbound};
+pub(crate) use stream_transport::{relayed_scores, Together};
 pub use suggest::DEFAULT_PREFIX_EXPANSIONS;
 pub use suggest::DEFAULT_SUGGEST_LIMIT;
 pub use suggest::DEFAULT_SUGGEST_SCAN;
