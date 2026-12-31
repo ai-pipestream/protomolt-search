@@ -255,3 +255,16 @@ fn summaries_that_name_two_score_spaces_are_refused() {
     );
     assert_eq!(joined.as_deref(), Some("first"));
 }
+
+/// A shard whose wider walk was skipped answered with its whole first walk:
+/// the issue that says so names no shard the answer goes on without.
+#[test]
+fn a_skipped_wider_walk_is_no_lost_shard() {
+    let issue = |reason: QueryIssueReason| QueryIssue {
+        reason: reason as i32,
+        shard: Some(1),
+        ..Default::default()
+    };
+    assert!(is_shard_loss(&issue(QueryIssueReason::ShardTimeout)));
+    assert!(!is_shard_loss(&issue(QueryIssueReason::WideningSkipped)));
+}

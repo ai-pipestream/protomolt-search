@@ -1,6 +1,5 @@
 //! A shard whose log holds a vector already, under one calibration.
 
-use super::settle_log_or_degrade;
 use crate::harness::{embedded_backend_request, seeded_index};
 use crate::node::*;
 
@@ -85,13 +84,18 @@ fn a_calibration_that_the_log_refuses_is_not_taken() {
 /// A replay builds vectors from their values, so it can take those of
 /// another calibration, and cannot take those of another dimension.
 #[test]
-fn a_log_with_vectors_of_another_dimension_is_retired() {
+fn a_log_with_vectors_refuses_those_of_another_dimension() {
     let shard = Shard::with_a_logged_vector("other-dimension");
-    let mut guard = write_shard(&shard.node.state);
-    let log = guard.wal.as_ref().unwrap().dir().to_path_buf();
-    settle_log_or_degrade(&mut guard.wal, DIM, &calibration(&OTHER));
-    assert!(guard.wal.is_some());
-    settle_log_or_degrade(&mut guard.wal, 2 * DIM, &calibration(&OTHER));
-    assert!(guard.wal.is_none());
-    assert!(!log.exists() && log.with_extension("broken").exists());
+    let of = |dim: usize| AddVectorsRequest {
+        vectors: vec![0.5; dim],
+        dim: dim as u32,
+        ..Default::default()
+    };
+    let refused = shard.node.apply_batch(of(2 * DIM), None).unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
+    assert!(refused.message().contains("rebuild the shard"), "{refused}");
+    assert!(read_shard(&shard.node.state).index.is_none());
+    shard.node.apply_batch(of(DIM), None).unwrap();
+    let guard = read_shard(&shard.node.state);
+    assert!(guard.wal.as_ref().unwrap().cannot_log().is_none());
 }

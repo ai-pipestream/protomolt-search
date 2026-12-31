@@ -87,19 +87,20 @@ impl NodeServiceImpl {
             }
             slots.push((*id, local as usize));
         }
-        let mut retired = Vec::new();
-        let mut already_deleted = 0u64;
+        let asked = slots.len();
+        let mut seen = std::collections::HashSet::new();
+        slots.retain(|(_, slot)| !guard.live_docs.is_deleted(*slot) && seen.insert(*slot));
+        let already_deleted = (asked - slots.len()) as u64;
+        let records = slots
+            .iter()
+            .map(|&(doc_id, _)| wal_record::Op::DeleteDocument(LoggedDeleteDocument { doc_id }));
+        let staged = stage(&mut guard.wal, records)?;
+        let mut retired = Vec::with_capacity(slots.len());
         for (id, slot) in slots {
-            if guard.live_docs.delete(slot) {
-                retired.push(id);
-                wal_append_or_degrade(
-                    &mut guard.wal,
-                    wal_record::Op::DeleteDocument(LoggedDeleteDocument { doc_id: id }),
-                );
-            } else {
-                already_deleted += 1;
-            }
+            guard.live_docs.delete(slot);
+            retired.push(id);
         }
+        settle(&mut guard.wal, staged, true);
         let deleted = retired.len() as u64;
         if deleted > 0 {
             guard.advance_stats_epoch_retiring(&retired);
@@ -164,22 +165,22 @@ impl NodeServiceImpl {
             }
             pairs.push((*replacement, old as usize));
         }
-        let mut retired = Vec::new();
-        let mut already_committed = 0u64;
+        // No id is in the batch twice.
+        pairs.retain(|(_, old)| !guard.live_docs.is_deleted(*old));
+        let already_committed = (replacements.len() - pairs.len()) as u64;
+        let records = pairs.iter().map(|(replacement, _)| {
+            wal_record::Op::Replacement(LoggedReplacement {
+                old_doc_id: replacement.old_doc_id,
+                new_doc_id: replacement.new_doc_id,
+            })
+        });
+        let staged = stage(&mut guard.wal, records)?;
+        let mut retired = Vec::with_capacity(pairs.len());
         for (replacement, old) in pairs {
-            if guard.live_docs.delete(old) {
-                retired.push(replacement.old_doc_id);
-                wal_append_or_degrade(
-                    &mut guard.wal,
-                    wal_record::Op::Replacement(LoggedReplacement {
-                        old_doc_id: replacement.old_doc_id,
-                        new_doc_id: replacement.new_doc_id,
-                    }),
-                );
-            } else {
-                already_committed += 1;
-            }
+            guard.live_docs.delete(old);
+            retired.push(replacement.old_doc_id);
         }
+        settle(&mut guard.wal, staged, true);
         let committed = retired.len() as u64;
         if committed > 0 {
             guard.advance_stats_epoch_retiring(&retired);

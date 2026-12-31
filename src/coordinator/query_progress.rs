@@ -437,33 +437,5 @@ impl CoordinatorServiceImpl {
     }
 }
 
-/// A cursor continues a complete answer only. A page that is not one is
-/// refused when it was asked for with a cursor, and carries no cursor to
-/// the page after it. One of which a replica gave a part before its primary did is
-/// complete: the cursor names the versions of the copies that were read, and the
-/// next page is refused when it reads others.
-fn continue_only_a_complete_answer(
-    resumed: bool,
-    response: &mut crate::pb::QueryResponse,
-) -> Result<(), Status> {
-    use crate::pb::{QueryIssueReason::ReplicaAnswered, QueryStatus};
-    let issues = &response.issues;
-    let is_complete = match response.status() {
-        QueryStatus::Success => true,
-        QueryStatus::Warn => {
-            !issues.is_empty() && issues.iter().all(|it| it.reason() == ReplicaAnswered)
-        }
-        _ => false,
-    };
-    if is_complete {
-        return Ok(());
-    }
-    if resumed {
-        return Err(Status::failed_precondition(
-            "a cursor continues only a complete answer, and this page is not one; restart from \
-             the first page",
-        ));
-    }
-    response.next_cursor.clear();
-    Ok(())
-}
+mod complete_page;
+use complete_page::continue_only_a_complete_answer;

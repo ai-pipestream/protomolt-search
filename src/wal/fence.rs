@@ -17,7 +17,12 @@
 use std::fs::File;
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use super::bucket::ToSync;
+#[cfg(test)]
+use super::faults::{self, Step};
+use super::trouble::Trouble;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, FlushMarker};
 
@@ -53,7 +58,35 @@ pub(super) struct FenceLedger {
     acknowledged: u64,
 }
 
+/// Where a [`FenceLedger`] stands, to go back to while nothing but [`FenceLedger::record`]
+/// has changed it.
+pub(super) struct FenceMark {
+    markers: usize,
+    unfenced: usize,
+    last_marker: u64,
+    fenced_rows: Option<u64>,
+    rows_since_marker: bool,
+}
+
 impl FenceLedger {
+    pub(super) fn mark(&self) -> FenceMark {
+        FenceMark {
+            markers: self.markers.len(),
+            unfenced: self.unfenced.len(),
+            last_marker: self.last_marker,
+            fenced_rows: self.fenced_rows,
+            rows_since_marker: self.rows_since_marker,
+        }
+    }
+
+    pub(super) fn go_back(&mut self, mark: FenceMark) {
+        self.markers.truncate(mark.markers);
+        self.unfenced.truncate(mark.unfenced);
+        self.last_marker = mark.last_marker;
+        self.fenced_rows = mark.fenced_rows;
+        self.rows_since_marker = mark.rows_since_marker;
+    }
+
     /// The ledger of a generation that starts over `rows` rows and holds
     /// no record yet.
     pub(super) fn starting_over(rows: u64) -> Self {
@@ -141,7 +174,8 @@ pub(crate) struct LogSync {
     generation: u64,
     through: u64,
     dir: PathBuf,
-    files: Vec<File>,
+    files: Vec<ToSync>,
+    trouble: Arc<Trouble>,
 }
 
 /// What a finished [`LogSync`] made durable.
@@ -153,13 +187,31 @@ pub(crate) struct Synced {
 impl LogSync {
     /// Fsync every file in the order taken, then the generation directory.
     pub(crate) fn finish(self) -> io::Result<Synced> {
-        for file in &self.files {
-            file.sync_all()?;
-        }
-        File::open(&self.dir)?.sync_all()?;
+        let synced = self.sync();
+        synced.inspect_err(|error| self.trouble.began(&self.dir, "sync", error))?;
         Ok(Synced {
             generation: self.generation,
             through: self.through,
+        })
+    }
+
+    pub(super) fn sync(&self) -> io::Result<()> {
+        // The kernel says of each file by itself that it could not write it, and once. So
+        // every file is asked, and all that can't be trusted are written anew together.
+        let mut synced = Ok(());
+        for file in &self.files {
+            synced = synced.and(file.sync(&self.trouble));
+        }
+        synced?;
+        let dir = File::open(&self.dir)?;
+        #[cfg(test)]
+        let synced = faults::before(Step::Sync, &dir).and_then(|()| dir.sync_all());
+        #[cfg(not(test))]
+        let synced = dir.sync_all();
+        synced.inspect_err(|_| {
+            // The names of new files may be gone, and nobody hears of it again.
+            self.files.iter().for_each(|file| file.syncs.distrust());
+            self.trouble.distrust();
         })
     }
 }
@@ -177,23 +229,30 @@ impl WalWriter {
     /// The source file's handle comes first, so its bytes are durable
     /// ahead of any row that refers to them.
     pub(crate) fn begin_sync(&mut self) -> io::Result<LogSync> {
+        let files = self.files_to_sync();
+        files.inspect_err(|error| self.trouble.began(&self.dir, "write to", error))
+    }
+
+    pub(super) fn files_to_sync(&mut self) -> io::Result<LogSync> {
+        self.settle_owed_state()?;
         let mut files = Vec::with_capacity(self.buckets.len() + 2);
         if let Some(sources) = self.sources.as_ref() {
-            files.push(sources.handle()?);
+            files.push(sources.prepare_sync()?);
         }
         for (bucket, writer) in &mut self.buckets {
             files.push(
                 writer
-                    .handle()
+                    .prepare_sync()
                     .map_err(|e| io::Error::new(e.kind(), format!("bucket {bucket}: {e}")))?,
             );
         }
-        files.push(self.markers.handle()?);
+        files.push(self.markers.prepare_sync()?);
         Ok(LogSync {
             generation: self.manifest.generation,
             through: self.high_watermark(),
             dir: self.dir.clone(),
             files,
+            trouble: Arc::clone(&self.trouble),
         })
     }
 

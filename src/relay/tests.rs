@@ -516,3 +516,21 @@ fn health_reports_the_last_childs_limit_only_when_every_child_has_one() {
     let one = [limited(100, 50, 200), report(0, 100, 100)];
     assert_eq!(merge_health("", &children, &one).unwrap().slot_limit, None);
 }
+
+/// A relay says that one of its shards takes no write, wherever that one stands.
+#[test]
+fn health_passes_on_that_a_child_cannot_log() {
+    let children = vec!["a".to_string(), "b".to_string()];
+    let trouble = crate::pb::LogTrouble {
+        cause: "no room".into(),
+        ..Default::default()
+    };
+    for troubled in 0..2 {
+        let mut reports = [report(0, 5, 5), report(5, 5, 5)];
+        reports[troubled].log_trouble = Some(trouble.clone());
+        let merged = merge_health("", &children, &reports).unwrap();
+        assert_eq!(merged.log_trouble.as_ref(), Some(&trouble));
+    }
+    let merged = merge_health("", &children, &[report(0, 5, 5), report(5, 5, 5)]).unwrap();
+    assert_eq!(merged.log_trouble, None);
+}
