@@ -433,3 +433,46 @@ fn a_copy_being_emptied_takes_over_when_it_has_all_that_a_lost_one_has() {
         assert_eq!(primary_of(&plan), best, "{d_rows} {e_rows}: {refusal:?}");
     }
 }
+
+/// d has more whole rows past the place, its node is lost, signs on again and is being
+/// emptied before it has reported: no one takes over until its report shows the rows.
+#[test]
+fn a_copy_back_on_a_node_being_emptied_takes_over_once_it_reports() {
+    let (plane, _) = lost_with(with_rows_past(1), with_rows_past(3));
+    let d = register(&plane, "d", "http://d", "d", 11_000);
+    let drain = crate::pb::DrainNodeRequest {
+        node_id: d.node_id.clone(),
+        lease_token: d.lease_token,
+        ..Default::default()
+    };
+    plane.drain(drain, 11_000).unwrap();
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "a");
+    let reason = promote_refusal(&plan).expect("a refused promotion");
+    assert!(
+        reason.contains("signed on again and not reported since"),
+        "{reason}"
+    );
+    report_replica(&plane, &d, with_rows_past(3), 11_000);
+    let (plan, _) = plane.reconcile(false, 11_000).unwrap();
+    assert_eq!(primary_of(&plan), "d", "{:?}", promote_refusal(&plan));
+}
+
+/// Both copies further than `c` are on nodes being emptied. At one place the one with more
+/// whole rows past it takes over, and rows past a place never make up for a record.
+#[test]
+fn of_further_copies_being_emptied_records_go_before_rows_past_them() {
+    let at = |clock, rows_past_position| ShardReplicaState {
+        rows_past_position,
+        ..copy(ShardReplicaRole::Replica, clock, "log-a")
+    };
+    for (d, e, best) in [
+        (at(20, 0), at(20, 2), "e"),
+        (at(20, 2), at(20, 0), "d"),
+        (at(20, 0), at(17, 9), "d"),
+        (at(17, 9), at(20, 0), "e"),
+    ] {
+        let plan = emptied_with(d, e);
+        assert_eq!(primary_of(&plan), best, "{:?}", promote_refusal(&plan));
+    }
+}
