@@ -11,13 +11,26 @@ where
     S: tonic::IntoStreamingRequest<Message = crate::pb::AddVectorsRequest>,
     S::Stream: Send + 'static,
 {
-    let mut row = client.health_now().await.waits_for_vector;
+    let mut row = first_that_waits(client).await;
     vectors.into_streaming_request().map(|vectors| {
         tokio_stream::StreamExt::map(vectors, move |batch| match batch.vectors.is_empty() {
             true => batch,
             false => batch.beside(row.take()),
         })
     })
+}
+
+/// The first document without a vector. A shard that has just started names it once the
+/// rows from its log are back, and states until then that it has fewer vectors.
+async fn first_that_waits(client: &impl StatesHealth) -> Option<crate::pb::RowRef> {
+    loop {
+        let health = client.health_now().await;
+        let comes_back = health.dim != 0 && health.document_slots > health.num_vectors;
+        if health.waits_for_vector.is_some() || !comes_back {
+            return health.waits_for_vector;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
 }
 
 /// Send `vectors` [`beside`] the documents that wait for them.
