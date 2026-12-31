@@ -170,6 +170,7 @@ impl NodeAgent {
         source: &ShardReplicaState,
         plan: &ClusterPlan,
     ) -> Result<NodeServiceImpl, String> {
+        self.refuse_another_embedding(action, source).await?;
         if self.awaits_its_split(&action.shard_id, plan) {
             let mut role = self.role_of(&action.shard_id).await;
             if !role.admits(plan, self) {

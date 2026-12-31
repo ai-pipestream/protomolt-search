@@ -177,8 +177,9 @@ impl PreparedSegments {
     }
 
     /// The embedding the shard states once the image is in: the image's own
-    /// field binding replaces the shard's ([`Self::activate`] takes it over);
-    /// without one, the node's settings.
+    /// field binding replaces the shard's ([`Self::activate`] takes it over),
+    /// and must state what the node's settings state; without one, the
+    /// node's settings.
     fn stated_after_install(
         &self,
         guard: &ShardState,
@@ -195,7 +196,10 @@ impl PreparedSegments {
                     ))
                 })?;
         match incoming {
-            Some(binding) => Ok(binding.embedding),
+            Some(binding) => {
+                guard.check_bound_vector(&binding)?;
+                Ok(binding.embedding)
+            }
             None => Ok(guard.vector_embedding.clone()),
         }
     }

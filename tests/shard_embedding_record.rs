@@ -252,3 +252,60 @@ async fn a_compacted_shard_keeps_its_record() {
     assert_eq!(counts(&mut client(&addr).await).await, (6, 6));
     stop(server).await;
 }
+
+/// Vectors an orderly stop kept in the log, behind a catalog that seals
+/// none, came from the model the log names: the next start under another
+/// model, or none, is refused, and under that model it serves them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn vectors_a_stop_kept_in_the_log_keep_their_model() {
+    let dir = tempdir("kept-vectors");
+    let path = shard(&dir, "one");
+    let node = NodeServiceImpl::open(config(&path, Some("model-a")), None).unwrap();
+    let (addr, server) = harness::serve_node(node.clone()).await;
+    let mut c = client(&addr).await;
+    configure(&mut c).await;
+    add_documents(&mut c, 0..3).await;
+    add_vectors(&mut c, "model-a", 2, 5).await;
+    let last = node.flush_before_exit().await;
+    assert!(last.kept.is_ok(), "{:?}", last.kept);
+    assert_eq!(last.unsealed, 3);
+    stop(server).await;
+    drop((c, last, node));
+    for (model, named) in [(Some("model-b"), "model-b"), (None, "no embedding")] {
+        let error = open_error(&path, model);
+        assert!(
+            error.contains("model-a") && error.contains(named) && error.contains("kept"),
+            "{model:?}: {error}"
+        );
+    }
+    let node = NodeServiceImpl::open(config(&path, Some("model-a")), None).unwrap();
+    if let Some(back) = node.spawn_row_restoration() {
+        back.await.unwrap();
+    }
+    let (addr, server) = harness::serve_node(node).await;
+    assert_eq!(counts(&mut client(&addr).await).await.1, 2);
+    stop(server).await;
+}
+
+/// Vector settings made, documents only written: the shard holds no vector,
+/// records no model and opens under any, as a shard without settings does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_with_vector_settings_and_words_only_opens_under_any_model() {
+    let dir = tempdir("settings-words-only");
+    let path = shard(&dir, "one");
+    let (addr, server) = harness::start_empty_node(config(&path, Some("model-a"))).await;
+    let mut c = client(&addr).await;
+    configure(&mut c).await;
+    add_documents(&mut c, 0..3).await;
+    c.flush(FlushRequest {}).await.unwrap();
+    add_documents(&mut c, 3..5).await;
+    stop(server).await;
+    let catalog = SegmentCatalog::open(segments_root(&path)).unwrap();
+    assert!(catalog.snapshot().manifest().embedding.is_none());
+    drop(catalog);
+    for model in [Some("model-b"), None, Some("model-a")] {
+        let (addr, server) = harness::start_opened_node(config(&path, model)).await;
+        assert_eq!(counts(&mut client(&addr).await).await.0, 3, "{model:?}");
+        stop(server).await;
+    }
+}

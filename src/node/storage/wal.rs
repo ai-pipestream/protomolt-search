@@ -245,7 +245,8 @@ pub(in crate::node) fn open_wal(
             m.columns = fresh.columns.clone();
         }
     });
-    settle_embedding(&mut writer, &fresh, vector_tip)?;
+    let sealed_vectors = index.is_some_and(VectorIndex::holds_a_vector);
+    settle_embedding(&mut writer, &fresh, sealed_vectors)?;
     if writer.manifest().bucket_count != config.wal_buckets {
         eprintln!(
             "wal: --wal-buckets={} ignored; the existing log at {} has bucket_count={}",
@@ -267,31 +268,39 @@ pub(in crate::node) fn open_wal(
 }
 
 /// The log records the embedding its vectors come from. The open cut the
-/// log back to the rows the catalog seals, so a shard that seals no
-/// vector holds no vector record: its log takes the embedding the node
-/// states now, whatever an earlier open recorded. A log with vectors
-/// keeps its record, and one this node states differently is refused.
+/// log back to the rows the catalog seals, so a log holds a vector only
+/// when the catalog seals one (`sealed_vectors`) or an orderly stop kept
+/// one behind the sealed rows. One without takes the embedding the node
+/// states now, whatever an earlier open recorded; one with keeps its
+/// record, and one this node states differently is refused.
 fn settle_embedding(
     writer: &mut WalWriter,
     fresh: &wal::WalManifest,
-    vector_tip: u64,
+    sealed_vectors: bool,
 ) -> Result<(), String> {
     let held = &writer.manifest().vector_embedding;
     if *held == fresh.vector_embedding {
         return Ok(());
     }
-    if vector_tip == 0 {
+    let kept_vectors = writer.kept_rows().is_some_and(wal::KeptRows::hold_vectors);
+    if !sealed_vectors && !kept_vectors {
         return writer
             .restate_embedding(fresh.vector_embedding.clone())
             .map_err(|e| format!("record the embedding in {}: {e}", writer.dir().display()));
     }
-    if held.is_empty() || fresh.vector_embedding.is_empty() {
+    if sealed_vectors && (held.is_empty() || fresh.vector_embedding.is_empty()) {
         // The catalog's record decides at open (open_embedding.rs); a log
         // from before the record names none.
         return Ok(());
     }
+    // Kept vectors are in no catalog, so the log's record is the only one.
+    let kept = if sealed_vectors {
+        ""
+    } else {
+        " (vectors the last stop kept for this start)"
+    };
     Err(format!(
-        "WAL at {}: the log's vectors came from {}, but this node states {}; correct the \
+        "WAL at {}: the log's vectors{kept} came from {}, but this node states {}; correct the \
          --vector-embedding-* settings to the log's embedding, or rebuild the shard",
         writer.dir().display(),
         wal::describe_embedding(held),

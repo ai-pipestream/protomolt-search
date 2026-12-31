@@ -110,7 +110,7 @@ impl ShardState {
     /// rows of a sealed segment that holds documents only.
     pub(in crate::node) fn holds_no_vectors(&self) -> bool {
         match &self.index {
-            Some(index) => index.vector_rows().iter().all(|(_, rows)| *rows == 0),
+            Some(index) => !index.holds_a_vector(),
             None => self
                 .exact_vectors
                 .as_ref()

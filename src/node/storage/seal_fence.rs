@@ -36,8 +36,7 @@ pub(super) fn publish_binding(guard: &mut ShardState) -> Result<(), Status> {
 pub(super) fn seal_embedding(
     guard: &ShardState,
 ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
-    let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
-    if vectors == 0 {
+    if guard.holds_no_vectors() {
         return Ok(None);
     }
     guard.stated_embedding()?.map(Some).ok_or_else(|| {

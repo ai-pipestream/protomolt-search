@@ -15,6 +15,11 @@ impl NodeServiceImpl {
             return Ok(());
         };
         let set = shard.snapshot();
+        // A stored binding states the embedding, and the node's settings
+        // must state the same, for a placed copy as for a configured shard.
+        guard
+            .check_declared_vector_field()
+            .map_err(|status| status.message().to_string())?;
         let stated = guard
             .stated_embedding()
             .map_err(|status| status.message().to_string())?;
