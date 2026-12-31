@@ -141,6 +141,15 @@ impl NodeServiceImpl {
             || self.config.matryoshka_active_dim.is_some()
     }
 
+    /// The width of the vectors in `batch`, which this shard can take.
+    pub(in crate::node) fn width_of(
+        &self,
+        guard: &ShardState,
+        batch: &AddVectorsRequest,
+    ) -> Result<usize, Status> {
+        Ok(self.batch_shape(guard, batch, false)?.raw_dim)
+    }
+
     fn batch_shape(
         &self,
         guard: &ShardState,

@@ -205,16 +205,16 @@ impl NodeServiceImpl {
     ) -> Result<(u64, u64), Status> {
         let named = batch.first_row.take();
         let mut guard = self.write_in_stream()?;
+        self.check_unmapped_vectors(&guard, &batch)?;
         if begins {
             check_sealed_rows_have_vectors(&guard)?;
-            self.close_rows_before(&mut guard, named.as_ref())?;
+            self.close_rows_before(&mut guard, named.as_ref(), &batch)?;
             self.check_vectors_join(&guard, named.as_ref())?;
         } else if named.is_some() {
             return Err(Status::invalid_argument(
                 "first_row goes with the first vectors of a stream",
             ));
         }
-        self.check_unmapped_vectors(&guard, &batch)?;
         self.apply_batch_locked(&mut guard, batch, stable_routing_key)
     }
 }

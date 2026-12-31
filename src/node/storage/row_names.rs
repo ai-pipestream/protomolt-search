@@ -48,7 +48,9 @@ impl ShardState {
             return (row.log_id == self.lifetime().ok()?).then_some(row.id);
         };
         if wal.manifest().holds_position(&row.log_id, row.clock) {
-            return Some(row.id);
+            // A crash cuts off the end of the log, which keeps its name until the next record.
+            let is_cut = row.log_id == wal.log_id() && row.clock > wal.high_watermark();
+            return (!is_cut).then_some(row.id);
         }
         let moved = self.renumbered.as_ref()?;
         let behind = row.id.checked_sub(slot_offset + moved.from)?;
@@ -95,18 +97,24 @@ impl NodeServiceImpl {
     }
 
     /// The rows before `named` that nobody brings vectors for any more are out of the
-    /// way of these vectors.
+    /// way of `batch`, which begins there.
     pub(in crate::node) fn close_rows_before(
         &self,
         guard: &mut ShardState,
         named: Option<&RowRef>,
+        batch: &AddVectorsRequest,
     ) -> Result<(), Status> {
         let offset = self.config.slot_offset;
         let id = named.and_then(|row| guard.id_now(row, offset));
-        match id.and_then(|id| id.checked_sub(offset)) {
-            Some(slot) => self.close_deleted_rows(guard, slot),
-            None => Ok(()),
+        let Some(slot) = id.and_then(|id| id.checked_sub(offset)) else {
+            return Ok(());
+        };
+        if guard.deleted_calls_that_wait(slot).is_empty() {
+            return Ok(());
         }
+        // The width of the shard's first vectors stays, so it has to come from good ones.
+        let width = self.width_of(guard, batch)?;
+        self.close_deleted_rows(guard, slot, Some(width))
     }
 
     /// Refuse vectors that begin at the row `named`, unless it is the one that the
@@ -174,7 +182,7 @@ impl NodeServiceImpl {
         if guard.holds_no_vectors() {
             return Ok(());
         }
-        self.close_deleted_rows(&mut guard, u64::MAX)?;
+        self.close_deleted_rows(&mut guard, u64::MAX, None)?;
         let offset = self.config.slot_offset;
         let Some(first) = guard.waits_from() else {
             return Ok(());
