@@ -263,6 +263,14 @@ under those floors cost. Compare its rate with the hedges a coordinator
 fires. `FanoutResult` carries both counts per fan-out, beside `hedges_fired`
 and `hedge_wins`, which count the hedges of every pass the fan-out ran.
 
+### Queries that begin early
+
+    turbovec_queries_ahead_total          runs begun at the versions told last
+    turbovec_queries_ahead_dropped_total  of those, dropped because a shard had moved
+
+See [query read versions](query-read-versions.md#searching-before-the-versions-are-told).
+A dropped run is work for nothing on every shard.
+
 ### Per-shard gauges
 
 Labeled by `slot_offset` (the shard's name in the global id space):

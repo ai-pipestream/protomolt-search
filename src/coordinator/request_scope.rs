@@ -64,6 +64,7 @@ pub(crate) struct ShardAnswer<'a> {
     pub(crate) elapsed: Duration,
 }
 
+#[derive(Clone)]
 struct ScopeState {
     shards: Vec<Coverage>,
     /// What a relay shard reported about the shards below it.
@@ -576,6 +577,7 @@ impl RequestScope {
     }
 }
 
+mod ahead;
 mod coming_back;
 mod copy_issues;
 #[cfg(test)]

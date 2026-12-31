@@ -110,6 +110,12 @@ pub(super) async fn beside_a_relay_of(
     wait: Duration,
     beside: NodeLink,
 ) -> CoordinatorServiceImpl {
+    cold_over(&[relay_over(below, wait).await, beside], true)
+}
+
+/// Calls to a relay over the shards of `below`, which waits `wait` for one it can do
+/// without.
+pub(super) async fn relay_over(below: CoordinatorServiceImpl, wait: Duration) -> NodeLink {
     let limits = FanoutLimits {
         shard_timeout: Duration::from_millis(SHARD_TIMEOUT_MS.into()),
         version_check_timeout: wait,
@@ -119,8 +125,7 @@ pub(super) async fn beside_a_relay_of(
     let (relay, _service, _server) = harness::start_relay_over(below).await;
     let relay = tonic::transport::Endpoint::from_shared(relay).unwrap();
     let relay = dialed(relay, Keepalive::default().timeout).await;
-    let relay = NodeLink::remote(relay.unwrap());
-    cold_over(&[relay, beside], true)
+    NodeLink::remote(relay.unwrap())
 }
 
 pub(super) const DIRECT: [Search; 7] = [

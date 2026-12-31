@@ -12,7 +12,7 @@ use crate::query_status::{
 };
 
 /// The copies of the shards that failed a run of the request.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CopiesRead {
     failed: Vec<FailedCopy>,
     /// The shards the run could not go on without when their copy failed.
@@ -39,6 +39,11 @@ enum Part {
 }
 
 impl CopiesRead {
+    /// Whether every copy asked so far answered in full.
+    pub(super) fn none_failed(&self) -> bool {
+        self.failed.is_empty() && self.needed.is_empty() && !self.refused_beside_a_part
+    }
+
     /// The copy of `shard` at `address`, which was asked, failed with `error`. One
     /// that refused the request did not fail: its other copy has nothing to add.
     pub(super) fn failed(&mut self, shard: usize, address: &str, error: &Status) {
