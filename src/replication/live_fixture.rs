@@ -151,7 +151,7 @@ impl Shard {
     }
 
     pub(super) async fn add_vector(&mut self, row: u64) {
-        let vector = vector(row).beside(self.waiting.remove(&row));
+        let vector = vector(row).beside(self.waiting.get(&row).cloned());
         let request = keyed_request(vector, &key(row)).unwrap();
         self.client.add_vectors(request).await.unwrap();
     }

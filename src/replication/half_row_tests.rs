@@ -20,12 +20,16 @@ async fn a_vector_that_follows_its_document_after_the_round_reaches_the_child() 
     source.add_vector(whole).await;
     let mut writer = source.client.clone();
     let runtime = tokio::runtime::Handle::current();
+    let (name, named) = std::sync::mpsc::channel();
     install_at(Point::FlushSealed, source.index_path.clone(), move |_| {
         let request = keyed_request(document("half a row ".repeat(4096)), &key(half))?;
         let added = runtime.block_on(writer.add_documents(request));
-        added.map(|_| ()).map_err(|status| status.to_string())
+        let added = added.map_err(|status| status.to_string())?.into_inner();
+        name.send(added.first_row).map_err(|gone| gone.to_string())
     });
     let round = catch_up_children_once(&state).await;
+    let named = named.try_recv().expect("the hook added a document");
+    source.waiting.extend(named.map(|name| (half, name)));
     source.add_vector(half).await;
     let state = catch_up_children_once(&round.unwrap_or(state))
         .await

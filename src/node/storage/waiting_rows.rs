@@ -3,9 +3,10 @@
 //!
 //! A segment's documents and vectors cover the same rows. So a deleted document that
 //! never got its vector gets a stand-in, which no search sees, and the log has it for
-//! the copies, splits and compactions that read it.
+//! the copies, splits and compactions that read it. It has no routing key: nothing
+//! routes a deleted row.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 use std::time::SystemTime;
 
@@ -14,9 +15,6 @@ use crate::node::*;
 
 #[derive(Default)]
 pub(crate) struct WaitingRows {
-    /// The routing keys of those that have one, by slot. The records of a row's two
-    /// parts carry the same.
-    keys: BTreeMap<u64, Vec<u8>>,
     /// Where the documents of a call begin, as far as this process has seen it.
     calls: BTreeSet<u64>,
     /// The first of them, and since when it is that.
@@ -24,10 +22,6 @@ pub(crate) struct WaitingRows {
 }
 
 impl WaitingRows {
-    pub(in crate::node) fn add_key(&mut self, slot: u64, key: &[u8]) {
-        self.keys.insert(slot, key.to_vec());
-    }
-
     /// The next document, at `slot`, is the first one of a call.
     pub(in crate::node) fn begin_call(&mut self, slot: u64) {
         self.calls.insert(slot);
@@ -67,13 +61,6 @@ impl ShardState {
         let calls = &mut self.waiting.calls;
         if calls.first().is_some_and(|slot| *slot < first) {
             *calls = calls.split_off(&first);
-        }
-        let keys = &mut self.waiting.keys;
-        if keys
-            .first_key_value()
-            .is_some_and(|(slot, _)| *slot < first)
-        {
-            *keys = keys.split_off(&first);
         }
     }
 
@@ -119,9 +106,8 @@ impl NodeServiceImpl {
             return Ok(());
         }
         let stand_in = self.stand_in_vector(guard)?;
-        for slot in slots {
-            let key = guard.waiting.keys.get(&slot).cloned();
-            self.apply_batch_locked(guard, stand_in.clone(), key)?;
+        for _ in slots {
+            self.apply_batch_locked(guard, stand_in.clone(), None)?;
         }
         Ok(())
     }

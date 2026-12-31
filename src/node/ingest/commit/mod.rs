@@ -103,9 +103,6 @@ impl NodeServiceImpl {
             }
         }
 
-        if let (None, Some(key)) = (&prepared_vector, &req.stable_routing_key) {
-            guard.waiting.add_key(u64::from(doc_id), key);
-        }
         let logged_vector = vector::apply_and_lock_mapped_vector(guard, prepared_vector)?;
         vector::append_committed_wal_ops(
             &mut guard.wal,

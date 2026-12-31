@@ -25,7 +25,9 @@ where
 async fn first_that_waits(client: &impl StatesHealth) -> Option<crate::pb::RowRef> {
     loop {
         let health = client.health_now().await;
-        let comes_back = health.dim != 0 && health.document_slots > health.num_vectors;
+        let sealed = health.sealed_rows.map_or(0, |sealed| sealed.rows);
+        let has_open_rows = health.document_slots > health.num_vectors.max(sealed);
+        let comes_back = health.dim != 0 && has_open_rows;
         if health.waits_for_vector.is_some() || !comes_back {
             return health.waits_for_vector;
         }

@@ -63,8 +63,8 @@ async fn a_row_whose_vector_follows_the_cutoff_reaches_its_child_whole() {
     }
 }
 
-/// The vector that stands in for the one of a deleted document has its routing key.
-/// Without it no baseline could read the log.
+/// The vector that stands in for the one of a deleted document has no routing key, and
+/// a baseline needs none for a row that is gone.
 #[tokio::test]
 async fn a_baseline_reads_past_a_document_that_was_given_up() {
     let scratch = Scratch::new("given-up-row");
