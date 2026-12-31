@@ -1,6 +1,7 @@
 //! Schema planning, routed ingest, aggregate and backend broadcast handlers.
 
 use super::*;
+use crate::coordinator::ingest::answers_by;
 
 impl CoordinatorServiceImpl {
     pub(in crate::coordinator) async fn rpc_plan_index(
@@ -56,10 +57,11 @@ impl CoordinatorServiceImpl {
         request: Request<Streaming<RoutedIngestMappedRequest>>,
     ) -> Result<Response<RoutedIngestMappedResponse>, Status> {
         crate::metrics::timed(Route::RoutedIngestMapped, request, |request| async move {
+            let until = answers_by(crate::relay::grpc_timeout(request.metadata()));
             let mut inbound = request.into_inner();
             let bind = Self::routed_bind(&mut inbound).await?;
             self.admit(&bind.collection)?;
-            self.routed_ingest_mapped_bound(bind, inbound)
+            self.routed_ingest_mapped_by(until, bind, inbound)
                 .await
                 .map(Response::new)
         })

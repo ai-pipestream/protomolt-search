@@ -17,6 +17,7 @@ use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::node::NodeServiceImpl;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::{DeleteDocumentsRequest, FlushRequest, PlacementAction, PlacementActionKind};
+use crate::write_outcome::has_stored_nothing;
 
 /// A move whose target has asked `a` to close, and the document that comes to `a`
 /// before that.
@@ -61,6 +62,11 @@ async fn begins_long_actions(it: &Move) -> bool {
 async fn assert_begins_no_row(it: &Move) {
     let refused = add_documents_of(&it.old_addr, &["too late".into()]).await;
     assert_can_be_sent_again(refused.unwrap_err());
+    let old = NodeServiceClient::connect(it.old_addr.clone()).await;
+    let mapped = old.unwrap().ingest_mapped(tokio_stream::empty()).await;
+    let refused = mapped.unwrap_err();
+    assert!(has_stored_nothing(&refused), "{refused:?}");
+    assert_can_be_sent_again(refused);
 }
 
 fn assert_can_be_sent_again(refused: Status) {

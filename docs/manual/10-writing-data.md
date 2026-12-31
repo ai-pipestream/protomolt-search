@@ -127,6 +127,15 @@ shard stores nothing. A write is refused:
 - with `UNAVAILABLE` when another shard answers at a shard's address. The
   message names the shard, its address, and what the node there is.
 
+Each shard stores its part of a routed write by itself, so one can refuse while
+the others store theirs. The coordinator waits for all of them, until shortly
+before the deadline of the call, and its error says in a `RoutedWriteFailure`
+(in the details of the gRPC status) what each shard has: its part, nothing, or
+not known. `UNAVAILABLE`, `ABORTED` and `RESOURCE_EXHAUSTED` mean that no shard
+has stored any of it, so the same call can be sent again. After every other
+error, send again only the documents of the shards that have stored nothing.
+Look first for the ones of which it is not known.
+
 A write that ends with an error because its connection was lost can have been
 stored all the same: only the answer is missing. Sending the rows again adds them
 a second time, also under the same stable key. Look for them first, or delete the

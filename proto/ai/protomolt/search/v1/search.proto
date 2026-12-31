@@ -8192,6 +8192,45 @@ message RoutedShardIngest {
   uint64 first_id = 5;
 }
 
+// The detail of a failed RoutedIngestMapped, in the google.rpc.Status of the call as
+// type.googleapis.com/ai.protomolt.search.v1.RoutedWriteFailure. Each shard stores
+// its part by itself, so some can have theirs while others failed. The call may be
+// sent again as it is only under UNAVAILABLE, ABORTED or RESOURCE_EXHAUSTED: then no
+// shard has stored anything of it.
+message RoutedWriteFailure {
+  // Every shard that the call had rows for, in the order of the topology. An error
+  // has room for some kilobytes only, so the messages are left out where they would
+  // take more, and then the addresses.
+  repeated ShardWriteOutcome shards = 1;
+}
+
+message ShardWriteOutcome {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // The shard has stored its part.
+    STORED = 1;
+    // The shard has stored nothing of it.
+    NOTHING_STORED = 2;
+    // The shard failed in the middle, its connection broke, or it did not answer
+    // before the caller's deadline. It can have stored some rows, all or none.
+    UNKNOWN = 3;
+  }
+  uint32 shard = 1;
+  string addr = 2;
+  Outcome outcome = 3;
+  // What a shard that has STORED its part answered, as in RoutedShardIngest.
+  uint64 added = 4;
+  uint64 parents = 5;
+  uint64 first_id = 6;
+  // The gRPC code and the message that the shard failed with.
+  uint32 code = 7;
+  string message = 8;
+}
+
+// The detail of a node's refusal that has stored nothing of the call, as
+// type.googleapis.com/ai.protomolt.search.v1.NothingStored.
+message NothingStored {}
+
 message RoutedIngestMappedResponse {
   uint64 added = 1;
   uint64 parents = 2;

@@ -1,6 +1,7 @@
 //! Document write RPCs: plain and mapped ingest, deletion, and replacement.
 
 use crate::node::*;
+use crate::write_outcome::nothing_stored;
 
 /// What a call has added.
 pub(in crate::node) struct Ingested {
@@ -97,16 +98,19 @@ impl NodeServiceImpl {
         let mut first_id = 0u64;
         // One analysis stream covers the whole call; documents apply in
         // arrival order so ids and WAL order stay deterministic.
-        if let Some(mut first) = source.next().await? {
+        if let Some(mut first) = source.next().await.map_err(nothing_stored)? {
             let own = first.req.open_from.take();
             // Of the documents that a primary sealed alone, each follows one that waits.
             let follows_a_log = matches!(self.stream_brings, Brings::Replay(_));
             if source.brings_new_rows() && !follows_a_log {
-                self.check_documents_go_on(own.as_ref()).await?;
+                self.check_documents_go_on(own.as_ref())
+                    .await
+                    .map_err(nothing_stored)?;
             }
             let session = self
                 .open_analysis_stream_or_refuse(addr, &first.req)
-                .await?;
+                .await
+                .map_err(nothing_stored)?;
             self.ingest_streamed(session, first, source, addr, &mut added, &mut first_id)
                 .await?;
         }
@@ -212,9 +216,11 @@ impl NodeServiceImpl {
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
         crate::metrics::timed(Route::IngestMapped, request, |request| async move {
-            let _ingest = self.claim_ingest()?;
+            let _ingest = self.claim_ingest().map_err(nothing_stored)?;
             let addr = self.config.analysis_addr.clone().ok_or_else(|| {
-                Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
+                nothing_stored(Status::unavailable(
+                    "no analysis backend configured for this shard (analysis_addr)",
+                ))
             })?;
             let mut inbound = request.into_inner();
             // Protocol: the first message must be the bind, and the bind
@@ -230,10 +236,11 @@ impl NodeServiceImpl {
                     ))
                 }
             };
-            self.admit_collection(&bind.collection)?;
+            self.admit_collection(&bind.collection)
+                .map_err(nothing_stored)?;
             let (extractor, analysis) = {
                 let _mutation = self.mutation_gate.read().await;
-                self.bind_mapped(&bind)?
+                self.bind_mapped(&bind).map_err(nothing_stored)?
             };
             let fingerprint = extractor.plan().fingerprint.clone();
             let mut source = IngestSource::Mapped(Box::new(MappedSource {
