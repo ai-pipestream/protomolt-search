@@ -14,7 +14,7 @@ use crate::segments::COMPACTED;
 /// The catalog of a shard, read for one comparison. Without one that can be read there is no
 /// row.
 pub(super) struct HeldInFiles {
-    shard: Option<(SegmentSourceShard, SourceTables)>,
+    shard: Result<(SegmentSourceShard, SourceTables), String>,
     /// The exact vectors of the segment asked for last.
     vectors: Option<(usize, ExactVectorStore)>,
 }
@@ -22,14 +22,14 @@ pub(super) struct HeldInFiles {
 impl HeldInFiles {
     pub(super) fn open(index_path: &Path) -> Self {
         Self {
-            shard: open_child(index_path).ok(),
+            shard: open_child(index_path),
             vectors: None,
         }
     }
 
     /// The segment that has row `slot`, and its number in there.
     fn place(&self, slot: u64) -> Option<(usize, u32)> {
-        let (shard, _) = self.shard.as_ref()?;
+        let (shard, _) = self.shard.as_ref().ok()?;
         let set = &shard.set;
         let segment = (0..set.len()).find(|i| {
             let segment = set.metadata(*i);
@@ -42,7 +42,7 @@ impl HeldInFiles {
     /// The document of row `slot`, if it can be compared with `logged`.
     fn document(&self, slot: u64, logged: &AddDocumentsRequest) -> Option<AddDocumentsRequest> {
         let (segment, row) = self.place(slot)?;
-        let (shard, tables) = self.shard.as_ref()?;
+        let (shard, tables) = self.shard.as_ref().ok()?;
         let store = shard.set.bm25(segment);
         if !store.has_document(row) || !have_one_text(store, row, logged) {
             return None;
@@ -149,7 +149,7 @@ fn has_maps_of(held: &AddDocumentsRequest, logged: &AddDocumentsRequest) -> bool
 impl crate::wal::HeldRows for HeldInFiles {
     /// A compaction numbers the rows anew. One that a log knew of began another log.
     fn is_renumbered(&self) -> bool {
-        self.shard.as_ref().is_some_and(|(shard, _)| {
+        self.shard.as_ref().is_ok_and(|(shard, _)| {
             let mut segments = (0..shard.set.len()).map(|i| shard.set.metadata(i));
             segments.any(|it| it.segment_id.starts_with(COMPACTED))
         })
@@ -173,7 +173,7 @@ impl crate::wal::HeldRows for HeldInFiles {
             return false;
         };
         if self.vectors.as_ref().is_none_or(|(of, _)| *of != segment) {
-            let shard = self.shard.as_ref().map(|(shard, _)| shard);
+            let shard = self.shard.as_ref().ok().map(|(shard, _)| shard);
             let opened = shard.and_then(|it| open_segment_exact(it, segment).ok().flatten());
             self.vectors = opened.map(|store| (segment, store));
         }
@@ -187,13 +187,30 @@ impl crate::wal::HeldRows for HeldInFiles {
 
     fn is_deleted(&self, slot: u64) -> bool {
         self.place(slot).is_some_and(|(segment, row)| {
-            let shard = self.shard.as_ref().map(|(shard, _)| shard);
+            let shard = self.shard.as_ref().ok().map(|(shard, _)| shard);
             shard.is_some_and(|it| !it.is_live(segment, row, slot))
         })
     }
 
+    fn deleted(&self) -> std::io::Result<Vec<u64>> {
+        let (shard, _) = self
+            .shard
+            .as_ref()
+            .map_err(|e| std::io::Error::other(e.as_str()))?;
+        let mut deleted = Vec::new();
+        for i in 0..shard.set.len() {
+            let first = shard.set.metadata(i).base_label;
+            for row in 0..shard.set.metadata(i).rows {
+                if !shard.is_live(i, row as u32, first + row) {
+                    deleted.push(first + row);
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     fn is_bound_by(&self, binding: &LoggedBinding) -> bool {
-        let shard = self.shard.as_ref().map(|(shard, _)| shard);
+        let shard = self.shard.as_ref().ok().map(|(shard, _)| shard);
         let held = shard.and_then(|it| it.set.manifest().binding.clone());
         held.is_some_and(|held| held.protobuf == prost::Message::encode_to_vec(binding))
     }

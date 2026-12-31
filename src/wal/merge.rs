@@ -34,7 +34,7 @@ struct Cursor {
 
 /// Whether `error` says that the bytes are not what was written. Any other can be gone with
 /// the next try.
-fn is_damage(error: &io::Error) -> bool {
+pub(super) fn is_damage(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::NotFound
@@ -204,6 +204,16 @@ impl Merge {
     pub(super) fn files_at(&self, positions: &[Position]) -> Vec<(PathBuf, Position)> {
         let paths = self.cursors.iter().map(|cursor| cursor.path.clone());
         paths.zip(positions.iter().copied()).collect()
+    }
+
+    /// Whether a file has bytes behind its place in `kept`.
+    pub(super) fn goes_beyond(&self, kept: &[Position]) -> io::Result<bool> {
+        for (cursor, kept) in self.cursors.iter().zip(kept) {
+            if std::fs::metadata(&cursor.path)?.len() > kept.offset {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Cut every file back to its place in `kept`. Returns how many

@@ -29,6 +29,10 @@ impl HeldRows for Held {
         false
     }
 
+    fn deleted(&self) -> std::io::Result<Vec<u64>> {
+        Ok(Vec::new())
+    }
+
     fn is_bound_by(&self, _: &LoggedBinding) -> bool {
         false
     }
@@ -87,6 +91,22 @@ fn the_claim_ends_with_what_is_held() {
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
+}
+
+/// Everything that can be read is held. What the damaged end was, nobody knows.
+#[test]
+fn a_lost_log_with_a_damaged_end_is_not_claimed_as_whole() {
+    let (dir, log_id) = lost("loss-damaged-end", 0);
+    let folder = dir.join("gen-000000.broken");
+    let last = bucket_path(&folder, bucket_of(2, 4) as u32);
+    let mut bytes = std::fs::read(&last).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    std::fs::write(&last, bytes).unwrap();
+    let log = open(&dir, 5, ALL).unwrap();
+    let loss = log.manifest().after_loss.clone().unwrap();
+    assert_eq!((loss.shown_through, loss.is_whole), (2, false));
+    assert_eq!(claimed(&log, &log_id), Some(2));
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Which rows the log's numbers meant isn't known any more.
@@ -214,6 +234,13 @@ fn a_live_log_that_the_shard_may_have_gone_on_in_is_not_passed_over() {
     live.flush().unwrap();
     drop(live);
     refused();
+    // A name that nobody can read is no name, also when both logs lack it.
+    let named = std::fs::read(first.join("manifest.toml")).unwrap();
+    std::fs::write(first.join("manifest.toml"), "no manifest").unwrap();
+    names_it.after_loss.as_mut().unwrap().log_id.clear();
+    write_manifest(&lost, &names_it).unwrap();
+    refused();
+    std::fs::write(first.join("manifest.toml"), named).unwrap();
     std::fs::write(lost.join("manifest.toml"), "no manifest").unwrap();
     refused();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -297,6 +324,10 @@ impl HeldRows for HasAll {
 
     fn is_deleted(&self, slot: u64) -> bool {
         self.deleted.contains(&slot)
+    }
+
+    fn deleted(&self) -> std::io::Result<Vec<u64>> {
+        Ok(Vec::new())
     }
 
     fn is_bound_by(&self, _: &LoggedBinding) -> bool {

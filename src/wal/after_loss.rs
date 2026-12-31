@@ -45,6 +45,8 @@ pub trait HeldRows {
     /// Whether row `slot` has exactly this vector.
     fn has_vector(&mut self, slot: u64, vector: &[f32]) -> bool;
     fn is_deleted(&self, slot: u64) -> bool;
+    /// Every row that is deleted.
+    fn deleted(&self) -> io::Result<Vec<u64>>;
     fn is_bound_by(&self, binding: &LoggedBinding) -> bool;
 }
 
@@ -66,6 +68,10 @@ impl HeldRows for Unknown {
 
     fn is_deleted(&self, _: u64) -> bool {
         false
+    }
+
+    fn deleted(&self) -> io::Result<Vec<u64>> {
+        Ok(Vec::new())
     }
 
     fn is_bound_by(&self, _: &LoggedBinding) -> bool {

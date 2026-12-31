@@ -10,17 +10,19 @@
 //! clocks `1..=fence` and a later append continues at `fence + 1`. What an
 //! orderly stop kept behind the durable point stays as well.
 
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use prost::Message;
 
+use super::after_loss::HeldRows;
 use super::calls::WriteCalls;
 use super::frames::{read_frame_limited, FrameRead, RecordReader};
 use super::kept::KeptRows;
 use super::layout::markers_path;
 use super::manifest::WalManifest;
-use super::merge::{Merge, Position};
+use super::merge::{is_damage, Merge, Position};
 use super::sources;
 use super::tail::generation_files;
 use crate::pb::wal::{wal_record, WalRecord};
@@ -252,16 +254,83 @@ pub fn durable_clock(
     Ok(fence.clock)
 }
 
+/// Refuse to cut the files `behind` these places if a row is deleted in the shard's files and
+/// not among the `retired` ones, which the log keeps. The files get a delete only after the
+/// marker of its flush is synced. So that marker was there and can't be read any more, and the
+/// one before it, for as many rows, was taken for the last. Damage in a length looks like a
+/// record that a crash left half written, so this doesn't wait for damage.
+///
+/// Of a row from before the log nobody knows when it was deleted, unless the delete can still
+/// be read behind these places.
+fn refuse_lost_deletes(
+    manifest: &WalManifest,
+    retired: &HashSet<u64>,
+    behind: Vec<(PathBuf, Position)>,
+    held: &dyn HeldRows,
+) -> io::Result<()> {
+    let started_over = manifest.started_over();
+    let deleted = held.deleted()?;
+    let lost: HashSet<u64> = (deleted.into_iter())
+        .map(|slot| manifest.slot_offset + slot)
+        .filter(|row| !retired.contains(row))
+        .collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let mut found = (lost.iter().copied())
+        .filter(|row| row - manifest.slot_offset >= started_over)
+        .min();
+    for (path, place) in behind {
+        if found.is_some() {
+            break;
+        }
+        found = finds_a_delete_of(&lost, &path, place)?;
+    }
+    match found {
+        Some(row) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "row {row} is deleted in the shard's files, and the log has no delete of it up to \
+                 the last flush that can be read, so the marker of a later flush is damaged or \
+                 gone. Nothing is cut. Restore markers.wal, or move the log's folder out of the \
+                 WAL directory to start a new log over the rows that the shard's files hold"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// One of the rows `lost` that a record of the file retires, from `place` up to the first one
+/// that can't be read.
+fn finds_a_delete_of(lost: &HashSet<u64>, path: &Path, place: Position) -> io::Result<Option<u64>> {
+    let mut reader = RecordReader::open_at(path, place.offset, place.records + 1)?;
+    loop {
+        let record = match reader.next_record() {
+            Err(error) if is_damage(&error) => return Ok(None),
+            record => record?,
+        };
+        let Some(record) = record else {
+            return Ok(None);
+        };
+        let row = record.op.as_ref().and_then(retired_by);
+        if let Some(row) = row.filter(|row| lost.contains(row)) {
+            return Ok(Some(row));
+        }
+    }
+}
+
 /// Cut the generation in `gen_dir` back to the last durable point of a
 /// shard whose catalog seals `sealed_rows` rows: the last flush marker
 /// naming that count with every clock up to its own on disk. The rows that
 /// an orderly stop kept behind it stay, and are returned. A log without a
 /// durable point that is not this catalog's is refused before anything is
-/// cut.
-pub(super) fn cut_to_durable_point(
+/// cut, and so is a cut of a delete that the files `held` show
+/// ([`refuse_lost_deletes`]).
+pub(super) fn cut_to_durable_point<'a>(
     gen_dir: &Path,
     manifest: &WalManifest,
     sealed_rows: u64,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
 ) -> io::Result<(Recovery, Option<KeptRows>)> {
     let mut tombstones = Vec::new();
     let (mut log, fence) =
@@ -274,6 +343,12 @@ pub(super) fn cut_to_durable_point(
         Some((kept, end)) => (Some(kept), end),
         None => (None, fence.positions),
     };
+    if sealed_rows > 0 && log.goes_beyond(&end)? {
+        let mut retired: HashSet<u64> = tombstones.iter().copied().collect();
+        retired.extend(kept.iter().flat_map(KeptRows::retired));
+        let behind = log.files_at(&end);
+        refuse_lost_deletes(manifest, &retired, behind, held().as_ref())?;
+    }
     let sources_end = kept.as_ref().map_or(0, KeptRows::sources_end);
     let sources_end = sources_end.max(log.sources_end());
     let dropped = log.cut(&end)?;

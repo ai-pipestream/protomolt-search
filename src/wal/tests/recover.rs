@@ -37,7 +37,8 @@ pub(super) fn generation_of(
 
 pub(super) fn cut(generation: &Path, sealed_rows: u64) -> io::Result<Recovery> {
     let manifest = read_manifest(generation).unwrap();
-    let (recovery, kept) = cut_to_durable_point(generation, &manifest, sealed_rows)?;
+    let (recovery, kept) =
+        cut_to_durable_point(generation, &manifest, sealed_rows, || Box::new(Unknown))?;
     assert!(kept.is_none(), "no stop left a note");
     Ok(recovery)
 }

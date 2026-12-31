@@ -144,15 +144,24 @@ records at those clocks. A note that cannot be read stops the open, because
 rows are at stake.
 
 Damaged bytes (a wrong checksum, zeros) behind the last flush marker and behind
-such a note end their file there: the disk never confirmed them. The open cuts
-the log at the marker, starts, and prints `ROWS LOST` with the file and what is
-wrong with it, because clients may have been told that writes after that flush
-are stored. Damage before the last marker or the note stops the open and
+such a note end their file there: no flush that the log still shows confirmed
+them. The open cuts the log at the marker, starts, and prints `ROWS LOST` with
+the file and what is wrong with it, because clients may have been told that
+writes after that flush are stored. Damage before the last marker or the note stops the open and
 nothing is cut: what is lost there can have been confirmed. That is so also if
 the flush of that marker failed and only the markers reached the disk, because
 the log can't tell. Moving the log's folder away then starts a new log over all
-the rows of the shard's files; only deletes since the flush before can be lost. The same holds for
-`sources.wal`, which has the original documents of the rows.
+the rows of the shard's files; only deletes since the flush before can be lost.
+The same holds for `sources.wal`, which has the original documents of the rows.
+
+The damaged bytes can be the last marker itself. If its flush saved rows, the
+catalog counts more rows than the marker before it has, and the open refuses. A
+flush that saved only deletes leaves that count as it was, so the open also
+compares the deletes before it cuts: a row that is deleted in the shard's files,
+but not in the part of the log that would stay, was deleted by a flush that the
+log no longer shows. The open then refuses, names the row and cuts nothing. Put
+`markers.wal` back from a copy, or move the log's folder away as above; the
+shard's files keep their deletes either way.
 
 A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open

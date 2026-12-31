@@ -116,7 +116,7 @@ fn go_on_in<'a>(
     }
     if !newest.is_lost {
         let manifest = read_manifest(&newest.dir)?;
-        let resumed = resume_at_durable_point(&newest.dir, manifest, fresh, sealed_rows);
+        let resumed = resume_at_durable_point(&newest.dir, manifest, fresh, sealed_rows, &held);
         match resumed {
             // A stop between two seals of a log that hands over: it has no marker for them.
             Err(e) if left == LeftNext::Early && e.kind() == io::ErrorKind::InvalidData => {
@@ -141,15 +141,16 @@ fn go_on_in<'a>(
 /// Resume `gen` for an opener whose own manifest would be `fresh`. The
 /// tables are compared before the cut: a refused opener may be looking at
 /// the log of a running peer, whose last rows are not durable yet.
-fn resume_at_durable_point(
+fn resume_at_durable_point<'a>(
     gen: &Path,
     manifest: WalManifest,
     fresh: &WalManifest,
     sealed_rows: u64,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
 ) -> io::Result<WalWriter> {
     check_manifest_tables(&manifest, fresh)
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let (recovery, mut kept) = cut_to_durable_point(gen, &manifest, sealed_rows)?;
+    let (recovery, mut kept) = cut_to_durable_point(gen, &manifest, sealed_rows, held)?;
     if recovery.dropped > 0 {
         eprintln!(
             "wal: cut {} record(s) past clock {} in {} (appends after the last durable point \
@@ -350,7 +351,11 @@ impl WalWriter {
                     });
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => match read_manifest(&dir) {
-                    Ok(m) => return resume_at_durable_point(&dir, m, &manifest, sealed_rows),
+                    // A log that has just begun has no delete.
+                    Ok(m) => {
+                        let held = || Box::new(Unknown) as Box<dyn HeldRows>;
+                        return resume_at_durable_point(&dir, m, &manifest, sealed_rows, held);
+                    }
                     Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                         std::thread::sleep(PEER_CREATE_POLL);
                     }

@@ -101,3 +101,52 @@ fn garbage_behind_the_last_flush_does_not_keep_a_shard_from_starting() {
         remove_shard(&config);
     }
 }
+
+/// A flush that confirmed only a delete, and its marker is damaged. The marker before it is
+/// for as many rows: a start from there would take the delete out of the log, and the next
+/// compaction would bring the row back.
+#[test]
+fn a_start_does_not_lose_a_delete_with_the_marker_of_its_flush() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    // After a compaction the rows are older than their log.
+    for (compacts, zeros) in [(false, false), (false, true), (true, false), (true, true)] {
+        let label = format!("compacts: {compacts}, zeros: {zeros}");
+        let (config, node) = wal_shard("loss-confirmed-delete");
+        flush_rows(&node, "row", 6);
+        if compacts {
+            compacts_to_what_it_serves(&node);
+        }
+        delete(&node, &[1]).unwrap();
+        node.flush_index().unwrap();
+        let generation = newest_gen(&logs_of(&config)).unwrap().unwrap().dir;
+        let markers = crate::wal::markers_path(&generation);
+        let safe = std::fs::metadata(&markers).unwrap().len() as usize;
+        delete(&node, &[2]).unwrap();
+        node.flush_index().unwrap();
+        drop(node);
+        let whole = std::fs::read(&markers).unwrap();
+        let mut damaged = whole.clone();
+        match zeros {
+            true => damaged[safe..].fill(0),
+            false => *damaged.last_mut().unwrap() ^= 1,
+        }
+        std::fs::write(&markers, damaged).unwrap();
+        let before = files_in(&generation);
+        let refusal = NodeServiceImpl::open(config.clone(), None).map(drop);
+        let refusal = refusal.expect_err(&label).to_string();
+        assert!(refusal.contains("row 2 is deleted"), "{label}: {refusal}");
+        assert_eq!(files_in(&generation), before, "{label}");
+
+        // As the refusal says: with the file back, or in a log over what the files have.
+        std::fs::write(&markers, whole).unwrap();
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node).len(), 4, "{label}");
+        drop(node);
+        std::fs::remove_dir_all(logs_of(&config)).unwrap();
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node).len(), 4, "{label}");
+        drop(node);
+        remove_shard(&config);
+    }
+}

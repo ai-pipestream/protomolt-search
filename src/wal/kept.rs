@@ -20,7 +20,7 @@ use serde::{Deserialize, Serialize};
 use super::calls::WriteCalls;
 use super::fence::FenceLedger;
 use super::merge::{Merge, Position};
-use super::recover::refuse_damage;
+use super::recover::{refuse_damage, retired_by};
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
 
@@ -126,6 +126,8 @@ pub(crate) struct KeptRows {
     vector_tip: u64,
     document_tip: u64,
     deleted: Vec<u64>,
+    /// Those and the ones that they replace.
+    retired: Vec<u64>,
     /// Up to where they need the file of sources.
     sources_end: u64,
     ledger: FenceLedger,
@@ -163,6 +165,7 @@ impl KeptRows {
             vector_tip: 0,
             document_tip: 0,
             deleted: Vec::new(),
+            retired: Vec::new(),
             sources_end: 0,
             ledger: FenceLedger::reopened(after, sealed_rows),
             calls: calls.clone(),
@@ -191,12 +194,18 @@ impl KeptRows {
         Ok(Some((kept, merge.positions())))
     }
 
+    /// The rows that they delete or replace.
+    pub(super) fn retired(&self) -> impl Iterator<Item = u64> + '_ {
+        self.retired.iter().copied()
+    }
+
     pub(super) fn sources_end(&self) -> u64 {
         self.sources_end
     }
 
     fn track(&mut self, record: WalRecord) {
         let Some(op) = record.op else { return };
+        self.retired.extend(retired_by(&op));
         match &op {
             wal_record::Op::AddDocuments(add) => {
                 self.document_tip = add.first_id + add.documents.len() as u64;
