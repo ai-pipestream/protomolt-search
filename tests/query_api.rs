@@ -114,6 +114,8 @@ mod round_trips;
 mod rows_coming_back;
 #[path = "query_api/scan_beside_read.rs"]
 mod scan_beside_read;
+#[path = "query_api/search_ahead.rs"]
+mod search_ahead;
 #[path = "query_api/shard_faults.rs"]
 mod shard_faults;
 #[path = "query_api/shard_loss.rs"]

@@ -4,7 +4,7 @@
 use std::future::Future;
 
 use super::request_policy::{RequestAsks, RequestPolicy};
-use super::request_scope::{KeptRow, RequestScope, ShardAnswer, ShardLoss};
+use super::request_scope::{awaited_until, KeptRow, RequestScope, ShardAnswer, ShardLoss};
 use super::*;
 use crate::pb::QueryStage;
 use crate::query_status::QueryOutcome;
@@ -70,6 +70,20 @@ impl FanoutTerms {
         self.scope
             .as_ref()
             .is_some_and(|scope| scope.allows_partial())
+    }
+
+    /// The outcome of `call` to the copy of `shard` at `address` until `deadline`, or what
+    /// `late` says after it.
+    pub(in crate::coordinator) async fn awaited<T>(
+        &self,
+        (shard, address): (usize, &str),
+        deadline: tokio::time::Instant,
+        call: impl Future<Output = Result<T, Status>>,
+        late: impl Fn() -> Status + Clone + Send + 'static,
+    ) -> Result<T, Status> {
+        let scope = self.scope.as_ref();
+        let awaited = scope.map(|it| it.awaits((shard, address), deadline, late.clone()));
+        awaited_until((deadline, awaited), call, late).await
     }
 
     /// Settle a shard's failure at the read barrier: the barrier opens
@@ -301,13 +315,25 @@ impl CoordinatorServiceImpl {
             .map(|scope| scope.fanout_deadline())
     }
 
+    /// Note each copy that answered this request without a shard below it.
+    pub(in crate::coordinator) fn gave_parts(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.gave_parts(&self.node_addrs);
+        }
+    }
+
     /// Hold this request to answers every asked shard stands behind, from
     /// here on, for `route`, which counts rows or returns an exact set.
     /// Fails when the request already goes on without a shard. Outside a
     /// request nothing is left out.
     pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
         match &self.request_scope {
-            Some(scope) => scope.require_every_shard(route),
+            Some(scope) => {
+                // One that answered without a shard below it ends the request here, and
+                // another run has to ask its other copy.
+                self.gave_parts();
+                scope.require_every_shard(route)
+            }
             None => Ok(()),
         }
     }
@@ -445,7 +471,7 @@ impl CoordinatorServiceImpl {
     }
 
     /// Where `shard` is asked, or its replica when the request reads both.
-    fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
+    pub(in crate::coordinator) fn copy_address(&self, shard: usize, by_replica: bool) -> &str {
         let replica = self.replica_addrs.get(shard).and_then(Option::as_deref);
         let replica = replica.filter(|_| by_replica);
         replica.unwrap_or(&self.node_addrs[shard])

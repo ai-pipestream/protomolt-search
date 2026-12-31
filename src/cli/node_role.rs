@@ -165,6 +165,7 @@ pub(super) async fn serve_shard(
     // The UDP stream-signal lane shares the gRPC listener's host:port.
     node.spawn_floor_listener(addr);
     node.spawn_row_restoration();
+    node.spawn_log_healing();
     shards.services.push(node.clone());
     eprintln!("NodeService listening on {addr}");
     if let Some((host, _)) = &startup.advertise {

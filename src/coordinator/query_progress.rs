@@ -1,11 +1,14 @@
 //! Query revisions, progress delivery, and stream completion.
 
+mod ahead;
+mod last_look;
 mod one_version;
 mod read_versions;
 mod remembered;
 mod revision;
 
 use super::*;
+pub(in crate::coordinator) use last_look::LastLooks;
 use revision::combined_scoring_fingerprint;
 #[cfg(test)]
 pub(super) use revision::query_stream_content_fingerprint;
@@ -125,11 +128,15 @@ impl CoordinatorServiceImpl {
         let dense = crate::query::plans_a_dense_leaf(&request);
         let filter = request.selection.as_ref();
         let filter = filter.and_then(crate::query::required_filter);
-        let (mut scoped, reads) = self
+        let reader = self
             .ruling_out_by(filter.as_ref())
-            .listing(crate::query::prefixes_of(&request))
-            .pin_for_plan(dense)
-            .await?;
+            .listing(crate::query::prefixes_of(&request));
+        let moment = cursor.moment();
+        let run = |scoped: Self, reads: Vec<(String, StatsClaim)>| {
+            let request = request.clone();
+            async move { scoped.query_at(&reads, request, moment).await }
+        };
+        let (mut scoped, reads, answered) = reader.pin_or_run_ahead(dense, resumed, run).await?;
         // Every call a query makes reads the rows of the version it names, so
         // its answer is of one state where every shard named one.
         scoped.reads_at_pin = scoped.names_pinned_rows();
@@ -143,18 +150,10 @@ impl CoordinatorServiceImpl {
                     .expect("pinned read versions"),
             )?;
         }
-        if let Some(publisher) = &self.query_progress {
-            let mut reader = scoped.clone();
-            reader.query_progress = None;
-            publisher.reads_with(reader);
-        }
-        let moment = cursor.moment();
-        let search = |reader: Self| {
-            let request = request.clone();
-            async move { crate::query::execute(&reader, request, moment).await }
+        let mut response = match answered {
+            Some(answer) => answer?,
+            None => run(scoped.clone(), reads).await?,
         };
-        let result = scoped.knowing_every_column(search).await;
-        let mut response = scoped.certify_reads(result, &reads).await?;
         #[cfg(feature = "net")]
         self.recheck_pinned_backend_rows().await?;
         response.set_outcome(self.disclosed_outcome()?);
@@ -171,6 +170,26 @@ impl CoordinatorServiceImpl {
             profile.total_ms = started.elapsed().as_secs_f32() * 1000.0;
         }
         Ok(response)
+    }
+
+    /// The answer to `request` of this reader, pinned with `reads`.
+    async fn query_at(
+        &self,
+        reads: &[(String, StatsClaim)],
+        request: crate::pb::QueryRequest,
+        moment: Option<crate::turbo_bridge::query_reader::QueryMoment>,
+    ) -> Result<crate::pb::QueryResponse, Status> {
+        if let Some(publisher) = &self.query_progress {
+            let mut reader = self.clone();
+            reader.query_progress = None;
+            publisher.reads_with(reader);
+        }
+        let search = |reader: Self| {
+            let request = request.clone();
+            async move { crate::query::execute(&reader, request, moment).await }
+        };
+        let result = self.knowing_every_column(search).await;
+        self.certify_reads(result, reads).await
     }
 
     /// Name the rows of `result` and refuse it when the data it was read
@@ -437,33 +456,5 @@ impl CoordinatorServiceImpl {
     }
 }
 
-/// A cursor continues a complete answer only. A page that is not one is
-/// refused when it was asked for with a cursor, and carries no cursor to
-/// the page after it. One of which a replica gave a part before its primary did is
-/// complete: the cursor names the versions of the copies that were read, and the
-/// next page is refused when it reads others.
-fn continue_only_a_complete_answer(
-    resumed: bool,
-    response: &mut crate::pb::QueryResponse,
-) -> Result<(), Status> {
-    use crate::pb::{QueryIssueReason::ReplicaAnswered, QueryStatus};
-    let issues = &response.issues;
-    let is_complete = match response.status() {
-        QueryStatus::Success => true,
-        QueryStatus::Warn => {
-            !issues.is_empty() && issues.iter().all(|it| it.reason() == ReplicaAnswered)
-        }
-        _ => false,
-    };
-    if is_complete {
-        return Ok(());
-    }
-    if resumed {
-        return Err(Status::failed_precondition(
-            "a cursor continues only a complete answer, and this page is not one; restart from \
-             the first page",
-        ));
-    }
-    response.next_cursor.clear();
-    Ok(())
-}
+mod complete_page;
+use complete_page::continue_only_a_complete_answer;

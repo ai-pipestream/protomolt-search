@@ -1,6 +1,5 @@
 use super::*;
 use crate::pb::wal::LoggedBinding;
-use std::io::BufWriter;
 
 /// A log whose marker file holds one flush marker that is still buffered.
 fn log_with_buffered_marker(tag: &str) -> (PathBuf, WalWriter) {
@@ -37,7 +36,7 @@ fn a_marker_file_that_cannot_be_cut_back_is_named() {
     let dir = tempdir("uncut_marker");
     let mut writer = WalWriter::create(&dir, manifest(4)).unwrap();
     let markers = markers_path(&gen_dir(&dir, 0));
-    writer.markers.file = BufWriter::new(File::open(&markers).unwrap());
+    writer.markers.swap_file(File::open(&markers).unwrap());
     let error = writer.append_marker_synced(bind()).err().unwrap();
     let error = error.to_string();
     assert!(error.contains("Bad file descriptor"), "{error}");

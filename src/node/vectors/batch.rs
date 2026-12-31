@@ -1,7 +1,6 @@
 //! Dense vector batch apply: validation, provider commit, and WAL logging.
 
 use crate::multi_res::RetainedVector;
-use crate::node::storage::vector_state::settle_log_or_degrade;
 use crate::node::*;
 
 /// The dimensions one batch was validated against.
@@ -20,78 +19,59 @@ struct PreparedBatch {
     multi_rows: Vec<(u32, RetainedVector)>,
 }
 
-/// Apply first, log after, under one lock. A failed apply must never reach
-/// the log: its assigned ids would be reused by the next batch and the
-/// duplicate would poison every replay. Durability is unaffected — both sides
-/// are volatile until Flush, which fsyncs the log BEFORE the index images.
-fn commit_vectors(guard: &mut ShardState, prepared: PreparedBatch) -> Result<Vec<f32>, Status> {
+/// Store the batch in the shard, all of it or nothing. The exact store goes first, since it
+/// can go back and the provider can't.
+fn commit_vectors(guard: &mut ShardState, prepared: PreparedBatch) -> Result<(), Status> {
     let PreparedBatch {
-        vectors: effective_vectors,
+        vectors,
         dim,
         multi_rows,
     } = prepared;
-    guard
-        .index
-        .as_mut()
+    let exact = guard.exact_vectors.as_mut().expect("validated above");
+    let end = exact.end();
+    exact
+        .append(&vectors, dim)
+        .map_err(|error| refuse_unstored("keep the exact vectors", &error))?;
+    let index = guard.index.as_mut();
+    let added = index
         .expect("constructed or present above")
-        .add(&effective_vectors, dim)
-        .map_err(|e| Status::invalid_argument(format!("{e}")))?;
-    guard
-        .exact_vectors
-        .as_mut()
-        .expect("validated above")
-        .append(&effective_vectors, dim)
-        .map_err(|e| {
-            Status::internal(format!(
-                "exact-vector append failed after provider commit: {e}; refuse further \
-                 ingest and rebuild this generation"
-            ))
-        })?;
-    if !multi_rows.is_empty() {
-        for (slot, row) in multi_rows {
-            guard.multi_res_vectors.insert(slot, row);
-        }
+        .add(&vectors, dim);
+    if let Err(error) = added {
+        let exact = guard.exact_vectors.as_mut();
+        exact.expect("validated above").go_back(end);
+        return Err(Status::invalid_argument(error.to_string()));
     }
-    Ok(effective_vectors)
+    for (slot, row) in multi_rows {
+        guard.multi_res_vectors.insert(slot, row);
+    }
+    Ok(())
 }
 
 /// One record PER VECTOR: contiguous ids hash to different buckets, and a
 /// bucket file must never hold vectors that belong to another bucket.
-/// Buffered (no fsync per batch); Flush and generation rotation fsync.
-fn log_vectors(
-    guard: &mut ShardState,
-    effective_vectors: &[f32],
-    dim: usize,
+fn vector_records<'a>(
+    prepared: &'a PreparedBatch,
     first_id: u64,
-    logged_multi_rows: &[Vec<u8>],
-    spans: &[crate::pb::OffsetSpan],
-    stable_routing_key: Option<Vec<u8>>,
-) -> Result<(), Status> {
-    let committed_config = guard
-        .index
-        .as_ref()
-        .expect("constructed or present above")
-        .backend_config()
-        .map_err(|e| Status::internal(format!("read vector backend config: {e}")))?;
-    settle_log_or_degrade(&mut guard.wal, dim, &committed_config);
-    for (i, vector) in effective_vectors.chunks_exact(dim).enumerate() {
-        wal_append_or_degrade(
-            &mut guard.wal,
-            wal_record::Op::AddVectors(LoggedAddVectors {
-                first_id: first_id + i as u64,
-                batch: Some(AddVectorsRequest {
-                    materialized_rows: logged_multi_rows.get(i).cloned().into_iter().collect(),
-                    vectors: vector.to_vec(),
-                    dim: dim as u32,
-                    source_spans: spans.get(i).cloned().into_iter().collect(),
-                    embedding_model: String::new(),
-                    first_row: None,
-                }),
-                stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
+    logged_multi_rows: &'a [Vec<u8>],
+    spans: &'a [crate::pb::OffsetSpan],
+    stable_routing_key: Option<&'a Vec<u8>>,
+) -> impl Iterator<Item = wal_record::Op> + 'a {
+    let dim = prepared.dim;
+    let vectors = prepared.vectors.chunks_exact(dim).enumerate();
+    vectors.map(move |(i, vector)| {
+        wal_record::Op::AddVectors(LoggedAddVectors {
+            first_id: first_id + i as u64,
+            batch: Some(AddVectorsRequest {
+                materialized_rows: logged_multi_rows.get(i).cloned().into_iter().collect(),
+                vectors: vector.to_vec(),
+                dim: dim as u32,
+                source_spans: spans.get(i).cloned().into_iter().collect(),
+                embedding_model: String::new(),
+                first_row: None,
             }),
-        );
-    }
-    Ok(())
+            stable_routing_keys: stable_routing_key.cloned().into_iter().collect(),
+        })
+    })
 }
 
 /// Refuse vectors for a shard that sealed documents without theirs, or whose
@@ -362,23 +342,48 @@ impl NodeServiceImpl {
         self.config
             .check_slot_room(first_row as u64, count as u64)?;
         super::spans::check_batch_spans(guard, &spans, first_row, count)?;
+        check_log_takes_dimension(guard, prepared.dim)?;
         // Invalidate before the first mutation, including failures after a
         // provider commit. Neither snapshot copy nor admitted physical reads
         // may keep using the pre-append generation claim.
         guard.advance_stats_epoch_keeping_rows();
-        let dim = prepared.dim;
-        let first_id = self.ensure_vector_stores(guard, dim)?;
-        let effective_vectors = commit_vectors(guard, prepared)?;
-        super::spans::record_batch_spans(guard, &spans, first_row)?;
-        log_vectors(
+        let had = (guard.index.is_some(), guard.exact_vectors.is_some());
+        let stored = self.log_and_commit(
             guard,
-            &effective_vectors,
-            dim,
-            first_id,
+            prepared,
             &logged_multi_rows,
             &spans,
             stable_routing_key,
-        )?;
-        Ok(((effective_vectors.len() / dim) as u64, first_id))
+        );
+        let first_id = stored.inspect_err(|_| guard.drop_stores_beyond(had))?;
+        super::spans::record_batch_spans(guard, &spans, first_row)?;
+        Ok((count as u64, first_id))
+    }
+
+    /// The batch in the log, and then in the shard; in neither after an error.
+    fn log_and_commit(
+        &self,
+        guard: &mut ShardState,
+        prepared: PreparedBatch,
+        logged_multi_rows: &[Vec<u8>],
+        spans: &[crate::pb::OffsetSpan],
+        stable_routing_key: Option<Vec<u8>>,
+    ) -> Result<u64, Status> {
+        let dim = prepared.dim;
+        let first_id = self.ensure_vector_stores(guard, dim)?;
+        let records = vector_records(
+            &prepared,
+            first_id,
+            logged_multi_rows,
+            spans,
+            stable_routing_key.as_ref(),
+        );
+        let staged = stage(&mut guard.wal, records)?;
+        if let Err(status) = commit_vectors(guard, prepared) {
+            settle(&mut guard.wal, staged, false);
+            return Err(status);
+        }
+        settle_vectors(guard, staged, dim)?;
+        Ok(first_id)
     }
 }

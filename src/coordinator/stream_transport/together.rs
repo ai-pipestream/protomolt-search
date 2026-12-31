@@ -36,12 +36,18 @@ pub(in crate::coordinator) fn widen_offer(k: u32, max_wait_ms: u32) -> StreamWid
     StreamWidenOffer {
         max_wait_ms,
         best_scores: reported(k),
+        // A shard that cannot keep its paused walks does the whole work
+        // alone rather than skip it: `Together::check_rows` takes its rows.
+        rows_before_bar: true,
     }
 }
 
 /// How far each shard of a fan-out has come.
 pub(crate) struct Together {
     offered: bool,
+    /// The offer lets a paused shard go on alone and send rows before it
+    /// is told the bar (`StreamWidenOffer.rows_before_bar`).
+    rows_before_bar: bool,
     /// Per shard, its answer up to where it paused, until it has finished.
     paused: Vec<Option<StreamSearchSummary>>,
     /// Per shard, that answer was taken for its whole one.
@@ -52,9 +58,11 @@ pub(crate) struct Together {
 }
 
 impl Together {
-    pub(crate) fn new(shards: usize, offered: bool) -> Self {
+    /// Before any of `shards` has answered a start that carried `offer`.
+    pub(crate) fn new(shards: usize, offer: Option<&StreamWidenOffer>) -> Self {
         Self {
-            offered,
+            offered: offer.is_some(),
+            rows_before_bar: offer.is_some_and(|offer| offer.rows_before_bar),
             paused: vec![None; shards],
             stood: vec![false; shards],
             best: vec![Vec::new(); shards],
@@ -105,9 +113,10 @@ impl Together {
         Ok(self.paused[shard].insert(scan))
     }
 
-    /// Refuse rows of a shard that is paused and has not been told to go on.
+    /// Refuse rows of a shard that is paused and has not been told to go on,
+    /// unless the offer let it go on alone when it cannot keep its walks.
     pub(crate) fn check_rows(&self, shard: usize) -> Result<(), Status> {
-        if self.is_paused(shard) && !self.told {
+        if self.is_paused(shard) && !self.told && !self.rows_before_bar {
             return Err(Status::internal(format!(
                 "shard {shard} sent rows while its scan was paused"
             )));
@@ -241,7 +250,7 @@ mod tests {
 
     #[test]
     fn the_bar_is_that_place_among_what_all_shards_report() {
-        let mut together = Together::new(3, true);
+        let mut together = Together::new(3, Some(&widen_offer(2, 7)));
         together.finished(0, &mut summary(&[0.9, 0.5]));
         assert_eq!(together.bar(2, Some(0.5)).score, None, "two rows of four");
         let unsettled = StreamUnsettled {
@@ -256,5 +265,37 @@ mod tests {
         together.stand(1).unwrap();
         together.finished(1, &mut summary(&[]));
         assert_eq!(together.bar(2, None).score, Some(0.6));
+    }
+
+    /// A caller takes rows of a paused shard before it has told the bar only
+    /// when its offer said that it does: the shard goes on alone then, when
+    /// it cannot keep its walks. Without the offer's word such rows are a
+    /// fault of the shard.
+    #[test]
+    fn rows_of_a_paused_shard_before_the_bar_are_taken_only_when_offered() {
+        for takes_rows in [false, true] {
+            let offer = StreamWidenOffer {
+                rows_before_bar: takes_rows,
+                ..widen_offer(2, 7)
+            };
+            assert!(
+                widen_offer(2, 7).rows_before_bar,
+                "a coordinator takes them"
+            );
+            let mut together = Together::new(2, Some(&offer));
+            together.check_rows(0).unwrap();
+            let unsettled = StreamUnsettled {
+                scan: Some(summary(&[0.8, 0.7])),
+            };
+            together.pause(0, unsettled).unwrap();
+            let early = together.check_rows(0);
+            assert_eq!(early.is_ok(), takes_rows, "{early:?}");
+            if let Err(refused) = early {
+                assert!(refused.message().contains("while its scan was paused"));
+            }
+            together.check_rows(1).unwrap();
+            together.told();
+            together.check_rows(0).unwrap();
+        }
     }
 }

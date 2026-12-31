@@ -16,7 +16,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use pipestream_search::node_agent::PlacedShard;
@@ -40,6 +40,8 @@ mod rows_coming_back;
 mod split_fence;
 #[path = "multiprocess/takeover.rs"]
 mod takeover;
+#[path = "multiprocess/unsaved_rows.rs"]
+mod unsaved_rows;
 
 const BIN: &str = env!("CARGO_BIN_EXE_pipestream-search");
 const SHARD_VECTORS: usize = 3_000;
@@ -68,14 +70,19 @@ impl Proc {
     }
 
     /// SIGTERM, then wait for exit (save-on-shutdown must run first).
-    fn terminate(mut self) {
+    fn terminate(self) {
+        self.ended();
+    }
+
+    /// [`Self::terminate`], and how the process ended.
+    fn ended(mut self) -> ExitStatus {
         let _ = Command::new("/bin/kill")
             .args(["-TERM", &self.pid().to_string()])
             .status();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             match self.0.try_wait() {
-                Ok(Some(_)) => return,
+                Ok(Some(status)) => return status,
                 Ok(None) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50))
                 }

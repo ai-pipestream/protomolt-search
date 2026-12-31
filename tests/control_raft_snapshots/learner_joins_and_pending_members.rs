@@ -19,7 +19,7 @@ async fn a_join_issued_during_a_build_in_flight_is_seeded_after_that_build_compl
     // grant; the grant moves the applied position past it.
     let build_gate = cluster.leader().arm_snapshot_build_gate();
     cluster.leader().trigger_snapshot().await.unwrap();
-    build_gate.reached().await;
+    in_time(build_gate.reached(), "build").await;
     propose_ok(cluster.leader(), &grant_command(&group, 2, 1, "bob")).await;
     let applied = raft_kit::durable_position(cluster.leader());
     cluster.start_member().await;

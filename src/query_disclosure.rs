@@ -111,6 +111,7 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
         beam_doublings,
         entry_restarts,
         widenings_skipped,
+        widenings_at_once,
         shards_floor_pruned,
         requested_precision: _,
         selection_precision: _,
@@ -139,6 +140,7 @@ fn redact_dense_execution(execution: &mut DenseExecutionOutcome) {
     *beam_doublings = 0;
     *entry_restarts = 0;
     *widenings_skipped = 0;
+    *widenings_at_once = 0;
     *shards_floor_pruned = 0;
     planner_reason.clear();
     policy_id.clear();
@@ -264,6 +266,7 @@ mod tests {
             beam_doublings: 2,
             entry_restarts: 3,
             widenings_skipped: 1,
+            widenings_at_once: 2,
             shards_floor_pruned: 4,
             ..Default::default()
         }
@@ -323,6 +326,7 @@ mod tests {
         assert_eq!(execution.beam_doublings, 0);
         assert_eq!(execution.entry_restarts, 0);
         assert_eq!(execution.widenings_skipped, 0);
+        assert_eq!(execution.widenings_at_once, 0);
         assert_eq!(execution.shards_floor_pruned, 0);
         assert_eq!(execution.policy_fingerprint, "b".repeat(64));
         assert_eq!(

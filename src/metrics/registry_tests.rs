@@ -130,6 +130,7 @@ fn page_shape_is_exposition_text() {
             documents: 17,
             stats_epoch: 3,
             held_up_seconds: 61,
+            cannot_log_seconds: 12,
         }),
         Box::new(|| ShardGauges {
             slot_offset: 1000,
@@ -137,6 +138,7 @@ fn page_shape_is_exposition_text() {
             documents: 7,
             stats_epoch: 1,
             held_up_seconds: 0,
+            cannot_log_seconds: 0,
         }),
     ];
     let page = render(&gauges);
@@ -148,6 +150,7 @@ fn page_shape_is_exposition_text() {
     assert!(page.contains("turbovec_shard_vectors{slot_offset=\"1000\"} 7"));
     assert!(page.contains("turbovec_shard_documents{slot_offset=\"0\"} 17"));
     assert!(page.contains("turbovec_shard_held_up_seconds{slot_offset=\"0\"} 61"));
+    assert!(page.contains("turbovec_shard_cannot_log_seconds{slot_offset=\"0\"} 12"));
     assert!(page.contains("# TYPE turbovec_request_duration_seconds histogram"));
     assert!(page.contains("# TYPE turbovec_requests_in_flight gauge"));
     // Grouping: both shards' samples of one metric sit under ONE

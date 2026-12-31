@@ -49,9 +49,9 @@ pub use gauges::{
 };
 pub use last_message::StreamMessage;
 pub use registry::{
-    add_ingested, dense_passes_dropped_totals, dense_policy_drift_total, read, read_with_member,
-    record_dense_pass_dropped, record_dense_policy_drift, record_scan, record_scan_pass,
-    scan_pass_totals, HistogramReading, Reading,
+    add_ingested, dense_passes_dropped_totals, dense_policy_drift_total, queries_ahead_totals,
+    read, read_with_member, record_dense_pass_dropped, record_dense_policy_drift,
+    record_query_ahead, record_scan, record_scan_pass, scan_pass_totals, HistogramReading, Reading,
 };
 pub use render::{render, render_reading, render_with_member, write_metric, write_metric_seconds};
 pub use routes::Route;

@@ -231,4 +231,5 @@ mod origin;
 mod recover;
 mod sources;
 mod torture;
+mod trouble;
 mod vector_state;

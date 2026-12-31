@@ -89,11 +89,11 @@ async fn a_relay_scores_words_without_a_child_and_says_so() {
             (unary.coverage, &unary.issues),
             (stream.coverage, &stream.issues),
         ] {
-            // A parent that takes no partial answer left the node out itself.
-            let told = (coverage.is_some(), targets(issues));
+            let told = (coverage.map(|it| it.shards_missing), targets(issues));
+            // A parent that takes no partial answer named the node itself.
             let expected = match partial {
-                true => (true, vec![&fleet.primary[..]]),
-                false => (false, vec![]),
+                true => (Some(1), vec![&fleet.primary[..]]),
+                false => (Some(1), vec![]),
             };
             assert_eq!(told, expected, "{case}");
         }

@@ -263,6 +263,14 @@ under those floors cost. Compare its rate with the hedges a coordinator
 fires. `FanoutResult` carries both counts per fan-out, beside `hedges_fired`
 and `hedge_wins`, which count the hedges of every pass the fan-out ran.
 
+### Queries that begin early
+
+    turbovec_queries_ahead_total          runs begun at the versions told last
+    turbovec_queries_ahead_dropped_total  of those, dropped because a shard had moved
+
+See [query read versions](query-read-versions.md#searching-before-the-versions-are-told).
+A dropped run is work for nothing on every shard.
+
 ### Per-shard gauges
 
 Labeled by `slot_offset` (the shard's name in the global id space):
@@ -271,6 +279,12 @@ Labeled by `slot_offset` (the shard's name in the global id space):
     turbovec_shard_documents{slot_offset="..."}
     turbovec_shard_stats_epoch{slot_offset="..."}
     turbovec_shard_held_up_seconds{slot_offset="..."}
+    turbovec_shard_cannot_log_seconds{slot_offset="..."}
+
+`turbovec_shard_cannot_log_seconds` is 0 while the shard takes writes. Otherwise it is the seconds
+since its log stopped taking records, because of a full disk for example;
+`HealthResponse.log_trouble` has the cause. Every write is refused until it is
+0 again, so alert on it.
 
 A process serving several shards (one `[[shards]]` entry each) exports
 one labeled sample per shard on one page.

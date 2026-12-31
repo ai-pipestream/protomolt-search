@@ -242,6 +242,11 @@ impl StreamCompletion {
                     if short && self.pruned_with[shard] {
                         coordinator.shard_pruned_by_dropped_rows(shard, QueryStage::Dense);
                     }
+                    // Its first walk is all the shard gave: the answer says so.
+                    let widening = summary.widening.as_ref();
+                    if let Some(widening) = widening.filter(|it| it.skipped() > 0) {
+                        coordinator.shard_skipped_widening(shard, QueryStage::Dense, widening);
+                    }
                 }
                 (None, None) => {}
             }

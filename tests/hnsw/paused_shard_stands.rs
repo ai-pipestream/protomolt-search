@@ -52,6 +52,14 @@ async fn a_paused_shard_that_fails_does_not_keep_the_search_from_another_shards_
             alone.faults.heal();
             continue;
         }
+        // The answer is whole, and says whose wider walk was skipped.
+        let named = paused.issues.iter().map(|it| (it.reason(), it.shard));
+        let skipped = (QueryIssueReason::WideningSkipped, Some(1));
+        assert_eq!(named.collect::<Vec<_>>(), [skipped], "query {q}");
+        assert_eq!(
+            paused.status,
+            pipestream_search::pb::QueryStatus::Warn as i32
+        );
         first.faults.refuse("Bm25Rescore", Code::Unavailable);
         let answer = search().await;
         first.faults.heal();

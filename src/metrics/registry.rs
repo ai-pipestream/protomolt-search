@@ -136,7 +136,7 @@ pub struct Reading {
 
 /// The process-wide scan and ingest counters, in page order: name,
 /// help text, the atomic.
-pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 12] = [
+pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 14] = [
     (
         "turbovec_scan_chunk_calls_total",
         "Per-chunk kernel calls made by vector scans.",
@@ -199,6 +199,16 @@ pub(super) const SCAN_COUNTERS: [(&str, &str, &AtomicU64); 12] = [
         "Of those, the passes the floors of shards' other copies would have dropped on their \
          own: what winning hedges and failovers under those floors cost.",
         &DENSE_PASSES_DROPPED_OTHER_COPY,
+    ),
+    (
+        "turbovec_queries_ahead_total",
+        "Query runs that began at the versions the shards told last, before they were told again.",
+        &QUERIES_AHEAD,
+    ),
+    (
+        "turbovec_queries_ahead_dropped_total",
+        "Of those, the runs dropped because a shard was no longer at that version.",
+        &QUERIES_AHEAD_DROPPED,
     ),
 ];
 
@@ -288,6 +298,26 @@ static VECTORS_ADDED: AtomicU64 = AtomicU64::new(0);
 static DENSE_POLICY_DRIFT: AtomicU64 = AtomicU64::new(0);
 static DENSE_PASSES_DROPPED: AtomicU64 = AtomicU64::new(0);
 static DENSE_PASSES_DROPPED_OTHER_COPY: AtomicU64 = AtomicU64::new(0);
+static QUERIES_AHEAD: AtomicU64 = AtomicU64::new(0);
+static QUERIES_AHEAD_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+/// Count one `Query` that began at the versions its shards told last, and whether it was
+/// dropped because one of them had moved.
+pub fn record_query_ahead(dropped: bool) {
+    QUERIES_AHEAD.fetch_add(1, Ordering::Relaxed);
+    if dropped {
+        QUERIES_AHEAD_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Process-wide counts of the runs [`record_query_ahead`] counted: all of them, and the
+/// dropped ones.
+pub fn queries_ahead_totals() -> (u64, u64) {
+    (
+        QUERIES_AHEAD.load(Ordering::Relaxed),
+        QUERIES_AHEAD_DROPPED.load(Ordering::Relaxed),
+    )
+}
 
 /// Count one AUTO dense query falling back to exhaustive execution due to
 /// policy identity or hardware drift.
