@@ -2542,6 +2542,27 @@ message ConfigureVectorBackendResponse {
   bool already_configured = 1;
 }
 
+// Which call a write stream to a shard is, for its writer, in the binary metadata entry
+// `x-protomolt-write-call-bin` of AddVectors, AddDocuments and IngestMapped. Optional.
+//
+// A shard takes one such stream at a time. When the connection of a writer dies without a
+// word, the node still has its call, which keeps the writer's next one out until the node
+// gives the connection up. With this entry the next call says that the earlier one is over:
+// the node ends it, finishes what it had begun to store, and goes on with the new one. The
+// rows of the earlier call that had arrived by then are stored, although nobody told the
+// writer so.
+message WriteCall {
+  // REQUIRED: 16 random bytes that the writer keeps for as long as it runs. Only who knows
+  // them can end its calls. A process can be one writer for each address that it writes to.
+  bytes writer = 1;
+  // The number of this call: higher than that of every call that the writer began before.
+  uint64 number = 2;
+  // The earlier calls whose answers the writer still waits for. All the others up to
+  // `number` are over. Metadata has little room, so a writer with very many of them sends
+  // no WriteCall.
+  repeated uint64 still_open = 3;
+}
+
 // One batch on the `AddVectors` stream.
 message AddVectorsRequest {
   // Flat row-major batch: `vectors.len()` must be a multiple of the shard
