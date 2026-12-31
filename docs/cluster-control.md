@@ -1258,8 +1258,8 @@ logs are never compared. Of the rest, which are alike, one with no removal
 queued wins, then the one with the most whole rows past its position
 (`rows_past_position`: a round that was cut off with the old primary can have
 brought rows with document and vector), then the higher generation, then the
-lower node id. So a copy with more acknowledged records takes over even when its removal is queued,
-and the removal waits. When two qualifying copies stand in logs of which
+lower node id. So a copy with more acknowledged records takes over even when its
+removal is queued, and the removal waits. When two qualifying copies stand in logs of which
 neither has all the other has, the plane chooses neither: the shard waits
 and `refused_actions` names both, until a report settles it or an operator
 forces one.

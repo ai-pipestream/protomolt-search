@@ -214,6 +214,33 @@ fn the_copy_that_has_every_row_takes_over() {
     }
 }
 
+/// The copies say how many rows they have past their place. That never makes up for a
+/// record that one lacks: not for those that `c` has from `b`, and not for those that the
+/// old copy has and `b` never had. Then nobody takes over.
+#[test]
+fn rows_past_a_place_do_not_stand_for_records() {
+    for first in ["a", "z"] {
+        for (old_clock, old_past, past_of_c, best) in [
+            (100, 9, 0, "c"),
+            (100, 0, 9, "c"),
+            (130, 0, 9, "b"),
+            (130, 9, 0, "b"),
+        ] {
+            let it = Cluster::new(first, Some("log-b"), Some("log-a"));
+            it.copied(&it.ordered(CopyReplica, "c", MISSING), BACK);
+            let mut old = copy_of(Replica, old_clock, Some("log-a"));
+            old.rows_past_position = old_past;
+            report_replica(&it.plane, &it.first, old, BACK);
+            let mut copy = copy_of(Replica, 150, Some("log-b"));
+            copy.rows_past_position = past_of_c;
+            report_replica(&it.plane, &it.c, copy, BACK);
+            let plan = it.lose_b();
+            let what = format!("{first} at {old_clock}, {old_past} and {past_of_c} rows past");
+            assert_eq!(primary(&plan), (best, 150), "{what}");
+        }
+    }
+}
+
 /// Only the old copy is left, or nobody says how far the copies are. The plane chooses
 /// none, and says so.
 #[test]

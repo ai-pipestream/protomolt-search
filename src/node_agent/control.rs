@@ -169,7 +169,8 @@ impl NodeAgent {
             }
             None => (health.wal_generation, true),
         };
-        let log_position = log_position_of(role, &health, shard.placed.as_ref());
+        let placed = shard.placed.as_ref();
+        let log_position = log_position_of(role, &health, placed);
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -193,10 +194,7 @@ impl NodeAgent {
             first_log_id: first_log_id_of(shard, &health),
             closed: String::new(),
             closed_for: self.closed_for(shard),
-            asks_to_close_for: shard
-                .placed
-                .as_ref()
-                .map_or(0, |placed| placed.asks_to_close_for),
+            asks_to_close_for: placed.map_or(0, |placed| placed.asks_to_close_for),
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
