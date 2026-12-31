@@ -20,6 +20,31 @@ pub(crate) fn require_dense_targets(request: &QueryRequest) -> Result<(), Status
     Ok(())
 }
 
+fn is_dense(node: &Option<selection_query::Node>) -> bool {
+    matches!(
+        node,
+        Some(selection_query::Node::Search(SearchQuery {
+            query: Some(search_query::Query::Dense(_)),
+            ..
+        }))
+    )
+}
+
+/// Whether the request's plan needs to know the shards' vector backends: its
+/// selection is a dense leaf, or a composite of one.
+pub(crate) fn plans_a_dense_leaf(request: &QueryRequest) -> bool {
+    let Some(selection) = &request.selection else {
+        return false;
+    };
+    match &selection.node {
+        Some(selection_query::Node::Composite(composite)) => composite
+            .clauses
+            .iter()
+            .any(|clause| is_dense(&clause.node)),
+        node => is_dense(node),
+    }
+}
+
 fn selection_targets(selection: &SelectionQuery) -> Result<(), Status> {
     match &selection.node {
         Some(selection_query::Node::Search(search)) => search_target(search),

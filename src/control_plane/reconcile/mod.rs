@@ -1,8 +1,12 @@
 //! Reconciliation: derive the desired routes and queue the actions toward them.
 
+mod absent;
+mod given_up;
 mod placement;
 mod rebalance;
+mod refusals;
 mod routes;
+mod unplaced;
 
 use std::collections::BTreeSet;
 
@@ -19,7 +23,7 @@ impl DurableControlPlane {
             .revision
             .checked_add(1)
             .ok_or_else(|| Status::resource_exhausted("control revision overflow"))?;
-        state.refused.clear();
+        let told = std::mem::take(&mut state.refused);
         for node in state.nodes.values_mut() {
             if node.expires_unix_ms <= now && node.state != StoredNodeState::Expired {
                 node.state = StoredNodeState::Expired;
@@ -32,13 +36,18 @@ impl DurableControlPlane {
             .map(|replica| replica.shard_id.clone())
             .collect();
         for shard_id in shard_ids {
-            self.reconcile_shard(state, &shard_id)?;
+            self.reconcile_shard(state, &shard_id, now)?;
         }
         self.queue_merges(state)?;
         Self::queue_rebalance(state)?;
 
         let topology_changed = self.publish_routes(state)?;
         self.settle_leftovers(state)?;
+        Self::explain_waiting_removals(state);
+        Self::explain_other_rows(state);
+        for refusal in state.refused.iter().filter(|one| !told.contains(one)) {
+            eprintln!("warning: control plane: {}", refusal.reason);
+        }
         state.revision = revision;
         Ok(topology_changed)
     }

@@ -10,9 +10,12 @@ mod builders;
 #[cfg(test)]
 mod candidate_fetch_tests;
 mod cascade;
+#[cfg(test)]
+mod closing_read_tests;
 mod clustered;
 mod dense_execution;
 mod dense_optimize;
+mod every_column;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
@@ -26,16 +29,20 @@ mod hybrid_reduce;
 #[cfg(test)]
 mod hybrid_tests;
 mod ingest;
+mod leaf_clause;
 mod lexical;
 mod lexical_context;
 mod lexical_fused;
 mod lexical_fused_plan;
+mod lexical_leg;
 mod lexical_reduce;
 mod lexical_round;
 #[cfg(test)]
 mod lexical_round_tests;
 mod lexical_stats;
 mod lexical_stream;
+#[cfg(test)]
+mod lexical_stream_tests;
 mod lineage;
 #[cfg(test)]
 mod lineage_read_tests;
@@ -49,8 +56,10 @@ mod query_stream_identity_tests;
 mod request_entry;
 mod request_policy;
 mod request_scope;
+pub(crate) use request_scope::RequestScope;
 mod rerank_candidates;
 mod rescore;
+mod result_memory;
 mod results;
 mod row_hash;
 mod rpc;
@@ -62,6 +71,7 @@ mod rpc_query_stream;
 mod scoped_fold_tests;
 mod shard_asks;
 mod signals;
+mod start_over;
 #[cfg(test)]
 mod stream_cancel_tests;
 mod stream_collapse;
@@ -84,12 +94,16 @@ mod vector_fanout;
 #[cfg(test)]
 mod vector_field_read_tests;
 mod vector_rows;
+mod written_shards;
 
 #[doc(hidden)]
 pub use dense_execution::dense_policy_drifts;
+pub(crate) use leaf_clause::{Expansions, LeafClause};
 #[doc(hidden)]
 pub use membership_bitmaps::membership_id_decodes;
 pub(crate) use request_entry::{KeptRows, ShardReport};
+pub(crate) use result_memory::ResultHold;
+pub use result_memory::{ResultMemory, ResultMemoryUse, DEFAULT_RESULT_MEMORY_BYTES};
 #[cfg(all(test, feature = "net"))]
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]
@@ -105,7 +119,7 @@ use std::time::Duration;
 use tokio::sync::{mpsc, watch};
 use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "net")]
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status, Streaming};
 
 use crate::bm25::{Bm25Params, CorpusStats};
@@ -114,6 +128,8 @@ use crate::clustered_turbovec::{
     ClusteredCandidateEvent, ClusteredLabelFilter, ClusteredTurboVecBackend,
 };
 use crate::fusion::{self, Leg};
+#[cfg(feature = "net")]
+use crate::http2::Channel;
 use crate::merge::{cmp_hits, merge_topk, FloorTracker, MergedHit};
 use crate::metrics::Route;
 use crate::pb::search_service_server::{SearchService, SearchServiceServer};
@@ -164,9 +180,12 @@ pub use browse::BrowseAfter;
 pub use browse::BrowseRows;
 use dense_execution::provider_mismatch_of;
 pub(crate) use dense_execution::ExactRerankScores;
-pub use dense_execution::FleetVectorIdentity;
 pub(crate) use dense_execution::{
-    clustered_scan_execution, dense_status, DenseRequestKey, DenseRouteMode, DenseScanExecution,
+    clustered_scan_execution, dense_status, plan_is_staged, DenseRequestKey, DenseRouteMode,
+    DenseScanExecution, DenseTransport,
+};
+pub use dense_execution::{
+    FleetVectorIdentity, BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT,
 };
 pub(crate) use expand_parents::ExpandMerge;
 pub use expand_parents::{ExpandedDocument, ExpandedPage};
@@ -196,9 +215,9 @@ use query_progress::query_stream_revision;
 use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
-use results::leg_payloads;
 use results::summed_filter_regimes;
 use results::summed_patience_stopped;
+use results::summed_segments;
 use results::summed_tail_enumerated_rows;
 pub use results::CollapseStreamResult;
 pub use results::FanoutResult;
@@ -264,6 +283,11 @@ pub struct FanoutLimits {
     /// The safety timeout on a whole request. Its fan-outs stop a little
     /// before it, so the response can still be assembled.
     pub query_timeout: Duration,
+    /// How long a search under remembered statistics waits to hear that a
+    /// shard it takes no row from has not changed. One that says nothing in
+    /// this time is treated as one that cannot be reached: its remembered
+    /// counts stay in use and it is not lost to the search.
+    pub version_check_timeout: Duration,
     /// How long to wait on the primary before opening the identical
     /// search on the shard's replica and racing the two. Only acts on
     /// shards that have a replica configured.
@@ -275,6 +299,7 @@ impl Default for FanoutLimits {
         Self {
             shard_timeout: DEFAULT_SAFETY_TIMEOUT,
             query_timeout: DEFAULT_SAFETY_TIMEOUT,
+            version_check_timeout: crate::version_check::DEFAULT_VERSION_CHECK_TIMEOUT,
             hedge_delay: None,
         }
     }
@@ -318,11 +343,15 @@ pub struct CoordinatorServiceImpl {
     /// The scope of the public request this clone serves; absent outside
     /// one, where every fan-out is strict.
     request_scope: Option<Arc<request_scope::RequestScope>>,
+    /// What becomes of a shard's word that it lacks rows, outside a request.
+    outside_a_request: crate::rows_coming_back::OutsideARequest,
     /// Shards a query found unhealthy, shared across clones.
     health: Arc<health_ledger::HealthLedger>,
     /// Serve `SearchService.Search` over the streaming protocol
     /// (`fanout_stream_search`) instead of the per-shard top-k fan-out.
     stream_search: bool,
+    /// Under `stream_search`, stream searches that walk an HNSW graph too.
+    stream_hnsw: bool,
     /// Run `Bm25Search` over the exact `Bm25QueryStream` candidate protocol
     /// instead of unary per-shard top-k rounds, verifying score-space
     /// fingerprints and completion certificates across all shards.
@@ -332,6 +361,8 @@ pub struct CoordinatorServiceImpl {
     knobs: Arc<crate::diagnostics::Knobs>,
     /// Hard request-wide logical FP32 row-byte bound for reranking.
     max_rerank_bytes: u64,
+    /// What the streamed searches of this process hold for their rows.
+    result_memory: ResultMemory,
     /// One reusable channel per address, created on first use.
     links: Arc<Mutex<HashMap<String, crate::link::NodeLink>>>,
     /// Whether a channel cache miss may create a network connection. The
@@ -351,12 +382,36 @@ pub struct CoordinatorServiceImpl {
     /// `stats_epoch` (src/stats_cache.rs). Sound because the nodes
     /// enforce the epoch claim on every scoring request built from it.
     stats_cache: Arc<crate::stats_cache::StatsCache>,
+    /// The shards this request's filter rules out, on the reader that scores
+    /// its candidates. Only these may stay silent about their counts.
+    ruled_out: Option<Arc<crate::placement::ShardMask>>,
+    /// Of those, the ones that did not say how they stand when this request
+    /// pinned its versions, each with the counts remembered of it then. It asks
+    /// them nothing more that it can do without.
+    unheard: Option<Arc<Vec<Option<crate::stats_cache::HeldCounts>>>>,
+    /// The words this request lists from the shards' dictionaries, read with the
+    /// versions it pins.
+    prefix_lookups: Arc<lexical_stats::PrefixLookups>,
+    /// Set for a run that asks the shards the filter rules out too: one of them
+    /// may have a column that no other shard knows.
+    asks_every_shard: bool,
+    /// The version checks that go on after their search gave them up.
+    late_versions: crate::version_check::LateVersions,
     document_visibility: Option<crate::pb::DocumentVisibility>,
     field_permissions: Option<crate::field_permissions::FieldScope>,
     /// Versions captured before a public query starts, shared with every
     /// delegate. Final disclosure verifies them again; value fetches require
     /// them at the read boundary as well.
     query_read_versions: Option<Arc<Vec<StatsClaim>>>,
+    /// Every read of the request names the rows of its pinned versions, or
+    /// is refused when they moved: nothing is left to validate at the end.
+    reads_at_pin: bool,
+    /// Each shard refuses a vector scan of this request unless it stands at
+    /// its version in `query_read_versions`.
+    scans_under_claims: bool,
+    /// What the shards said of their vector backends at those versions, for
+    /// a query that asked beside the version reads.
+    backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,
     vector_read_field: Option<String>,
     /// The embedding model the query vector of that read came from.
     vector_read_model: Option<String>,
@@ -366,6 +421,9 @@ pub struct CoordinatorServiceImpl {
     clustered_vectors: Option<ClusteredTurboVecBackend>,
     /// The name the clustered collection's vectors are read as.
     clustered_vector_field: String,
+    /// The product shards' rows the clustered backend was built from.
+    #[cfg(feature = "net")]
+    clustered_built_from: Arc<crate::pb::BackendRows>,
     /// The embedding the clustered collection's vectors came from. No
     /// shard sees a clustered read, so the coordinator checks the model.
     clustered_embedding: Option<crate::pb::VectorEmbedding>,
@@ -380,6 +438,9 @@ pub struct CoordinatorServiceImpl {
     /// Inclusive stable-key ranges parallel to `node_addrs`. Empty for the
     /// legacy explicitly addressed topology.
     hash_ranges: Vec<Option<(u64, u64)>>,
+    /// Each shard's first id as the map states it, parallel to `node_addrs`;
+    /// empty when nothing states them.
+    slot_offsets: Vec<Option<u64>>,
     /// Placement codes parallel to `node_addrs` and their validated tree
     /// (`Empty` and `None` when unplaced).
     placement_codes: Vec<Option<i64>>,
@@ -418,13 +479,10 @@ pub struct CoordinatorServiceImpl {
     spellchecker: Option<Arc<turbo_client::QuerySpellchecker>>,
     /// Optional per-field contextual bigram spellcheckers overriding `spellchecker`.
     field_spellcheckers: Option<Arc<HashMap<String, Arc<turbo_client::QuerySpellchecker>>>>,
-    /// Optional one-pass query analyzer + typed NLP column mapping.
-    one_pass_query: Option<
-        Arc<(
-            turbo_client::OnePassQueryAnalyzer,
-            crate::turbo_bridge::NlpColumnSpec,
-        )>,
-    >,
+    /// Optional reader of the filters in a query's text.
+    one_pass_query: Option<Arc<crate::turbo_bridge::query_reader::QueryReader>>,
+    /// Tells the moment a query runs at.
+    query_clock: Arc<dyn Fn() -> std::time::SystemTime + Send + Sync>,
     /// Optional Stage-2 calibrated `RerankAndHighlight` policy.
     rerank_spec: Option<Arc<crate::turbo_bridge::rerank::RerankSpec>>,
 }

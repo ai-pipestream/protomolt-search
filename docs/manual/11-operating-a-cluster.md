@@ -33,6 +33,67 @@ Useful settings:
   `allow_partial_results = false` on the request, it fails the query with
   DEADLINE_EXCEEDED instead. They are a guard against a shard that never
   answers, not a latency control; see `docs/query-status.md`.
+- `--version-check-timeout-ms` (250) is how long a search waits for a shard that
+  its filter rules out to say whether its cached word counts still hold. A frozen
+  machine costs such a search no more than this, and the answer stays whole.
+- `--result-memory-mib` (512) is what one coordinator or relay process keeps in
+  memory for the document identities and texts of the rows that its streamed
+  vector searches collect. One search may hold up to 256 MiB of each. All
+  searches of the process share this limit, from the moment the coordinator
+  reads the rows until the request is answered, and one that finds no room is
+  refused with RESOURCE_EXHAUSTED, naming the flag, and the address when it is
+  a relay that has no room. The first MiB of each vector search is not counted,
+  so ordinary searches are answered even while large ones hold it all. A
+  request with several vector parts gets one free MiB for each. Not counted: messages that are still arriving, answers on
+  their way to the client, and searches that get one answer per shard. Bytes
+  are counted as they are encoded. In memory a row with a short document key
+  takes some 60 bytes for its identity where about 25 are counted. The
+  `turbovec_result_memory_*` metrics show the limit, what is held and how many
+  searches were refused.
+- `--stream-backlog-mib` (256) is what one node process keeps in memory for
+  results that clients have not read yet. A scan never waits for its client,
+  because it holds its shard's lock and every write would wait with it. What
+  the client has not read waits in memory instead, and no search fails for that
+  as long as its client reads:
+  - A scan that knows how much its caller keeps takes the rows that better ones
+    push out of the answer back out of what waits. It leaves no more than
+    about twice the answer behind, or 256 KiB when that is more.
+  - A search whose answer has more than 256 KiB, such as a stream of every row
+    of a shard, starts only when the budget has room for that answer, or half
+    of the budget for a larger one. It waits its turn before it scans, with no
+    thread and no lock. Smaller answers start at once, whatever the budget
+    says, and so does a search with access limits: its caller reads no
+    shard's rows before all its shards have started, so one that waited could
+    be waiting for the others.
+  - When more is in use than the budget allows, or a search waits for room, a
+    client that has taken nothing for 30 seconds loses its stream, with
+    RESOURCE_EXHAUSTED. A client that reads keeps it, however slow it is. The
+    time that a search with access limits waits for its other shards to start
+    does not count.
+
+  A scan that runs is not held back, so the memory can go over the budget by
+  what the running scans still find: at most 12 bytes for each row of a shard,
+  20 in a search that keeps documents, and the rows' identities where the
+  stream carries them. Lower the budget on a machine with little memory.
+- `--http2-keepalive-ms` (10000) and `--http2-keepalive-timeout-ms` (20000) are
+  how every listener notices that a client's machine is gone: it pings each
+  connection and closes the ones that do not answer in time. A client that is
+  alive answers by itself, however slowly it reads.
+
+  The other way round, a coordinator, a node or a tool finds out within about ten
+  seconds that a connection it has open is dead: the machine at the other end lost its
+  power, or a firewall forgot the connection. When nothing has come for four seconds,
+  it asks the same peer over a second connection. If that one gets an answer and the
+  first stays silent for some seconds more, it is given up, its calls fail, and the
+  next call dials again. If neither gets one, the line can just be cut off for a while,
+  and the connection is kept until a ping has been without an answer for 20 seconds (a
+  node: `--http2-keepalive-timeout-ms`). A slow line is never given up
+  for being slow, as long as this machine can see that its bytes arrive. A tunnel or a
+  proxy hides that: it takes megabytes at once and passes them on slowly. After much was
+  sent, the connection gets the time that a line of 32 KB a second needs for it, but no
+  more than those 20 seconds for a ping. So a message that such a line needs longer for
+  fails; raise the limit then, or send smaller messages. A connection that dies behind a
+  proxy just after much was sent is found out within that limit instead of ten seconds.
 - `--hedge-delay-ms` (0 is off) sends a second identical search to a shard's
   replica when the shard is still running after the delay, and the first success
   wins. Search is exact, so either copy returns identical results. This is stall
@@ -47,6 +108,11 @@ Useful settings:
   delayed or skipped raise only defers pruning.
 - `--block-max` (default true) enables lexical pruning; `false` forces the
   exhaustive scorer for an A/B. Results are identical either way.
+- `--stream-search` (default true) has shards stream the rows above a shared
+  cutoff for single vector searches; `false` asks each shard for one answer.
+  Results are identical.
+- `--stream-hnsw` (default false) does the same for searches that walk an HNSW
+  graph, where streaming measured slower. It needs `--stream-search`.
 - `--bm25-stream` (default true) uses the coordinator-owned lexical candidate
   stream; `false` is the exact unary A/B route.
 - `--max-message-mib` (default 256) caps gRPC messages in both directions.
@@ -270,6 +336,18 @@ differ by at least 15 percentage points of disk use.
 
 Lease credentials are returned only to the node that registered; they are not
 part of a published plan.
+
+Run one control service at a time. Each control state has an identity, and a
+node follows one state: after it has taken a plan of a new one, it takes no plan
+of the old one again, also after a restart (it keeps the identities in
+`control-states.toml` under its collection's root). So turn the old service off
+before a new one starts. A state file restored from a backup keeps its identity
+but is behind what the nodes have seen: they refuse its plans, and each shard's
+health says why in `plan_refused`, until their agents start again. Start every
+node again after a restore. The primary copy of a shard refuses an image laid
+over it by hand with `InstallSnapshotFrom`; drain its node or force another copy
+to be the primary first. See `docs/cluster-control.md`, "Which copy takes
+writes".
 
 ## The console
 

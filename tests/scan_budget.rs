@@ -5,6 +5,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
 use common::{fit_calibration, unit_vectors, BIT_WIDTH, DIM};
@@ -20,7 +21,7 @@ use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     AddVectorsRequest, ClusterPlan, GetClusterPlanRequest, NodeCapacity, NodeResidency,
-    PlanBalanceRequest, RegisterNodeRequest, SearchRequest,
+    PlanBalanceRequest, PlanBalanceResponse, RegisterNodeRequest, SearchRequest,
 };
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -67,6 +68,7 @@ fn agent_config(
         phrase_index: None,
         tls: None,
         max_message_bytes: pipestream_search::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     }
 }
 
@@ -107,7 +109,9 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
     let batch = corpus.clone();
     tokio::spawn(async move {
         let _ = tx
-            .send(AddVectorsRequest::vectors_only(batch, DIM as u32))
+            .send(AddVectorsRequest::vectors_only(
+                batch, DIM as u32, TEST_MODEL,
+            ))
             .await;
     });
     let added = c
@@ -125,6 +129,8 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
 async fn cluster_over(addr: &str, dir: &Path) -> (CoordinatorServiceImpl, String) {
     let coordinator = CoordinatorServiceImpl::new(vec![addr.to_string()])
         .with_topology_generation(1)
+        .with_slot_offsets(vec![Some(0)])
+        .unwrap()
         .with_hot_topology(vec![Some((0, u64::MAX))])
         .unwrap();
     let plane = DurableControlPlane::open(
@@ -158,7 +164,7 @@ async fn scan_a_few_times(coordinator: &CoordinatorServiceImpl, corpus: &[f32]) 
             coordinator,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 request_id: format!("scan-{i}"),
                 k: 5,
                 vector,
@@ -203,6 +209,7 @@ async fn the_observed_rate_reaches_the_authority_on_renewal() {
             Some((0, u64::MAX)),
         )],
     );
+    common::fixed_disk(&agent);
     agent.register().await.unwrap();
 
     let (bytes_before, nanos_before) = pipestream_search::metrics::scan_pass_totals();
@@ -244,22 +251,87 @@ async fn the_observed_rate_reaches_the_authority_on_renewal() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The agent of `a`, which serves `s0`.
+async fn agent_of(node: NodeServiceImpl, addr: &str, control_addr: &str, dir: &Path) -> NodeAgent {
+    let range = Some((0, u64::MAX));
+    let shard = ServedShard::configured("s0", node, addr.to_string(), range);
+    let config = agent_config("a", dir.join("a-data"), control_addr, addr);
+    let agent = NodeAgent::new(config, vec![shard]);
+    agent.register().await.unwrap();
+    agent
+}
+
+async fn register(
+    control: &mut ClusterControlClient<tonic::transport::Channel>,
+    node_id: &str,
+    addr: &str,
+    capacity: NodeCapacity,
+) {
+    let request = RegisterNodeRequest {
+        node_id: node_id.into(),
+        addr: addr.into(),
+        capacity: Some(capacity),
+        lease_ms: 60_000,
+        ..Default::default()
+    };
+    let lease = control.register_node(request).await.unwrap().into_inner();
+    assert_eq!(lease.node_id, node_id);
+}
+
+/// What `a` has to scan at the rate in its `capacity`, and that the phone is left out.
+fn assert_loads(plan: &PlanBalanceResponse, capacity: &NodeCapacity, row_bytes: u64) {
+    let a_load = plan.loads.iter().find(|l| l.node_id == "a").unwrap();
+    assert_eq!(
+        a_load.bytes,
+        ROWS as u64 * row_bytes,
+        "rows times encoded row bytes"
+    );
+    assert_eq!(a_load.shards, vec![0], "s0 is route 0 of the topology");
+    assert_eq!(a_load.scan_bytes_per_second, capacity.scan_bytes_per_second);
+    assert!(a_load.scan_bytes_per_second > 0);
+    assert!(a_load.seconds > 0.0);
+    let phone_load = plan.loads.iter().find(|l| l.node_id == "phone").unwrap();
+    assert_eq!(phone_load.bytes, 0);
+    assert_eq!(phone_load.seconds, 0.0, "an excluded node gets no estimate");
+    assert_eq!(phone_load.residency, NodeResidency::Device as i32);
+    assert!(
+        plan.excluded
+            .iter()
+            .any(|e| e.node_id == "phone" && e.reason == "device"),
+        "{:?}",
+        plan.excluded
+    );
+    assert!(plan
+        .excluded
+        .iter()
+        .all(|e| e.node_id != "a" && e.node_id != "b"));
+}
+
+fn assert_only_s0_moves(plan: &PlanBalanceResponse, row_bytes: u64) {
+    // The single move: s0 from a to b, whole shard, in row-byte units.
+    assert_eq!(plan.moves.len(), 1, "{:?}", plan.moves);
+    let m = &plan.moves[0];
+    assert_eq!(
+        (m.shard, m.from_node.as_str(), m.to_node.as_str()),
+        (0, "a", "b")
+    );
+    assert_eq!(m.bytes, ROWS as u64 * row_bytes);
+    assert_eq!(m.leaf, "", "no placement tree");
+    assert!(m.seconds_after < plan.seconds_before);
+    assert_eq!(plan.seconds_after, m.seconds_after);
+    for m in &plan.moves {
+        assert_ne!(m.from_node, "phone");
+        assert_ne!(m.to_node, "phone");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_balance_dry_run_plans_in_row_bytes_and_excludes_the_device() {
     let _turn = SCAN_RATE_READERS.lock().await;
     let dir = tempdir("balance");
     let (node, addr, corpus) = seeded_node(&dir).await;
     let (coordinator, control_addr) = cluster_over(&addr, &dir).await;
-    let agent = NodeAgent::new(
-        agent_config("a", dir.join("a-data"), &control_addr, &addr),
-        vec![ServedShard::configured(
-            "s0",
-            node.clone(),
-            addr.clone(),
-            Some((0, u64::MAX)),
-        )],
-    );
-    agent.register().await.unwrap();
+    let agent = agent_of(node, &addr, &control_addr, &dir).await;
     scan_a_few_times(&coordinator, &corpus).await;
     agent.renew().await.unwrap();
     assert!(agent.report_shard("s0").await.unwrap(), "s0 reported");
@@ -269,48 +341,29 @@ async fn the_balance_dry_run_plans_in_row_bytes_and_excludes_the_device() {
     let mut control = control_client(&control_addr).await;
     // A second server, far faster than a and empty: the plan's only
     // legal destination.
-    let b = control
-        .register_node(RegisterNodeRequest {
-            collection: String::new(),
-            node_id: "b".into(),
-            addr: "10.0.0.2:1".into(),
-            capacity: Some(NodeCapacity {
-                disk_bytes: 1 << 40,
-                failure_domain: "rack-b".into(),
-                scan_bytes_per_second: rate.bytes_per_second.saturating_mul(1_000).max(1 << 40),
-                scan_rate_observed_unix_ms: rate.observed_unix_ms,
-                scan_rate_samples: 8,
-                scan_rate_window_ms: rate.window_ms,
-                residency: NodeResidency::Server as i32,
-                ..Default::default()
-            }),
-            lease_ms: 60_000,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(b.node_id, "b");
+    let as_fast = NodeCapacity {
+        scan_rate_observed_unix_ms: rate.observed_unix_ms,
+        scan_rate_samples: 8,
+        scan_rate_window_ms: rate.window_ms,
+        ..Default::default()
+    };
+    let server = NodeCapacity {
+        disk_bytes: 1 << 40,
+        failure_domain: "rack-b".into(),
+        scan_bytes_per_second: rate.bytes_per_second.saturating_mul(1_000).max(1 << 40),
+        residency: NodeResidency::Server as i32,
+        ..as_fast.clone()
+    };
+    register(&mut control, "b", "10.0.0.2:1", server).await;
     // A phone: the fastest node by far, and off limits by declaration.
-    control
-        .register_node(RegisterNodeRequest {
-            collection: String::new(),
-            node_id: "phone".into(),
-            addr: "10.9.9.9:1".into(),
-            capacity: Some(NodeCapacity {
-                disk_bytes: 1 << 36,
-                failure_domain: "pocket".into(),
-                scan_bytes_per_second: u64::MAX / 4,
-                scan_rate_observed_unix_ms: rate.observed_unix_ms,
-                scan_rate_samples: 8,
-                scan_rate_window_ms: rate.window_ms,
-                residency: NodeResidency::Device as i32,
-                ..Default::default()
-            }),
-            lease_ms: 60_000,
-        })
-        .await
-        .unwrap()
-        .into_inner();
+    let phone = NodeCapacity {
+        disk_bytes: 1 << 36,
+        failure_domain: "pocket".into(),
+        scan_bytes_per_second: u64::MAX / 4,
+        residency: NodeResidency::Device as i32,
+        ..as_fast
+    };
+    register(&mut control, "phone", "10.9.9.9:1", phone).await;
     // The phone reports no shard here: a second primary over the whole
     // hash space would not tile the topology. Its shards' exclusion is
     // proven on the planner directly; the wire test proves the node is
@@ -329,59 +382,16 @@ async fn the_balance_dry_run_plans_in_row_bytes_and_excludes_the_device() {
     assert!(plan.control_revision > 0);
     assert_eq!(plan.min_gain, 0.10);
     assert_eq!(plan.max_moves, 8);
-    let a_load = plan.loads.iter().find(|l| l.node_id == "a").unwrap();
-    assert_eq!(
-        a_load.bytes,
-        ROWS as u64 * row_bytes,
-        "rows times encoded row bytes"
-    );
-    assert_eq!(a_load.shards, vec![0], "s0 is route 0 of the topology");
     // The renewal took the window's rate at that moment; the sibling
     // test in this process keeps scanning, so compare with the stored
     // capacity rather than a later reading of the window.
     let stored = control
-        .get_cluster_plan(GetClusterPlanRequest {
-            collection: String::new(),
-        })
+        .get_cluster_plan(GetClusterPlanRequest::default())
         .await
         .unwrap()
         .into_inner();
-    assert_eq!(
-        a_load.scan_bytes_per_second,
-        capacity_of(&stored, "a").scan_bytes_per_second
-    );
-    assert!(a_load.scan_bytes_per_second > 0);
-    assert!(a_load.seconds > 0.0);
-    let phone_load = plan.loads.iter().find(|l| l.node_id == "phone").unwrap();
-    assert_eq!(phone_load.bytes, 0);
-    assert_eq!(phone_load.seconds, 0.0, "an excluded node gets no estimate");
-    assert_eq!(phone_load.residency, NodeResidency::Device as i32);
-    assert!(
-        plan.excluded
-            .iter()
-            .any(|e| e.node_id == "phone" && e.reason == "device"),
-        "{:?}",
-        plan.excluded
-    );
-    assert!(plan
-        .excluded
-        .iter()
-        .all(|e| e.node_id != "a" && e.node_id != "b"));
-    // The single move: s0 from a to b, whole shard, in row-byte units.
-    assert_eq!(plan.moves.len(), 1, "{:?}", plan.moves);
-    let m = &plan.moves[0];
-    assert_eq!(
-        (m.shard, m.from_node.as_str(), m.to_node.as_str()),
-        (0, "a", "b")
-    );
-    assert_eq!(m.bytes, ROWS as u64 * row_bytes);
-    assert_eq!(m.leaf, "", "no placement tree");
-    assert!(m.seconds_after < plan.seconds_before);
-    assert_eq!(plan.seconds_after, m.seconds_after);
-    for m in &plan.moves {
-        assert_ne!(m.from_node, "phone");
-        assert_ne!(m.to_node, "phone");
-    }
+    assert_loads(&plan, capacity_of(&stored, "a"), row_bytes);
+    assert_only_s0_moves(&plan, row_bytes);
 
     // The thresholds are validated by name over the wire.
     let err = control

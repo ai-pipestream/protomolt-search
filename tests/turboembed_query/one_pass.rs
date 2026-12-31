@@ -1,6 +1,24 @@
 //! Fixture and query helpers for the one-pass structured-filter test.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::pb::QuerySort;
+
+mod filters_alone;
+mod filters_and_words;
+mod listing_loss;
+mod relative_dates;
+
+/// Two words and three filters.
+pub(super) const FILTERED_TEXT: &str = "lithium batteries $5000 25 kg in 2024";
+
+/// `coordinator` reading filters from the text of a query.
+pub(super) fn reading_filters(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+    coordinator
+        .with_bm25(Some(TURBO_ANALYSIS_BACKEND.to_string()), Default::default())
+        .with_one_pass_query(OnePassQueryBuilder::new, full_nlp_spec())
+        .unwrap()
+}
 
 /// `bind_one_pass_query` across money, quantity, year, place, entity and a
 /// caller CEL: every structured filter lands in the synthesized CEL.
@@ -78,25 +96,27 @@ pub(super) async fn start_shard(
     link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus_vecs[start..start + 2 * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]))
     .await
     .unwrap();
     node
 }
 
-/// The OR of doc 3's exact dense leaf and the lexical leaf with inline
-/// filters, fused by RRF.
+/// The OR of an exact dense leaf for `vector` and a lexical leaf over
+/// `text`, fused by RRF.
 pub(super) async fn composite_or_query(
     coord: &CoordinatorServiceImpl,
-    doc3_vec: &[f32],
+    vector: &[f32],
+    text: &str,
 ) -> pipestream_search::pb::QueryResponse {
-    let doc3_dense = || SelectionQuery {
+    let dense = SelectionQuery {
         node: Some(selection_query::Node::Search(SearchQuery {
             id: "vec".into(),
             query: Some(search_query::Query::Dense(DenseQuery {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-                vector: doc3_vec.to_vec(),
+                embedding_model: TEST_MODEL.into(),
+                vector: vector.to_vec(),
                 execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive as i32,
                 ..Default::default()
             })),
@@ -111,12 +131,12 @@ pub(super) async fn composite_or_query(
                 node: Some(selection_query::Node::Composite(CompositeSearchStrategy {
                     operator: SelectionOperator::Or as i32,
                     clauses: vec![
-                        doc3_dense(),
+                        dense,
                         SelectionQuery {
                             node: Some(selection_query::Node::Search(SearchQuery {
                                 id: "lex".into(),
                                 query: Some(search_query::Query::Lexical(LexicalQuery {
-                                    text: "lithium batteries $5000 25 kg in 2024".into(),
+                                    text: text.into(),
                                     analysis: Some(body_spec()),
                                     ..Default::default()
                                 })),
@@ -138,9 +158,11 @@ pub(super) async fn composite_or_query(
     .into_inner()
 }
 
-/// The lexical leaf with inline filters, top 10.
+/// The lexical leaf over `text`, top 10 by `sort`, or by relevance.
 pub(super) async fn lexical_query(
     coord: &CoordinatorServiceImpl,
+    text: &str,
+    sort: Vec<QuerySort>,
 ) -> pipestream_search::pb::QueryResponse {
     SearchService::query(
         coord,
@@ -150,12 +172,13 @@ pub(super) async fn lexical_query(
                 node: Some(selection_query::Node::Search(SearchQuery {
                     id: "lex".into(),
                     query: Some(search_query::Query::Lexical(LexicalQuery {
-                        text: "lithium batteries $5000 25 kg in 2024".into(),
+                        text: text.into(),
                         analysis: Some(body_spec()),
                         ..Default::default()
                     })),
                 })),
             }),
+            sort,
             ..Default::default()
         }),
     )
@@ -179,11 +202,11 @@ pub(super) async fn dense_query_with_text(
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                        embedding_model: TEST_MODEL.into(),
                         vector: doc3_vec,
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,
-                        query_text: "lithium batteries $5000 25 kg in 2024".into(),
+                        query_text: FILTERED_TEXT.into(),
                         ..Default::default()
                     })),
                 })),

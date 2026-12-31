@@ -1,6 +1,8 @@
 //! Query revisions, progress delivery, and stream completion.
 
+mod one_version;
 mod read_versions;
+mod remembered;
 mod revision;
 
 use super::*;
@@ -26,9 +28,28 @@ pub(super) struct QueryProgress {
 
 pub(super) struct QueryProgressPublisher {
     pub(super) sender: watch::Sender<Option<QueryProgress>>,
-    // Set before selection. This reader has no progress publisher, so the
-    // retained read context cannot form a cycle through the watch channel.
-    pub(super) reader: std::sync::OnceLock<Arc<CoordinatorServiceImpl>>,
+    // Set before selection, and again when the search starts over. This reader
+    // has no progress publisher, so the retained read context cannot form a
+    // cycle through the watch channel.
+    reader: std::sync::Mutex<Option<Arc<CoordinatorServiceImpl>>>,
+}
+
+impl QueryProgressPublisher {
+    /// Whether rows were handed on that a client may have been shown.
+    pub(super) fn has_shown(&self) -> bool {
+        self.sender.borrow().is_some()
+    }
+
+    fn reads_with(&self, reader: CoordinatorServiceImpl) {
+        *self.reader.lock().expect("progress reader poisoned") = Some(Arc::new(reader));
+    }
+
+    fn reader(&self) -> Option<Arc<CoordinatorServiceImpl>> {
+        self.reader
+            .lock()
+            .expect("progress reader poisoned")
+            .clone()
+    }
 }
 
 impl CoordinatorServiceImpl {
@@ -38,7 +59,7 @@ impl CoordinatorServiceImpl {
     ) -> Self {
         self.query_progress = Some(Arc::new(QueryProgressPublisher {
             sender: progress,
-            reader: std::sync::OnceLock::new(),
+            reader: std::sync::Mutex::default(),
         }));
         self
     }
@@ -76,8 +97,9 @@ impl CoordinatorServiceImpl {
         grpc_budget: Option<Duration>,
     ) -> Result<crate::pb::QueryResponse, Status> {
         let asks = request_policy::RequestAsks::from(&request);
-        self.serve_request(asks, grpc_budget, |scoped| async move {
-            scoped.query_in_scope(request, access).await
+        self.serve_search(asks, grpc_budget, |scoped| {
+            let request = request.clone();
+            async move { scoped.query_in_scope(request, access).await }
         })
         .await
     }
@@ -100,7 +122,17 @@ impl CoordinatorServiceImpl {
         let resumed = !request.cursor.is_empty();
         let mut cursor = self.bind_query_cursor(&mut request, access)?;
         crate::query::require_dense_targets(&request)?;
-        let (scoped, reads) = self.pin_read_versions().await?;
+        let dense = crate::query::plans_a_dense_leaf(&request);
+        let filter = request.selection.as_ref();
+        let filter = filter.and_then(crate::query::required_filter);
+        let (mut scoped, reads) = self
+            .ruling_out_by(filter.as_ref())
+            .listing(crate::query::prefixes_of(&request))
+            .pin_for_plan(dense)
+            .await?;
+        // Every call a query makes reads the rows of the version it names, so
+        // its answer is of one state where every shard named one.
+        scoped.reads_at_pin = scoped.names_pinned_rows();
         // A shard the request went on without holds no version to bind; the
         // answer is then not a complete one and mints no cursor.
         if !self.any_shard_lost() {
@@ -114,25 +146,17 @@ impl CoordinatorServiceImpl {
         if let Some(publisher) = &self.query_progress {
             let mut reader = scoped.clone();
             reader.query_progress = None;
-            publisher
-                .reader
-                .set(Arc::new(reader))
-                .map_err(|_| Status::internal("query stream read context was initialized twice"))?;
+            publisher.reads_with(reader);
         }
-        let result = async {
-            let mut response = crate::query::execute(&scoped, request).await?;
-            if self
-                .field_permissions
-                .as_ref()
-                .is_none_or(|fields| fields.can_disclose_identity())
-            {
-                scoped.fill_query_identities(&mut response).await?;
-            }
-            Ok::<_, Status>(response)
-        }
-        .await;
-        scoped.validate_read_versions(&reads).await?;
-        let mut response = result?;
+        let moment = cursor.moment();
+        let search = |reader: Self| {
+            let request = request.clone();
+            async move { crate::query::execute(&reader, request, moment).await }
+        };
+        let result = scoped.knowing_every_column(search).await;
+        let mut response = scoped.certify_reads(result, &reads).await?;
+        #[cfg(feature = "net")]
+        self.recheck_pinned_backend_rows().await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(disclosure) = disclosure {
             disclosure.apply(&mut response);
@@ -147,6 +171,34 @@ impl CoordinatorServiceImpl {
             profile.total_ms = started.elapsed().as_secs_f32() * 1000.0;
         }
         Ok(response)
+    }
+
+    /// Name the rows of `result` and refuse it when the data it was read
+    /// from moved. The identities are read at the pinned versions, so a row
+    /// that moved after the validation asked its shard is refused by that
+    /// read, and the two go out together.
+    pub(super) async fn certify_reads(
+        &self,
+        result: Result<crate::pb::QueryResponse, Status>,
+        reads: &[(String, StatsClaim)],
+    ) -> Result<crate::pb::QueryResponse, Status> {
+        let discloses = self
+            .field_permissions
+            .as_ref()
+            .is_none_or(|fields| fields.can_disclose_identity());
+        let mut response = match result {
+            Ok(response) if discloses => response,
+            other => {
+                self.validate_read_versions(reads).await?;
+                return other;
+            }
+        };
+        let (named, valid) = tokio::join!(
+            self.fill_query_identities(&mut response),
+            self.validate_read_versions(reads),
+        );
+        valid?;
+        named.map(|()| response)
     }
 
     pub(super) async fn fill_query_identities(
@@ -217,7 +269,7 @@ impl CoordinatorServiceImpl {
         let reader = self
             .query_progress
             .as_ref()
-            .and_then(|publisher| publisher.reader.get())
+            .and_then(|publisher| publisher.reader())
             .ok_or_else(|| {
                 Status::failed_precondition("query progress has no admitted read context")
             })?;
@@ -226,7 +278,7 @@ impl CoordinatorServiceImpl {
         }
         match reader.progress_revision(progress, revision).await {
             Ok(revision) => Ok(Some(revision)),
-            Err(error) if reader.any_shard_lost() || reader.fanout_terms().may_lose(&error) => {
+            Err(error) if !reader.answer_is_whole() || reader.fanout_terms().may_lose(&error) => {
                 Ok(None)
             }
             Err(error) => Err(error),
@@ -380,18 +432,30 @@ impl CoordinatorServiceImpl {
                 topology_generation: self.topology_generation,
                 routes,
             },
+            self.query_moment(),
         )
     }
 }
 
 /// A cursor continues a complete answer only. A page that is not one is
 /// refused when it was asked for with a cursor, and carries no cursor to
-/// the page after it.
+/// the page after it. One of which a replica gave a part before its primary did is
+/// complete: the cursor names the versions of the copies that were read, and the
+/// next page is refused when it reads others.
 fn continue_only_a_complete_answer(
     resumed: bool,
     response: &mut crate::pb::QueryResponse,
 ) -> Result<(), Status> {
-    if response.status == crate::pb::QueryStatus::Success as i32 {
+    use crate::pb::{QueryIssueReason::ReplicaAnswered, QueryStatus};
+    let issues = &response.issues;
+    let is_complete = match response.status() {
+        QueryStatus::Success => true,
+        QueryStatus::Warn => {
+            !issues.is_empty() && issues.iter().all(|it| it.reason() == ReplicaAnswered)
+        }
+        _ => false,
+    };
+    if is_complete {
         return Ok(());
     }
     if resumed {

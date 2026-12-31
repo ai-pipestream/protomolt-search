@@ -1,6 +1,7 @@
 //! Unsealed tail enumeration before flush and patience-stopped graph walks.
 
 use super::*;
+use pipestream_search::harness::TEST_MODEL;
 
 /// Start a graph shard at `start` holding `per_shard` documents and their
 /// vectors from `corpus`, left unflushed.
@@ -39,6 +40,7 @@ async fn start_unsealed_shard(
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -66,7 +68,8 @@ async fn unsealed_tail_enumerates_until_flushed() {
                 Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 Default::default(),
             )
-            .with_stream_search(streaming);
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         let unsealed = query(
             &coordinator,
             dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
@@ -91,7 +94,8 @@ async fn unsealed_tail_enumerates_until_flushed() {
                 Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 Default::default(),
             )
-            .with_stream_search(streaming);
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         let sealed = query(
             &coordinator,
             dense_request(&query_vector, 5, DenseExecutionMode::Balanced),
@@ -118,7 +122,11 @@ async fn fast_walks_under_the_speed_preset_and_reports_patience() {
     let fixture = start_fixture().await;
     let queries = unit_vectors(8, DIM, 0x4A5E_00FA);
     for streaming in [false, true] {
-        let coordinator = fixture.coordinator.clone().with_stream_search(streaming);
+        let coordinator = fixture
+            .coordinator
+            .clone()
+            .with_stream_search(streaming)
+            .with_stream_hnsw(true);
         for query_vector in queries.as_chunks::<DIM>().0 {
             let answer = query(
                 &coordinator,
@@ -166,7 +174,7 @@ async fn half_specified_patience_is_refused_on_the_node() {
             .stream_search(tokio_stream::iter(vec![StreamSearchRequest {
                 payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
                     vector_field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     request_id: "half-patience".into(),
                     vector: fixture.query_vector.clone(),
                     candidate_depth: Some(64),

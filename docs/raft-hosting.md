@@ -431,7 +431,15 @@ above the bound is reported to the library as too large so it halves the
 batch, and a single entry above it is a named refusal. Each RPC carries the
 library's hard deadline; a connect failure or refused connection is
 `Unreachable`, a deadline is `Timeout`, and any other status is a network
-error. `Isolation` (tests and the `fault-injection` feature) makes a node
+error. `connect_timeout_ms` covers the TCP connect and the TLS handshake, so a
+peer that hangs between the two is dialed again. An open connection that brings
+nothing is pinged after `election_timeout_min_ms` and given up after
+`election_timeout_max_ms` more. The connection for snapshots waits
+`install_snapshot_timeout_ms` for the answer, because a ping waits behind the
+chunk that is being sent. A line has to bring a whole chunk over within that
+time, or the member never gets a snapshot: with the defaults (1 MiB in 10 s)
+that is about 105 kB a second. For a slower line, raise
+`install_snapshot_timeout_ms` or lower `snapshot_chunk_bytes`. `Isolation` (tests and the `fault-injection` feature) makes a node
 refuse every RPC to and from chosen peers in both directions.
 
 ## Membership
@@ -450,6 +458,15 @@ never through files. The member lifecycle table follows the procedure.
    (`src/raft/transport_tests.rs`,
    `three_voters_replicate_and_learners_are_seeded_by_snapshot`, fails if
    the marked store applies.)
+   Until the snapshot is in, the member's listener drops the leader's
+   commit position from each append, since the core would stop on the
+   refusal; the leader repeats it with the next one. It also answers a
+   conflict where its log matches the leader's: a leader that finds a
+   match sends entries and no snapshot, and the member would wait for one
+   without end. Both follow the marker in the store.
+   (`tests/control_raft_snapshots/unseeded_member_appends.rs`,
+   `a_commit_position_that_arrives_before_the_seed_stops_no_core` and
+   `a_member_whose_log_matches_the_leaders_is_still_seeded`.)
 2. `add_learner(node_id, addr)` on the leader MUST require the node's
    certificate to be registered (`membership.unregistered_certificate`;
    `src/raft/transport_tests.rs`,

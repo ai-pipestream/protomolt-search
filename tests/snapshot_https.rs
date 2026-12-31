@@ -7,6 +7,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -105,6 +106,7 @@ async fn serve_tls_files(server: Arc<FileServer>, cert: &str, key: &str) -> u16 
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
+        vector_embedding: pipestream_search::harness::test_embedding(128),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         wal: true,
@@ -141,7 +143,7 @@ async fn write_and_flush_400_rows(client: &mut NodeServiceClient<tonic::transpor
     let corpus = pipestream_search::harness::unit_vectors(400, 128, 0x5EED_CA11);
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
-        tx.send(AddVectorsRequest::vectors_only(corpus, 128))
+        tx.send(AddVectorsRequest::vectors_only(corpus, 128, TEST_MODEL))
             .await
             .unwrap();
     });
@@ -178,6 +180,7 @@ async fn check_foreign_ca_and_wrong_bearer(target: &str, repo_dir: &std::path::P
             source: Some(Source::Url(format!("https://localhost:{foreign_port}"))),
             expected_manifest_sha256: String::new(),
             bearer_token: String::new(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -196,6 +199,7 @@ async fn check_foreign_ca_and_wrong_bearer(target: &str, repo_dir: &std::path::P
             source: Some(Source::Url(format!("https://localhost:{port}"))),
             expected_manifest_sha256: String::new(),
             bearer_token: "wrong".into(),
+            accept_record_loss: false,
         },
     )
     .await
@@ -238,6 +242,7 @@ async fn the_https_source_trusts_the_cluster_ca_and_resumes_with_range() {
             source: Some(Source::Url(format!("https://localhost:{port}"))),
             expected_manifest_sha256: export.manifest_sha256.clone(),
             bearer_token: "nas-token".into(),
+            accept_record_loss: false,
         },
     )
     .await

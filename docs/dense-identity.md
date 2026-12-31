@@ -7,12 +7,11 @@ ordinals survive positional row changes; legacy rows retain explicit absence.
 
 Classic `SearchShard` captures an immutable identity view under its scan guard,
 in solo and coalesced scans. Its final top-k carries identity, which the
-coordinator preserves when merging. The classic collapsed path also binds each
-representative's identity to its scored row.
+coordinator preserves when merging. The collapsed paths, one answer per shard
+and streamed, also bind each representative's identity to its scored row.
 
 This does not complete identity on every route. The remote vector provider,
-streaming parent-collapse, hybrid, Boolean and browse results need their own
-provenance integration. Provisional revisions remain compact without identity.
+hybrid, Boolean and browse results need their own provenance integration. Provisional revisions remain compact without identity.
 Legacy ingest imports metadata but is not the collection-wide version authority.
 Logical publication and grants remain tracked in
 [search-foundations.md](search-foundations.md).
@@ -60,16 +59,17 @@ using that coordinator path. Stored-index formats are unchanged.
 The exchange above resolves identities only after every shard has finished
 its scan. A query may have to present rows from a shard that never finishes,
 so the plain dense coordinator sets `StartStreamSearch.inline_identities` on
-every row stream it opens: each `Batch` then carries one `DocumentIdentity`
+every stream it opens: each `Batch` then carries one `DocumentIdentity`
 per record, in record order, read from the snapshot the scan scores. An
 entry with an empty key is a row with no imported identity. A batch whose
 identity count differs from its record count is refused.
 
 The coordinator holds the identity of each row for as long as the row is in
-its heap, at most 32 MiB in all, and presents a row from a shard that later
+its heap, at most 256 MiB in all, and presents a row from a shard that later
 times out or fails with the identity it arrived with, without asking that
-shard again ([query status](query-status.md)). Inline identities are not
-served together with `collapse_parents`.
+shard again ([query status](query-status.md)). A stream that collapses by
+parent holds the identity of each chunk it keeps, so the hits and the chunks of
+their groups carry theirs.
 
 This costs wire bytes on every streamed candidate, not only on the winners:
 a packed record is 12 bytes, a row without an imported identity adds 2, and
@@ -79,10 +79,10 @@ has not been measured.
 ## Bounds and consistency
 
 Request limits must be positive. Server maxima are 1,000,000 selected rows,
-64 MiB for the encoded identity response, and 3,600,000 ms after scanning.
-The plain coordinator requests k rows, 32 MiB and what the request's shard
-timeout leaves per child, and also enforces 32 MiB for the combined encoded
-identity rows.
+256 MiB for the encoded identity response, and 3,600,000 ms after scanning.
+The plain coordinator requests k rows, 256 MiB and what the request's shard
+timeout leaves per child, and also enforces 256 MiB for the combined encoded
+identity rows: they go out in one answer, which holds no more.
 Oversized results error as a whole, never silently truncate identities. These
 bounds do not replace transport message limits or the overall query deadline.
 

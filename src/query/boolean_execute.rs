@@ -3,15 +3,15 @@
 
 use tonic::Status;
 
-use super::boolean_compile::{BooleanLeafMeta, CompiledBoolean};
+use super::boolean_compile::{BooleanLeafMeta, CompiledBoolean, LexicalClause};
 use super::boolean_request::{validate, BooleanRequest};
 use super::boosts::{apply_boosts, window_boosts};
 use super::cursor::page;
 use super::response::{apply_scorer, done, fill_projected, finish_prof, ms, scored_hit};
 use crate::coordinator::{BooleanFanout, BooleanFanoutPlan, CoordinatorServiceImpl};
 use crate::pb::{
-    BooleanCandidate, BooleanPlanLeaf, BooleanQuery, QueryHit, QueryRequest, QueryResponse,
-    QuerySignal,
+    boolean_plan_leaf, BooleanCandidate, BooleanPlanLeaf, BooleanQuery, QueryHit, QueryRequest,
+    QueryResponse, QuerySignal,
 };
 use crate::stats_identity::StatsClaim;
 
@@ -48,7 +48,7 @@ pub(super) async fn execute_recursive_boolean(
         ..
     } = request;
     let scored = scorer.is_some();
-    apply_boosts(coordinator, &boosts, &mut hits, scored, &mut profile).await?;
+    let boosted = apply_boosts(coordinator, &boosts, &mut hits, scored, &mut profile).await?;
     let executed = apply_scorer(
         coordinator,
         &scorer,
@@ -72,6 +72,10 @@ pub(super) async fn execute_recursive_boolean(
         finish_prof(profile, t_total),
     );
     response.aggregate = fanout.aggregate;
+    let mut expansions = compiled.expansions();
+    expansions.extend(boosted);
+    response.prefix_expansions = expansions.prefixes;
+    response.synonym_expansions = expansions.synonyms;
     Ok(response)
 }
 
@@ -86,7 +90,7 @@ async fn evaluate(
         .meta
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.positive && m.terms.is_some())
+        .filter(|(_, m)| m.positive && m.lexical.is_some())
         .map(|(i, _)| i)
         .collect();
     let mut fresh = false;
@@ -127,20 +131,32 @@ async fn boolean_stats_round(
         let mut claims: Option<Vec<StatsClaim>> = None;
         let mut moved = false;
         for (leaf, meta) in leaves.iter_mut().zip(&compiled.meta) {
-            let Some(terms) = meta.terms.as_ref() else {
-                continue;
-            };
-            let Some(crate::pb::boolean_plan_leaf::Leaf::Lexical(lexical)) = leaf.leaf.as_mut()
+            let (Some(clause), Some(boolean_plan_leaf::Leaf::Lexical(lexical))) =
+                (meta.lexical.as_ref(), leaf.leaf.as_mut())
             else {
                 continue;
             };
-            if terms.is_empty() {
-                continue;
-            }
-            let (global, epochs) = coordinator.body_stats(terms, *fresh).await?;
-            lexical.global_doc_count = global.doc_count;
-            lexical.global_total_doc_length = global.total_doc_length;
-            lexical.global_doc_frequencies = global.dfs.clone();
+            let epochs = match clause {
+                LexicalClause::Terms(terms) if terms.is_empty() => continue,
+                LexicalClause::Terms(terms) => {
+                    let (global, epochs) = coordinator.body_stats(terms, *fresh).await?;
+                    lexical.global_doc_count = global.doc_count;
+                    lexical.global_total_doc_length = global.total_doc_length;
+                    lexical.global_doc_frequencies = global.dfs;
+                    epochs
+                }
+                LexicalClause::Leaf(clause) => {
+                    let (leg, epochs) = clause.resolve(coordinator, *fresh).await?;
+                    lexical.field = leg.field;
+                    lexical.terms = leg.terms;
+                    lexical.phrase = leg.phrase;
+                    lexical.analysis_fingerprint = leg.analysis_fingerprint;
+                    lexical.global_doc_count = leg.global.doc_count;
+                    lexical.global_total_doc_length = leg.global.total_doc_length;
+                    lexical.global_doc_frequencies = leg.global.dfs;
+                    epochs
+                }
+            };
             match claims.as_ref() {
                 None => claims = Some(epochs),
                 Some(seen) if *seen != epochs => moved = true,

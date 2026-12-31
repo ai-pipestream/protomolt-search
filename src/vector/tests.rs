@@ -81,6 +81,7 @@ impl VectorProvider for FakeProvider {
             query_count: 1,
             emitted: 0,
             units_scanned: 0,
+            rows_scanned: 0,
             completed: true,
             end_reason: VectorStreamEndReason::Exhausted,
             parts: PartCounts::default(),
@@ -319,4 +320,17 @@ fn a_sealed_image_past_the_planes_threshold_serves_mapped() {
         assert_eq!(hits.slots_for_query(0)[0], 0, "{bits}-bit self match");
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_mask_is_cut_to_what_each_part_needs() {
+    let mut bits = crate::boolean_bits::Bits::empty(130);
+    (0..70).for_each(|slot| bits.set(slot));
+    let mask = Mask::Bits(&bits);
+    assert!(matches!(mask.slice(0, 64), Some(OwnedMask::All(64))));
+    let grew = mask.slice(64, 130).unwrap();
+    assert!(matches!(grew, OwnedMask::Bits(_)));
+    assert_eq!((grew.as_mask().count(), grew.as_mask().len()), (6, 66));
+    assert!(mask.slice(70, 130).is_none());
+    assert!(mask.slice(5, 5).is_none());
 }

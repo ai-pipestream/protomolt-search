@@ -24,11 +24,20 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
     let ReadWalRequest {
         generation,
         after_clock,
+        ref log_id,
     } = *req;
     if generation != wal.generation() {
         return Err(Status::failed_precondition(format!(
             "WAL generation mismatch: requested {generation}, live {}",
             wal.generation()
+        )));
+    }
+    if !wal.manifest().holds_position(log_id, after_clock) {
+        return Err(Status::failed_precondition(format!(
+            "WAL log mismatch: the reader is at clock {after_clock} of log {log_id:?}, this \
+             shard's live log is {:?} and numbers other records there; the reader needs a new \
+             base snapshot",
+            wal.log_id()
         )));
     }
     if after_clock > wal.high_watermark() {
@@ -40,7 +49,8 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
     if after_clock > wal.durable_clock() {
         return Err(Status::failed_precondition(format!(
             "after_clock {after_clock} is past clock {}, up to which this shard has sealed its \
-             rows; retry after its next flush",
+             rows; a document waits for its vector there, so retry once it has come or after a \
+             Flush",
             wal.durable_clock()
         )));
     }
@@ -48,8 +58,10 @@ fn check_wal_position(wal: &WalWriter, req: &ReadWalRequest) -> Result<(), Statu
 }
 
 /// The records after a requested clock plus the watermark they were read under.
-struct WalPrefix {
+pub(crate) struct WalPrefix {
     generation: u64,
+    log_id: String,
+    earlier: Vec<crate::pb::LogEnd>,
     high_watermark: u64,
     records: Vec<crate::pb::wal::WalRecord>,
     health: PrefixHealth,
@@ -61,6 +73,8 @@ fn spawn_wal_feed(
 ) -> ReceiverStream<Result<ReadWalResponse, Status>> {
     let WalPrefix {
         generation,
+        log_id,
+        earlier,
         high_watermark,
         records,
         health,
@@ -94,6 +108,8 @@ fn spawn_wal_feed(
                 deleted_docs: health.rows.deleted,
                 scoring_fingerprint: health.scoring_fingerprint,
                 slot_offset,
+                log_id,
+                earlier,
             }))
             .await;
     });
@@ -101,11 +117,42 @@ fn spawn_wal_feed(
 }
 
 impl NodeServiceImpl {
+    /// Make the newest log generation on disk the one the next open
+    /// serves, before a split reads the log there. A cutover pending its
+    /// closing flush has a newer generation on disk that a restart rolls
+    /// back, so its closing flush runs now (an idle shard has no writer to
+    /// run it), and a stranded marker is refused as a WAL read refuses it.
+    /// Returns the directory of the generation the log is in, read under
+    /// the same lock: the split reads that one, not the newest on disk, so
+    /// a compaction that cuts over after this step is not followed. A later
+    /// compaction makes a new generation number, and the split's cursor on
+    /// this one is then refused, never answered from another log.
+    ///
+    /// Built only with the node agent, whose split calls it, and in tests.
+    #[cfg(any(feature = "net", test))]
+    pub(crate) fn settle_log_for_copy(&self) -> Result<std::path::PathBuf, Status> {
+        let pending = read_shard(&self.state).pending_compaction.is_some();
+        if pending {
+            self.flush_closing_cutover()?;
+        }
+        let guard = read_shard(&self.state);
+        if guard.pending_compaction.is_some() {
+            return Err(Status::failed_precondition(
+                "a compaction cutover is still pending its closing flush on this shard",
+            ));
+        }
+        self.check_no_stranded_marker(&guard)?;
+        let wal = guard.wal.as_ref().ok_or_else(|| {
+            Status::failed_precondition("this shard has no WAL; a split reads the log")
+        })?;
+        Ok(wal.dir().to_path_buf())
+    }
+
     /// Read the WAL records after `req.after_clock` up to the flush marker
     /// in force, and the health of the rows they describe, under one read
     /// lock. A crash now would cut the log back to that marker, so a reader
     /// never gets a record that its shard can lose.
-    fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
+    pub(crate) fn read_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let guard = read_shard(&self.state);
         let wal = guard.wal.as_ref().ok_or_else(|| {
             Status::failed_precondition("this shard has no WAL; live catch-up is unavailable")
@@ -126,14 +173,15 @@ impl NodeServiceImpl {
             .map_err(|error| Status::failed_precondition(format!("read WAL: {error}")))?;
         Ok(WalPrefix {
             generation: wal.generation(),
+            log_id: wal.log_id().to_string(),
+            earlier: super::earlier_logs(wal),
             high_watermark: wal.durable_clock(),
             records,
             health: PrefixHealth::of_sealed_rows(&guard, self.config.slot_offset),
         })
     }
 
-    /// The durable prefix after a flush. What others write meanwhile is for
-    /// the next call, so a busy writer does not hold a reader up.
+    /// The durable prefix after a flush of the whole rows behind it.
     async fn durable_wal_prefix(&self, req: &ReadWalRequest) -> Result<WalPrefix, Status> {
         let needs_flush = self
             .state
@@ -144,13 +192,15 @@ impl NodeServiceImpl {
             .is_some_and(|wal| wal.is_dirty() || wal.durable_clock() < wal.high_watermark());
         if needs_flush {
             let service = self.clone();
-            tokio::task::spawn_blocking(move || service.flush_index())
+            tokio::task::spawn_blocking(move || service.flush_whole_rows())
                 .await
                 .map_err(|error| Status::internal(format!("WAL flush task failed: {error}")))??;
         }
         self.read_wal_prefix(req)
     }
 
+    /// The `ReadWal` call: stream the durable prefix after the caller's clock,
+    /// then a completion frame with the health of its rows.
     pub(in crate::node::rpc) async fn handle_read_wal(
         &self,
         request: Request<ReadWalRequest>,
@@ -199,11 +249,12 @@ impl NodeServiceImpl {
             self.check_store_dimension(&guard, &vector)?;
         }
         let already_bound = Self::apply_binding_locked(&mut guard, incoming)?;
-        Ok(Response::new(crate::pb::ApplyWalBindingResponse {
+        let applied = crate::pb::ApplyWalBindingResponse {
             already_bound,
             analysis_sha,
             vector_binding,
             index_contract,
-        }))
+        };
+        self.confirmed(brings, Response::new(applied))
     }
 }

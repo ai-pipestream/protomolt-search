@@ -1,15 +1,33 @@
 //! Control-plane tests: balance planning, reconciliation, and topology.
 
+mod absent_copies;
 mod analysis;
 mod balance;
+mod closed;
+mod compacted;
+mod first_ids;
+mod former_primaries;
+mod given_up;
+mod grants;
+mod late_reports;
 mod leftover_copies;
+mod lost_primaries;
+mod lost_shards;
+mod moves;
 mod needed_copies;
+mod other_rows;
+mod promotion;
+mod random_clusters;
 mod reconcile;
 mod replaced;
+mod restarted;
+mod retired_copies;
 mod slot_limits;
+mod took_in;
 mod topology;
 
 use std::ops::RangeInclusive;
+use std::sync::atomic::AtomicU64;
 
 use crate::pb::{
     CompletePlacementActionRequest, DrainNodeRequest, NodeCapacity, NodeLease, NodeResidency,
@@ -18,6 +36,12 @@ use crate::pb::{
 };
 
 use super::*;
+
+/// Above every number that a test has used before.
+pub(super) fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 fn register(
     plane: &DurableControlPlane,
@@ -38,6 +62,7 @@ fn register(
                     ..Default::default()
                 }),
                 lease_ms: 10_000,
+                grants_revision: 0,
             },
             now,
         )
@@ -45,7 +70,8 @@ fn register(
 }
 
 /// A ready replica of `shard` at generation 7 over `range`, with the
-/// fixture fingerprints.
+/// fixture fingerprints and a log position at clock `rows` of WAL
+/// generation 1, as a copy that applied one record per row states it.
 fn replica_state(
     shard: &str,
     role: ShardReplicaRole,
@@ -64,6 +90,14 @@ fn replica_state(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: segments,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+            log_id: "log-a".into(),
+            made_from: None,
+            earlier: Vec::new(),
+            took_in: Vec::new(),
+        }),
         ..Default::default()
     }
 }
@@ -81,6 +115,7 @@ fn report_replica(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(replica),
             },
             now,
@@ -130,6 +165,7 @@ fn measured(
                     ..Default::default()
                 }),
                 lease_ms: 10_000,
+                grants_revision: 0,
             },
             now,
         )
@@ -151,6 +187,7 @@ fn primary_at(
                 collection: String::new(),
                 node_id: lease.node_id.clone(),
                 lease_token: lease.lease_token,
+                number: next_number(),
                 replica: Some(ShardReplicaState {
                     shard_id: shard.into(),
                     addr: addr.into(),
@@ -189,7 +226,24 @@ fn action_output(
         scoring_fingerprint: "score-v1".into(),
         analysis_fingerprint: "analysis-v1".into(),
         immutable_segments: 1,
+        log_position: Some(crate::pb::LogPosition {
+            wal_generation: 1,
+            clock: rows,
+            log_id: format!("log-{shard_id}"),
+            made_from: None,
+            earlier: Vec::new(),
+            took_in: Vec::new(),
+        }),
         ..Default::default()
+    }
+}
+
+/// Node `node_id` has reported that its copies take no more writes, for `action`.
+fn stops_writes(plane: &DurableControlPlane, node_id: &str, action: u64) {
+    let mut state = plane.lock_state().unwrap();
+    let copies = state.replicas.values_mut();
+    for held in copies.filter(|held| held.node_id == node_id) {
+        held.closed_for = action;
     }
 }
 
@@ -206,6 +260,7 @@ fn complete(
             collection: String::new(),
             node_id: lease.node_id.clone(),
             lease_token: lease.lease_token,
+            number: next_number(),
             action_id,
             outputs,
         },

@@ -3,6 +3,7 @@
 //! the surviving quorum, member restart and voter replacement, and a join
 //! on a leader deposed meanwhile. Every node runs in this process on
 //! loopback with the Raft fixtures under `tests/certs/raft`.
+mod connections;
 mod deposed_leader;
 mod identity;
 mod leases;
@@ -21,9 +22,25 @@ use crate::pb::storage::{
 use crate::pb::{AccessAction, AccessPolicy, CollectionGrant};
 use crate::security::{apply_client_tls, ClientTls, ServerTls};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tonic::Code;
+
+/// Drive `call` until `reached` resolves; a call that ends first, or a
+/// gate not reached inside 30 s, fails the test by name.
+async fn until_gate<J: Future<Output: std::fmt::Debug>>(
+    call: std::pin::Pin<&mut J>,
+    reached: impl Future<Output = ()>,
+    gate: &str,
+) {
+    tokio::select! {
+        outcome = call => panic!("the call ended before the {gate} gate: {outcome:?}"),
+        reached = tokio::time::timeout(Duration::from_secs(30), reached) => {
+            reached.unwrap_or_else(|_| panic!("the {gate} gate was not reached inside 30 s"))
+        }
+    }
+}
 
 /// The refusal carries the code and the registry reason it should.
 fn assert_reason(error: &tonic::Status, code: Code, reason: &str) {

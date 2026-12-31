@@ -30,7 +30,7 @@ use pipestream_search::pb::{
     stream_search_response, AddDocumentsRequest, AddVectorsRequest, Bm25QueryRequest,
     Bm25QueryStreamRequest, Bm25SearchRequest, FacetValue, FieldTerms, FusionMode, HealthRequest,
     PhraseMatch, ScoredHit, StartStreamSearch, StopBm25Query, StopStreamSearch,
-    StreamSearchRequest, TermStatsRequest, TermStatsResponse,
+    StreamSearchRequest, StreamSearchResponse, TermStatsRequest, TermStatsResponse,
 };
 use pipestream_search::pb::{Bm25Hit, HybridHit};
 use pipestream_search::vector::{VectorIndex, EMBEDDED_TURBOVEC};
@@ -123,6 +123,8 @@ mod fixtures;
 pub(crate) use fixtures::*;
 #[path = "relay/aggregates_and_browse.rs"]
 mod aggregates_and_browse;
+#[path = "relay/backend_beside_pin.rs"]
+mod backend_beside_pin;
 #[path = "relay/backend_capability_intersection.rs"]
 mod backend_capability_intersection;
 #[path = "relay/child_loss.rs"]
@@ -131,14 +133,24 @@ mod child_loss;
 mod dictionaries_and_diagnostics;
 #[path = "relay/fetches_and_bitmaps.rs"]
 mod fetches_and_bitmaps;
+#[path = "relay/fetches_by_id.rs"]
+mod fetches_by_id;
+#[path = "relay/first_reads_without_a_child.rs"]
+mod first_reads_without_a_child;
 #[path = "relay/in_process_tree.rs"]
 mod in_process_tree;
 #[path = "relay/leaf_count.rs"]
 mod leaf_count;
 #[path = "relay/lexical_and_hybrid_fanout.rs"]
 mod lexical_and_hybrid_fanout;
+#[path = "relay/lost_child_version.rs"]
+mod lost_child_version;
 #[path = "relay/map_moves_and_route_health.rs"]
 mod map_moves_and_route_health;
+#[path = "relay/placed_hybrid.rs"]
+mod placed_hybrid;
+#[path = "relay/rows_behind_a_vector.rs"]
+mod rows_behind_a_vector;
 #[path = "relay/rows_without_certificate.rs"]
 mod rows_without_certificate;
 #[path = "relay/unary_cascade_and_boolean.rs"]

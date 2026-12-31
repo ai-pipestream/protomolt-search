@@ -84,6 +84,8 @@ pub struct ScanStats {
     pub floor_pruned: u32,
     /// Per-part execution counts across vector-bearing parts.
     pub parts: crate::vector::PartCounts,
+    /// The shard holds no row with a vector. Set by the node after the scan.
+    pub without_vectors: bool,
     /// Shard-local FP32 sidecar scan metrics (`exact_fp32_scan`).
     pub fp32_rows_scored: u64,
     pub fp32_logical_bytes: u64,
@@ -336,6 +338,7 @@ pub struct BatchQuery<'a> {
 }
 
 mod batch;
+pub(crate) use batch::chunk_rows_streamed;
 mod collapsed;
 mod groups;
 #[cfg(test)]

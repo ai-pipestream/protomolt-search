@@ -1,58 +1,59 @@
-//! Pooled channels to remote analysis endpoints: the process-wide
-//! `turbo-kserve` pool and the per-runtime tonic channel table.
+//! Pooled channels to remote analysis endpoints: one table for each runtime, because a
+//! channel works on the one that made it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
+use tonic::transport::Endpoint;
 use tonic::Status;
 
 use super::embed::parse_embed_endpoint;
+use super::embed_remote::ModelConnection;
 use super::spec_convert::turbo_field_config;
-use super::status::inspect_remote_client_err;
-use super::RemoteCallOptions;
+use super::status::{client_err_to_status, inspect_remote_client_err, inspect_remote_status};
+use super::{RemoteCallOptions, RemoteClient};
 use crate::pb::AnalysisSpec;
 
-type AnalysisChannels = Mutex<HashMap<String, Channel>>;
+type AnalysisChannels = Mutex<Channels>;
+
+#[derive(Default)]
+pub(super) struct Channels {
+    pub(super) analysis: HashMap<turbo_client::RemoteEndpointConfig, Channel>,
+    /// For embedding, by an endpoint without the limits of a single call.
+    pub(super) models: HashMap<turbo_client::RemoteEndpointConfig, Arc<ModelConnection>>,
+}
+
 type RuntimeChannelPools = Mutex<HashMap<tokio::runtime::Id, Weak<AnalysisChannels>>>;
 static CHANNEL_POOLS: OnceLock<RuntimeChannelPools> = OnceLock::new();
-static TURBO_REMOTE_POOL: OnceLock<Mutex<(u64, turbo_client::RemoteChannelPool)>> = OnceLock::new();
+static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-fn shared_turbo_pool() -> turbo_client::RemoteChannelPool {
-    let guard = TURBO_REMOTE_POOL
-        .get_or_init(|| Mutex::new((0, turbo_client::RemoteChannelPool::new())))
-        .lock()
-        .expect("turbo remote channel pool poisoned");
-    guard.1.clone()
-}
-
-/// Monotonic generation counter of the pooled `turbo-kserve` HTTP/2 channel
-/// table, incremented whenever an unhealthy channel is evicted.
+/// Monotonic counter, incremented whenever unhealthy channels to `turbo-kserve` are dropped
+/// from the pool.
 pub fn turbo_pool_generation() -> u64 {
-    TURBO_REMOTE_POOL
-        .get_or_init(|| Mutex::new((0, turbo_client::RemoteChannelPool::new())))
-        .lock()
-        .expect("turbo remote channel pool poisoned")
-        .0
+    GENERATION.load(Ordering::SeqCst)
 }
 
-/// Evicts cached `turbo-kserve` HTTP/2 channels after a transport reset,
-/// `Unavailable`, `Unknown`, or `DeadlineExceeded` error so subsequent calls
-/// dial a fresh connection.
+/// Drops the pooled channels to `addr` after a transport reset, `Unavailable`, `Unknown`,
+/// or `DeadlineExceeded` error, so that subsequent calls dial a fresh connection.
 pub fn evict_unhealthy_turbo_channel(addr: &str) {
-    {
-        let mut guard = TURBO_REMOTE_POOL
-            .get_or_init(|| Mutex::new((0, turbo_client::RemoteChannelPool::new())))
-            .lock()
-            .expect("turbo remote channel pool poisoned");
-        guard.0 = guard.0.saturating_add(1);
-        guard.1 = turbo_client::RemoteChannelPool::new();
+    let pools = CHANNEL_POOLS.get_or_init(Default::default);
+    let pools = pools.lock().expect("channel pool registry poisoned");
+    for channels in pools.values().filter_map(Weak::upgrade) {
+        let mut channels = channels.lock().expect("analysis channel pool poisoned");
+        let other = |endpoint: &str| without_scheme(endpoint) != without_scheme(addr);
+        channels.analysis.retain(|at, _| other(&at.endpoint));
+        channels.models.retain(|at, _| other(&at.endpoint));
     }
-    if let Ok(pool) = runtime_channel_pool() {
-        if let Ok(mut map) = pool.lock() {
-            map.remove(addr);
-        }
-    }
+    // Who reads a new number gets no channel from before it.
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+/// TLS replaces the scheme that an address was given with.
+fn without_scheme(addr: &str) -> &str {
+    let host = addr.split_once("://").map_or(addr, |(_, host)| host);
+    host.trim_end_matches('/')
 }
 
 /// Build a [`turbo_client::RemoteEndpointConfig`] honoring `options` and
@@ -105,22 +106,17 @@ pub fn remote_endpoint_config_for(
     Ok(cfg)
 }
 
-/// Build a pooled [`turbo_client::RemoteClient`] honoring `options` and
-/// process-wide TLS/bearer settings.
-pub fn remote_client_for(
-    addr: &str,
-    options: &RemoteCallOptions,
-) -> Result<turbo_client::RemoteClient, Status> {
-    let cfg = remote_endpoint_config_for(addr, options)?;
-    Ok(turbo_client::RemoteClient::with_pool(
-        cfg,
-        shared_turbo_pool(),
-    ))
+/// A client of the endpoint at `addr`, honoring `options` and process-wide TLS/bearer
+/// settings. It takes its channel from the pool.
+pub fn remote_client_for(addr: &str, options: &RemoteCallOptions) -> Result<RemoteClient, Status> {
+    Ok(RemoteClient::new(remote_endpoint_config_for(
+        addr, options,
+    )?))
 }
 
-/// Connects and verifies a [`turbo_client::TurboClient`] against both lexical
-/// analysis and remote `turbo-kserve` `ModelMetadata`, failing loudly
-/// with `FAILED_PRECONDITION` at startup/bind on any fingerprint mismatch.
+/// Builds a [`turbo_client::TurboClient`] whose lexical analysis matches `handshake`, and
+/// checks the model behind `addr` against it through `turbo-kserve` `ModelMetadata`,
+/// failing loudly with `FAILED_PRECONDITION` at startup/bind on any fingerprint mismatch.
 pub async fn connect_verified_turbo_client(
     addr: &str,
     spec: Option<&AnalysisSpec>,
@@ -128,19 +124,21 @@ pub async fn connect_verified_turbo_client(
     handshake: turbo_client::IndexGenerationHandshake,
 ) -> Result<turbo_client::TurboClient, Status> {
     let (clean_addr, model_name, _) = parse_embed_endpoint(addr);
-    let endpoint_cfg = remote_endpoint_config_for(&clean_addr, options)?;
+    let remote = remote_client_for(&clean_addr, options)?;
     let field_cfg = turbo_field_config(spec)?;
-    let handshake_model = handshake
-        .bundle
-        .as_ref()
-        .map(|_| (model_name, String::new()));
-    turbo_client::TurboClient::builder()
+    let client = turbo_client::TurboClient::builder()
         .with_default_field(field_cfg)
-        .with_handshake(handshake)
-        .with_remote_endpoint(endpoint_cfg, handshake_model)
-        .connect()
-        .await
-        .map_err(|e| inspect_remote_client_err(&clean_addr, e))
+        .with_handshake(handshake.clone())
+        .build()
+        .map_err(client_err_to_status)?;
+    if handshake.bundle.is_some() {
+        let stated = remote.model_spec(remote.channel()?, &model_name).await;
+        let spec = stated.map_err(|error| inspect_remote_status(&clean_addr, error.into()))?;
+        handshake
+            .verify_bundle(&spec.fingerprint())
+            .map_err(|error| inspect_remote_client_err(&clean_addr, error))?;
+    }
+    Ok(client)
 }
 
 pub(super) fn runtime_channel_pool() -> Result<Arc<AnalysisChannels>, Status> {
@@ -153,7 +151,7 @@ pub(super) fn runtime_channel_pool() -> Result<Arc<AnalysisChannels>, Status> {
     if let Some(pool) = pools.get(&handle.id()).and_then(Weak::upgrade) {
         return Ok(pool);
     }
-    let pool = Arc::new(Mutex::new(HashMap::new()));
+    let pool = Arc::new(AnalysisChannels::default());
     pools.insert(handle.id(), Arc::downgrade(&pool));
     let owner = Arc::clone(&pool);
     handle.spawn(async move {
@@ -163,27 +161,69 @@ pub(super) fn runtime_channel_pool() -> Result<Arc<AnalysisChannels>, Status> {
     Ok(pool)
 }
 
-/// Reuse an analysis channel within the current Tokio runtime.
-pub fn shared_channel(addr: &str) -> Result<Channel, Status> {
+/// The channel for `config` within the current Tokio runtime.
+pub(super) fn channel(config: &turbo_client::RemoteEndpointConfig) -> Result<Channel, Status> {
     let pool = runtime_channel_pool()?;
     let mut channels = pool.lock().expect("analysis channel pool poisoned");
-    if let Some(channel) = channels.get(addr) {
+    if let Some(channel) = channels.analysis.get(config) {
         return Ok(channel.clone());
     }
-    let tls = crate::security::process_client_tls();
-    let url = if tls.is_some() {
-        crate::security::secure_url(addr, tls)
-    } else {
-        addr.to_string()
-    };
-    let endpoint = Channel::from_shared(url)
-        .map_err(|error| {
-            Status::invalid_argument(format!("bad analysis address {addr:?}: {error}"))
-        })?
-        .tcp_nodelay(true);
-    let endpoint =
-        crate::security::apply_client_tls(endpoint, tls).map_err(Status::failed_precondition)?;
-    let channel = endpoint.connect_lazy();
-    channels.insert(addr.to_string(), channel.clone());
+    let channel = crate::http2::watching(endpoint(config)?, dial_limit());
+    channels.analysis.insert(config.clone(), channel.clone());
     Ok(channel)
+}
+
+/// The connection to the embedding server of `config`: a new one once the last one is gone.
+pub(super) fn model_connection(
+    config: &turbo_client::RemoteEndpointConfig,
+) -> Result<Arc<ModelConnection>, Status> {
+    let config = turbo_client::RemoteEndpointConfig {
+        default_priority: turbo_client::RemotePriority::Bulk,
+        default_timeout: None,
+        ..config.clone()
+    };
+    let pool = runtime_channel_pool()?;
+    let mut channels = pool.lock().expect("analysis channel pool poisoned");
+    if let Some(connection) = channels.models.get(&config).filter(|it| !it.is_over()) {
+        return Ok(connection.clone());
+    }
+    let (channel, only) = crate::http2::dialing_once(endpoint(&config)?, dial_limit());
+    let connection = Arc::new(ModelConnection::new(channel, only));
+    channels.models.insert(config, connection.clone());
+    Ok(connection)
+}
+
+fn dial_limit() -> std::time::Duration {
+    crate::http2::Keepalive::default().timeout
+}
+
+fn endpoint(config: &turbo_client::RemoteEndpointConfig) -> Result<Endpoint, Status> {
+    let endpoint = Endpoint::from_shared(config.endpoint.clone()).map_err(|error| {
+        Status::invalid_argument(format!(
+            "bad analysis address {:?}: {error}",
+            config.endpoint
+        ))
+    })?;
+    with_tls(endpoint.tcp_nodelay(true), config)
+}
+
+#[cfg(feature = "tls")]
+fn with_tls(
+    endpoint: Endpoint,
+    config: &turbo_client::RemoteEndpointConfig,
+) -> Result<Endpoint, Status> {
+    let tls = config.tls.as_ref().map(|tls| crate::security::ClientTls {
+        ca_pem: tls.server_ca_pem.clone(),
+        identity_pem: tls.client_identity_pem.clone(),
+        domain: tls.domain_name.clone(),
+    });
+    crate::security::apply_client_tls(endpoint, tls.as_ref()).map_err(Status::failed_precondition)
+}
+
+#[cfg(not(feature = "tls"))]
+fn with_tls(
+    endpoint: Endpoint,
+    _config: &turbo_client::RemoteEndpointConfig,
+) -> Result<Endpoint, Status> {
+    Ok(endpoint)
 }

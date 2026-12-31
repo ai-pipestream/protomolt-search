@@ -13,7 +13,7 @@ use super::native::{native_analysis_with_spec, native_dual_with_spec};
 #[cfg(feature = "net")]
 use super::pool::remote_client_for;
 #[cfg(feature = "net")]
-use super::remote::{analysis_client, RemoteLink};
+use super::remote::RemoteLink;
 use super::spec::validate_dual_cased_spec;
 use super::spec_convert::{native_spec, turbo_field_config};
 #[cfg(not(feature = "net"))]
@@ -115,7 +115,7 @@ impl AnalyzeStream {
             validate_dual_cased_spec(spec)?;
         }
         let remote = remote_client_for(addr, options)?;
-        let mut client = analysis_client(&remote)?;
+        let mut client = remote.analysis()?;
         if layers.geography || layers.entities || layers.dual_cased {
             let link = RemoteLink {
                 addr,

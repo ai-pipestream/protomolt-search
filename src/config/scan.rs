@@ -1,6 +1,9 @@
 //! Scan execution, floor publication, request limits, and streaming options.
 
 use crate::chunked::DEFAULT_CHUNK_BLOCKS;
+use crate::coordinator::ResultMemory;
+use crate::http2::{Keepalive, DEFAULT_KEEPALIVE_MS, DEFAULT_KEEPALIVE_TIMEOUT_MS};
+use crate::node::{StreamBacklog, DEFAULT_STREAM_BACKLOG_BYTES};
 use crate::{MAX_MESSAGE_BYTES, MAX_SEARCH_MESSAGE_BYTES};
 
 use super::file::FileConfig;
@@ -25,6 +28,7 @@ pub(super) struct Floors {
     pub(super) floor_min_interval_ms: u64,
     pub(super) shard_timeout_ms: u32,
     pub(super) query_timeout_ms: u32,
+    pub(super) version_check_timeout_ms: u32,
     pub(super) allow_partial_results: bool,
     pub(super) hedge_delay_ms: u64,
 }
@@ -34,6 +38,9 @@ pub(super) struct Limits {
     pub(super) max_message_bytes: usize,
     pub(super) max_search_message_bytes: usize,
     pub(super) max_concurrent_streams: u32,
+    pub(super) stream_backlog: StreamBacklog,
+    pub(super) result_memory: ResultMemory,
+    pub(super) keepalive: Keepalive,
     pub(super) max_k: u32,
     pub(super) signal_batch: u32,
     pub(super) max_rerank_bytes: u64,
@@ -45,6 +52,7 @@ pub(super) struct Limits {
 /// The streaming protocols and the relay surface.
 pub(super) struct Stream {
     pub(super) stream_search: bool,
+    pub(super) stream_hnsw: bool,
     pub(super) relay: bool,
     pub(super) bm25_stream: bool,
 }
@@ -76,6 +84,7 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             "--floor-delta must be finite and >= 0, got {floor_delta}"
         ));
     }
+    let safety = crate::coordinator::DEFAULT_SAFETY_TIMEOUT;
     Ok(Floors {
         floor_delta,
         floor_warmup_chunks: o.value_or("floor-warmup-chunks", file.floor_warmup_chunks, 0)?,
@@ -84,17 +93,27 @@ pub(super) fn resolve_floors(o: Options, file: &FileConfig) -> Result<Floors, St
             file.floor_min_interval_ms,
             0,
         )?,
-        shard_timeout_ms: safety_timeout(o, "shard-timeout-ms", file.shard_timeout_ms)?,
-        query_timeout_ms: safety_timeout(o, "query-timeout-ms", file.query_timeout_ms)?,
+        shard_timeout_ms: timeout(o, "shard-timeout-ms", file.shard_timeout_ms, safety)?,
+        query_timeout_ms: timeout(o, "query-timeout-ms", file.query_timeout_ms, safety)?,
+        version_check_timeout_ms: timeout(
+            o,
+            "version-check-timeout-ms",
+            file.version_check_timeout_ms,
+            crate::version_check::DEFAULT_VERSION_CHECK_TIMEOUT,
+        )?,
         allow_partial_results: o.switch("allow-partial-results", file.allow_partial_results, true),
         hedge_delay_ms: o.value_or("hedge-delay-ms", file.hedge_delay_ms, 0)?,
     })
 }
 
-/// A safety timeout in milliseconds, within what a request may itself ask.
-fn safety_timeout(o: Options, flag: &str, file: Option<u32>) -> Result<u32, String> {
-    let default = crate::coordinator::DEFAULT_SAFETY_TIMEOUT.as_millis() as u32;
-    let ms = o.value_or(flag, file, default)?;
+/// A timeout in milliseconds, within what a request may itself ask.
+fn timeout(
+    o: Options,
+    flag: &str,
+    file: Option<u32>,
+    default: std::time::Duration,
+) -> Result<u32, String> {
+    let ms = o.value_or(flag, file, default.as_millis() as u32)?;
     let max = crate::coordinator::MAX_TIMEOUT_MS;
     if !(1..=max).contains(&ms) {
         return Err(format!("--{flag} must be 1 to {max}, got {ms}"));
@@ -138,6 +157,26 @@ fn search_message_bytes(mib: Option<usize>, max_message_bytes: usize) -> Result<
     Ok(bytes)
 }
 
+/// Both times of the listeners' keepalive. Zero is refused: it would close
+/// every connection, or ping without a pause.
+fn resolve_keepalive(o: Options, file: &FileConfig) -> Result<Keepalive, String> {
+    let positive = |flag: &str, file: Option<u32>, default: u32| {
+        positive_u32(flag, o.value_or(flag, file, default)?, "milliseconds")
+    };
+    Ok(Keepalive::from_millis(
+        positive(
+            "http2-keepalive-ms",
+            file.http2_keepalive_ms,
+            DEFAULT_KEEPALIVE_MS,
+        )?,
+        positive(
+            "http2-keepalive-timeout-ms",
+            file.http2_keepalive_timeout_ms,
+            DEFAULT_KEEPALIVE_TIMEOUT_MS,
+        )?,
+    ))
+}
+
 pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Result<Limits, String> {
     let max_message_bytes = match o.value::<usize>("max-message-mib", file.max_message_mib)? {
         Some(mib) => mib
@@ -166,10 +205,21 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
         Some(mib) => mib_to_bytes("max-rerank-mib", mib)?,
         None => crate::coordinator::DEFAULT_MAX_RERANK_BYTES,
     };
+    let stream_backlog = match o.value("stream-backlog-mib", file.stream_backlog_mib)? {
+        Some(mib) => mib_to_bytes("stream-backlog-mib", mib)?,
+        None => DEFAULT_STREAM_BACKLOG_BYTES,
+    };
+    let result_memory = match o.value("result-memory-mib", file.result_memory_mib)? {
+        Some(mib) => mib_to_bytes("result-memory-mib", mib)?,
+        None => crate::coordinator::DEFAULT_RESULT_MEMORY_BYTES,
+    };
     Ok(Limits {
         max_message_bytes,
         max_search_message_bytes,
         max_concurrent_streams,
+        stream_backlog: StreamBacklog::new(stream_backlog),
+        result_memory: ResultMemory::new(result_memory),
+        keepalive: resolve_keepalive(o, file)?,
         max_k,
         signal_batch,
         max_rerank_bytes,
@@ -181,8 +231,21 @@ pub(super) fn resolve_limits(o: Options, file: &FileConfig, dim: usize) -> Resul
 
 pub(super) fn resolve_stream(o: Options, file: &FileConfig) -> Stream {
     Stream {
-        stream_search: o.switch_or_bare("stream-search", file.stream_search, false),
+        stream_search: o.switch_or_bare(
+            "stream-search",
+            file.stream_search,
+            crate::coordinator::STREAM_SEARCH_BY_DEFAULT,
+        ),
+        stream_hnsw: o.switch_or_bare(
+            "stream-hnsw",
+            file.stream_hnsw,
+            crate::coordinator::STREAM_HNSW_BY_DEFAULT,
+        ),
         relay: o.switch_or_bare("relay", file.relay, false),
-        bm25_stream: o.switch_or_bare("bm25-stream", file.bm25_stream, true),
+        bm25_stream: o.switch_or_bare(
+            "bm25-stream",
+            file.bm25_stream,
+            crate::coordinator::BM25_STREAM_BY_DEFAULT,
+        ),
     }
 }

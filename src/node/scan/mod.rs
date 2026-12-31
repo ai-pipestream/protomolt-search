@@ -3,9 +3,11 @@
 use crate::node::*;
 
 mod batch;
+mod packed;
 mod window;
 
 pub(in crate::node) use batch::run_scan_batch;
+pub(in crate::node) use packed::drop_rows_under;
 pub use window::{
     observe_scan, scan_rate, ScanRate, ScanWindow, SCAN_WINDOW_MIN_SAMPLES, SCAN_WINDOW_MS,
     SCAN_WINDOW_SAMPLES,
@@ -34,19 +36,17 @@ pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
         fp32_logical_bytes: stats.fp32_logical_bytes,
         fp32_pages_touched: stats.fp32_pages_touched,
         fp32_tasks: stats.fp32_tasks,
+        without_vectors: stats.without_vectors,
     }
 }
 
 /// Raise a floor cell (f32 bits) to `floor` if that is higher. Monotone
 /// under any interleaving of the gRPC and UDP lanes; NaN is ignored.
-// fetch_update is deprecated in favor of try_update from Rust 1.99, but the
-// Pi binaries are built on 1.97, which lacks try_update.
-#[allow(deprecated)]
 pub(in crate::node) fn raise_floor_cell(cell: &std::sync::atomic::AtomicU32, floor: f32) {
     if floor.is_nan() {
         return;
     }
-    let _ = cell.fetch_update(
+    let _ = cell.try_update(
         std::sync::atomic::Ordering::AcqRel,
         std::sync::atomic::Ordering::Acquire,
         |cur| (floor > f32::from_bits(cur)).then(|| floor.to_bits()),
@@ -175,6 +175,8 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) vector_field: String,
     pub(in crate::node) embedding_model: String,
     pub(in crate::node) read_context: Option<crate::pb::VectorReadContext>,
+    /// The version of the rows to read, and the shard's first row id.
+    pub(in crate::node) as_of: (Option<crate::pb::RowsAsOf>, u64),
     pub(in crate::node) ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
     pub(in crate::node) vector: Vec<f32>,
     pub(in crate::node) k: usize,
@@ -218,7 +220,7 @@ pub(in crate::node) struct ScanJob {
 /// under heavy load freed slots pick up to [`MAX_COALESCE`] waiting
 /// queries and score them in one pass over the packed codes.
 async fn scan_scheduler(
-    state: Arc<std::sync::RwLock<ShardState>>,
+    state: Arc<SharedShard>,
     chunk_blocks: usize,
     knobs: Arc<crate::diagnostics::Knobs>,
     parallel: usize,
@@ -283,6 +285,9 @@ impl NodeServiceImpl {
             return None;
         }
         Some(tokio::spawn(async move {
+            // The socket of a lane that ended before can still be with a child.
+            #[cfg(any(test, feature = "fork-guard"))]
+            drop(crate::test_support::lock_handoff());
             let socket = match tokio::net::UdpSocket::bind(addr).await {
                 Ok(socket) => socket,
                 Err(e) => {

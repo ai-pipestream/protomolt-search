@@ -1,6 +1,7 @@
 //! Coordinator construction and configuration methods.
 
 mod knobs;
+mod query_text;
 
 use super::*;
 
@@ -37,40 +38,45 @@ impl CoordinatorServiceImpl {
             limits: FanoutLimits::default(),
             allow_partial_results: false,
             request_scope: None,
+            outside_a_request: Default::default(),
             health: Arc::new(health_ledger::HealthLedger::default()),
-            stream_search: false,
-            bm25_stream: false,
-            knobs: Arc::new(crate::diagnostics::Knobs::coordinator(
-                "coordinator",
-                crate::diagnostics::CoordinatorKnobValues {
-                    max_k: DEFAULT_MAX_K,
-                    hedge_delay_ms: 0,
-                    shard_pruning: true,
-                    signal_batch: DEFAULT_SIGNAL_BATCH,
-                },
-                Vec::new(),
-            )),
+            stream_search: STREAM_SEARCH_BY_DEFAULT,
+            stream_hnsw: STREAM_HNSW_BY_DEFAULT,
+            bm25_stream: BM25_STREAM_BY_DEFAULT,
+            knobs: knobs::defaults(),
             max_rerank_bytes: DEFAULT_MAX_RERANK_BYTES,
+            result_memory: Default::default(),
             links: Arc::new(Mutex::new(HashMap::new())),
             allow_network: true,
             floor_socket: Arc::new(std::sync::OnceLock::new()),
             floor_targets: Arc::new(Mutex::new(HashMap::new())),
             shard_vector_rows: Arc::new(Mutex::new(HashMap::new())),
             stats_cache,
+            ruled_out: None,
+            unheard: None,
+            prefix_lookups: Default::default(),
+            asks_every_shard: false,
+            late_versions: Default::default(),
             document_visibility: None,
             field_permissions: None,
             query_read_versions: None,
+            reads_at_pin: false,
+            scans_under_claims: false,
+            backends_at_pin: None,
             vector_read_field: None,
             vector_read_model: None,
             #[cfg(feature = "net")]
             clustered_vectors: None,
             clustered_vector_field: String::new(),
+            #[cfg(feature = "net")]
+            clustered_built_from: Default::default(),
             clustered_embedding: None,
             dense_quality_profile: None,
             synonyms: None,
             dense_execution_policy: Default::default(),
             topology_generation: 0,
             hash_ranges: Vec::new(),
+            slot_offsets: Vec::new(),
             placement_codes: Vec::new(),
             placement: None,
             derived: None,
@@ -87,12 +93,13 @@ impl CoordinatorServiceImpl {
             spellchecker: None,
             field_spellcheckers: None,
             one_pass_query: None,
+            query_clock: Arc::new(std::time::SystemTime::now),
             rerank_spec: None,
         }
     }
 
     /// A coordinator over nodes living in this process, reached through
-    /// [`crate::link::NodeLink::Local`]: no network fallback, no UDP lane.
+    /// [`crate::link::NodeLink::local`]: no network fallback, no UDP lane.
     pub fn with_local_nodes(nodes: Vec<Arc<crate::node::NodeServiceImpl>>) -> Self {
         let node_addrs: Vec<String> = (0..nodes.len())
             .map(|shard| format!("in-process://shard-{shard}"))
@@ -117,12 +124,24 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Serve plain vector `Search` over the streaming protocol: shards
-    /// emit above the relayed floor and this coordinator holds the only
-    /// top-k. Results are identical to the default fan-out; the modes
-    /// differ in where pruning happens, not in what they return.
+    /// Serve single dense leaves over the streaming protocol: shards emit
+    /// above the relayed floor and this coordinator holds the only top-k.
+    /// Results are identical to the unary fan-out; the modes differ in where
+    /// pruning happens, not in what they return. A plan that needs a
+    /// unary-only technique still runs unary and says why
+    /// (`DenseExecutionOutcome.unary_reason`). On unless turned off here, as in
+    /// the serving binary (`--stream-search`).
     pub fn with_stream_search(mut self, on: bool) -> Self {
         self.stream_search = on;
+        self
+    }
+
+    /// Whether `with_stream_search` covers searches that walk an HNSW graph.
+    /// Off, they get one answer per shard and say why
+    /// (`DENSE_UNARY_REASON_HNSW_WALK`). The builder, the serving binary and
+    /// the embedded engine all start from [`STREAM_HNSW_BY_DEFAULT`].
+    pub fn with_stream_hnsw(mut self, on: bool) -> Self {
+        self.stream_hnsw = on;
         self
     }
 
@@ -187,6 +206,14 @@ impl CoordinatorServiceImpl {
         self
     }
 
+    /// Draw on `memory` for the document identities and texts that streamed
+    /// searches hold. The coordinators of one process share one.
+    pub fn with_result_memory(mut self, memory: ResultMemory) -> Self {
+        self.result_memory = memory;
+        self.refresh_fixed_knobs();
+        self
+    }
+
     /// Resolve a request's `k` against the configured cap. Proto3 makes
     /// an omitted field 0, so 0 selects `max_k` (the documented sentinel
     /// idiom here, like `rbo_p`); anything above the cap is refused with
@@ -201,6 +228,11 @@ impl CoordinatorServiceImpl {
         self.analysis_addr = analysis_addr;
         self.bm25_params = params;
         self
+    }
+
+    /// Whether this coordinator has a backend to analyze query text with.
+    pub(crate) fn has_analysis_backend(&self) -> bool {
+        self.analysis_addr.is_some()
     }
 
     /// Attach the same immutable phrase vocabulary used by every shard.
@@ -252,13 +284,19 @@ impl CoordinatorServiceImpl {
     /// shard of this coordinator sees a clustered read, so the coordinator
     /// itself refuses a read whose `embedding_model` is missing or differs,
     /// as a node does for its own vectors.
+    ///
+    /// `built_from` is what the collection was built from. A shard it does
+    /// not name, or that holds other rows by now, is left out of every read
+    /// of the collection.
     pub fn with_clustered_turbovec(
         mut self,
         backend: ClusteredTurboVecBackend,
         vector_field: &str,
         embedding: crate::pb::VectorEmbedding,
+        built_from: crate::pb::BackendRows,
     ) -> Self {
         self.clustered_vectors = Some(backend);
+        self.clustered_built_from = Arc::new(built_from);
         self.clustered_vector_field = vector_field.to_string();
         self.clustered_embedding = Some(embedding);
         self
@@ -316,17 +354,6 @@ impl CoordinatorServiceImpl {
         self
     }
 
-    /// Install a one-pass `AnalyzeQuery` planner and target NLP column mapping
-    /// for structured filter binding and query synonyms.
-    pub fn with_one_pass_query(
-        mut self,
-        analyzer: turbo_client::OnePassQueryAnalyzer,
-        columns: crate::turbo_bridge::NlpColumnSpec,
-    ) -> Self {
-        self.one_pass_query = Some(Arc::new((analyzer, columns)));
-        self
-    }
-
     /// Install a Stage-2 calibrated `RerankAndHighlight` policy applied to dense
     /// and hybrid shortlists.
     pub fn with_rerank_spec(mut self, spec: crate::turbo_bridge::rerank::RerankSpec) -> Self {
@@ -336,15 +363,6 @@ impl CoordinatorServiceImpl {
 
     pub(crate) fn rerank_spec(&self) -> Option<&crate::turbo_bridge::rerank::RerankSpec> {
         self.rerank_spec.as_deref()
-    }
-
-    pub(crate) fn one_pass_query(
-        &self,
-    ) -> Option<&(
-        turbo_client::OnePassQueryAnalyzer,
-        crate::turbo_bridge::NlpColumnSpec,
-    )> {
-        self.one_pass_query.as_deref()
     }
 
     pub fn with_dense_quality_profile(

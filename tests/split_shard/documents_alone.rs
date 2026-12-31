@@ -69,6 +69,7 @@ async fn a_shard_of_documents_alone_splits_with_its_calibration_and_without() {
         let control = control_for(&dir, "", &coordinator).await;
         let served = ServedShard::configured("s0", node, addr.clone(), Some((0, u64::MAX)));
         let agent = NodeAgent::new(agent_config(&dir, &control, &addr), vec![served]);
+        crate::common::fixed_disk(&agent);
         agent.register().await.unwrap();
         assert_eq!(agent.report_all().await.unwrap(), 1);
         reconcile(&control).await;

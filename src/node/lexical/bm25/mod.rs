@@ -1,7 +1,10 @@
 //! BM25 term/phrase queries, rescoring, highlighting, and dictionary scans.
 
+use super::{leg_field_index, leg_field_name, leg_phrase_gate};
+use crate::bm25_start::Bm25Start;
 use crate::node::*;
 
+mod columns;
 mod dictionary;
 mod explain;
 mod flat;
@@ -16,12 +19,16 @@ use fused_fields::{FusedFields, FusedPhrase};
 pub(in crate::node) use snippets::{cut_snippets, highlight_plan};
 
 /// Identify the score space, excluding delivery, filters, projections, and epoch claims.
-pub(in crate::node) fn bm25_scoring_fingerprint(req: &Bm25QueryRequest) -> String {
-    let mut canonical = req.clone();
+pub(in crate::node) fn bm25_scoring_fingerprint(start: &Bm25Start) -> String {
+    let mut canonical = start.query().clone();
     canonical.k = 0;
     canonical.min_score = 0.0;
     canonical.expected_stats_epoch = 0;
     canonical.expected_stats_incarnation.clear();
+    canonical.as_of = None;
+    canonical.left_out.clear();
+    canonical.allow_partial_results = false;
+    canonical.caller_timeout_ms = None;
     canonical.facet_fields.clear();
     canonical.map_facet_fields.clear();
     canonical.range_facet_fields.clear();
@@ -30,7 +37,25 @@ pub(in crate::node) fn bm25_scoring_fingerprint(req: &Bm25QueryRequest) -> Strin
     canonical.stats_fields.clear();
     canonical.cardinality_fields.clear();
     canonical.projections.clear();
-    turbo_sha256::sha256(&prost::Message::encode_to_vec(&canonical)).to_hex()
+    let encoded = match start {
+        Bm25Start::Query(_) => prost::Message::encode_to_vec(&canonical),
+        Bm25Start::Phrase(_, phrase) => {
+            prost::Message::encode_to_vec(&crate::pb::Bm25PhraseQueryRequest {
+                query: Some(canonical),
+                ..phrase.as_ref().clone()
+            })
+        }
+    };
+    turbo_sha256::sha256(&encoded).to_hex()
+}
+
+fn check_min_score(req: &Bm25QueryRequest) -> Result<(), Status> {
+    if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
+        return Err(Status::invalid_argument(
+            "min_score must be finite (NaN and -inf are not valid floors)",
+        ));
+    }
+    Ok(())
 }
 
 /// Validate BM25 parameters required for sound bounds; zero selects the default.
@@ -71,9 +96,33 @@ impl NodeServiceImpl {
         &self,
         request: crate::pb::Bm25PhraseQueryRequest,
     ) -> Result<Bm25QueryResponse, Status> {
-        let req = request
-            .query
-            .ok_or_else(|| Status::invalid_argument("phrase query is missing its BM25 query"))?;
+        self.run_bm25_start(Bm25Start::phrase(request)?, None, None)
+    }
+
+    /// Run the scan a stream was opened with, or a unary request as one.
+    pub(in crate::node) fn run_bm25_start(
+        &self,
+        start: Bm25Start,
+        live: Option<bm25::LiveFloorHook>,
+        candidate: Option<bm25::CandidateHook>,
+    ) -> Result<Bm25QueryResponse, Status> {
+        match start {
+            Bm25Start::Query(req) => self.run_bm25_query_live(req, live, candidate),
+            Bm25Start::Phrase(req, phrase) => {
+                self.run_bm25_phrase_live(&req, &phrase, live, candidate)
+            }
+        }
+    }
+
+    /// Score a query whose `phrase_leg` counts only its strongest concept.
+    fn run_bm25_phrase_live(
+        &self,
+        req: &Bm25QueryRequest,
+        request: &crate::pb::Bm25PhraseQueryRequest,
+        live: Option<bm25::LiveFloorHook>,
+        candidate: Option<bm25::CandidateHook>,
+    ) -> Result<Bm25QueryResponse, Status> {
+        check_min_score(req)?;
         let phrase_leg = request.phrase_leg as usize;
         let Some(leg) = req.fields.get(phrase_leg) else {
             return Err(Status::invalid_argument(format!(
@@ -114,10 +163,10 @@ impl NodeServiceImpl {
             )));
         }
         self.bm25_query_fused(
-            &req,
+            req,
             Some((phrase_leg, &request.phrase_term_weights)),
-            None,
-            None,
+            live,
+            candidate,
         )
     }
 
@@ -128,18 +177,8 @@ impl NodeServiceImpl {
         live: Option<bm25::LiveFloorHook>,
         candidate: Option<bm25::CandidateHook>,
     ) -> Result<Bm25QueryResponse, Status> {
-        if req.min_score.is_nan() || req.min_score == f32::NEG_INFINITY {
-            return Err(Status::invalid_argument(
-                "min_score must be finite (NaN and -inf are not valid floors)",
-            ));
-        }
+        check_min_score(&req)?;
         if !req.fields.is_empty() {
-            if !req.score_stages.is_empty() {
-                return Err(Status::invalid_argument(
-                    "score stages are not yet supported on the fused multi-field route; \
-                     drop `fields` to use the flat route, or drop `score_stages`",
-                ));
-            }
             return self.bm25_query_fused(&req, None, live, candidate);
         }
         FlatRun::new(self, &req)?.execute(live, candidate)
@@ -159,8 +198,12 @@ impl NodeServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let offset = self.config.slot_offset;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
-        guard.check_query_analysis("body", req.analysis_fingerprint)?;
+        let (rows, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
+        guard.check_query_analysis(leg_field_name(&req.field), req.analysis_fingerprint)?;
         let (_, visibility_columns_known) = filter_known_flags(
             guard.bm25.as_ref(),
             &[],
@@ -169,13 +212,15 @@ impl NodeServiceImpl {
                 .and_then(|view| view.filter.as_ref()),
         );
         let (hits, stage_columns_known) = match guard.bm25.as_ref() {
-            Some(store) => rescore_store(&guard, store, &req, params, &stage_specs, offset)?,
+            Some(store) => {
+                rescore_store((&guard, &rows), store, &req, params, &stage_specs, offset)?
+            }
             None => (Vec::new(), vec![false; stage_specs.len()]),
         };
         Ok(Bm25RescoreResponse {
             hits,
             stage_columns_known,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -186,7 +231,7 @@ impl NodeServiceImpl {
 /// Score a rescore request's visible candidates on this shard, returning
 /// the hits and which score-stage columns the shard knows.
 fn rescore_store(
-    guard: &ShardState,
+    (guard, rows): (&ShardState, &RowsRead),
     store: &Bm25Shard,
     req: &Bm25RescoreRequest,
     params: Bm25Params,
@@ -199,17 +244,23 @@ fn rescore_store(
         dfs: req.global_doc_frequencies.clone(),
     };
     // Route global ids to this shard's local range.
-    let local: Vec<u32> = guard
+    let mut local: Vec<u32> = guard
         .visible_candidate_slots(
+            rows,
             req.visibility.as_ref(),
             &req.candidate_ids,
             offset,
-            store.next_doc_id() as usize,
+            rows.documents(guard),
         )?
         .into_iter()
         .map(|slot| slot as u32)
         .collect();
-    let index = store.as_index();
+    let view = store.field_view(leg_field_index(store, &req.field)?);
+    let index = view.as_ref();
+    if let Some(phrase) = &req.phrase {
+        let gate = leg_phrase_gate(index, &req.field, &req.terms, phrase)?;
+        local.retain(|&slot| gate.passes(slot));
+    }
     let chain = store.resolve_chain(stage_specs);
     let stage_columns_known = chain
         .stages
@@ -300,4 +351,28 @@ struct FlatView<'a> {
     index: &'a dyn Bm25Index,
     filter: Option<&'a crate::filter::DocFilter<'a>>,
     projections: &'a [crate::values::ResolvedValue],
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two relays of which one lost a child are told different things, and their
+    /// scores are of one space.
+    #[test]
+    fn what_a_parent_says_of_lost_nodes_is_no_part_of_the_score_space() {
+        let query = |terms: &str| Bm25QueryRequest {
+            terms: vec![terms.to_string()],
+            ..Default::default()
+        };
+        let told = Bm25QueryRequest {
+            left_out: vec!["http://gone".to_string()],
+            allow_partial_results: true,
+            caller_timeout_ms: Some(5),
+            ..query("a")
+        };
+        let of = |query| bm25_scoring_fingerprint(&Bm25Start::Query(query));
+        assert_eq!(of(told), of(query("a")));
+        assert_ne!(of(query("a")), of(query("b")));
+    }
 }

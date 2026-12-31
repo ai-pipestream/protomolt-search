@@ -127,13 +127,14 @@ impl NodeAgent {
         let built = self
             .build_split_images(&split.state, &split.source, &work)
             .await?;
-        let cutoff = *built
+        let cutoff = built
             .source_cutoffs
             .first()
+            .cloned()
             .ok_or_else(|| "the split reported no source cutoff".to_string())?;
         // The log can name a calibration that the source has lost to a restart.
         // A child scores as its source does, so it starts without one then.
-        let source = super::node_health(&split.source.addr).await?;
+        let source = super::node_health(&split.source.addr, self.keepalive()).await?;
         if source.scoring_fingerprint.is_empty() {
             for image in &built.images.children {
                 image.remove_empty_vector_image()?;
@@ -149,8 +150,10 @@ impl NodeAgent {
             source: split.source.addr.clone(),
             source_hash_lo: split.action.hash_lo,
             source_hash_hi: split.action.hash_hi,
+            source_slot_offset: Some(split.source.node.shard_identity().slot_offset),
             source_wal_generation: cutoff.generation,
             source_clock: cutoff.high_watermark,
+            source_log_id: cutoff.log_id,
             old_topology_generation: topology,
             new_topology_generation: topology.saturating_add(1),
             children: live_children,
@@ -179,7 +182,11 @@ impl NodeAgent {
             .iter()
             .map(|child| child.slot_offset)
             .collect();
-        let generation = crate::reshard::resolve_gen(&crate::wal::wal_dir(&source.index))?;
+        let node = source.node.clone();
+        let generation = tokio::task::spawn_blocking(move || node.settle_log_for_copy())
+            .await
+            .map_err(|e| format!("settle the source log: {e}"))?
+            .map_err(|status| format!("settle the source log: {}", status.message()))?;
         let template = &self.inner.config.template;
         let analysis_addr = template.analysis_addr.clone().ok_or_else(|| {
             "the node has no analysis backend; a split rebuilds the children's postings".to_string()

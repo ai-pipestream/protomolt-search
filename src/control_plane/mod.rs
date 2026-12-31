@@ -9,12 +9,20 @@
 
 mod actions;
 mod balance;
+mod clock;
+mod grants;
+mod log_position;
+#[cfg(feature = "net")]
+pub(crate) use self::log_position::{are_of_one_shard, has_all_of};
 mod membership;
+mod moves;
+mod other_rows;
 #[cfg(test)]
 mod ownership_tests;
 #[cfg(test)]
 mod persistence_tests;
 mod plan;
+mod promotion;
 mod reconcile;
 mod replaced;
 mod service;
@@ -43,7 +51,8 @@ use tonic::{Request, Status};
 use crate::coordinator::TopologyRoute;
 use crate::file_lock::ExclusiveLock;
 
-use self::state::{StoredRoute, StoredState, StoredTopology};
+use self::clock::Clock;
+use self::state::{StoredNodeState, StoredRoute, StoredState, StoredTopology, LONGEST_LEASE_MS};
 use self::state_write::{StateWriter, UNCERTAIN_CONTROL_STATE};
 
 #[derive(Debug, Clone)]
@@ -81,6 +90,7 @@ pub struct DurableControlPlane {
     // acquiring that same lock, so a queued operation cannot miss the failure.
     persistence_uncertain: Arc<AtomicBool>,
     writer: StateWriter,
+    clock: Arc<Clock>,
     // Every clone holds the same lock through its lifetime, and a state write
     // borrows its clone until the write is synced or has failed. So the lock
     // is released after the last write of the last clone.
@@ -88,6 +98,20 @@ pub struct DurableControlPlane {
 }
 
 impl DurableControlPlane {
+    /// The stored state as a backup holds it, for a test of a restore.
+    #[cfg(test)]
+    pub(crate) fn backup(&self) -> String {
+        let state = self.state.lock().expect("control state lock");
+        serde_json::to_string(&*state).expect("encode the control state")
+    }
+
+    /// Replace the stored state with `backup`, as a restore of the service does.
+    #[cfg(test)]
+    pub(crate) fn restore(&self, backup: &str) {
+        let restored = serde_json::from_str(backup).expect("decode the control state");
+        *self.state.lock().expect("control state lock") = restored;
+    }
+
     pub fn open(path: impl Into<PathBuf>, policy: ControlPolicy) -> Result<Self, String> {
         Self::open_state(path.into(), policy, true)
     }
@@ -105,10 +129,11 @@ impl DurableControlPlane {
         allow_create: bool,
     ) -> Result<Self, String> {
         let (path, ownership_lock) = storage::acquire(&path, allow_create)?;
-        let state = match storage::read(&path) {
+        let clock = Arc::new(Clock::begin());
+        let mut state = match storage::read(&path) {
             Ok(bytes) => {
                 let state: StoredState = serde_json::from_slice(&bytes)
-                    .map_err(|error| format!("parse control state {}: {error}", path.display()))?;
+                    .map_err(|error| state::parse_error(&path, &bytes, &error))?;
                 if state.format != 1 {
                     return Err(format!(
                         "control state {} has format {}, expected 1",
@@ -119,7 +144,10 @@ impl DurableControlPlane {
                 state
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound && allow_create => {
-                StoredState::default()
+                StoredState {
+                    state_id: state::new_state_id()?,
+                    ..StoredState::default()
+                }
             }
             Err(error) => {
                 return Err(format!(
@@ -128,12 +156,25 @@ impl DurableControlPlane {
                 ))
             }
         };
+        if state.state_id.is_empty() {
+            return Err(state::without_id(&path));
+        }
+        // The time of day says nothing of how long the plane was away. The nodes can
+        // go by their last leases, which began before this.
+        for node in state.nodes.values_mut() {
+            node.expires_unix_ms = match node.state {
+                // It ended before this, also where the clock has gone back since.
+                StoredNodeState::Expired => node.expires_unix_ms.min(clock.now_ms()),
+                _ => clock.now_ms() + node.lease_ms,
+            };
+        }
         let this = Self {
             state: Arc::new(Mutex::new(state)),
             path: Some(path),
             policy,
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
+            clock,
             _ownership_lock: Some(ownership_lock),
         };
         this.persist()?;
@@ -141,14 +182,36 @@ impl DurableControlPlane {
     }
 
     pub fn in_memory(policy: ControlPolicy) -> Self {
+        let clock = Arc::new(Clock::begin());
         Self {
-            state: Arc::new(Mutex::new(StoredState::default())),
+            state: Arc::new(Mutex::new(StoredState {
+                state_id: state::new_state_id().expect("draw a control state id"),
+                ..StoredState::default()
+            })),
             path: None,
             policy,
             persistence_uncertain: Arc::new(AtomicBool::new(false)),
             writer: StateWriter::default(),
+            clock,
             _ownership_lock: None,
         }
+    }
+
+    /// The time by which leases end.
+    pub(super) fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    /// No lease of this plane ends because the test's host is slow.
+    #[cfg(test)]
+    pub(crate) fn with_a_still_clock(mut self) -> Self {
+        self.clock = Arc::new(self.clock.stopped());
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn let_pass(&self, ms: u64) {
+        self.clock.let_pass(ms);
     }
 
     /// Bind this plane to a collection. State written before
@@ -208,6 +271,7 @@ impl DurableControlPlane {
                     replica: route.replica.clone(),
                     hash_lo,
                     hash_hi,
+                    slot_offset: route.slot_offset,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -277,10 +341,10 @@ impl DurableControlPlane {
         } else {
             requested
         };
-        if !(1_000..=300_000).contains(&duration) {
-            return Err(Status::invalid_argument(
-                "lease_ms must be between 1000 and 300000",
-            ));
+        if !(1_000..=LONGEST_LEASE_MS).contains(&duration) {
+            return Err(Status::invalid_argument(format!(
+                "lease_ms must be between 1000 and {LONGEST_LEASE_MS}"
+            )));
         }
         Ok(duration)
     }

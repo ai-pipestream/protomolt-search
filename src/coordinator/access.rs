@@ -1,6 +1,8 @@
 //! Request admission, topology checks, and node client access.
 
 use super::*;
+use crate::rows_coming_back::OutsideARequest::{PassedOn, PassedOnBesideAScope, Unheard};
+use crate::rows_coming_back::{Listener, OutsideARequest, ToldByChildren};
 
 /// A request that reads vectors names the field it reads and the embedding
 /// model its query vector came from.
@@ -208,10 +210,14 @@ impl CoordinatorServiceImpl {
         Ok(())
     }
 
+    /// What every shard a vector scan asks must admit before its rows count.
+    /// `mask` leaves shards out of a scan that only checks versions.
     pub(super) fn vector_read_barrier(
         &self,
+        mask: Option<&crate::placement::ShardMask>,
     ) -> Result<Option<Arc<crate::vector_read::VectorReadBarrier>>, Status> {
-        if !self.scoped_vector_scan() {
+        let scoped = self.scoped_vector_scan();
+        if !scoped && !self.scans_under_claims {
             return Ok(None);
         }
         let claims = self
@@ -221,14 +227,21 @@ impl CoordinatorServiceImpl {
             .ok_or_else(|| {
                 Status::failed_precondition("vector scans require an admitted physical read set")
             })?;
+        let skipped = |shard: usize| mask.is_some_and(|mask| mask.skipped[shard]);
+        let claims: Vec<_> = claims
+            .iter()
+            .enumerate()
+            .map(|(shard, claim)| (!self.shard_lost(shard) && !skipped(shard)).then_some(*claim))
+            .collect();
+        if !scoped && claims.iter().all(Option::is_none) {
+            // No shard is scanned, so none has a version to check.
+            return Ok(None);
+        }
+        let field = scoped.then(|| self.vector_field()).transpose()?;
         crate::vector_read::VectorReadBarrier::new(
-            self.vector_field()?.to_string(),
+            field.map(str::to_string),
             self.document_visibility.clone(),
-            claims
-                .iter()
-                .enumerate()
-                .map(|(shard, claim)| (!self.shard_lost(shard)).then_some(*claim))
-                .collect(),
+            claims,
         )
         .map(Some)
     }
@@ -383,11 +396,14 @@ impl CoordinatorServiceImpl {
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
         let endpoint = crate::security::apply_client_tls(endpoint, tls)
             .map_err(Status::failed_precondition)?;
-        Ok(endpoint.connect_lazy())
+        let limit = crate::http2::Keepalive::default().timeout;
+        Ok(crate::http2::watching(endpoint, limit))
     }
 
     /// The link to a node: the cached one (a local node, or a channel
-    /// dialed before), else a new channel when the network is allowed.
+    /// dialed before), else a new channel when the network is allowed. What
+    /// the shard says of rows it lacks goes to the request this clone serves,
+    /// or where [`crate::rows_coming_back::OutsideARequest`] says.
     pub(crate) fn node_client(&self, addr: &str) -> Result<crate::link::NodeLink, Status> {
         if self
             .request_scope
@@ -398,6 +414,53 @@ impl CoordinatorServiceImpl {
                 "{addr} stopped answering earlier in this request and is not asked again"
             )));
         }
+        let link = self.link_to(addr)?;
+        Ok(link.with_listener(self.listener_at(addr)))
+    }
+
+    /// Who hears the shard served at `addr`, when somebody does.
+    fn listener_at(&self, addr: &str) -> Option<Listener> {
+        if self.request_scope.is_none() && matches!(self.outside_a_request, Unheard) {
+            return None;
+        }
+        let primary = self.node_addrs.iter().position(|node| node == addr);
+        let shard = primary.or_else(|| {
+            let replica = |held: &Option<String>| held.as_deref() == Some(addr);
+            self.replica_addrs.iter().position(replica)
+        })?;
+        let beside = matches!(self.outside_a_request, PassedOnBesideAScope(_));
+        match &self.request_scope {
+            Some(scope) if !beside => Some(Listener::of_request(Arc::clone(scope), shard, addr)),
+            _ => Listener::outside(&self.outside_a_request, shard, addr),
+        }
+    }
+
+    /// A clone for a route outside a request whose answer cannot say that a
+    /// shard lacked rows: the route fails when one does.
+    pub(super) fn on_every_row(&self) -> Self {
+        let mut strict = self.clone();
+        strict.outside_a_request = OutsideARequest::Refused;
+        strict
+    }
+
+    /// The clone a relay serves one call of its parent on: `told` keeps what
+    /// the children say of rows they lack.
+    pub(crate) fn passing_on(mut self, told: Arc<ToldByChildren>) -> Self {
+        self.outside_a_request = PassedOn(told);
+        self.result_memory = self.result_memory.of_a_relay();
+        self
+    }
+
+    /// Of a clone that passes on what the children say: it still does so with a
+    /// request scope, which records the children it loses.
+    pub(crate) fn passing_on_beside_its_scope(mut self) -> Self {
+        if let PassedOn(told) = self.outside_a_request {
+            self.outside_a_request = PassedOnBesideAScope(told);
+        }
+        self
+    }
+
+    fn link_to(&self, addr: &str) -> Result<crate::link::NodeLink, Status> {
         #[cfg_attr(not(feature = "net"), allow(unused_mut))]
         let mut cache = self.links.lock().expect("node link cache mutex poisoned");
         if let Some(link) = cache.get(addr) {

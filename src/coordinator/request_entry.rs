@@ -18,6 +18,7 @@ macro_rules! asks_of {
                     allow_partial_results: request.allow_partial_results,
                     shard_timeout_ms: request.shard_timeout_ms,
                     query_timeout_ms: request.query_timeout_ms,
+                    without_query_timeout: false,
                     include_shard_stats: request.include_shard_stats,
                     has_cursor: has_cursor(request),
                 }
@@ -48,6 +49,13 @@ impl FanoutTerms {
             Some(scope) => scope.fanout_deadline(),
             None => tokio::time::Instant::now() + self.shard_timeout,
         }
+    }
+
+    /// How long a wait on a shard that starts now may last, in milliseconds, as
+    /// a relay is told of it.
+    pub(in crate::coordinator) fn wait_ms(&self) -> u32 {
+        let now = tokio::time::Instant::now();
+        as_timeout_ms(self.deadline().saturating_duration_since(now))
     }
 
     /// Whether the request may go on without the shard that returned
@@ -82,6 +90,13 @@ impl FanoutTerms {
     }
 }
 
+/// `wait` as a request states a time limit: one that is over is stated as the
+/// shortest there is.
+fn as_timeout_ms(wait: Duration) -> u32 {
+    let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
+    wait.as_millis().clamp(1, max) as u32
+}
+
 impl CoordinatorServiceImpl {
     /// The terms a fan-out of this request hands its workers.
     pub(in crate::coordinator) fn fanout_terms(&self) -> FanoutTerms {
@@ -100,6 +115,11 @@ impl CoordinatorServiceImpl {
         RequestPolicy::resolve(asks, self.limits, self.allow_partial_results, grpc_budget)
     }
 
+    fn new_scope(&self, policy: RequestPolicy) -> RequestScope {
+        let (primaries, ledger) = (self.node_addrs.clone(), Arc::clone(&self.health));
+        RequestScope::new(policy, primaries, ledger).beside(&self.replica_addrs)
+    }
+
     /// The clone a public request runs on, carrying its scope. `None` when
     /// this clone already serves a request: a route called from inside a
     /// request reports to that request's scope.
@@ -113,29 +133,22 @@ impl CoordinatorServiceImpl {
         }
         let policy = self.request_policy(asks, grpc_budget)?;
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         Ok(Some(scoped))
     }
 
     /// The clone a relay serves one call of its parent on. The relay's own
     /// shard timeout bounds each child; the parent says whether the relay
-    /// may answer without one.
-    pub(crate) fn relaying(&self, allow_partial: bool) -> Self {
-        let policy = RequestPolicy::relayed(allow_partial, self.limits.shard_timeout);
+    /// may answer without one, and perhaps how long it waits itself.
+    pub(crate) fn relaying(&self, allow_partial: bool, parent_waits: Option<Duration>) -> Self {
+        let shard_timeout = self.limits.shard_timeout;
+        let policy = RequestPolicy::relayed(allow_partial, shard_timeout, parent_waits);
         let mut scoped = self.clone();
-        scoped.request_scope = Some(Arc::new(RequestScope::new(
-            policy,
-            self.node_addrs.clone(),
-            Arc::clone(&self.health),
-        )));
+        scoped.request_scope = Some(Arc::new(self.new_scope(policy)));
         scoped
     }
 
-    fn entered(&self) -> Result<&Arc<RequestScope>, Status> {
+    pub(super) fn entered(&self) -> Result<&Arc<RequestScope>, Status> {
         self.request_scope
             .as_ref()
             .ok_or_else(|| Status::internal("a request ran outside its scope"))
@@ -160,15 +173,9 @@ impl CoordinatorServiceImpl {
         let Some(entered) = self.enter_request(asks, grpc_budget)? else {
             return Box::pin(body(self.clone())).await;
         };
-        let scope = Arc::clone(entered.entered()?);
-        let work = Box::pin(body(entered));
-        match tokio::time::timeout_at(scope.query_deadline(), work).await {
-            Ok(answer) => answer.map_err(crate::query_status::passed_on),
-            Err(_) => Err(Status::deadline_exceeded(format!(
-                "the query exceeded its {}ms timeout",
-                scope.budget().as_millis()
-            ))),
-        }
+        let until = entered.entered()?.query_deadline();
+        let work = Box::pin(body(entered.clone()));
+        entered.answer_by(until, work).await
     }
 
     /// What the shards of this request did. A request no shard answered
@@ -186,6 +193,27 @@ impl CoordinatorServiceImpl {
             Some(scope) => scope.require_an_answer(),
             None => Ok(()),
         }
+    }
+
+    /// Run `search` until every shard whose rows its answer took from the
+    /// clustered vector backend confirms them. A shard that does not is left
+    /// out of the next run, so losses run it again at most once per shard.
+    pub(super) async fn run_confirmed<T, Fut>(
+        &self,
+        search: impl Fn(Self) -> Fut,
+    ) -> Result<T, Status>
+    where
+        Fut: Future<Output = Result<T, Status>>,
+    {
+        #[cfg(feature = "net")]
+        loop {
+            let answer = self.knowing_every_column(&search).await?;
+            if self.backend_rows_confirmed().await? {
+                return Ok(answer);
+            }
+        }
+        #[cfg(not(feature = "net"))]
+        self.knowing_every_column(search).await
     }
 
     /// The outcome as this request's response states it: a caller under a
@@ -235,11 +263,10 @@ impl CoordinatorServiceImpl {
         ((now + left).as_micros().min(u128::from(u64::MAX)) as u64).max(1)
     }
 
-    /// The identity exchange's own time limit: what the shard timeout
-    /// leaves.
-    pub(in crate::coordinator) fn identity_timeout_ms(&self) -> u32 {
-        let max = u128::from(crate::query_status::MAX_TIMEOUT_MS);
-        self.fanout_timeout().as_millis().clamp(1, max) as u32
+    /// [`Self::fanout_timeout`] in milliseconds: the identity exchange's own
+    /// time limit, and what a relay is told of its caller's patience.
+    pub(crate) fn fanout_timeout_ms(&self) -> u32 {
+        as_timeout_ms(self.fanout_timeout())
     }
 
     /// How long a fan-out that starts now may wait for a shard.
@@ -302,6 +329,20 @@ impl CoordinatorServiceImpl {
         self.request_scope
             .as_ref()
             .is_some_and(|scope| scope.any_lost())
+    }
+
+    /// Whether `shard` said, in this request, that it is still bringing back
+    /// rows.
+    pub(in crate::coordinator) fn shard_lacks_rows(&self, shard: usize) -> bool {
+        self.request_scope
+            .as_ref()
+            .is_some_and(|scope| scope.lacks_rows(shard))
+    }
+
+    /// Whether any shard said so.
+    #[cfg(feature = "net")]
+    pub(in crate::coordinator) fn any_shard_lacks_rows(&self) -> bool {
+        (0..self.node_addrs.len()).any(|shard| self.shard_lacks_rows(shard))
     }
 
     /// Leave a failed shard out of the request when the request allows it:
@@ -414,6 +455,21 @@ impl CoordinatorServiceImpl {
     ) {
         if let Some(scope) = &self.request_scope {
             scope.failover(shard, stage, primary_error);
+        }
+    }
+
+    /// Report that a shard's replica answered before its primary.
+    pub(in crate::coordinator) fn shard_by_replica(&self, shard: usize, stage: QueryStage) {
+        if let Some(scope) = &self.request_scope {
+            scope.by_replica(shard, stage);
+        }
+    }
+
+    /// Report that nothing of a seed pass and of the vector pass under its cap
+    /// is in the answer.
+    pub(in crate::coordinator) fn seeded_passes_dropped(&self) {
+        if let Some(scope) = &self.request_scope {
+            scope.replicas_dropped(&[QueryStage::DenseSeed, QueryStage::Dense]);
         }
     }
 

@@ -110,6 +110,7 @@ enum Change {
     Superseded,
     SharedPublication,
     Uncertain,
+    HalfInstalled,
 }
 
 fn advance_live_catalog(fixture: &Fixture, change: Change) {
@@ -139,6 +140,10 @@ fn advance_live_catalog(fixture: &Fixture, change: Change) {
                 .catalog()
                 .commit_current(shard.snapshot().epoch() + 1)
                 .is_err());
+        }
+        Change::HalfInstalled => {
+            let mut held = fixture.node.state.write().unwrap();
+            held.half_installed = Some("no room".into());
         }
     }
 }
@@ -183,7 +188,9 @@ fn run_compaction(change: Change) {
             ))
             .map_err(|error| error.to_string())
     };
-    let result = fixture.node.build_and_cut_over(&pre, 256, &mut analyze);
+    let result = fixture
+        .node
+        .build_and_cut_over(&pre, 256, &mut analyze, &mut false);
     assert_eq!(calls, 2, "second pass replays the row after shadow open");
     verify_cutover(&fixture, &pre, change, result, before_cutover);
 }
@@ -217,8 +224,12 @@ fn verify_cutover(
                 ["seed document", "replayed tail"]
             );
         }
-        Change::Superseded | Change::SharedPublication | Change::Uncertain => {
-            assert_eq!(result.unwrap_err().code(), tonic::Code::Aborted);
+        _ => {
+            let refused = match change {
+                Change::HalfInstalled => tonic::Code::FailedPrecondition,
+                _ => tonic::Code::Aborted,
+            };
+            assert_eq!(result.unwrap_err().code(), refused);
             assert!(!marker_path(&pre.index_path).exists());
             assert!(!wal::gen_dir(&wal::wal_dir(&pre.index_path), 1).exists());
             assert_eq!(
@@ -310,6 +321,14 @@ async fn uncertain_serving_manifest_refuses_before_cutover_io() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unserved_shared_catalog_publication_refuses_before_cutover_io() {
     tokio::task::spawn_blocking(|| run_compaction(Change::SharedPublication))
+        .await
+        .unwrap();
+}
+
+/// The files are those of another image from the next start on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_installed_image_refuses_before_cutover_io() {
+    tokio::task::spawn_blocking(|| run_compaction(Change::HalfInstalled))
         .await
         .unwrap();
 }

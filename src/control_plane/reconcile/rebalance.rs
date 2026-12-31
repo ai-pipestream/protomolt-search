@@ -2,6 +2,7 @@
 
 use tonic::Status;
 
+use crate::control_plane::moves::REBALANCE;
 use crate::control_plane::state::{
     ActionSpec, StoredNode, StoredNodeState, StoredReplica, StoredRole, StoredState,
 };
@@ -23,6 +24,7 @@ impl DurableControlPlane {
             .replicas
             .values()
             .filter(|replica| replica.role == StoredRole::Primary && replica.ready)
+            .filter(|replica| !Self::shares_its_name(state, replica))
             .cloned()
             .collect();
         primaries.sort_by_key(|replica| replica.hash_lo);
@@ -40,9 +42,11 @@ impl DurableControlPlane {
                         || action.peer_shard_id == right.shard_id
                 })
             {
-                if let Some(target_generation) =
-                    left.generation.max(right.generation).checked_add(1)
-                {
+                let highest = |shard: &StoredReplica| {
+                    super::super::replaced::highest_generation(state, &shard.shard_id)
+                        .max(shard.generation)
+                };
+                if let Some(target_generation) = highest(left).max(highest(right)).checked_add(1) {
                     Self::push_action(
                         state,
                         left,
@@ -63,8 +67,8 @@ impl DurableControlPlane {
     }
 
     /// Rebalance one primary at a time when active-node disk utilization
-    /// differs by more than 15 percentage points. Copy first; the ready
-    /// report promotes the target and emits a drop action for the source.
+    /// differs by more than 15 percentage points. Copy first; the finished
+    /// copy becomes the primary, and the source's copy is removed.
     pub(super) fn queue_rebalance(state: &mut StoredState) -> Result<(), Status> {
         let Some((high, low)) = Self::utilization_extremes(state) else {
             return Ok(());
@@ -85,7 +89,7 @@ impl DurableControlPlane {
                 !state
                     .actions
                     .iter()
-                    .any(|action| action.shard_id == replica.shard_id)
+                    .any(|it| it.shard_id == replica.shard_id && Self::is_under_way(state, it))
             })
             .max_by_key(|replica| replica.bytes)
             .cloned();
@@ -99,7 +103,7 @@ impl DurableControlPlane {
                     peer_source_generation: 0,
                     target_node_id: low,
                     target_generation: candidate.generation,
-                    reason: "capacity rebalance",
+                    reason: REBALANCE,
                     child_slot_ranges: Vec::new(),
                 },
             )?;

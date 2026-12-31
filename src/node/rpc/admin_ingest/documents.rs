@@ -36,7 +36,7 @@ impl NodeServiceImpl {
     /// behind one that is a vector alone. The caller holds the single-writer
     /// ingest slot, so that row cannot move before the stream's first one
     /// applies.
-    fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
+    pub(in crate::node) fn require_document_tip(&self, claimed: u64) -> Result<(), Status> {
         let guard = read_shard(&self.state);
         let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
         let vectors = guard.index.as_ref().map_or(0, VectorIndex::len);
@@ -76,7 +76,7 @@ impl NodeServiceImpl {
         }
     }
 
-    async fn run_ingest_source<'a>(
+    pub(in crate::node) async fn run_ingest_source<'a>(
         &self,
         addr: &str,
         source: &mut IngestSource<'a>,
@@ -147,8 +147,9 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = self.write_unfenced(brings)?;
-            self.delete_documents_locked(&mut guard, &req.doc_ids, req.expected_wal_generation)
-                .map(Response::new)
+            let generation = req.expected_wal_generation;
+            let deleted = self.delete_documents_locked(&mut guard, &req.doc_ids, generation)?;
+            self.confirmed(brings, Response::new(deleted))
         })
         .await
     }
@@ -162,12 +163,12 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let _mutation = self.mutation_gate.read().await;
             let mut guard = self.write_unfenced(brings)?;
-            self.commit_replacements_locked(
+            let committed = self.commit_replacements_locked(
                 &mut guard,
                 &req.replacements,
                 req.expected_wal_generation,
-            )
-            .map(Response::new)
+            )?;
+            self.confirmed(brings, Response::new(committed))
         })
         .await
     }
@@ -210,6 +211,7 @@ impl NodeServiceImpl {
                 position: 0,
                 parents: 0,
                 rows: std::collections::VecDeque::new(),
+                queued: self.config.write_memory.receive(0),
                 original_source: crate::pb::ProtobufSource {
                     descriptor_set: bind.descriptor_set.clone(),
                     message_type: bind.message_type.clone(),
@@ -222,7 +224,7 @@ impl NodeServiceImpl {
             crate::metrics::add_ingested(added, added);
             let parents = match &source {
                 IngestSource::Mapped(mapped) => mapped.parents,
-                IngestSource::Plain { .. } | IngestSource::Prepared(_) => {
+                _ => {
                     unreachable!("this handler built a mapped source")
                 }
             };

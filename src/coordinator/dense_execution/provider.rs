@@ -79,12 +79,17 @@ impl DenseProviderFacts {
 
     /// Whether the provider exposes a configured approximate traversal.
     pub(super) fn configured_ann(&self) -> bool {
-        matches!(
-            self.quality,
-            crate::pb::VectorQualityContract::ConfiguredAnn
-                | crate::pb::VectorQualityContract::ProbabilisticBound
-        )
+        is_configured_ann(self.quality)
     }
+}
+
+/// Whether a quality contract is that of a configured approximate traversal.
+pub(in crate::coordinator) fn is_configured_ann(quality: crate::pb::VectorQualityContract) -> bool {
+    matches!(
+        quality,
+        crate::pb::VectorQualityContract::ConfiguredAnn
+            | crate::pb::VectorQualityContract::ProbabilisticBound
+    )
 }
 
 /// Per-shard descriptors folded into one fleet-wide agreement.
@@ -292,20 +297,19 @@ fn shard_quality_contract(
 impl CoordinatorServiceImpl {
     /// Read the vector backend of every shard the request still asks and
     /// fold them into one provider identity, refusing any disagreement
-    /// between shards.
-    pub(super) async fn shard_dense_facts(&self) -> Result<DenseProviderFacts, Status> {
-        let backends = self
-            .ask_shards(
-                crate::pb::QueryStage::Admission,
-                "dense execution preflight",
-                0..self.node_addrs.len(),
-                |_, mut client| async move {
-                    client
-                        .get_vector_backend(crate::pb::GetVectorBackendRequest {})
-                        .await
-                },
-            )
-            .await?;
+    /// between shards. With `replicas`, for a search whose replicas may
+    /// answer it, a replica answers for a primary that fails on its own.
+    pub(super) async fn shard_dense_facts(
+        &self,
+        replicas: bool,
+    ) -> Result<DenseProviderFacts, Status> {
+        let mut backends = Vec::with_capacity(self.node_addrs.len());
+        for read in self.dense_backends(replicas).await? {
+            let shard = read.shard;
+            if let Some(backend) = self.backend_answer(read)? {
+                backends.push((shard, backend));
+            }
+        }
         if backends.is_empty() {
             self.require_an_answer()?;
         }
@@ -331,10 +335,7 @@ impl CoordinatorServiceImpl {
                     "dense execution preflight found an unconfigured vector shard",
                 )
             })?;
-            self.shard_vector_rows
-                .lock()
-                .expect("shard vector row cache poisoned")
-                .insert(addr.clone(), backend.num_vectors);
+            self.note_vector_rows(shard, backend.num_vectors);
             let shard_quality = shard_quality_contract(&descriptor)?;
             fold.absorb(descriptor, shard_quality)?;
         }

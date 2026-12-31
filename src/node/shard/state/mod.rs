@@ -2,84 +2,18 @@
 
 use crate::node::*;
 
+mod as_of;
+mod parents;
 mod reads;
+mod rows_history;
+mod shared;
+pub(in crate::node) use self::as_of::{AsOf, RowsRead};
+pub(crate) use self::parents::{KeptParents, ParentMap};
 pub(in crate::node) use self::reads::VectorRead;
-
-/// Corpus shares after tombstones and the mandatory document view.
-pub(in crate::node) fn live_field_stats(
-    index: &dyn Bm25Index,
-    terms: &[String],
-    live_docs: &LiveDocs,
-    slots: u32,
-    visibility: Option<&crate::boolean_bits::Bits>,
-) -> (u64, Vec<u32>) {
-    if let Some(visibility) = visibility {
-        let admitted =
-            |slot: u32| !live_docs.is_deleted(slot as usize) && visibility.test(slot as usize);
-        let total_doc_length = (0..slots)
-            .filter(|slot| admitted(*slot))
-            .map(|slot| u64::from(index.doc_length(slot)))
-            .sum();
-        let dfs = terms
-            .iter()
-            .map(|term| {
-                let mut df = 0;
-                index.for_each_doc_tf(term, &mut |doc, _| {
-                    if admitted(doc) {
-                        df += 1;
-                    }
-                });
-                df
-            })
-            .collect();
-        return (total_doc_length, dfs);
-    }
-    if !live_docs.has_deletes() {
-        return (
-            index.total_doc_length(),
-            terms.iter().map(|term| index.df(term)).collect(),
-        );
-    }
-    // Retain the unrestricted path's sparse tombstone length subtraction;
-    // summing live lengths would fault in every mapped length page needlessly.
-    let deleted_length: u64 = (0..slots)
-        .filter(|slot| live_docs.is_deleted(*slot as usize))
-        .map(|slot| u64::from(index.doc_length(slot)))
-        .sum();
-    let dfs = terms
-        .iter()
-        .map(|term| {
-            let mut live_df = 0u32;
-            index.for_each_doc_tf(term, &mut |doc, _tf| {
-                if !live_docs.is_deleted(doc as usize) {
-                    live_df += 1;
-                }
-            });
-            live_df
-        })
-        .collect();
-    (index.total_doc_length().saturating_sub(deleted_length), dfs)
-}
-
-pub(in crate::node) fn live_document_count(
-    store: &Bm25Shard,
-    live_docs: &LiveDocs,
-    visibility: Option<&crate::boolean_bits::Bits>,
-) -> u64 {
-    if !live_docs.has_deletes() && visibility.is_none() {
-        return store.doc_count();
-    }
-    let views: Vec<_> = (0..store.field_count())
-        .map(|field| store.field_view(field))
-        .collect();
-    (0..store.next_doc_id())
-        .filter(|slot| {
-            !live_docs.is_deleted(*slot as usize)
-                && visibility.is_none_or(|allow| allow.test(*slot as usize))
-                && views.iter().any(|view| view.doc_length(*slot) > 0)
-        })
-        .count() as u64
-}
+pub(crate) use self::rows_history::RowsHistory;
+#[cfg(feature = "net")]
+pub(crate) use self::shared::Released;
+pub(crate) use self::shared::SharedShard;
 
 pub(in crate::node) fn active_artifact_rows(guard: &ShardState) -> Vec<u64> {
     [
@@ -117,8 +51,8 @@ pub(crate) struct ShardState {
     /// Write-ahead log (`<index path>.wal/`), or `None` when WAL is disabled.
     pub(crate) wal: Option<WalWriter>,
     /// Cached slot -> parent map for collapse scans (lineage parent_id
-    /// per slot), bound to the physical version that supplied the lineage.
-    pub(crate) parents: Option<ParentMap>,
+    /// per slot), bound to the version of the rows that supplied the lineage.
+    pub(crate) parents: KeptParents,
     /// RAM authority for the mapped-plan identity every mapped stream must
     /// match; loaded on attach, recorded in WAL markers, persisted at flush.
     pub(crate) mapped_binding: Option<crate::postings::StoredBinding>,
@@ -130,9 +64,9 @@ pub(crate) struct ShardState {
     /// Monotonic BM25 mutation counter enforced via `TermStats` claims; starts
     /// at 1 (`0` means no claim).
     pub(crate) stats_epoch: u64,
-    /// Counts the changes that removed rows or numbered them anew; see
+    /// The changes that removed rows or numbered them anew; see
     /// [`ShardState::rows_version`].
-    pub(crate) rows_revision: u64,
+    pub(crate) rows_history: RowsHistory,
     /// True only after Flush persisted the current mutation state.
     pub(crate) files_current: bool,
     pub(crate) stats_incarnation: crate::stats_identity::StatsIncarnation,
@@ -140,12 +74,13 @@ pub(crate) struct ShardState {
     /// and every later `Flush` retries; rolls back on restart until a Flush
     /// removes its marker.
     pub(crate) pending_compaction: Option<crate::compaction::PendingCommit>,
-}
-
-#[derive(Clone)]
-pub(crate) struct ParentMap {
-    pub(in crate::node) claim: crate::stats_identity::StatsClaim,
-    pub(in crate::node) rows: Arc<Vec<u64>>,
+    /// Why the files are those of another image than the one served here. The
+    /// next start has theirs, so nothing is written until then, neither to them
+    /// nor to the one that goes.
+    pub(crate) half_installed: Option<String>,
+    /// What the rows outside every segment count for under the node's
+    /// write memory.
+    pub(crate) unsealed: UnsealedRows,
 }
 
 impl ShardState {
@@ -163,7 +98,19 @@ impl ShardState {
         Ok(())
     }
 
+    /// Refuse to write files that another image has the place of by now
+    /// ([`Self::half_installed`]).
+    pub(crate) fn check_not_half_installed(&self) -> Result<(), Status> {
+        self.half_installed.as_ref().map_or(Ok(()), |reason| {
+            Err(Status::failed_precondition(format!(
+                "the install of another image stopped half way ({reason}); a restart of the node \
+                 ends it"
+            )))
+        })
+    }
+
     pub(in crate::node) fn check_catalog_publication(&self) -> Result<(), Status> {
+        self.check_not_half_installed()?;
         if let Some(reason) = self
             .pending_compaction
             .as_ref()
@@ -191,12 +138,30 @@ impl ShardState {
     }
 
     pub(crate) fn advance_rows_revision(&mut self) {
-        if let Some(next) = self.rows_revision.checked_add(1) {
-            self.rows_revision = next;
-        } else {
-            self.stats_incarnation = Default::default();
-            self.rows_revision = 0;
+        if !self.rows_history.renumber() {
+            self.start_rows_history_anew();
         }
+    }
+
+    /// As [`Self::advance_stats_epoch`], for a change that took the rows
+    /// `ids` out and left every other row live and under its id.
+    pub(crate) fn advance_stats_epoch_retiring(&mut self, ids: &[u64]) {
+        self.advance_stats_epoch_keeping_rows();
+        self.advance_rows_revision_retiring(ids);
+    }
+
+    /// As [`Self::advance_rows_revision`], for a change that took the rows
+    /// `ids` out and left every other row live and under its id.
+    pub(crate) fn advance_rows_revision_retiring(&mut self, ids: &[u64]) {
+        if !self.rows_history.retire(ids) {
+            self.start_rows_history_anew();
+        }
+    }
+
+    /// The count of changes has run out: begin another lifetime.
+    fn start_rows_history_anew(&mut self) {
+        self.stats_incarnation = Default::default();
+        self.rows_history = RowsHistory::default();
     }
 
     /// What a scan under this guard reads, as `SearchShardDone.rows_version`
@@ -204,7 +169,15 @@ impl ShardState {
     /// changes to its rows other than appends.
     pub(crate) fn rows_version(&self) -> Result<Vec<u8>, Status> {
         let mut version = self.stats_incarnation.bytes()?;
-        version.extend_from_slice(&self.rows_revision.to_le_bytes());
+        version.extend_from_slice(&self.rows_history.revision().to_le_bytes());
+        Ok(version)
+    }
+
+    /// The state of everything a read under this guard sees, appended rows
+    /// included, as `ShardLegsResponse.data_version` states it.
+    pub(crate) fn data_version(&self) -> Result<Vec<u8>, Status> {
+        let mut version = self.stats_incarnation.bytes()?;
+        version.extend_from_slice(&self.stats_epoch.to_le_bytes());
         Ok(version)
     }
 
@@ -224,16 +197,12 @@ impl ShardState {
     /// names no lineage parent or arrived with a routing key): a persisted
     /// shard whose sealed segments, frozen part and tail all carry it. A
     /// shard without a segment catalog proves nothing. A scan reads it under
-    /// its own guard, so the answer covers every row it could score.
+    /// its own guard, so the answer covers every row it could score. Nor does
+    /// one that lacks rows it is bringing back: their parents are unknown.
     pub(crate) fn parents_colocated(&self) -> bool {
-        matches!(self.bm25.as_ref(),
-            Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
-    }
-
-    pub(in crate::node) fn publish_parent_map(&mut self, built: &ParentMap) -> Result<(), Status> {
-        self.check_stats_epoch(built.claim.epoch, &built.claim.incarnation())?;
-        self.parents = Some(built.clone());
-        Ok(())
+        self.rows_in_the_log().is_none()
+            && matches!(self.bm25.as_ref(),
+                Some(Bm25Shard::Segmented(shard)) if shard.parents_colocated())
     }
 
     /// Enforce a scoring request's stats-epoch claim (see
@@ -255,14 +224,12 @@ impl ShardState {
     /// Materializes a single-pass [`crate::pb::RerankCandidatePayload`] (stored
     /// document text, lineage, and stored sentence spans) for `local_slot` under
     /// the caller's existing shard read guard, avoiding any Stage-2
-    /// `GetDocuments` round-trip.
+    /// `GetDocuments` round-trip. The slot is one the caller's own read found:
+    /// a read of an earlier version may find a row deleted since.
     pub(crate) fn rerank_candidate_for(
         &self,
         local_slot: u32,
     ) -> Option<crate::pb::RerankCandidatePayload> {
-        if self.live_docs.is_deleted(local_slot as usize) {
-            return None;
-        }
         let store = self.bm25.as_ref()?.as_index();
         let text = store.text(local_slot)?;
         let lineage = store.lineage(local_slot).map(|l| crate::pb::DocLineage {

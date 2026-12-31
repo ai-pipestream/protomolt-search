@@ -68,10 +68,15 @@ fn repository_manifest_refuses_the_retired_layout() {
         vector_rows: 0,
         document_rows: 0,
         live_rows: 0,
+        unsealed_rows: 0,
         analysis_fingerprints: Vec::new(),
         wal_generation: 0,
         wal_high_watermark: 0,
         wal_clocked: false,
+        wal_log_id: String::new(),
+        wal_earlier_logs: Vec::new(),
+        wal_took_in: Vec::new(),
+        wal_first_log_id: String::new(),
         artifacts: Vec::new(),
     };
     let error = manifest.validate().unwrap_err();

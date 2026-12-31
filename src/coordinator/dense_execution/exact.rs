@@ -84,10 +84,8 @@ impl CoordinatorServiceImpl {
     ) -> Result<super::super::ExactRerankScores, Status> {
         self.for_vector_field(field, model)?;
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.exact_vector_scores(vector, ids, field, model)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.exact_vector_scores(vector, ids, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
@@ -110,9 +108,13 @@ impl CoordinatorServiceImpl {
         };
         let mut held_binding = None;
         for (shard, task) in tasks {
-            let response = task.await.map_err(|e| {
-                Status::internal(format!("exact vector rescore task failed: {e}"))
-            })??;
+            let answer = task
+                .await
+                .map_err(|e| Status::internal(format!("exact vector rescore task failed: {e}")))?;
+            // A candidate that no shard answers for is refused at the end.
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             Self::check_vector_binding(field, response.vector_binding.as_ref(), &mut held_binding)?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             fold.absorb(&requested, response)?;
@@ -158,12 +160,14 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 vector: vector.to_vec(),
                 candidate_ids: requested.to_vec(),
                 max_logical_bytes: self.max_rerank_bytes,
+                left_out: self.left_out(shard),
             };
             let mut client = self.node_client(addr)?;
-            let asked = self.shard_call(shard, self.fanout_deadline());
+            let asked = self.shard_call_if_heard(shard, self.fanout_deadline());
             let task = tokio::spawn(async move {
                 let call = client.exact_vector_rescore(request);
                 asked.answer("exact vector rescore", call).await

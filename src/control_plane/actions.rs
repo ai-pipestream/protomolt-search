@@ -15,15 +15,31 @@ use super::DurableControlPlane;
 
 use self::apply::Completion;
 
+/// Whether the result of `action` can be taken while `primary` is the primary of
+/// its shard. A copy or another shard is made of the primary, and one that was
+/// planned for an earlier primary can lack writes that the present one has. A
+/// copy can have become the primary itself, when the node of the earlier one was
+/// lost.
+pub(super) fn is_current(action: &StoredAction, primary: &StoredReplica) -> bool {
+    use PlacementActionKind::{CompactShard, CopyReplica, MergeShards, SplitShard};
+    let is_source = primary.node_id == action.source_node_id;
+    let is_on = match PlacementActionKind::try_from(action.kind) {
+        Ok(CopyReplica) => is_source || primary.node_id == action.target_node_id,
+        Ok(SplitShard | CompactShard | MergeShards) => is_source,
+        _ => return true,
+    };
+    is_on && primary.generation == action.source_generation
+}
+
 impl DurableControlPlane {
-    fn checked_output(
+    pub(super) fn checked_output(
         state: &StoredState,
         target_node_id: &str,
         output: ShardReplicaState,
     ) -> Result<StoredReplica, Status> {
-        if output.shard_id.trim().is_empty() || !output.ready {
+        if output.shard_id.trim().is_empty() || !output.ready || !output.closed.is_empty() {
             return Err(Status::invalid_argument(
-                "action outputs need a non-empty shard_id and ready=true",
+                "action outputs need a non-empty shard_id, ready=true and no closed reason",
             ));
         }
         if output.hash_lo > output.hash_hi || output.tombstones > output.rows {
@@ -69,6 +85,16 @@ impl DurableControlPlane {
             analysis_fingerprint: output.analysis_fingerprint,
             immutable_segments: output.immutable_segments,
             tombstones: output.tombstones,
+            log_position: output.log_position.map(Into::into),
+            first_log_id: output.first_log_id,
+            confirmed: true,
+            closed: String::new(),
+            closed_for: 0,
+            asks_to_close_for: output.asks_to_close_for,
+            removed: false,
+            given_up: false,
+            configured: false,
+            is_of_an_earlier_primary: false,
         })
     }
 
@@ -124,10 +150,12 @@ impl DurableControlPlane {
         now: u64,
     ) -> Result<(), Status> {
         let mut state = self.lock_state()?;
-        Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let node = Self::validate_lease(&mut state, &request.node_id, request.lease_token, now)?;
+        let is_next = Self::check_is_next(node, request.number);
         if state.completed_actions.contains(&request.action_id) {
             return Ok(());
         }
+        is_next?;
         let action = state
             .actions
             .iter()
@@ -168,6 +196,7 @@ impl DurableControlPlane {
             *state = before;
             return Err(error);
         }
+        Self::has_heard(&mut state, &request.node_id, request.number);
         state
             .actions
             .retain(|pending| pending.action_id != action.action_id);
@@ -186,22 +215,29 @@ impl DurableControlPlane {
     }
 
     /// The replica the action reads from: the planned source, else the
-    /// shard's primary, at the generation the plan saw.
+    /// shard's primary, at the generation the plan saw. Fails if the primary
+    /// is another one than the action was planned for ([`is_current`]).
     fn action_source(state: &StoredState, action: &StoredAction) -> Result<StoredReplica, Status> {
+        let primary = state.replicas.values().find(|replica| {
+            replica.shard_id == action.shard_id && replica.role == StoredRole::Primary
+        });
         let source = state
             .replicas
             .get(&replica_key(&action.shard_id, &action.source_node_id))
-            .or_else(|| {
-                state.replicas.values().find(|replica| {
-                    replica.shard_id == action.shard_id && replica.role == StoredRole::Primary
-                })
-            })
+            .or(primary)
             .cloned()
             .ok_or_else(|| Status::failed_precondition("placement action source is missing"))?;
         if source.generation != action.source_generation {
             return Err(Status::failed_precondition(
                 "placement action source generation changed after planning",
             ));
+        }
+        if primary.is_some_and(|primary| !is_current(action, primary)) {
+            return Err(Status::failed_precondition(format!(
+                "action {} was planned when node {:?} had the primary of shard {:?}, which has \
+                 changed since",
+                action.action_id, action.source_node_id, action.shard_id
+            )));
         }
         Ok(source)
     }

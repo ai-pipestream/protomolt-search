@@ -9,26 +9,111 @@
 //! it talks to belong to that collection. The serving binary starts one
 //! per collection its shards name.
 
+mod began_anew;
+mod closed;
+#[cfg(test)]
+mod closed_report_tests;
+#[cfg(test)]
+mod closed_tests;
 #[cfg(test)]
 mod collection_root_tests;
 mod connections;
 mod control;
 mod copy;
+#[cfg(test)]
+mod cut_off_tests;
+#[cfg(test)]
+mod empty_start_tests;
 mod files;
-mod host;
+#[cfg(test)]
+mod given_up_tests;
+pub(crate) mod gone;
+#[cfg(test)]
+mod gone_tests;
+pub(crate) mod host;
+mod image;
+mod last_rows;
 mod layout;
 #[cfg(test)]
 mod layout_tests;
+#[cfg(test)]
+mod lead_race_tests;
+mod leaving;
+#[cfg(test)]
+mod leaving_tests;
+#[cfg(test)]
+mod log_position_tests;
+#[cfg(test)]
+mod merged_name_tests;
+#[cfg(test)]
+mod old_log_tests;
+#[cfg(test)]
+mod other_rows_tests;
+#[cfg(test)]
+mod plane_restart_tests;
+#[cfg(test)]
+mod replaced_copy_tests;
+#[cfg(test)]
+mod replaced_generation_tests;
+#[cfg(test)]
+mod restored_plane_tests;
+#[cfg(test)]
+mod takeover_report_tests;
+#[cfg(test)]
+mod takeover_tests;
+
+/// The control state of hand-made test plans.
+#[cfg(test)]
+const TEST_STATE: &str = "a control state of a test";
+
+/// An empty plan of [`TEST_STATE`].
+#[cfg(test)]
+fn named_plan() -> crate::pb::ClusterPlan {
+    crate::pb::ClusterPlan {
+        control_history: TEST_STATE.into(),
+        ..Default::default()
+    }
+}
+#[cfg(test)]
+mod lead_tests;
+mod lease;
 mod lifecycle;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod lost_rows_tests;
+pub(crate) mod moves;
+#[cfg(test)]
+mod moves_given_up_tests;
+#[cfg(test)]
+mod moves_open_row_tests;
+#[cfg(test)]
+mod moves_order_tests;
+#[cfg(test)]
+mod moves_plan_tests;
+#[cfg(test)]
+mod moves_round_tests;
+#[cfg(test)]
+mod moves_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;
+mod ports;
+#[cfg(test)]
+mod ports_tests;
+mod reopen;
+mod replaced;
 #[cfg(test)]
 mod report_tests;
+mod reports;
+mod roles;
 mod split;
 mod state;
+#[cfg(test)]
+mod stop_tests;
+mod takeover_report;
+#[cfg(test)]
+mod turn_tests;
 mod worker;
 #[cfg(test)]
 mod worker_tests;
@@ -41,20 +126,26 @@ use std::pin::Pin;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 
+use crate::http2::Channel;
 use tokio::sync::Notify;
-use tonic::transport::Channel;
 
-use crate::node::{NodeConfig, NodeServiceImpl};
+use crate::node::{NodeConfig, NodeServiceImpl, WriteGrants};
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::NodeLease;
 
-pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, rows_of, shard_bytes};
+pub use self::began_anew::wait_for_the_plan;
+pub use self::closed::ClosedShard;
+pub use self::gone::give_up_copy;
+pub use self::host::{filesystem_bytes, fingerprint_string, memory_bytes, shard_bytes};
+use self::last_rows::Asks;
 pub use self::layout::check_data_dir_layout;
-pub use self::split::restore_split_fence;
+pub use self::lease::wait_for_a_lease;
+pub use self::split::restore_fences;
 use self::state::check_path_component;
 pub use self::state::{
     collection_root, set_placed_slot_limit, PlacedShard, SplitChild, SplitState,
 };
+pub use crate::slot_range::rows_of;
 
 /// What a node needs to be a member (`--node-id`, `--control-addr`,
 /// `--failure-domain`, `--data-dir`, and the listener knobs).
@@ -97,6 +188,8 @@ pub struct NodeAgentConfig {
     /// Listener TLS for placed replicas (the node listeners' material).
     pub tls: Option<crate::security::ServerTls>,
     pub max_message_bytes: usize,
+    /// Keepalive of the placed replicas' listeners.
+    pub keepalive: crate::http2::Keepalive,
 }
 
 /// One shard this node serves and reports.
@@ -117,6 +210,9 @@ pub struct ServedShard {
     connections: Option<connections::ConnectionCloser>,
     /// The UDP signal lane of a placed shard, on its listener's port.
     signal_lane: Option<tokio::task::JoinHandle<()>>,
+    /// Brings back the rows that the last stop kept in the log of a placed
+    /// shard.
+    restoration: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ServedShard {
@@ -136,6 +232,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 
@@ -151,6 +248,7 @@ impl ServedShard {
             server: None,
             connections: None,
             signal_lane: None,
+            restoration: None,
         }
     }
 }
@@ -175,6 +273,19 @@ pub struct AgentStats {
     pub unhandled_actions: AtomicU64,
 }
 
+/// A point of a step where a test can wait or act, once.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TestPoint {
+    /// Right after an image is swapped in, before that is written down.
+    AfterSwap,
+    /// Before the new primary asks the old one whether it has rows of its own.
+    BeforeTheQuestion,
+    /// After a closed shard has told the plane that it opens again, before it
+    /// leads.
+    BeforeTheReopenedLeads,
+}
+
 /// A hook a test installs to interleave work with the worker.
 pub type Hook = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 
@@ -182,15 +293,44 @@ struct Inner {
     config: NodeAgentConfig,
     shards: Mutex<BTreeMap<String, ServedShard>>,
     lease: Mutex<Option<NodeLease>>,
+    /// The writes of clients that the node takes with it.
+    grants: Arc<WriteGrants>,
+    /// Held by whoever asks for a lease.
+    asks_for_a_lease: tokio::sync::Mutex<()>,
     control: Mutex<Option<ClusterControlClient<Channel>>>,
+    /// The number of what the plane was told last ([`reports::Turn`]).
+    told: tokio::sync::Mutex<u64>,
+    /// The plan revision by which the role of each shard here was set last
+    /// ([`roles::Role`]).
+    roles: std::sync::Mutex<roles::Records>,
+    /// The control states the agent has followed ([`roles::Followed`]).
+    followed: std::sync::Mutex<Option<roles::Followed>>,
     stats: AgentStats,
     flush_notify: Arc<Notify>,
     /// Actions logged as unhandled, by id, so the log says it once.
     unhandled: Mutex<BTreeSet<u64>>,
     /// Shards whose hash range is unknown, logged once each.
     unranged: Mutex<BTreeSet<String>>,
+    /// The placed shards that did not open, by shard id.
+    closed: Mutex<BTreeMap<String, ClosedShard>>,
+    /// The ports that the plan last read lists for this node's shards.
+    plan_ports: Mutex<BTreeMap<u16, String>>,
+    /// The shards that are served no more and whose files are still worked on.
+    leaving: Mutex<BTreeMap<String, leaving::Leaving>>,
+    /// How the copy of each shard that moves here has asked for the last rows.
+    asks: Mutex<BTreeMap<String, Asks>>,
     /// Awaited right before a COPY_REPLICA completion is sent.
     before_complete: Mutex<Option<Hook>>,
+    /// Awaited right before an image is laid in, in tests.
+    #[cfg(test)]
+    before_install: Mutex<Option<Hook>>,
+    /// Awaited at named points of a step, in tests: `TestPoint`.
+    #[cfg(test)]
+    at_points: Mutex<BTreeMap<TestPoint, Hook>>,
+    /// The bytes of the disk and those in use, for a test in which a copy has to go
+    /// to a certain node. All its nodes are on one disk, and others write there.
+    #[cfg(any(test, feature = "test-disk"))]
+    disk: std::sync::OnceLock<(u64, u64)>,
 }
 
 /// The node's membership: lease, reports, and the worker.
@@ -208,11 +348,15 @@ const COMPLETION_ROUNDS: u32 = 4;
 impl NodeAgent {
     /// An agent over the configured shards. Placed shards under
     /// `data_dir` are reopened and served by [`Self::open_placed`]. A caller
-    /// whose shards serve already has called [`restore_split_fence`] first.
+    /// whose shards serve already has called [`restore_fences`] first.
     pub fn new(config: NodeAgentConfig, shards: Vec<ServedShard>) -> Self {
+        let grants = Arc::new(WriteGrants::default());
         for shard in &shards {
             let (data_dir, collection) = (&config.data_dir, &config.collection);
-            restore_split_fence(data_dir, collection, &shard.shard_id, &shard.node);
+            restore_fences(data_dir, collection, &shard.shard_id, &shard.node);
+            if shard.hash_range.is_some() {
+                shard.node.go_by_grants(&shard.shard_id, &grants);
+            }
         }
         let shards = shards
             .into_iter()
@@ -224,12 +368,27 @@ impl NodeAgent {
                 config,
                 shards: Mutex::new(shards),
                 lease: Mutex::new(None),
+                grants,
+                asks_for_a_lease: tokio::sync::Mutex::new(()),
                 control: Mutex::new(None),
+                told: tokio::sync::Mutex::new(0),
+                roles: std::sync::Mutex::new(BTreeMap::new()),
+                followed: std::sync::Mutex::new(None),
                 stats: AgentStats::default(),
                 flush_notify: Arc::new(Notify::new()),
                 unhandled: Mutex::new(BTreeSet::new()),
                 unranged: Mutex::new(BTreeSet::new()),
+                closed: Mutex::new(BTreeMap::new()),
+                plan_ports: Mutex::new(BTreeMap::new()),
+                leaving: Mutex::default(),
+                asks: Mutex::new(BTreeMap::new()),
                 before_complete: Mutex::new(None),
+                #[cfg(test)]
+                before_install: Mutex::new(None),
+                #[cfg(test)]
+                at_points: Mutex::new(BTreeMap::new()),
+                #[cfg(any(test, feature = "test-disk"))]
+                disk: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -281,11 +440,24 @@ impl NodeAgent {
     /// shards' are; only a removal closes them.
     pub fn stop(&self) {
         for shard in self.shards().values_mut() {
-            let tasks = [shard.server.take(), shard.signal_lane.take()];
+            let tasks = [
+                shard.server.take(),
+                shard.signal_lane.take(),
+                shard.restoration.take(),
+            ];
             for task in tasks.into_iter().flatten() {
                 task.abort();
             }
         }
+    }
+
+    /// The shards the worker placed here, for the last flush of the process.
+    pub fn placed_nodes(&self) -> Vec<NodeServiceImpl> {
+        self.shards()
+            .values()
+            .filter(|shard| shard.placed.is_some())
+            .map(|shard| shard.node.clone())
+            .collect()
     }
 
     fn shards(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, ServedShard>> {
@@ -310,6 +482,43 @@ impl NodeAgent {
     fn split_dir(&self, shard_id: &str) -> Result<PathBuf, String> {
         let config = &self.inner.config;
         state::split_dir(&config.data_dir, &config.collection, shard_id)
+    }
+
+    /// Await the test hook installed before an image is laid in, if any.
+    #[cfg(test)]
+    pub(super) async fn before_install(&self) {
+        let hook = self.inner.before_install.lock().expect("hook lock").clone();
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_before_install(&self, hook: Option<Hook>) {
+        *self.inner.before_install.lock().expect("hook lock") = hook;
+    }
+
+    /// Await, once, the test hook set at `point`, if any.
+    #[cfg(test)]
+    pub(super) async fn at_point(&self, point: TestPoint) {
+        let hook = self
+            .inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .remove(&point);
+        if let Some(hook) = hook {
+            hook().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_at_point(&self, point: TestPoint, hook: Hook) {
+        self.inner
+            .at_points
+            .lock()
+            .expect("hook lock")
+            .insert(point, hook);
     }
 
     /// Await the test hook installed before completions, if any.

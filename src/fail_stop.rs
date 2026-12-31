@@ -23,7 +23,7 @@
 //! the process keeps serving. Contained is not the same as failed: in a few
 //! documented cases (provenance, a batch or spliced rerun that succeeds)
 //! the library recovers and the request succeeds. The panic is still
-//! reported on standard error, followed by [`CONTAINED`].
+//! reported on standard error, followed by `CONTAINED`.
 //!
 //! This is wiring for a binary's entry point. Nothing in the library
 //! installs it, so an embedding host keeps its own handling.

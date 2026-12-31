@@ -1,5 +1,6 @@
 //! Shard floor delivery and cancellation signals.
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -41,15 +42,9 @@ impl CoordinatorServiceImpl {
         if let Some(basis) = basis.filter(|_| !ids.is_empty()) {
             self.hold_shards();
             let by_shard = self.signal_shards(ids, "document mode")?;
+            let lexical = LexicalLeg::body(basis.terms, analysis_fingerprint, basis.global);
             let scored = self
-                .fanout_bm25_rescore_scores(
-                    &terms,
-                    analysis_fingerprint,
-                    &basis.global,
-                    &basis.claims,
-                    by_shard,
-                    &[],
-                )
+                .fanout_bm25_rescore_scores(&lexical, &basis.claims, by_shard, &[])
                 .await;
             match scored {
                 // A shard moved on since: read its statistics again below.
@@ -144,15 +139,9 @@ impl CoordinatorServiceImpl {
                 }
             }
             let claims = epochs;
+            let lexical = LexicalLeg::body(terms.to_vec(), analysis_fingerprint, global);
             match self
-                .fanout_bm25_rescore_scores(
-                    terms,
-                    analysis_fingerprint,
-                    &global,
-                    &claims,
-                    by_shard.clone(),
-                    score_stages,
-                )
+                .fanout_bm25_rescore_scores(&lexical, &claims, by_shard.clone(), score_stages)
                 .await
             {
                 Err(e) if !fresh && is_stale_stats(&e) => {
@@ -196,41 +185,9 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
-            if ids.is_empty() {
-                return Ok(HashMap::new());
-            }
-            let k = u32::try_from(ids.len()).map_err(|_| {
-                Status::resource_exhausted("dense boost candidate set does not fit u32")
-            })?;
-            let response = clustered
-                .search(
-                    vector.to_vec(),
-                    k,
-                    Some(ClusteredLabelFilter::Labels(ids.to_vec())),
-                    None,
-                    false,
-                )
-                .await?;
-            if response.results.len() != 1 {
-                return Err(Status::internal(format!(
-                    "clustered TurboVec returned {} query results for one dense boost",
-                    response.results.len()
-                )));
-            }
-            return response.results[0]
-                .neighbours
-                .iter()
-                .map(|neighbour| {
-                    neighbour
-                        .label
-                        .map(|label| (label, neighbour.score))
-                        .ok_or_else(|| {
-                            Status::failed_precondition(
-                                "clustered TurboVec dense boosts require stable labels",
-                            )
-                        })
-                })
-                .collect();
+            return self
+                .clustered_vector_scores(clustered, vector, ids, "dense boost")
+                .await;
         }
         let by_shard = self.signal_shards(ids, "dense boost")?;
         self.fanout_vector_rescore(vector, by_shard, field, model)
@@ -241,7 +198,11 @@ impl CoordinatorServiceImpl {
     /// shard scores the rows it owns and ignores the rest. A shard the
     /// request went on without owns none of the rows, unless the answer
     /// kept some from it, and those `signal` cannot be served for.
-    fn signal_shards(&self, ids: &[u64], signal: &str) -> Result<HashMap<u32, Vec<u64>>, Status> {
+    pub(super) fn signal_shards(
+        &self,
+        ids: &[u64],
+        signal: &str,
+    ) -> Result<HashMap<u32, Vec<u64>>, Status> {
         self.refuse_kept_rows(ids, signal)?;
         Ok((0..self.node_addrs.len())
             .filter(|shard| !self.shard_lost(*shard))

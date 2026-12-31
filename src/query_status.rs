@@ -30,6 +30,35 @@ impl QueryOutcome {
     }
 }
 
+/// An answer that states how complete it is.
+pub(crate) trait StatesOutcome {
+    fn issues(&mut self) -> &mut Vec<QueryIssue>;
+
+    /// How many shards the answer lacks, wholly or in part.
+    fn shards_short(&self) -> u32;
+}
+
+impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.get_mut().issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.get_ref().shards_short()
+    }
+}
+
+/// An answer beside something the caller learns of its search.
+impl<T: StatesOutcome, B> StatesOutcome for (T, B) {
+    fn issues(&mut self) -> &mut Vec<QueryIssue> {
+        self.0.issues()
+    }
+
+    fn shards_short(&self) -> u32 {
+        self.0.shards_short()
+    }
+}
+
 macro_rules! carries_outcome {
     ($($response:ty),* $(,)?) => {$(
         impl $response {
@@ -39,6 +68,19 @@ macro_rules! carries_outcome {
                 self.coverage = Some(outcome.coverage);
                 self.issues = outcome.issues;
                 self.shard_stats = outcome.shard_stats;
+            }
+        }
+
+        impl StatesOutcome for $response {
+            fn issues(&mut self) -> &mut Vec<QueryIssue> {
+                &mut self.issues
+            }
+
+            fn shards_short(&self) -> u32 {
+                let short = |coverage: &QueryCoverage| {
+                    coverage.shards_missing.saturating_add(coverage.shards_partial)
+                };
+                self.coverage.as_ref().map_or(0, short)
             }
         }
     )*};
@@ -53,13 +95,14 @@ carries_outcome!(
 
 /// Whether a call broke on its way to or from the shard. tonic builds such
 /// a status on this side and keeps the transport error as its source: a
-/// reset stream, a connection that closed, a timer of the channel. A status
-/// the shard sent has no source.
+/// reset stream, a connection that closed, a timer of the channel, or a peer
+/// that hung up for its load, under RESOURCE_EXHAUSTED. A status the shard
+/// sent has no source.
 pub fn broke_in_transit(status: &Status) -> bool {
     matches!(
         status.code(),
-        Code::Unknown | Code::Internal | Code::Cancelled
-    ) && std::error::Error::source(status).is_some()
+        Code::Unknown | Code::Internal | Code::Cancelled | Code::ResourceExhausted
+    ) && std::error::Error::source(status).is_some_and(|source| !source.is::<BothCopies>())
 }
 
 /// The code a failed shard call counts under: its own, or UNAVAILABLE for
@@ -89,6 +132,9 @@ pub fn passed_on(status: Status) -> Status {
 
 /// The reason a failed shard call is reported under.
 pub fn shard_reason(status: &Status) -> QueryIssueReason {
+    if crate::backend_rows::is_out_of_date(status) {
+        return QueryIssueReason::BackendOutOfDate;
+    }
     match shard_code(status) {
         Code::Unavailable => QueryIssueReason::ShardUnavailable,
         Code::DeadlineExceeded => QueryIssueReason::ShardTimeout,
@@ -132,14 +178,18 @@ pub fn stage_reason(status: &Status) -> QueryIssueReason {
 /// Whether a replica may answer for a primary that failed with `error`.
 /// A primary that refused the request leaves its replica nothing to add:
 /// the request is malformed, not allowed, or asks for a state the shard is
-/// not in, and a copy that said otherwise would hide that. Every other
-/// failure is the copy's own, and the other copy holds the same rows.
+/// not in, and a copy that said otherwise would hide that. A copy of a shard
+/// that is bringing back rows lacks them as well. Every other
+/// failure is the copy's own, and the other copy holds the same rows, but for the
+/// newest ones that it has not caught up on.
 pub fn replica_may_answer(error: &Status) -> bool {
     let refused = matches!(
         shard_reason(error),
         QueryIssueReason::InvalidRequest | QueryIssueReason::Unauthorized
     );
-    !refused && error.code() != Code::FailedPrecondition
+    !refused
+        && error.code() != Code::FailedPrecondition
+        && !crate::rows_coming_back::is_refusal(error)
 }
 
 /// Whether an answer may stand without the shard or stage a reason names.
@@ -150,11 +200,15 @@ pub fn may_degrade(reason: QueryIssueReason) -> bool {
         QueryIssueReason::ShardTimeout
             | QueryIssueReason::ShardUnavailable
             | QueryIssueReason::ReplicaFailover
+            | QueryIssueReason::ReplicaAnswered
             | QueryIssueReason::StageTimeout
             | QueryIssueReason::StageUnavailable
             | QueryIssueReason::MissingCandidate
             | QueryIssueReason::ResourceExhausted
             | QueryIssueReason::PrunedByDroppedRows
+            | QueryIssueReason::RowsComingBack
+            | QueryIssueReason::BackendOutOfDate
+            | QueryIssueReason::StartedOver
     )
 }
 
@@ -207,7 +261,24 @@ pub fn redact_issue(issue: &mut QueryIssue) {
     *rows_retained = 0;
 }
 
+impl crate::pb::ShardScanStats {
+    /// Whether the scan had no part to count because the shard holds no row
+    /// with a vector. One that found rows all the same is not believed.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.candidates_collected == 0
+    }
+}
+
 impl crate::pb::StreamSearchSummary {
+    /// As [`crate::pb::ShardScanStats::states_no_vectors`], for a stream.
+    pub fn states_no_vectors(&self) -> bool {
+        self.without_vectors
+            && (self.parts_total, self.fp32_rows_scored) == (0, 0)
+            && self.emitted == 0
+    }
+
     /// Whether the shard certified its whole scan.
     pub fn certified(&self) -> bool {
         self.status == QueryStatus::Success as i32
@@ -331,16 +402,50 @@ pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
         None if primary.code() == busy && replica.code() == busy => busy,
         None => Code::Unavailable,
     };
-    Status::new(
+    let mut both = Status::new(
         code,
         format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
-    )
+    );
+    both.set_source(std::sync::Arc::new(BothCopies));
+    both
+}
+
+/// The source of an error that stands for both copies of a shard.
+#[derive(Debug)]
+struct BothCopies;
+
+impl std::fmt::Display for BothCopies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("both copies of the shard failed")
+    }
+}
+
+impl std::error::Error for BothCopies {}
+
+/// Whether `error` came from [`both_failed`], so no copy is left to ask.
+pub(crate) fn is_of_both_copies(error: &Status) -> bool {
+    std::error::Error::source(error).is_some_and(|source| source.is::<BothCopies>())
 }
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose
-/// replica answered for it is not one.
+/// replica answered for it is not one, nor is one whose failure started the
+/// search over, nor one that answers without rows it is still bringing back.
 pub fn is_shard_loss(issue: &QueryIssue) -> bool {
-    issue.shard.is_some() && issue.reason != QueryIssueReason::ReplicaFailover as i32
+    issue.shard.is_some()
+        && !is_by_replica(issue)
+        && issue.reason != QueryIssueReason::StartedOver as i32
+        && !lacks_rows(issue)
+}
+
+/// Whether `issue` names a shard whose replica answered for it.
+pub fn is_by_replica(issue: &QueryIssue) -> bool {
+    use QueryIssueReason::{ReplicaAnswered, ReplicaFailover};
+    [ReplicaAnswered, ReplicaFailover].contains(&issue.reason())
+}
+
+/// Whether `issue` names a shard that is still bringing back rows.
+pub fn lacks_rows(issue: &QueryIssue) -> bool {
+    issue.reason == QueryIssueReason::RowsComingBack as i32
 }
 
 /// The code a query fails under for the shards `lost` names: the code of
@@ -361,12 +466,16 @@ fn loss_code<'a>(mut lost: impl Iterator<Item = &'a QueryIssue>) -> Code {
 }
 
 /// The failure of a route that needs every shard, in a request that already
-/// goes on without the shard `issue` names.
+/// goes on without the shard `issue` names, or without some of its rows.
 pub fn lost_shard_failure(route: &str, issue: &QueryIssue) -> Status {
     let shard = issue.shard.unwrap_or_default();
+    let found = if lacks_rows(issue) {
+        "does not hold all its rows"
+    } else {
+        "stopped answering earlier in this request"
+    };
     let message = format!(
-        "{route} needs every shard, and shard {shard} stopped answering earlier in this request: \
-         {}",
+        "{route} needs every shard, and shard {shard} {found}: {}",
         issue.detail
     );
     Status::new(loss_code(std::iter::once(issue)), message)

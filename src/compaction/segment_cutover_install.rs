@@ -64,12 +64,12 @@ fn install_fenced(
         bm25: Some(Bm25Shard::Segmented(shard)),
         live_docs: prepared.overlay.clone(),
         wal: None,
-        parents: None,
+        parents: Default::default(),
         mapped_binding,
         vector_field: guard.vector_field.clone(),
         vector_embedding: guard.vector_embedding.clone(),
         stats_epoch: guard.stats_epoch,
-        rows_revision: 0,
+        rows_history: Default::default(),
         files_current: false,
         stats_incarnation: Default::default(),
         pending_compaction: Some(PendingCommit {
@@ -77,6 +77,8 @@ fn install_fenced(
             marker,
             settlement: Default::default(),
         }),
+        half_installed: None,
+        unsealed: Default::default(),
     };
     state.advance_stats_epoch();
     Ok(std::mem::replace(guard, state))

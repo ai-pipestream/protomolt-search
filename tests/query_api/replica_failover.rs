@@ -17,7 +17,7 @@ use tonic::Code;
 
 const REFUSED: &str = "TermStats refused by the test";
 
-fn dense_page(qvec: &[f32], k: u32, cursor: &str) -> QueryRequest {
+pub(crate) fn dense_page(qvec: &[f32], k: u32, cursor: &str) -> QueryRequest {
     QueryRequest {
         k,
         selection: Some(dense_leaf("vec", qvec)),
@@ -169,7 +169,7 @@ async fn fleet_health_warns_of_a_shard_a_query_went_on_without_until_it_is_seen_
         if shard == unavailable {
             fleet.faults.take_down(tonic::Code::Unavailable);
         } else {
-            fleet.faults.hang("SearchShard");
+            fleet.faults.hang("StreamSearch");
         }
         let partial = after(wait, ask()).await.unwrap();
         assert_eq!(partial.status, QueryStatus::Warn as i32, "{shard:?}");
@@ -222,14 +222,15 @@ async fn a_cursor_neither_starts_from_nor_continues_onto_a_page_served_under_a_w
 }
 
 /// What an answer says of itself: its status, rows, coverage and issues.
-type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
+pub(crate) type Told = (i32, Vec<(u64, u32)>, Option<QueryCoverage>, Vec<QueryIssue>);
 
-/// The two ways a replica comes to answer, each with the call its primary
+/// The ways a replica comes to answer, each with the call its primary
 /// has to fail and the stage the failover is reported under. A plain
-/// search fails over in its shard call. A `Query` pins each shard to the
+/// search fails over in its shard call, or in its shard's stream. A `Query` pins each shard to the
 /// copy that answers its version read, and asks no other copy after that.
-const ROUTES: [(&str, &str, QueryStage); 2] = [
+pub(crate) const ROUTES: [(&str, &str, QueryStage); 3] = [
     ("search", "SearchShard", QueryStage::Dense),
+    ("streamed search", "StreamSearch", QueryStage::Dense),
     ("query", "TermStats", QueryStage::Admission),
 ];
 
@@ -237,7 +238,7 @@ async fn ask(fleet: &FaultyFleet, route: &str) -> Result<Told, tonic::Status> {
     ask_of(&fleet.replicated(), fleet, route).await
 }
 
-async fn ask_of(
+pub(crate) async fn ask_of(
     coordinator: &CoordinatorServiceImpl,
     fleet: &FaultyFleet,
     route: &str,
@@ -258,7 +259,10 @@ async fn ask_of(
         shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
         ..Default::default()
     };
+    let streamed = route == "streamed search";
     let answer = coordinator
+        .clone()
+        .with_stream_search(streamed)
         .search(Request::new(request))
         .await?
         .into_inner();
@@ -299,7 +303,8 @@ async fn a_replica_answers_for_a_primary_whose_call_breaks_or_fails_on_its_own()
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_replica_unasked() {
+async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_call_to_no_replica()
+{
     let fleet = FaultyFleet::start().await;
     for (route, rpc, _) in ROUTES {
         let well = ask(&fleet, route).await.unwrap();
@@ -318,16 +323,21 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_r
             assert_eq!(asked(), 0, "{route}, {code:?}");
         }
         // A primary that says nothing runs out the shard timeout its
-        // replica shares with it.
+        // replica shares with it. A `Query` then starts over on the replica.
         fleet.faults.hang(rpc);
         let answer = after(SHARD_TIMEOUT_MS, ask(&fleet, route)).await;
         let (status, rows, _, issues) = answer.unwrap();
         fleet.faults.heal();
         assert_eq!(status, QueryStatus::Warn as i32, "{route}");
+        let reasons: Vec<_> = issues.iter().map(|issue| issue.reason()).collect();
+        if route == "query" {
+            use QueryIssueReason::{ReplicaFailover, StartedOver};
+            assert_eq!(rows, well.1, "{route}");
+            assert_eq!(reasons, [StartedOver, ReplicaFailover], "{route}");
+            continue;
+        }
         assert!(rows.len() < well.1.len(), "{route}: shard 1's rows");
-        let reasons: Vec<i32> = issues.iter().map(|issue| issue.reason).collect();
-        let timed_out = QueryIssueReason::ShardTimeout as i32;
-        assert_eq!(reasons, vec![timed_out], "{route}");
+        assert_eq!(reasons, [QueryIssueReason::ShardTimeout], "{route}");
         assert_eq!(
             asked(),
             0,
@@ -365,6 +375,7 @@ async fn an_error_of_the_primary_stands_when_its_replica_never_answers() {
     // a partial answer, and a bad copy is not a shard that is slow.
     let calls = [
         ("search", "SearchShard"),
+        ("streamed search", "StreamSearch"),
         ("query", "TermStats"),
         ("search", "GetVectorBackend"),
     ];
@@ -393,10 +404,14 @@ async fn an_error_of_a_hedged_replica_stands_when_its_primary_never_answers() {
         hedge_delay: Some(std::time::Duration::from_millis(20)),
         ..Default::default()
     });
-    // The two hedged calls: the replica is asked beside a primary that is
+    // The hedged calls: the replica is asked beside a primary that is
     // slow, reports a bad copy, and the primary then says nothing at all.
     let mut replaced = Vec::new();
-    for (route, rpc) in [("search", "SearchShard"), ("query", "TermStats")] {
+    for (route, rpc) in [
+        ("search", "SearchShard"),
+        ("streamed search", "StreamSearch"),
+        ("query", "TermStats"),
+    ] {
         let asked = fleet.steady_calls.calls(rpc);
         fleet.faults.hang(rpc);
         fleet.steady_calls.refuse(rpc, Code::DataLoss);

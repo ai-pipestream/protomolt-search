@@ -67,7 +67,7 @@ async fn a_ranged_split_clears_only_the_children_a_parent_straddles() {
         std::slice::from_ref(&gen),
         &ranges,
         &dir.join("split"),
-        &[0, 1_000, 2_000, 3_000],
+        &[4_000, 5_000, 6_000, 7_000],
         false,
         None,
         &mut native_analyzer,

@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 #[cfg(feature = "net")]
-use tonic::transport::Channel;
+use crate::http2::Channel;
 use tonic::Status;
 #[cfg(feature = "net")]
 use tonic::Streaming;
@@ -124,7 +124,7 @@ pub struct AnalyzeStream {
 #[cfg(feature = "net")]
 pub(super) struct RemoteStreamState {
     pub(super) addr: String,
-    pub(super) remote: turbo_client::RemoteClient,
+    pub(super) remote: super::RemoteClient,
     pub(super) client: AnalysisServiceClient<Channel>,
     pub(super) timeout: Option<Duration>,
     pub(super) responses: Streaming<AnalyzeStreamResponse>,

@@ -26,7 +26,7 @@ fn fused_share_of(
 ) -> Result<crate::stats_cache::FusedShare, Status> {
     Ok(crate::stats_cache::FusedShare {
         visibility_columns_known: resp.visibility_columns_known.clone(),
-        epoch: StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?,
+        epoch: StatsClaim::just_read(resp)?,
         doc_count: resp.doc_count,
         fields: resp
             .field_stats
@@ -173,8 +173,15 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::FusedShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                if !self.shard_lost(i) {
-                    *share = self.stats_cache.lookup_fused_scoped(i, stats_fields, scope);
+                if self.stats_are_shared(i) {
+                    let kept = self.kept_counts(i);
+                    let kept = kept.and_then(|kept| kept.fused(stats_fields, scope));
+                    let cached = kept
+                        .or_else(|| self.stats_cache.lookup_fused_scoped(i, stats_fields, scope));
+                    *share = cached.and_then(|share| {
+                        let epoch = self.claim_at_pin(i, share.epoch)?;
+                        Some(crate::stats_cache::FusedShare { epoch, ..share })
+                    });
                 }
             }
         }
@@ -184,11 +191,14 @@ impl CoordinatorServiceImpl {
             visibility: self.document_visibility.clone(),
             terms: Vec::new(),
             fields: stats_fields.to_vec(),
+            ..Default::default()
         };
         for (i, resp) in self.read_term_stats(&uncached, request).await? {
             validate_field_stats(&resp, stats_fields)?;
-            self.stats_cache
-                .store_scoped(i, &[], stats_fields, scope, &resp)?;
+            if self.stats_are_shared(i) {
+                self.stats_cache
+                    .store_scoped(i, &[], stats_fields, scope, &resp)?;
+            }
             shares[i] = Some(fused_share_of(&resp)?);
         }
         Ok(shares)

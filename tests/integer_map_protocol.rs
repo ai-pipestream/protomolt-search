@@ -32,6 +32,11 @@ fn manifest() -> WalManifest {
         derived: vec![],
         columns: None,
         vector_field: String::new(),
+        log_id: wal::new_log_id().unwrap(),
+        earlier: Vec::new(),
+        made_from: None,
+        took_in: Vec::new(),
+        first_log_id: String::new(),
     }
 }
 fn document() -> pb::AddDocumentsRequest {

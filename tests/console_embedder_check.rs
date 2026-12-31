@@ -18,106 +18,22 @@ use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tonic::transport::Server;
-use tonic::{Request, Response, Status};
-use turbo_client::proto::{
-    self as wire,
-    grpc_inference_service_server::{GrpcInferenceService, GrpcInferenceServiceServer},
-};
+
+#[path = "common/embedding_server.rs"]
+mod embedding_server;
+use embedding_server::EmbeddingServer;
 
 const MODEL: &str = "minilm-test";
 const DIM: usize = 8;
 
-/// A KServe embedding endpoint that reports `model` at `reported` dimensions
-/// and answers every text with a unit vector `returned` wide.
-#[derive(Clone)]
-struct Provider {
-    model: String,
-    reported: usize,
-    returned: usize,
-}
-
-#[tonic::async_trait]
-impl GrpcInferenceService for Provider {
-    async fn server_live(
-        &self,
-        _: Request<wire::ServerLiveRequest>,
-    ) -> Result<Response<wire::ServerLiveResponse>, Status> {
-        Ok(Response::new(wire::ServerLiveResponse { live: true }))
-    }
-    async fn server_ready(
-        &self,
-        _: Request<wire::ServerReadyRequest>,
-    ) -> Result<Response<wire::ServerReadyResponse>, Status> {
-        Ok(Response::new(wire::ServerReadyResponse { ready: true }))
-    }
-    async fn model_ready(
-        &self,
-        _: Request<wire::ModelReadyRequest>,
-    ) -> Result<Response<wire::ModelReadyResponse>, Status> {
-        Ok(Response::new(wire::ModelReadyResponse { ready: true }))
-    }
-    async fn server_metadata(
-        &self,
-        _: Request<wire::ServerMetadataRequest>,
-    ) -> Result<Response<wire::ServerMetadataResponse>, Status> {
-        Err(Status::unimplemented("unused"))
-    }
-    async fn model_metadata(
-        &self,
-        _: Request<wire::ModelMetadataRequest>,
-    ) -> Result<Response<wire::ModelMetadataResponse>, Status> {
-        let properties = [
-            ("model_info.model_id", self.model.clone()),
-            ("model_info.revision", "1".into()),
-            ("model_info.manifest_sha256", "a".repeat(64)),
-            ("model_info.task", "embed".into()),
-            ("model_info.dim", self.reported.to_string()),
-            ("model_info.pooling", "mean".into()),
-            ("model_info.normalize", "l2".into()),
-        ]
-        .into_iter()
-        .map(|(key, value)| (key.to_owned(), value))
-        .collect();
-        Ok(Response::new(wire::ModelMetadataResponse {
-            properties,
-            ..Default::default()
-        }))
-    }
-    async fn model_infer(
-        &self,
-        _: Request<wire::ModelInferRequest>,
-    ) -> Result<Response<wire::ModelInferResponse>, Status> {
-        let mut vector = vec![0.0f32; self.returned];
-        vector[0] = 1.0;
-        Ok(Response::new(wire::ModelInferResponse {
-            outputs: vec![wire::model_infer_response::InferOutputTensor {
-                name: "embeddings".into(),
-                datatype: "FP32".into(),
-                shape: vec![1, self.returned as i64],
-                contents: Some(wire::InferTensorContents {
-                    fp32_contents: vector,
-                    ..Default::default()
-                }),
-                ..Default::default()
-            }],
-            ..Default::default()
-        }))
-    }
-}
-
 async fn provider(model: &str, reported: usize, returned: usize) -> String {
+    let service = EmbeddingServer {
+        returned,
+        ..EmbeddingServer::new(model, reported)
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}?model={model}", listener.local_addr().unwrap());
-    let service = Provider {
-        model: model.to_string(),
-        reported,
-        returned,
-    };
-    tokio::spawn(
-        Server::builder()
-            .add_service(GrpcInferenceServiceServer::new(service))
-            .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
-    );
+    tokio::spawn(service.serve(listener));
     addr
 }
 
@@ -254,7 +170,7 @@ async fn a_console_without_an_embedder_has_nothing_to_check() {
 
 /// A provider whose vectors are not the width it reports did not produce
 /// them with the model it names: no vector and no model are returned. For a
-/// KServe provider the turbo client refuses first ("embedding response
+/// KServe provider the embedding call refuses first ("embedding response
 /// dimension 9 differs from model metadata 8"); the console's own width
 /// check in `embed_vector_with_model` is the second guard behind it.
 #[tokio::test]
@@ -278,15 +194,13 @@ async fn a_vector_wider_than_the_reported_width_is_refused() {
 /// compare, and the shard's error, instead of passing.
 #[tokio::test]
 async fn no_answering_shard_is_not_a_pass() {
-    let dead = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
+    let dead = "http://127.0.0.1:1";
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let cluster = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(
         Server::builder()
             .add_service(CoordinatorServiceImpl::into_server(
-                CoordinatorServiceImpl::new(vec![addr.clone()]),
+                CoordinatorServiceImpl::new(vec![dead.into()]),
                 MAX_MESSAGE_BYTES,
             ))
             .serve_with_incoming(tokio_stream::wrappers::TcpListenerStream::new(listener)),
@@ -294,7 +208,7 @@ async fn no_answering_shard_is_not_a_pass() {
     let console = console(&cluster, Some(provider(MODEL, DIM, DIM).await)).await;
     let error = console.check_embedder().await.unwrap_err();
     assert!(
-        error.contains("no shard answered") && error.contains(&addr),
+        error.contains("no shard answered") && error.contains(dead),
         "{error}"
     );
 }

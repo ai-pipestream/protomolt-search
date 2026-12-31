@@ -7,10 +7,11 @@ const SELF_PARENT_TAG: u64 = 1 << 63;
 /// Resolves requested ids to their lineage against a held shard state.
 struct ParentWalk<'a> {
     guard: &'a ShardState,
+    read: &'a RowsRead,
     doc_filter: crate::filter::DocFilter<'a>,
     selection: &'a crate::lineage::LineageSelection,
     offset: u64,
-    /// Physical rows across the vector index and the document store.
+    /// The rows of the read, across the vector index and the document store.
     rows: u64,
     restricted: bool,
 }
@@ -23,12 +24,13 @@ impl ParentWalk<'_> {
         if local >= self.rows {
             return None;
         }
-        if guard.live_docs.is_deleted(local as usize) {
+        if self.read.is_deleted(local as usize) {
             return None;
         }
+        let documents = self.read.documents(guard) as u64;
         if self.restricted {
             let metadata = guard.bm25.as_ref()?;
-            if local >= u64::from(metadata.next_doc_id())
+            if local >= documents
                 || !self
                     .doc_filter
                     .passes(local as u32, &ShardNumericRead(metadata))
@@ -37,8 +39,10 @@ impl ParentWalk<'_> {
             }
         }
         let store = guard.bm25.as_ref().map(Bm25Shard::as_index);
+        // A row whose document came after the read had no lineage in it.
         let lineage = u32::try_from(local)
             .ok()
+            .filter(|_| local < documents)
             .and_then(|local| store.and_then(|store| store.lineage(local)));
         let (parent_id, group_id) =
             lineage.map_or((SELF_PARENT_TAG | doc_id, 0), |l| (l.parent_id, l.group_id));
@@ -73,9 +77,9 @@ pub(super) fn physical_span(guard: &ShardState) -> u64 {
 
 fn collect_stored_documents(
     guard: &ShardState,
+    read: &RowsRead,
     doc_filter: &crate::filter::DocFilter<'_>,
     offset: u64,
-    rows: u64,
     restricted: bool,
     doc_ids: &[u64],
 ) -> Vec<StoredDocument> {
@@ -83,6 +87,7 @@ fn collect_stored_documents(
         return Vec::new();
     };
     let store = source_metadata.as_index();
+    let rows = read.documents(guard) as u64;
     let mut documents = Vec::new();
     for &id in doc_ids {
         let Some(delta) = id.checked_sub(offset) else {
@@ -94,13 +99,10 @@ fn collect_stored_documents(
         let Ok(local) = u32::try_from(delta) else {
             continue;
         };
-        if guard.live_docs.is_deleted(local as usize) {
+        if read.is_deleted(local as usize) {
             continue;
         }
-        if restricted
-            && (u64::from(local) >= u64::from(source_metadata.next_doc_id())
-                || !doc_filter.passes(local, &ShardNumericRead(source_metadata)))
-        {
+        if restricted && !doc_filter.passes(local, &ShardNumericRead(source_metadata)) {
             continue;
         }
         if let Some(text) = store.text(local) {
@@ -133,7 +135,11 @@ impl NodeServiceImpl {
     ) -> Result<Response<GetDocumentsResponse>, Status> {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let visibility = req
             .visibility
             .as_ref()
@@ -141,6 +147,7 @@ impl NodeServiceImpl {
         let (_, visibility_columns_known) =
             filter_known_flags(guard.bm25.as_ref(), &[], visibility);
         let doc_filter = crate::filter::DocFilter {
+            end: None,
             deleted: None,
             geo: Default::default(),
             pred: guard
@@ -154,15 +161,15 @@ impl NodeServiceImpl {
         let document_slots = physical_span(&guard);
         let documents = collect_stored_documents(
             &guard,
+            &read,
             &doc_filter,
             slot_offset,
-            document_slots,
             req.visibility.is_some(),
             &req.doc_ids,
         );
         Ok(Response::new(GetDocumentsResponse {
             documents,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,
@@ -178,7 +185,11 @@ impl NodeServiceImpl {
         let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
         let selection = crate::lineage::LineageSelection::new(&req.fields)?;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let visibility = req
             .visibility
             .as_ref()
@@ -187,7 +198,9 @@ impl NodeServiceImpl {
             filter_known_flags(guard.bm25.as_ref(), &[], visibility);
         let walk = ParentWalk {
             guard: &guard,
+            read: &read,
             doc_filter: crate::filter::DocFilter {
+                end: None,
                 deleted: None,
                 geo: Default::default(),
                 pred: guard
@@ -199,7 +212,7 @@ impl NodeServiceImpl {
             },
             selection: &selection,
             offset: self.config.slot_offset,
-            rows: physical_span(&guard),
+            rows: read.rows(&guard),
             restricted: req.visibility.is_some(),
         };
         let mut parents = Vec::new();
@@ -213,7 +226,7 @@ impl NodeServiceImpl {
         Ok(Response::new(ResolveParentsResponse {
             parents,
             fields: selection.wire(),
-            stats_epoch: guard.stats_epoch,
+            stats_epoch,
             stats_incarnation: guard.stats_incarnation.bytes()?,
             visibility_fingerprint: scope.fingerprint().to_vec(),
             visibility_columns_known,

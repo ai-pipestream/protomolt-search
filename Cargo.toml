@@ -13,9 +13,12 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", default-features = false }
-turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", default-features = false }
+turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
+# Names the device of an in-process session. In the tree through turbo-client.
+turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", optional = true }
+turbo-query = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.
@@ -57,6 +60,9 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 # client over hyper-util's connector is the client tonic already links;
 # http-body-util streams the response body to disk. `net` only.
 hyper = { version = "1", features = ["client", "http1"], optional = true }
+# The HTTP/2 under tonic. Only its error says which requests a peer that closes a
+# connection has not taken.
+h2 = { version = "0.4", optional = true }
 http-body-util = { version = "0.1", optional = true }
 # HTTPS for that source over the rustls stack tonic's `tls` feature
 # links (rustls 0.23 with `aws-lc-rs`, the provider `security::tls_provider`
@@ -90,6 +96,11 @@ fault-injection = []
 # test build of this crate through the dev-dependency on itself below;
 # never on in a serving binary.
 fork-guard = []
+# `NodeAgent::report_disk`, which fixes the disk numbers a node reports: test
+# nodes share one disk, so the plane's choice of target follows whatever else
+# writes there. On in every test build through the dev-dependency on itself
+# below; never on in a serving binary.
+test-disk = []
 # A panic the serving binary can be led to on purpose, for
 # tests/panic_policy.rs: with this feature on, opening a shard panics while
 # PIPESTREAM_PANIC_PROBE is set in the environment. On in every test build
@@ -116,6 +127,7 @@ net = [
     "hyper-util/client-legacy",
     "hyper-util/http1",
     "dep:hyper",
+    "dep:h2",
     "dep:http-body-util",
     "dep:turbovec-grpc",
     "turbo-client/grpc",
@@ -123,7 +135,7 @@ net = [
     "prost-reflect/serde",
 ]
 # Optional in-process libturbo hardware inference (`turbo-client/local-core`).
-local-core = ["turbo-client/local-core"]
+local-core = ["turbo-client/local-core", "dep:turbo-analysis-embed"]
 # TLS/mTLS on the gRPC listeners and the cluster-internal channels
 # (docs/security.md): rustls through tonic. On by default for the serving
 # binary; the embedded runtime turns it off, because it reaches its nodes
@@ -173,22 +185,22 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f", default-features = false }
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", default-features = false }
 # tests/panic_policy_contained.rs gives the one-pass query analyzer a
 # gazetteer that panics on one name, the only seam where a test's own code
 # runs inside a real query annotator. Already in the tree through
 # turbo-client; TEST-ONLY.
-turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "ff9c2d2821039ef5e8a47e5ed5bd4f168767783f" }
+turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
 protomolt-embedder = { path = "crates/protomolt-embedder" }
-# Turns `fork-guard` and `panic-probe` on for the test targets of this
+# Turns `fork-guard`, `panic-probe` and `test-disk` on for the test targets of this
 # crate and for no other build: cargo unifies a self dev-dependency's
 # features into the library the tests link, and `cargo build` of the
 # binaries does not see it. A build that names examples, tests or benches
 # next to a binary in one command does: keep those apart.
-pipestream-search = { path = ".", features = ["fork-guard", "panic-probe"] }
+pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "test-disk"] }
 tokio = { version = "1.49", features = ["macros", "rt-multi-thread", "test-util"] }
 bzip2 = "0.6"
 csv = "1"

@@ -128,8 +128,10 @@ mod tests {
             udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             scope: None,
             failovers: vec![None],
+            broke_after_scan: None,
             races: vec![None],
             copies: vec![Default::default()],
+            held: crate::coordinator::ResultMemory::default().hold(),
         };
         let tag = fanout.new_copy(0);
         fanout.races[0] = Some(super::super::failover::OpenCopy {

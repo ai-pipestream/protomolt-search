@@ -27,6 +27,9 @@ pub(super) enum Routed {
     Done(Box<QueryResponse>),
     /// The pool depth the entry point re-runs the request at.
     Deepen(u32),
+    /// A shard was lost after rows of it were selected: the entry point runs
+    /// the request again without it.
+    Again,
 }
 
 /// Reorder the selected pool, cut the page (or the page of collapse
@@ -41,7 +44,7 @@ pub(super) async fn answer_pool(
     let base = run.base;
     let (coordinator, req) = (base.coordinator, base.req);
     let scored = run.scorer.is_some();
-    apply_boosts(coordinator, &run.boosts, &mut hits, scored, &mut run.prof).await?;
+    let boosted = apply_boosts(coordinator, &run.boosts, &mut hits, scored, &mut run.prof).await?;
     let executed = apply_scorer(coordinator, &run.scorer, &mut hits, route, &mut run.prof).await?;
     let pool_ids: Vec<u64> = hits.iter().map(|h| h.doc_id).collect();
     if req.explain {
@@ -76,6 +79,8 @@ pub(super) async fn answer_pool(
         finish_prof(run.prof.take(), base.t_total),
     );
     response.groups = groups;
+    response.prefix_expansions = boosted.prefixes;
+    response.synonym_expansions = boosted.synonyms;
     response.aggregate =
         aggregate_pool(coordinator, run.pool_aggregate.as_ref(), &pool_ids).await?;
     Ok(Answer::Paged(Box::new(response)))

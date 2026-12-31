@@ -1,0 +1,141 @@
+//! What the plan says of a shard for which nothing can be planned.
+
+use std::collections::BTreeSet;
+
+use crate::control_plane::state::{
+    replica_key, StoredLogPosition, StoredNodeState, StoredRefusal, StoredReplica, StoredState,
+};
+use crate::control_plane::DurableControlPlane;
+use crate::pb::PlacementActionKind;
+
+impl DurableControlPlane {
+    /// What the plan says of a shard whose primary is closed on a node that
+    /// holds a lease.
+    pub(super) fn waits_for_its_primary(
+        state: &StoredState,
+        shard_id: &str,
+    ) -> Option<StoredRefusal> {
+        let mut copies = state.replicas.values();
+        let primary = copies.find(|it| it.shard_id == shard_id && it.is_closed_primary())?;
+        let node = state.nodes.get(&primary.node_id)?;
+        (node.state != StoredNodeState::Expired).then(|| StoredRefusal {
+            shard_id: shard_id.to_string(),
+            kind: PlacementActionKind::PromoteReplica as i32,
+            reason: format!(
+                "shard {shard_id:?} takes no writes, and no other copy takes over: its primary on \
+                 node {:?} is closed and can have writes that the others lack ({})",
+                primary.node_id, primary.closed
+            ),
+        })
+    }
+
+    /// What the plan says when no node can take the copy that `primary` needs.
+    pub(super) fn no_target(
+        state: &StoredState,
+        primary: &StoredReplica,
+        kept: &BTreeSet<String>,
+    ) -> Option<StoredRefusal> {
+        let shard_id = &primary.shard_id;
+        let node = state.nodes.get(&primary.node_id)?;
+        let mut reason = match node.state {
+            StoredNodeState::Draining => format!(
+                "node {:?} cannot be emptied: it serves shard {shard_id:?}, and no other active \
+                 node is there to take a copy",
+                primary.node_id
+            ),
+            _ if kept.is_empty() => return None,
+            _ => format!(
+                "shard {shard_id:?} has too few copies, and no other active node is there to \
+                 take one"
+            ),
+        };
+        for node_id in kept {
+            let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
+            reason += &match copy.is_closed() {
+                true => format!("; its copy on node {node_id:?} is closed ({})", copy.closed),
+                false if copy.begins_unlike(primary) => {
+                    format!("; the one on node {node_id:?} has rows of another shard")
+                }
+                false => format!("; the one on node {node_id:?} is in its configuration"),
+            };
+        }
+        Some(StoredRefusal {
+            shard_id: shard_id.clone(),
+            kind: PlacementActionKind::CopyReplica as i32,
+            reason,
+        })
+    }
+}
+
+/// Why no copy of `shard` can take over from `primary`, whose last reported
+/// position is `target`: where each candidate stands, and the way out.
+pub(super) fn none_caught_up(
+    shard: &str,
+    primary: &StoredReplica,
+    target: &StoredLogPosition,
+    candidates: &[&StoredReplica],
+) -> String {
+    let positions: Vec<String> = candidates
+        .iter()
+        .map(|replica| describe_lag(replica, target, primary.rows))
+        .collect();
+    // A copy the plan made primary while its removal was queued may be gone.
+    let way_out = match primary.removed {
+        true => format!(
+            "node {:?} has removed that copy, so only ForcePromoteReplica, which gives up the \
+             records the replica lacks, can choose one",
+            primary.node_id
+        ),
+        false => format!(
+            "bring node {:?} back, or force a replica with ForcePromoteReplica, which gives up \
+             the records it lacks",
+            primary.node_id
+        ),
+    };
+    format!(
+        "shard {shard:?} has no primary: the primary on node {:?} last reported log generation \
+         {} clock {} with {} rows, and no ready replica on an active node has applied through \
+         it ({}); {way_out}",
+        primary.node_id,
+        target.wal_generation,
+        target.clock,
+        primary.rows,
+        positions.join("; "),
+    )
+}
+
+/// One replica's position against the primary's last reported one.
+pub(super) fn describe_lag(
+    replica: &StoredReplica,
+    target: &StoredLogPosition,
+    primary_rows: u64,
+) -> String {
+    let node = &replica.node_id;
+    let compacted = |position| Some((position, target.compaction_of(position)?));
+    if let Some((position, from)) = replica.log_position.as_ref().and_then(compacted) {
+        return format!(
+            "node {node:?} is at clock {} of the log before the primary's compaction, {} records \
+             before its end, and lacks what the primary wrote in {} records after it",
+            position.clock,
+            from.end_clock.saturating_sub(position.clock),
+            target.clock.saturating_sub(from.clock)
+        );
+    }
+    match &replica.log_position {
+        None => format!("node {node:?} stated no position"),
+        Some(position) if !position.same_clocks(target) => format!(
+            "node {node:?} follows log {:?} generation {}, the primary last reported log {:?} \
+             generation {}: not comparable",
+            position.log_id, position.wal_generation, target.log_id, target.wal_generation
+        ),
+        Some(position) if position.clock < target.clock => format!(
+            "node {node:?} is at clock {}, {} records behind",
+            position.clock,
+            target.clock - position.clock
+        ),
+        Some(position) => format!(
+            "node {node:?} is at clock {} but holds {} rows, fewer than the primary's {primary_rows}",
+            position.clock, replica.rows
+        ),
+    }
+}

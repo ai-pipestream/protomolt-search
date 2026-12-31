@@ -14,17 +14,19 @@ use crate::pb::{
     ClusterPlan, PlacementActionKind, ReconcileClusterRequest, ReportShardRequest, ShardReplicaRole,
 };
 
-use super::super::host::{node_health, rows_of};
+use super::super::host::node_health;
 use super::super::{NodeAgent, ServedShard};
 use super::retry_tests::{
-    agent_under, directory, place_without_a_record, planned, shard_config, source, tick_at,
-    CHILDREN, MEBI, ROWS,
+    agent_under, directory, install_from, place_without_a_record, planned, shard_config, source,
+    tick_at, CHILDREN, MEBI, ROWS,
 };
+use crate::slot_range::rows_of;
 
 /// A control plane without a node yet.
 pub(super) struct Plane {
     pub(super) addr: String,
     pub(super) client: ClusterControlClient<Channel>,
+    pub(super) clock: DurableControlPlane,
 }
 
 impl Plane {
@@ -39,13 +41,31 @@ impl Plane {
             history_limit: 8,
         };
         let plane = DurableControlPlane::open(dir.join("control.json"), policy).unwrap();
-        let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
+        let clock = plane.with_a_still_clock();
+        let service =
+            ClusterControlService::new(clock.clone()).into_server(crate::MAX_MESSAGE_BYTES);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("http://{}", listener.local_addr().unwrap());
         let server = tonic::transport::Server::builder().add_service(service);
         tokio::spawn(server.serve_with_incoming(nodelay_incoming(listener)));
         let client = ClusterControlClient::connect(addr.clone()).await.unwrap();
-        Self { addr, client }
+        Self {
+            addr,
+            client,
+            clock,
+        }
+    }
+
+    /// Make `node`'s copy of `shard` the primary, as an operator does for a
+    /// copy that a plane with no primary on record took for a replica.
+    pub(super) async fn force_primary(&mut self, shard: &str, node: &str) {
+        let request = crate::pb::ForcePromoteReplicaRequest {
+            collection: String::new(),
+            shard_id: shard.to_string(),
+            node_id: node.to_string(),
+            accept_record_loss: true,
+        };
+        self.client.force_promote_replica(request).await.unwrap();
     }
 
     pub(super) async fn reconcile(&mut self) -> ClusterPlan {
@@ -163,6 +183,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     let report = ReportShardRequest {
         node_id: "b".to_string(),
         lease_token: lease.lease_token,
+        number: b.turn().await.next_number(),
         replica: Some(primary.clone()),
         ..Default::default()
     };
@@ -175,7 +196,7 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
     assert_eq!(copy.target_node_id, "a");
 
     a.run_once().await.unwrap();
-    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap()).await;
+    let copied = node_health(&a.shard_addr(CHILDREN[0]).unwrap(), Default::default()).await;
     let copied = copied.unwrap();
     assert_eq!(copied.slot_offset, 5 * MEBI, "the ids of the primary");
     assert_eq!(rows_of(&copied), primary.rows);
@@ -186,4 +207,51 @@ async fn a_copy_takes_the_place_of_a_child_whose_split_another_node_finished() {
         agent.stop();
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The disk of the source is lost while its split waits, or right before the split is
+/// completed. No empty children take the place of its rows, and a backup brings those
+/// back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_split_of_a_shard_that_lost_its_rows_does_not_go_on() {
+    for is_built in [false, true] {
+        let dir = directory(&format!("lost-source-{is_built}"));
+        let mut plane = Plane::start(&dir, 1, ROWS - 1).await;
+        let agent = agent_under(&dir, "a", &plane.addr, source(&dir).await);
+        agent.register().await.unwrap();
+        agent.report_all().await.unwrap();
+        assert_eq!(plane.reconcile().await.actions.len(), 1);
+        if is_built {
+            let reached = std::sync::Arc::new(tokio::sync::Notify::new());
+            let reach = std::sync::Arc::clone(&reached);
+            agent.set_before_complete(Some(std::sync::Arc::new(move || {
+                reach.notify_one();
+                Box::pin(std::future::pending())
+            })));
+            tokio::select! {
+                done = agent.run_once() => panic!("the split is complete: {done:?}"),
+                () = reached.notified() => {}
+            }
+        }
+        let backup = agent.shard_addr("s0").unwrap();
+        agent.stop();
+        let node = NodeServiceImpl::open(shard_config(Some(dir.join("empty"))), None).unwrap();
+        let (addr, _server) = serve_node(node.clone()).await;
+        let shard = ServedShard::configured("s0", node.clone(), addr, Some((0, u64::MAX)));
+        let again = agent_under(&dir, "a", &plane.addr, shard);
+        again.register().await.unwrap();
+        for _ in 0..4 {
+            let _ = again.report_all().await;
+            let _ = again.run_once().await;
+            let plan = plane.reconcile().await;
+            assert_eq!(recorded(&plan), [("s0", "a")]);
+            assert_eq!(plan.replicas[0].rows, ROWS);
+            assert!(!plan.replicas[0].closed.is_empty() && node.closed_for().is_some());
+        }
+        install_from(&again.shard_addr("s0").unwrap(), &backup).await;
+        again.report_all().await.unwrap();
+        assert_eq!(node.closed_for(), None);
+        again.stop();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

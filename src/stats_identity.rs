@@ -37,11 +37,36 @@ pub fn is_stale_stats_epoch(status: &Status) -> bool {
 }
 
 /// One shard's fenced statistics version. The default means no claim.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct StatsClaim {
     pub epoch: u64,
     incarnation: Option<[u8; 32]>,
+    /// The rows the statistics count, when the shard told them.
+    rows: Option<ReadRows>,
+    /// Whether a call may read those rows, whatever changed since. Only under
+    /// statistics a request read for itself: the rows cached ones count may be
+    /// long out of date, so the shard must still be at the epoch.
+    names_rows: bool,
 }
+
+/// The revision and the row counts of [`crate::pb::RowsAsOf`]; its lifetime is
+/// the claim's incarnation.
+#[derive(Clone, Copy, Debug)]
+struct ReadRows {
+    revision: u64,
+    documents: u32,
+    vectors: u32,
+}
+
+/// The epoch and the lifetime name one state of a shard, its rows included,
+/// so the rows a claim may also carry are not compared.
+impl PartialEq for StatsClaim {
+    fn eq(&self, other: &Self) -> bool {
+        (self.epoch, self.incarnation) == (other.epoch, other.incarnation)
+    }
+}
+
+impl Eq for StatsClaim {}
 
 impl StatsClaim {
     pub fn from_wire(epoch: u64, incarnation: &[u8]) -> Result<Self, Status> {
@@ -56,7 +81,66 @@ impl StatsClaim {
         Ok(Self {
             epoch,
             incarnation: Some(incarnation),
+            rows: None,
+            names_rows: false,
         })
+    }
+
+    /// The claim of statistics just read from a shard, with the rows they
+    /// count when it named them.
+    pub(crate) fn just_read(stats: &crate::pb::TermStatsResponse) -> Result<Self, Status> {
+        let mut claim = Self::required(stats.stats_epoch, &stats.stats_incarnation)?;
+        if let Some(rows) = &stats.rows {
+            if rows.lifetime != stats.stats_incarnation {
+                return Err(Status::internal(
+                    "a shard's statistics and the rows they count name two lifetimes",
+                ));
+            }
+            claim.names_rows = true;
+            claim.rows = Some(ReadRows {
+                revision: rows.revision,
+                documents: rows.documents,
+                vectors: rows.vectors,
+            });
+        }
+        Ok(claim)
+    }
+
+    /// The rows a scoring call under this claim may name as its version.
+    pub(crate) fn as_of(self) -> Option<crate::pb::RowsAsOf> {
+        let rows = self.rows.filter(|_| self.names_rows);
+        rows.map(|rows| crate::pb::RowsAsOf {
+            lifetime: self.incarnation(),
+            revision: rows.revision,
+            documents: rows.documents,
+            vectors: rows.vectors,
+        })
+    }
+
+    /// The claim, naming the rows it counted if it knows them.
+    pub(crate) fn naming(self) -> Self {
+        Self {
+            names_rows: true,
+            ..self
+        }
+    }
+
+    /// The claim of a shard that must still be at its epoch.
+    pub(crate) fn enforced(self) -> Self {
+        Self {
+            names_rows: false,
+            ..self
+        }
+    }
+
+    /// Whether `self` is a state of the same shard from before `other`.
+    /// Unknown, so false, when either tells no rows: a relay's numbers are
+    /// tokens, not a count.
+    pub(crate) fn is_before(self, other: Self) -> bool {
+        self.incarnation == other.incarnation
+            && self.rows.is_some()
+            && other.rows.is_some()
+            && self.epoch < other.epoch
     }
 
     /// Responses used by a cache or planner must supply a complete version.

@@ -271,12 +271,13 @@ async fn cutover_with_shadow_flush(always_advance: bool, flush_case: ShadowFlush
             fixture.flush_shadow(&pre, flush_case, shadow)
         };
         let result = match flush_case {
-            ShadowFlushCase::Real => node.build_and_cut_over(&pre, 256, &mut analyze),
+            ShadowFlushCase::Real => node.build_and_cut_over(&pre, 256, &mut analyze, &mut false),
             _ => node.build_and_cut_over_with_shadow_flush(
                 &pre,
                 256,
                 &mut analyze,
                 &mut flush_shadow,
+                &mut false,
             ),
         };
         let run = CutoverRun {

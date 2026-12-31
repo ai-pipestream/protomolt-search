@@ -10,6 +10,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -41,6 +42,8 @@ use tonic::{Code, Request};
 mod dir;
 use dir::tempdir;
 
+#[path = "snapshot_repository/a_foreign_scoring_fingerprint_refuses_by_name.rs"]
+mod a_foreign_scoring_fingerprint_refuses_by_name;
 #[path = "common/ingest.rs"]
 mod ingest;
 use ingest::ingest;
@@ -112,6 +115,7 @@ async fn ingest_range(addr: &str, from: usize, to: usize) {
         tx.send(AddVectorsRequest::vectors_only(
             corpus[from * DIM..to * DIM].to_vec(),
             DIM as u32,
+            TEST_MODEL,
         ))
         .await
         .unwrap();
@@ -212,7 +216,7 @@ async fn signature(addr: &str) -> Vec<String> {
             &c,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 k: 10,
                 vector: corpus[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()
@@ -261,10 +265,19 @@ async fn install(
         InstallSnapshotFromRequest {
             source: Some(source),
             expected_manifest_sha256: expected_sha.to_string(),
-            bearer_token: String::new(),
+            ..Default::default()
         },
     )
     .await
+}
+
+fn with_the_token(url: String, expected_sha: &str) -> InstallSnapshotFromRequest {
+    InstallSnapshotFromRequest {
+        source: Some(Source::Url(url)),
+        expected_manifest_sha256: expected_sha.to_string(),
+        bearer_token: "repository-token".into(),
+        ..Default::default()
+    }
 }
 
 /// A source shard: seeded, DOCS rows, flushed twice into two segments.
@@ -746,11 +759,7 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
     // the client resumes with a Range request; the install equals.
     let installed = install_snapshot_from(
         &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("{base}/"))),
-            expected_manifest_sha256: export.manifest_sha256.clone(),
-            bearer_token: "repository-token".into(),
-        },
+        with_the_token(format!("{base}/"), &export.manifest_sha256),
     )
     .await
     .unwrap();
@@ -763,16 +772,9 @@ async fn install_from_a_url_equals_the_source_and_resumes_with_range() {
     assert_eq!(counts(&health(&target).await), want_counts);
     assert_eq!(signature(&target).await, want);
     // A repository that is not there, and a scheme that is not a source.
-    let error = install_snapshot_from(
-        &target,
-        InstallSnapshotFromRequest {
-            source: Some(Source::Url(format!("{base}/missing"))),
-            expected_manifest_sha256: String::new(),
-            bearer_token: "repository-token".into(),
-        },
-    )
-    .await
-    .unwrap_err();
+    let error = install_snapshot_from(&target, with_the_token(format!("{base}/missing"), ""))
+        .await
+        .unwrap_err();
     assert!(error.message().contains("HTTP 404"), "{}", error.message());
     let error = install(&target, Source::Url("ftp://nas/repo".into()), "")
         .await
@@ -892,46 +894,6 @@ async fn segment_layout_exports_installs_reopens_and_never_mixes() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_foreign_scoring_fingerprint_refuses_by_name() {
-    let dir = tempdir("foreign");
-    let (source, source_handle, _) = source_shard(&dir).await;
-    let repo_dir = dir.join("repo");
-    let export = export_snapshot(&source, &repo_dir).await.unwrap();
-    let manifest = manifest_of(&export);
-    // A shard seeded with ANOTHER calibration scores in another space.
-    let (target, target_handle) = start_empty_node(config(dir.join("target.tv"))).await;
-    let other = unit_vectors(2_000, DIM, 0xBAD5_EED0);
-    let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &other);
-    client(&target)
-        .await
-        .configure_vector_backend(pipestream_search::harness::embedded_backend_request(
-            DIM, BIT_WIDTH, &shift, &scale,
-        ))
-        .await
-        .unwrap();
-    let serving = health(&target).await.scoring_fingerprint;
-    assert_ne!(serving, manifest.scoring_fingerprint);
-    for source in [
-        Source::Directory(repo_dir.display().to_string()),
-        Source::PeerAddr(source.clone()),
-    ] {
-        let error = install(&target, source, "").await.unwrap_err();
-        assert_eq!(error.code(), Code::FailedPrecondition);
-        assert!(
-            error.message().contains(&manifest.scoring_fingerprint)
-                && error.message().contains(&serving)
-                && error.message().contains("same provider state"),
-            "{}",
-            error.message()
-        );
-    }
-    assert_eq!(health(&target).await.num_vectors, 0);
-    target_handle.abort();
-    source_handle.abort();
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_manifest_cutoff_is_where_replication_resumes() {
     let dir = tempdir("cutoff");
     let (primary, primary_handle, _) = source_shard(&dir).await;
@@ -952,14 +914,14 @@ async fn the_manifest_cutoff_is_where_replication_resumes() {
     let ahead = health(&primary).await;
     assert_eq!(ahead.num_vectors, (DOCS + 6) as u64);
     assert!(ahead.wal_high_watermark > manifest.wal_high_watermark);
-    // Catch-up from exactly the manifest's clock: the tail after the
-    // image, nothing before it (a replay of the image's own records
-    // would refuse as a vector gap or a partial batch).
+    // Catch-up from the manifest's clock and log: only the tail after the image.
     let cursor = ReplicaCursor {
         primary: primary.clone(),
         replica: replica.clone(),
         wal_generation: manifest.wal_generation,
         clock: manifest.wal_high_watermark,
+        log_id: manifest.wal_log_id.clone(),
+        log_earlier: manifest.wal_earlier_logs.clone(),
     };
     let advanced = sync_once(&cursor).await.unwrap();
     assert_eq!(advanced.wal_generation, ahead.wal_generation);

@@ -49,6 +49,8 @@ use turbo_client::OnePassQueryBuilder;
 
 #[path = "common/scratch.rs"]
 mod scratch;
+#[path = "review_adversarial/single_term_ties_and_admission_use_lower_live_doc_id.rs"]
+mod single_term_ties_and_admission_use_lower_live_doc_id;
 use scratch::scratch_path;
 
 #[test]
@@ -146,18 +148,6 @@ fn new_column_payloads_are_crc_covered_and_roundtrip() {
             );
         }
     }
-}
-
-#[test]
-fn single_term_ties_and_admission_use_lower_live_doc_id() {
-    let mut idx = SpladeFieldIndex::default();
-    for (d, x) in (0..300).map(|d| (d, [("x".into(), 10)])) {
-        idx.insert_doc(d, 1.0_f32.to_bits(), &x).unwrap();
-    }
-    let (hits, _) = idx
-        .score_top_k(&[("x".into(), 1.0)], 0.0, 3, |d| d >= 2)
-        .unwrap();
-    assert_eq!(hits, vec![(2, 10.0), (3, 10.0), (4, 10.0)]);
 }
 
 #[test]
@@ -363,6 +353,7 @@ async fn setup_single_pass_rerank_fixture() -> (
     link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         vecs.clone(),
         DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -569,6 +560,7 @@ async fn matryoshka_active_tier_indexes_compact_prefix_and_rescores_higher_tier_
     link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         raw_vectors,
         16,
+        pipestream_search::harness::TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -629,10 +621,10 @@ async fn one_pass_query_executes_lexical_with_zero_reanalysis_and_selects_hnsw_s
     // Coordinator has `analysis_addr = None`! If `query.rs` attempted a second lexical analysis pass,
     // `bm25_search` would fail with `FailedPrecondition` ("Coordinator has no analysis_addr configured").
     // Passing solely via `pre_analyzed_terms` from `OnePassQueryAnalyzer` proves single-pass execution!
-    let analyzer = OnePassQueryBuilder::new().build().unwrap();
     let coord = CoordinatorServiceImpl::with_local_nodes(vec![node])
         .with_bm25(None, Default::default())
-        .with_one_pass_query(analyzer, nlp_spec);
+        .with_one_pass_query(OnePassQueryBuilder::new, nlp_spec)
+        .unwrap();
 
     let resp = SearchService::query(
         &coord,

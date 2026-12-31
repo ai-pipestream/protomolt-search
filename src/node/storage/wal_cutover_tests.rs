@@ -8,6 +8,7 @@ use super::wal_clock::{
 use super::wal_fence::flush_markers;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
+use crate::harness::TEST_MODEL;
 use crate::pb::CompactShardRequest;
 
 /// A document whose vector has not arrived when the cutover fences writers
@@ -154,11 +155,12 @@ fn cut_over_behind_a_flushed_row_and_delete(label: &str) -> (NodeConfig, NodeSer
 }
 
 /// A run whose closing flush refused leaves its work directory, and the
-/// next run refuses a directory it did not empty.
+/// next run clears it.
 fn compacts_again_to_what_it_serves(config: &NodeConfig, node: &NodeServiceImpl) {
     let left = crate::compaction::default_work_dir(config.index_path.as_ref().unwrap());
-    std::fs::remove_dir_all(left).unwrap();
+    assert!(left.exists());
     compacts_to_what_it_serves(node);
+    assert!(!left.exists());
 }
 
 fn sorted(mut texts: Vec<String>) -> Vec<String> {
@@ -195,8 +197,11 @@ async fn a_flush_completes_the_pending_cutover_once_its_tail_seals() {
     tokio::task::spawn_blocking(|| {
         let (config, node) = cut_over_behind_a_flushed_row_and_delete("cutover-completed");
         node.flush_index().unwrap_err();
-        let vector =
-            AddVectorsRequest::vectors_only(crate::harness::unit_vectors(1, DIM, 99), DIM as u32);
+        let vector = AddVectorsRequest::vectors_only(
+            crate::harness::unit_vectors(1, DIM, 99),
+            DIM as u32,
+            TEST_MODEL,
+        );
         node.apply_batch_locked(&mut write_shard(&node.state), vector, None)
             .unwrap();
         node.flush_index().unwrap();

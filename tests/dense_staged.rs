@@ -2,25 +2,30 @@
 //! large enough for its bit-plane cache advertises `staged_top_k` on a host
 //! whose kernels read bit planes, and BALANCED then selects by staged top-k
 //! without certifying coverage; a smaller image keeps the disclosed
-//! exhaustive fallback, and the streaming route refuses staged selection.
+//! exhaustive fallback, and a streaming coordinator runs staged selection
+//! over the unary route, the only one it has.
 
+#[path = "dense_staged/appends.rs"]
+mod appends;
+#[path = "dense_staged/as_of.rs"]
+mod as_of;
 mod common;
 
+use common::policy::staged_policy;
 use common::{fit_calibration, start_node, unit_vectors};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::{dense_policy_drifts, CoordinatorServiceImpl};
-use pipestream_search::dense_policy::{DenseExecutionPolicy, LiveIdentity};
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::harness::{fake_ann, seeded_index};
 use pipestream_search::node::NodeConfig;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::search_service_server::SearchService;
 use pipestream_search::pb::{
     search_query, search_shard_request, selection_query, AddDocumentsRequest, AddVectorsRequest,
-    CollapseSpec, DenseCoverage, DenseExecutionMode as Mode, DenseExecutionPolicyDocument,
-    DenseExecutionShape, DenseFilterStrategy, DensePolicyPoint,
-    DensePrecisionRequest as PrecisionRequest, DenseQuery, DenseScorePrecision, DenseTechnique,
-    DocLineage, QueryRequest, SearchQuery, SearchRequest, SearchShardRequest, SelectionQuery,
-    StartShardSearch,
+    CollapseSpec, DenseCoverage, DenseExecutionMode as Mode, DenseExecutionShape,
+    DenseFilterStrategy, DensePrecisionRequest as PrecisionRequest, DenseQuery,
+    DenseScorePrecision, DenseTechnique, DenseUnaryReason, DocLineage, QueryRequest, SearchQuery,
+    SearchRequest, SearchShardRequest, SelectionQuery, StartShardSearch,
 };
 use tonic::Request;
 
@@ -57,7 +62,7 @@ async fn coordinator_shape(
     index.add(&corpus, dim).unwrap();
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, dim),
+        pipestream_search::harness::stated_embedding(TEST_MODEL, dim),
     )
     .await;
     let coordinator = CoordinatorServiceImpl::new(vec![addr]).with_stream_search(stream);
@@ -76,7 +81,7 @@ fn balanced(vector: &[f32], k: u32) -> QueryRequest {
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Balanced as i32,
                     ..Default::default()
@@ -137,22 +142,44 @@ async fn three_bit_and_unsupported_geometry_never_advertise_or_report_staged_sel
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn small_images_and_streaming_coordinators_keep_the_disclosed_fallback() {
-    for (rows, stream) in [(2_048, false), (40_000, true)] {
-        let (coordinator, vector) = coordinator(rows, stream).await;
-        let outcome = coordinator
-            .query(Request::new(balanced(&vector, 10)))
-            .await
-            .unwrap()
-            .into_inner()
-            .dense_execution
-            .unwrap();
+async fn small_images_keep_the_disclosed_fallback() {
+    let (coordinator, vector) = coordinator(2_048, false).await;
+    let outcome = coordinator
+        .query(Request::new(balanced(&vector, 10)))
+        .await
+        .unwrap()
+        .into_inner()
+        .dense_execution
+        .unwrap();
+    assert_eq!(outcome.resolved_mode, Mode::Exhaustive as i32);
+    assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+    assert!(!outcome.fallback_reason.is_empty());
+}
+
+/// A streaming coordinator serves BALANCED by staged top-k exactly where a
+/// unary one does, over the unary route, and names why on the receipt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streaming_coordinator_selects_by_staged_top_k_over_the_unary_route() {
+    let (coordinator, vector) = coordinator(40_000, true).await;
+    let outcome = coordinator
+        .query(Request::new(balanced(&vector, 10)))
+        .await
+        .unwrap()
+        .into_inner()
+        .dense_execution
+        .unwrap();
+    if host_reads_4bit_planes() {
+        assert_eq!(outcome.resolved_mode, Mode::Balanced as i32);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Unary);
+        assert_eq!(outcome.unary_reason(), DenseUnaryReason::StagedSelection);
         assert_eq!(
-            outcome.resolved_mode,
-            Mode::Exhaustive as i32,
-            "rows={rows} stream={stream}"
+            outcome.techniques[0].technique,
+            DenseTechnique::BitplaneStaged as i32
         );
+    } else {
+        assert_eq!(outcome.resolved_mode, Mode::Exhaustive as i32);
         assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+        assert_eq!(outcome.shape(), DenseExecutionShape::Streaming);
         assert!(!outcome.fallback_reason.is_empty());
     }
 }
@@ -165,7 +192,7 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: Mode::Auto as i32,
                     precision: precision as i32,
@@ -177,64 +204,11 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
     }
 }
 
-fn staged_policy(
-    live: &LiveIdentity,
-    k: u32,
-    q_depth: u32,
-    fp32_depth: u32,
-) -> DenseExecutionPolicy {
-    let point = |output: DenseScorePrecision, candidates: u32| DensePolicyPoint {
-        k,
-        filter_selectivity_ppm_min: 1_000_000,
-        filter_selectivity_ppm_max: 1_000_000,
-        candidates,
-        measured_recall_ppm: 995_000,
-        mode: Mode::Balanced as i32,
-        technique: DenseTechnique::BitplaneStaged as i32,
-        selection_precision: DenseScorePrecision::Quantized as i32,
-        output_precision: output as i32,
-        filter_strategy: DenseFilterStrategy::Default as i32,
-        shape: DenseExecutionShape::Unary as i32,
-        approximate_p50_us: 10,
-        approximate_p99_us: 20,
-        exhaustive_p50_us: 100,
-        exhaustive_p99_us: 200,
-        approximate_qps: 1000.0,
-        exhaustive_qps: 100.0,
-        ..Default::default()
-    };
-    let hosts = vec![pipestream_search::dense_policy::local_host_profile()];
-    DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
-        format_version: pipestream_search::dense_policy::FORMAT_VERSION,
-        policy_id: "staged-v2".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
-        provider_backend: live.provider_backend.clone(),
-        scoring_fingerprint: live.scoring_fingerprint.clone(),
-        corpus_generation: live.corpus_generation,
-        corpus_rows: live.corpus_rows,
-        deleted_docs: live.deleted_docs,
-        corpus_fingerprint: live.corpus_fingerprint.clone(),
-        dimensions: live.dimensions,
-        measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
-        target_recall_ppm: 950_000,
-        hardware_fingerprint: pipestream_search::dense_policy::fleet_fingerprint(&hosts),
-        node_count: 1,
-        hosts,
-        points: vec![
-            point(DenseScorePrecision::Quantized, q_depth),
-            point(DenseScorePrecision::Fp32, fp32_depth),
-        ],
-        max_speed_ratio_ppm: pipestream_search::dense_policy::MAX_SPEED_RATIO_PPM,
-        min_measured_queries: pipestream_search::dense_policy::MIN_MEASURED_QUERIES,
-    })
-    .unwrap()
-}
-
 async fn ingest_vectors(addr: &str, corpus: &[f32]) {
     let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = corpus
         .chunks(10_000 * DIM)
-        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), DIM as u32))
+        .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), DIM as u32, TEST_MODEL))
         .collect();
     client
         .add_vectors(tokio_stream::iter(batches))
@@ -249,7 +223,7 @@ async fn auto_qualifies_staged_quantized_and_fp32_points_deterministically() {
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        pipestream_search::harness::stated_embedding(TEST_MODEL, DIM),
     )
     .await;
     ingest_vectors(&addr, &corpus).await;
@@ -304,7 +278,7 @@ async fn auto_serves_staged_policy_over_real_embedded_turbovec_40k() {
     let index = seeded_index(DIM, 4, &shift, &scale);
     let (addr, _handle) = start_node(
         index,
-        pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM),
+        pipestream_search::harness::stated_embedding(TEST_MODEL, DIM),
     )
     .await;
     ingest_vectors(&addr, &corpus).await;
@@ -357,7 +331,7 @@ async fn start_parented_staged_node(
     let index = fake_ann::fake_staged_index(seeded_index(DIM, 4, &shift, &scale));
     let cfg = NodeConfig {
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
-        ..pipestream_search::harness::stated_embedding(pipestream_search::harness::TEST_MODEL, DIM)
+        ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
     };
     let (addr, handle) = start_node(index, cfg).await;
     let mut node_client = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -388,7 +362,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
     let search_err = coordinator
         .search(Request::new(SearchRequest {
             field: "vector".into(),
-            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            embedding_model: TEST_MODEL.into(),
             k: 4,
             vector: qvec.clone(),
             collapse_parents: true,
@@ -406,7 +380,7 @@ async fn collapse_parents_and_staged_selection_are_rejected_while_query_collapse
         .search_shard(tokio_stream::iter([SearchShardRequest {
             payload: Some(search_shard_request::Payload::Start(StartShardSearch {
                 vector_field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 k: 4,
                 vector: qvec.clone(),
                 collapse_parents: true,

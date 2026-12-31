@@ -668,8 +668,9 @@ phrase signal per document, so nested concepts do not stack. See
 configuration, scoring, mobile use, WAL durability, and the required reindex
 boundary.
 
-Phrase and proximity queries (`PhraseMatch` on `Bm25Search` and on the
-single lexical leaf of `Query`) are served by two opt-in per-field
+Phrase and proximity queries (`PhraseMatch` on `Bm25Search`, on
+`HybridSearch`, and on the lexical leaves of `Query`, alone, in a Boolean
+query or in a hybrid composite) are served by two opt-in per-field
 payloads: a derived bigram column (`--bigram-fields=body`) answers
 two-term exact phrases as one term, and token positions
 (`--position-fields=body`) answer longer phrases and slop exactly at the
@@ -710,7 +711,8 @@ gets to a named collection only through a configured default. See
 
 Segments are the layout of every persisted shard
 (`docs/immutable-segments.md`): the catalog under `<index>.segments/` plus
-a heap tail that each flush (or `--seal-tail-docs`) seals into a new
+a heap tail that each flush (or `--seal-tail-docs`, or
+`--write-memory-bytes`, one limit over all shards) seals into a new
 immutable segment; queries read every segment and the tail as one shard
 with global statistics, chained block-max cursors, and union
 dictionaries.
@@ -1155,7 +1157,9 @@ search**:
 `index` path, original FP32 rows to `<index>.exact`, and the live-row overlay
 to `<index>.live`, then reopens the exact sidecar through mmap.
 `save_on_shutdown = true` (the
-default) flushes on SIGINT/SIGTERM. A shard whose index path does not
+default) flushes on SIGINT/SIGTERM. A row whose vector has not come by then
+stays in the write log with the unsealed rows beside it, and the next start
+brings them back ([docs/mutations.md](docs/mutations.md)). A shard whose index path does not
 exist at startup starts empty; after ingest + flush (or graceful
 shutdown), a restart with the same config comes back with all vectors
 and the provider configuration. An empty but configured shard also persists
@@ -1202,6 +1206,7 @@ hash-bucketed files per generation:
                         bucket geometry, format version
     bucket-<NNN>.wal    records routed by fnv1a64(id) >> (64 - bucket_bits)
     markers.wal         FlushMarker / SnapshotMarker records
+    kept-rows.toml      after a stop with a row that waits for its vector
 ```
 
 Frames are `[u32 len][u32 crc32][prost WalRecord]` with a 1-based gapless
@@ -1209,7 +1214,8 @@ sequence per file and a generation-wide logical clock, written after the mutatio
 lock. Writes are buffered; a seal, a Flush and a generation rotation fsync, and
 the log is never on the search path. A restarted node keeps the log through its
 last `FlushMarker` for the rows the catalog seals and cuts every later record, by
-the logical clock, from every file alike; with no such marker the log is emptied
+the logical clock, from every file alike, but for the rows that an orderly
+stop kept; with no such marker the log is emptied
 if it started over those rows, else refused ([docs/resharding.md](docs/resharding.md)).
 Replay ignores a torn tail frame, which the restart removes. Provider state starts incomplete on a from-scratch
 shard and the small manifest is rewritten atomically when it locks. A snapshot
@@ -1263,13 +1269,16 @@ matching `[[shards]]` node config blocks. Invariants, enforced hard:
 - **Ids are generation-scoped.** Children re-assign dense local slots in
   original id order and take their slot base from the new shard map
   (stride 25M by default, matching deploy/court-e2e); parent ids never
-  leak into a child.
+  leak into a child. Under `--stable-routing`, where the parent goes on
+  serving, no child may start at the parent's first id.
 - **The shard map is the id-to-shard authority.** `--shard-map=<file>`
   (`PIPESTREAM_SEARCH_SHARD_MAP`) on the coordinator replaces `--nodes` (passing
   both is an error): `generation = N` plus `[[shards]]` with `addr`,
   an optional `replica` (failover and hedged retries; see
   "Operability"), `slot_offset`, and the child's `hash_lo`/`hash_hi`
-  range. The coordinator logs the generation at startup; plain `--nodes`
+  range. Routed writes need the `slot_offset` of every entry: the
+  coordinator names the shard it means by it, and a node that is another
+  shard refuses the write. The coordinator logs the generation at startup; plain `--nodes`
   keeps working as the implicit generation 0.
 
 `--stable-routing` is the hitless 1→N baseline for a source that covers the

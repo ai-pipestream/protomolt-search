@@ -5,7 +5,7 @@ use crate::pb::node_service_server::NodeService;
 use crate::pb::wal::{wal_record::Op, WalRecord};
 use crate::pb::{ReadWalRequest, ReadWalResponse};
 
-fn append_row(node: &NodeServiceImpl, text: String, vector: Option<Vec<f32>>) {
+pub(super) fn append_row(node: &NodeServiceImpl, text: String, vector: Option<Vec<f32>>) {
     let analysis = Some(body_spec());
     let analyzed = crate::analyzer::analyze_document_native(&text, analysis.as_ref()).unwrap();
     let row = crate::node::MaterializedDocument {
@@ -29,9 +29,20 @@ fn delete(node: &NodeServiceImpl, row: u64) {
         .unwrap();
 }
 
-fn end_of_log(node: &NodeServiceImpl) -> u64 {
+pub(super) fn end_of_log(node: &NodeServiceImpl) -> u64 {
     let guard = read_shard(&node.state);
     guard.wal.as_ref().unwrap().high_watermark()
+}
+
+/// The identity of the node's live log.
+fn log_of(node: &NodeServiceImpl) -> String {
+    let guard = read_shard(&node.state);
+    guard
+        .wal
+        .as_ref()
+        .expect("a WAL shard")
+        .log_id()
+        .to_string()
 }
 
 fn flush_log(node: &NodeServiceImpl) {
@@ -45,6 +56,7 @@ async fn read_log(node: &NodeServiceImpl, after_clock: u64) -> (Vec<String>, Rea
     let request = Request::new(ReadWalRequest {
         generation: 0,
         after_clock,
+        log_id: log_of(node),
     });
     let mut feed = node.read_wal(request).await.unwrap().into_inner();
     let mut texts = Vec::new();
@@ -123,11 +135,59 @@ async fn a_reader_ahead_of_the_last_seal_has_to_come_back() {
     let request = ReadWalRequest {
         generation: 0,
         after_clock,
+        log_id: log_of(&fixture.node),
     };
     let refused = fixture.node.read_wal(Request::new(request)).await;
     let refused = refused.map(|_| ()).unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
-    assert!(refused.message().contains("next flush"), "{refused}");
+    assert!(refused.message().contains("retry once"), "{refused}");
     let (read, _) = read_log(&fixture.node, after_clock).await;
     assert_eq!(read, ["third", "fourth"]);
+}
+
+/// What a call to `ReadWal` with `request`, meant for `shard`, is refused for.
+async fn refusal(
+    node: &NodeServiceImpl,
+    shard: &crate::pb::ShardIdentity,
+    request: ReadWalRequest,
+) -> Option<tonic::Status> {
+    let call = crate::shard_name::meant_for(shard, request);
+    node.read_wal(call).await.err()
+}
+
+/// The log check and the shard check of a reader stand apart: each refuses a
+/// reader that only the other one would let through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_is_refused_for_another_log_and_for_another_shard() {
+    let fixture = Fixture::new();
+    append_row(&fixture.node, "first".into(), Some(fixture.vector.clone()));
+    let own = fixture.node.shard_identity();
+    let other = crate::pb::ShardIdentity {
+        slot_offset: own.slot_offset + 1,
+        ..own.clone()
+    };
+    let at = |log_id: String| ReadWalRequest {
+        generation: 0,
+        after_clock: 0,
+        log_id,
+    };
+
+    let another_log = refusal(&fixture.node, &own, at("another log".into())).await;
+    let another_log = another_log.expect("a reader of another log is refused");
+    assert_eq!(another_log.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        another_log.message().contains("WAL log mismatch"),
+        "{another_log:?}"
+    );
+
+    let another_shard = refusal(&fixture.node, &other, at(log_of(&fixture.node))).await;
+    let another_shard = another_shard.expect("a reader meant for another shard is refused");
+    assert_eq!(another_shard.code(), tonic::Code::Unavailable);
+    assert!(
+        another_shard.message().contains("the call is meant for"),
+        "{another_shard:?}"
+    );
+
+    let own_log = refusal(&fixture.node, &own, at(log_of(&fixture.node))).await;
+    assert!(own_log.is_none(), "{own_log:?}");
 }

@@ -3,8 +3,11 @@
 use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
+use crate::pb::QueryStage;
+use crate::stats_identity::StatsClaim;
 
-use super::fanout::{fan_out, fan_out_claimed, same_requests, shares_only};
+use super::fanout::{fan_out, fan_out_claimed, same_requests};
+use super::first_reads::{ask_children, tell_parent, Terms};
 use super::merge_util::{by_score_then_id, merge_known, route_ids};
 use super::{grpc_timeout, RelayService};
 
@@ -65,6 +68,13 @@ pub fn merge_vector_backend(
         stats_incarnation: state_hash.finish().0.to_vec(),
         leaf_shards: summed_leaf_shards(children, reports)?,
         vector_embedding: uniform_embedding(children, reports)?,
+        // A relay answers for several shards and is none of them.
+        shard: None,
+        // The token is the relay's to give, not the children's.
+        read_epoch: 0,
+        read_incarnation: Vec::new(),
+        coverage: None,
+        issues: Vec::new(),
     })
 }
 
@@ -253,25 +263,47 @@ impl RelayService {
         request: Request<crate::pb::GetVectorBackendRequest>,
     ) -> Result<Response<crate::pb::GetVectorBackendResponse>, Status> {
         let timeout = grpc_timeout(request.metadata());
-        let (pinned, frozen) = self.pin();
-        let children = frozen.node_addresses().to_vec();
-        let requests = same_requests(&crate::pb::GetVectorBackendRequest {}, children.len());
-        let reports = shares_only(
-            fan_out(
-                &frozen,
-                &children,
-                requests,
-                timeout,
-                "vector backend",
-                |mut link, request| async move { link.get_vector_backend(request).await },
-            )
-            .await?,
-        );
-        let merged = merge_vector_backend(&children, &reports)?;
-        for (child, report) in reports.iter().enumerate() {
-            frozen.note_leaf_shards(child, report)?;
+        let (pinned, frozen, children) = self.pin_children()?;
+        let req = request.into_inner();
+        let terms = Terms {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
+            timeout,
+            left_out: &req.left_out,
+        };
+        let relaying = terms.applied_to(frozen);
+        let request = crate::pb::GetVectorBackendRequest {
+            caller_timeout_ms: Some(relaying.fanout_timeout_ms()),
+            ..req.clone()
+        };
+        let shares = ask_children(
+            &relaying,
+            same_requests(&request, children.len()),
+            "vector backend",
+            QueryStage::Admission,
+            |mut link, request| async move { link.get_vector_backend(request).await },
+        )
+        .await?;
+        let (named, reports): (Vec<String>, Vec<_>) = shares
+            .iter()
+            .map(|(child, report)| (children[*child].clone(), report.clone()))
+            .unzip();
+        let mut merged = merge_vector_backend(&named, &reports)?;
+        for (child, report) in &shares {
+            relaying.note_leaf_shards(*child, report)?;
         }
+        merged.leaf_shards = relaying.leaf_shards_below();
         self.still_current(&pinned, "GetVectorBackend")?;
+        // What only some of the children answer describes no version of all.
+        if shares.len() == children.len() && reports.iter().all(|report| report.read_epoch != 0) {
+            let reads = reports
+                .iter()
+                .map(|report| StatsClaim::required(report.read_epoch, &report.read_incarnation))
+                .collect::<Result<_, _>>()?;
+            merged.read_epoch = self.allocate_token(&pinned, children, reads)?;
+            merged.read_incarnation = self.stats_incarnation.bytes()?;
+        }
+        tell_parent(&relaying, &mut merged, req.allow_partial_results)?;
         Ok(Response::new(merged))
     }
 

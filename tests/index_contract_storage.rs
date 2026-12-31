@@ -270,6 +270,11 @@ fn replay_manifest() -> pipestream_search::wal::WalManifest {
         derived: Vec::new(),
         columns: None,
         vector_field: String::new(),
+        log_id: pipestream_search::wal::new_log_id().unwrap(),
+        earlier: Vec::new(),
+        made_from: None,
+        took_in: Vec::new(),
+        first_log_id: String::new(),
     }
 }
 

@@ -85,6 +85,7 @@ with one row per route. Node (shard) routes:
     add_documents  add_vectors  ingest_mapped  delete_documents
     commit_replacements  suggest_terms  compact_shard  export_snapshot
     stream_snapshot  install_snapshot_from  rescore_matryoshka
+    check_backend_rows
 
 Coordinator public routes:
 
@@ -97,7 +98,7 @@ Cluster control routes (`docs/cluster-control.md`):
 
     register_node  renew_node_lease  drain_node  report_shard
     complete_placement_action  reconcile_cluster  get_cluster_plan
-    rollback_cluster
+    rollback_cluster  force_promote_replica
 
 `reconcile_cluster` counts `ReconcileCluster` calls from the network only.
 The coordinator's own `--control-reconcile-ms` timer is not a request: its
@@ -204,7 +205,12 @@ Folded in once per completed scan on every route through the scheduler
     turbovec_scan_memory_needed_bytes        what every open sealed image would take
     turbovec_scan_memory_kept_total          pieces arranged once and kept
     turbovec_scan_memory_repeated_total      pieces arranged for one scan, for want of room
+    turbovec_result_memory_limit_bytes       limit on what streamed searches hold for their rows
+    turbovec_result_memory_used_bytes        identities and texts held now, past 1 MiB a search
+    turbovec_result_memory_refused_total     searches refused for want of room
 
+The `result_memory` series cover the coordinator or relay of the process
+(`--result-memory-mib`, `docs/manual/11-operating-a-cluster.md`).
 The `scan_memory` series cover the whole process, whichever shards it
 serves. A rising `scan_memory_repeated_total` means that full scans pay for
 arranging the same vectors over and over: the images need more than
@@ -229,6 +235,16 @@ which the node's lease renewal reports in a bounded window
 
     turbovec_documents_added_total
     turbovec_vectors_added_total
+    turbovec_write_memory_limit_bytes        limit on rows in no segment yet
+    turbovec_write_memory_unsealed_bytes     rows in tails, and those a seal is writing out
+    turbovec_write_memory_in_flight_bytes    received and not yet applied
+    turbovec_write_memory_early_seals_total  tails sealed to make room
+    turbovec_write_memory_refused_total      writes refused for want of room
+
+The `write_memory` series cover the whole process, whichever shards it serves
+(`docs/immutable-segments.md`). Early seals are normal under a steady load.
+`write_memory_refused_total` rises when documents wait for vectors that do not
+come, or when a shard keeps its rows in memory for want of an index path.
 
 ### Dense fan-out passes
 

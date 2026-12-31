@@ -58,11 +58,7 @@ async fn a_blend_keeps_every_tie_of_the_clustered_leg() {
         ("in-process", in_process),
         ("external", external_backend().await),
     ] {
-        let clustered = fleet.coordinator().with_clustered_turbovec(
-            backend,
-            "vector",
-            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
-        );
+        let clustered = fleet.over(backend).await;
         let got = blend(&clustered).await;
         assert_eq!(got.hits, want.hits, "{transport}");
     }

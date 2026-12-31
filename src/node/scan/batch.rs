@@ -70,6 +70,7 @@ impl BatchContext<'_> {
                 field: Some(&job.vector_field),
                 model: &job.embedding_model,
                 context: job.read_context.as_ref(),
+                as_of: AsOf::named(job.as_of.0.as_ref(), job.as_of.1),
             },
             self.segment_pruning,
         )?;
@@ -210,6 +211,7 @@ impl AdmittedBatch {
             .zip(self.prunes)
             .zip(self.specs)
         {
+            stats.without_vectors = guard.holds_no_vectors();
             stats.segments_total = prune.segments_total;
             stats.segments_skipped = prune.segments_skipped;
             crate::metrics::record_scan(&stats);

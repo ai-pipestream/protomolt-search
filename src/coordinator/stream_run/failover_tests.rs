@@ -23,7 +23,7 @@ fn query(filters: &RequestFilters) -> StreamQuery<'_> {
         k: 3,
         initial_floor: None,
         filters,
-        collapse: false,
+        collect: Collect::Rows,
     }
 }
 
@@ -212,32 +212,38 @@ async fn a_request_that_refuses_a_partial_answer_fails_when_the_replica_fails_af
 
 #[test]
 fn a_parent_collector_gives_back_one_shards_chunks() {
-    let mut parents = crate::coordinator::stream_collapse::ParentCollector::new(2);
-    let record = |doc: u64, score: f32, parent: u64| {
-        let mut bytes = doc.to_le_bytes().to_vec();
-        bytes.extend(score.to_le_bytes());
-        bytes.extend(parent.to_le_bytes());
-        bytes
+    let mut parents = crate::coordinator::stream_collapse::ParentCollector::new(2, false);
+    let batch = |rows: &[(u64, f32, u64)]| {
+        let mut hits = Vec::new();
+        for (doc, score, parent) in rows {
+            hits.extend(doc.to_le_bytes());
+            hits.extend(score.to_le_bytes());
+            hits.extend(parent.to_le_bytes());
+        }
+        StreamSearchBatch {
+            hits,
+            identities: Vec::new(),
+        }
     };
-    parents.batch(0, &record(1, 0.9, 100), 2).unwrap();
-    parents
-        .batch(1, &[record(7, 0.95, 100), record(8, 0.5, 200)].concat(), 2)
-        .unwrap();
+    parents.batch(0, batch(&[(1, 0.9, 100)]), 2).unwrap();
+    let rows = [(7, 0.95, 100), (8, 0.5, 200)];
+    parents.batch(1, batch(&rows), 2).unwrap();
     let mut taken = parents.take_shard(1);
-    taken.sort_by_key(|chunk| chunk.1);
+    taken.sort_by_key(|chunk| chunk.id);
+    let taken: Vec<_> = taken
+        .iter()
+        .map(|chunk| (chunk.shard, chunk.id, chunk.score, chunk.parent))
+        .collect();
     assert_eq!(taken, vec![(1, 7, 0.95, 100), (1, 8, 0.5, 200)]);
     // The replica's ids for the same chunks are new to the collector.
-    parents.batch(1, &record(70, 0.95, 100), 2).unwrap();
-    let (hits, groups, _, seen) = parents.finish(2);
-    assert_eq!(hits.len(), 1);
-    assert_eq!((hits[0].vector_id, hits[0].parent_id), (70, 100));
-    let chunks: Vec<u64> = groups[0]
-        .chunks
+    parents.batch(1, batch(&[(70, 0.95, 100)]), 2).unwrap();
+    let groups = parents.finish(2).groups;
+    assert_eq!(groups.len(), 1);
+    let chunks: Vec<_> = groups[0]
         .iter()
-        .map(|chunk| chunk.vector_id)
+        .map(|chunk| (chunk.shard, chunk.id))
         .collect();
-    assert_eq!(chunks, vec![70, 1]);
-    assert!(!seen.contains(&(1, 7)) && seen.contains(&(1, 70)));
+    assert_eq!(chunks, vec![(1, 70), (0, 1)]);
 }
 
 /// Shard 0's row at 0.50 was on its way when the floor (just under 0.80)
@@ -269,6 +275,29 @@ async fn a_full_answer_with_a_row_below_the_shared_floor_is_told() {
             (QueryIssueReason::PrunedByDroppedRows as i32, Some(1)),
         ]
     );
+}
+
+/// The same answer, given to a request that takes no partial one, is an
+/// error that names the shard and what its primary broke with.
+#[tokio::test]
+async fn an_answer_left_short_by_dropped_rows_is_refused_when_none_partial_is_taken() {
+    let coordinator = scoped(false);
+    let filters = RequestFilters::default();
+    let (mut run, shards) = two_shard_run(query(&filters));
+    primary_sent_two_rows(&mut run, &shards, &coordinator).await;
+    for (tag, reply) in [
+        (PRIMARY_OF_0, one_row(2, 0.50, b"doc-on-its-way")),
+        (REPLICA_OF_1, one_row(70, 0.90, b"doc-a")),
+        (REPLICA_OF_1, certified_scan(1)),
+        (PRIMARY_OF_0, certified_scan(2)),
+    ] {
+        shards.replies.send((tag, Ok(Some(reply)))).await.unwrap();
+    }
+    run.collect(&coordinator).await.unwrap();
+    assert_eq!(run.short_by_dropped_rows(), Some(1));
+    let refused = run.finish(&coordinator).await.err().unwrap();
+    assert_eq!(refused.code(), tonic::Code::Unavailable);
+    assert!(refused.message().contains("shard 1 failed"), "{refused}");
 }
 
 /// The floor came from shard 0's own rows: shard 1's primary had sent

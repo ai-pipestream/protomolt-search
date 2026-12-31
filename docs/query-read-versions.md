@@ -15,8 +15,10 @@ whose replica answered for a failed primary is `QUERY_STATUS_WARN` with a
 `REPLICA_FAILOVER` issue. A shard with no reachable copy is left out at
 admission when the request accepts a partial answer and fails the query
 otherwise ([query status](query-status.md)). Subsequent phases do not switch
-copies: losing the admitted copy fails the query, or leaves that shard out of
-an answer that may be partial. Candidate `FetchValues` requests carry the admitted versions, which the
+copies: when the admitted copy is lost the query runs once more as a whole at
+the shard's other copy ([status](query-status.md#a-search-that-starts-over)).
+Without another copy it fails, or leaves that shard out of an answer that may be
+partial. Candidate `FetchValues` requests carry the admitted versions, which the
 node checks under the same read lock as visibility and values.
 
 [Membership reads](membership-visibility.md) also validate their complete version
@@ -25,12 +27,70 @@ Filter and vector membership now return versions as well as lexical membership.
 [Browse and aggregation](scoped-folds.md) use this same read set, including every
 percentile round. Standalone execution admits and validates its own read set.
 
-After execution, fresh probes must match all admitted versions. A scoring retry
-that obtains newer statistics cannot turn an earlier selection into a successful
+After execution, fresh probes must match all admitted versions, unless every
+read named the rows of its version ([below](#queries-under-writes)). A scoring
+retry that obtains newer statistics cannot turn an earlier selection into a successful
 mixed-generation result. Mutation, compaction or node replacement refuses the
 whole query with `FailedPrecondition`. On covered shards, the unchanged read
 intervals overlap between the two fan-outs. There is no historical image
 retention or MVCC: the caller starts again when data changes.
+
+## Queries under writes
+
+A query does not start again. The admission probe also names the rows each
+shard held (`TermStatsResponse.rows`), and every later call names them as
+`as_of`: the statistics, the text search or the scan, both legs of a composite,
+the rescore of a pool, boosts, aggregations with their percentile rounds, the
+walk of a column order, a boolean tree, the words that begin with a prefix, the
+parents of a collapse, the rows of whole documents, a reranker's texts, stored
+values and identities. A shard then reads exactly
+those rows: rows added since stay out, and rows deleted since stay in. Nothing
+can have moved under such a query, so there is no closing probe, and a shard that goes away once it has answered
+everything no longer fails it.
+
+- A shard that the filter of the query rules out gives no row, so the query goes
+  on without it when it is down, or silent for the
+  [version check timeout](query-status.md#version-check-timeout). Its version is
+  then the one of the counts remembered of it, or else the last one read, and the
+  answer is the one it had there: what was written to it since, and only a query
+  without words has seen, is in no score. The filter is what every row must pass:
+  one in the `must` of the root, or beside the selection. The query needs the
+  shard while its version, or the counts of a word it ranks by, are not
+  remembered yet, for the words that begin with a prefix, under a mandatory view,
+  and to say that a column it names exists on no shard.
+  A shard that was away or silent when the query pinned its versions is asked
+  nothing more, so it costs the query one version check timeout in all. Two things
+  are still read from it, at the remembered version: the counts of new words, and
+  whether it has a column that the query names and no other shard knows. The
+  counts that were remembered at the pin serve the whole query, also when the
+  shard tells another version meanwhile. If the
+  shard has ended that one, by a restart or a compaction, the query is refused
+  once: the version is then forgotten, and the next query waits for the shard.
+- The shard keeps no copy of anything. A scan is cut at the last row of the
+  version, with one bit per row while it runs, and rows deleted since come from
+  the [history of deletes](statistics-lifetimes.md#the-rows-the-statistics-counted)
+  that text search uses.
+- The version ends as it does for text search, with a compaction for example.
+  The query is then refused with `FailedPrecondition`.
+- When documents arrive after their vectors, a filtered scan of a version from
+  between the two is refused the same way: the filter would judge those rows by
+  values they did not have yet. Unfiltered scans are not affected. A collapse, an
+  expansion and a boolean tree read such a row as it was: its own parent, and in
+  no filter. Its identity, and its parent in a scan that collapses, are told as
+  they stand now.
+- A prefix costs one lookup per word that begins with it, and while rows were
+  added since, a second one for how many of those have the word.
+- A query through a relay still takes the closing probe. A relay names no rows,
+  because each child holds a version of its own. So does any query over a
+  clustered vector provider.
+- `Aggregate`, a `HybridSearch` with a boost, and a `HybridSearch` or
+  `Bm25Search` for the words that begin with a prefix, pin the versions of their
+  shards and read them the same way. Beside a relay they read the versions again
+  at their end.
+- The next page of a cursor still needs unchanged data.
+- With `DENSE_EXECUTION_MODE_AUTO`, an installed execution policy and a filter,
+  the planner first counts the rows the filter keeps. That count still checks
+  the version as it stands, so a write before it refuses the query.
 
 The adapter in `query.rs` is crate-private; public handlers own these checks.
 Other public routes and internal node operations retain their existing protocol
@@ -41,9 +101,10 @@ these probes do not establish a new cross-provider snapshot guarantee.
 ## Metadata-only probes
 
 `TermStatsRequest.version_only = true` requires empty terms and fields. Nodes
-return only their version, canonical visibility fingerprint and column-known
-flags, with `TermStatsResponse.version_only = true`. Corpus counts and lengths
-are zero and statistics shares are empty. The node does not walk rows, postings
+return only their version, the row counts it stands for, canonical visibility
+fingerprint and column-known flags, with `TermStatsResponse.version_only = true`,
+and the words that begin with each of the `prefixes` the request names. Corpus counts and lengths
+are zero and statistics shares are empty. Without `prefixes` the node does not walk rows, postings
 or tombstones for this probe, and can report its version during a bulk build;
 that does not make the unfinished build searchable.
 

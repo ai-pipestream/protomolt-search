@@ -6,6 +6,8 @@ use crate::node::*;
 /// Request-scoped facts every BrowseShard response echoes.
 pub(super) struct BrowseEcho<'a> {
     pub(super) guard: &'a ShardState,
+    /// The version the page is of.
+    pub(super) stats_epoch: u64,
     pub(super) scope: &'a crate::visibility::VisibilityScope,
     pub(super) visibility_columns_known: Vec<bool>,
     pub(super) geo_columns_known: Vec<bool>,
@@ -28,7 +30,7 @@ impl BrowseEcho<'_> {
         page: BrowsePage,
     ) -> Result<Response<crate::pb::BrowseShardResponse>, Status> {
         Ok(Response::new(crate::pb::BrowseShardResponse {
-            stats_epoch: self.guard.stats_epoch,
+            stats_epoch: self.stats_epoch,
             stats_incarnation: self.guard.stats_incarnation.bytes()?,
             visibility_fingerprint: self.scope.fingerprint().to_vec(),
             visibility_columns_known: self.visibility_columns_known,
@@ -40,6 +42,8 @@ impl BrowseEcho<'_> {
             sort_rows: page.sort_rows,
             sort_columns_known: page.sort_columns_known,
             sort_column_types: page.sort_column_types,
+            coverage: None,
+            issues: Vec::new(),
         }))
     }
 }
@@ -143,7 +147,7 @@ impl NodeServiceImpl {
     fn browse_walk<'a>(
         &self,
         req: &'a crate::pb::BrowseShardRequest,
-        guard: &'a ShardState,
+        read: &RowsRead,
         store: &'a Bm25Shard,
         filter: Option<&crate::pb::FilterExpr>,
         geo_regions: &[crate::geo::GeoRegion],
@@ -151,7 +155,8 @@ impl NodeServiceImpl {
         let n = u64::from(store.next_doc_id());
         let lexical = LexicalMembership::build(store, &req.lexical_terms, n)?;
         let doc_filter = crate::filter::DocFilter {
-            deleted: guard.live_docs.words(),
+            end: read.end,
+            deleted: read.deleted.clone(),
             geo: store.resolve_geo_filters(&req.geo_filters, geo_regions),
             pred: filter.map(|f| store.resolve_filter(f)).transpose()?,
             phrase: Vec::new(),
@@ -187,7 +192,11 @@ impl NodeServiceImpl {
         }
         let geo_regions = validate_geo_filters(&req.geo_filters)?;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+        let (read, stats_epoch) = guard.rows_and_epoch(
+            AsOf::named(req.as_of.as_ref(), self.config.slot_offset),
+            req.expected_stats_epoch,
+            &req.expected_stats_incarnation,
+        )?;
         let (_, visibility_columns_known) = filter_known_flags(
             guard.bm25.as_ref(),
             &[],
@@ -202,6 +211,7 @@ impl NodeServiceImpl {
             filter_known_flags(guard.bm25.as_ref(), &req.geo_filters, req.filter.as_ref());
         let echo = BrowseEcho {
             guard: &guard,
+            stats_epoch,
             scope: &scope,
             visibility_columns_known,
             geo_columns_known,
@@ -220,7 +230,7 @@ impl NodeServiceImpl {
                 ..Default::default()
             });
         };
-        let walk = self.browse_walk(req, &guard, store, filter.as_ref(), &geo_regions)?;
+        let walk = self.browse_walk(req, &read, store, filter.as_ref(), &geo_regions)?;
         if !req.sort.is_empty() {
             return sorted_browse(&walk, echo);
         }

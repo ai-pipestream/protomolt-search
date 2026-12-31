@@ -9,7 +9,7 @@ use super::{
 };
 
 pub(super) struct SearchShardExec {
-    pub(super) state: Arc<RwLock<ShardState>>,
+    pub(super) state: Arc<SharedShard>,
     pub(super) start: StartShardSearch,
     pub(super) geo_regions: Vec<crate::geo::GeoRegion>,
     pub(super) ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
@@ -121,11 +121,7 @@ pub(super) fn prepare_exec_filters(
         &exec.start.geo_filters,
         &exec.geo_regions,
         exec.start.filter.as_ref(),
-        VectorRead {
-            field: Some(&exec.start.vector_field),
-            model: &exec.start.embedding_model,
-            context: exec.start.read_context.as_ref(),
-        },
+        VectorRead::of_shard(&exec.start, exec.slot_offset),
         exec.segment_pruning,
     )?;
     let (geo_columns_known, filter_columns_known) = filter_known_flags(
@@ -149,24 +145,12 @@ pub(super) fn prepare_exec_filters(
 }
 
 fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Status> {
-    let n = {
-        let guard = read_shard(&exec.state);
-        let index = guard.index.as_ref().ok_or_else(|| {
-            Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
-        })?;
-        NodeServiceImpl::validate_start(index, &exec.start)?;
-        index.len()
-    };
-    let parents = NodeServiceImpl::parent_map(&exec.state, exec.slot_offset, n)?;
     let guard = read_shard(&exec.state);
-    let index = guard
-        .index
-        .as_ref()
-        .ok_or_else(|| Status::failed_precondition("shard index disappeared mid-setup"))?;
-    guard.check_stats_epoch(parents.claim.epoch, &parents.claim.incarnation())?;
-    if index.len() != parents.rows.len() {
-        return Err(Status::aborted("shard grew between setup and scan; retry"));
-    }
+    let index = guard.index.as_ref().ok_or_else(|| {
+        Status::failed_precondition("shard has no index yet (set calibration or add vectors)")
+    })?;
+    NodeServiceImpl::validate_start(index, &exec.start)?;
+    let parents = guard.parent_map(exec.slot_offset, index.len())?;
     let filters = prepare_exec_filters(&guard, index.len(), &exec)?;
     let (hits, mut stats) = chunked_topk_collapsed(
         crate::chunked::ChunkedScan {
@@ -180,6 +164,7 @@ fn run_collapsed_blocking(mut exec: SearchShardExec) -> Result<DonePayload, Stat
         &mut *exec.external,
         &mut *exec.publish,
     );
+    stats.without_vectors = guard.holds_no_vectors();
     stats.segments_total = filters.prune.segments_total;
     stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&stats);
@@ -257,6 +242,7 @@ fn run_solo_blocking(mut exec: SearchShardExec) -> Result<ScanOutcome, Status> {
     )
     .pop()
     .expect("one query in, one result out");
+    stats.without_vectors = guard.holds_no_vectors();
     stats.segments_total = filters.prune.segments_total;
     stats.segments_skipped = filters.prune.segments_skipped;
     crate::metrics::record_scan(&stats);
@@ -299,6 +285,7 @@ async fn enqueue_coalesced_scan(
         vector_field: exec.start.vector_field,
         embedding_model: exec.start.embedding_model,
         read_context: exec.start.read_context,
+        as_of: (exec.start.as_of, exec.slot_offset),
         ready_tx: exec.ready_tx,
         vector: exec.start.vector,
         k: exec.start.k as usize,
@@ -352,30 +339,21 @@ async fn send_done_or_err(
 }
 
 struct ShardDriver {
-    state: Arc<RwLock<ShardState>>,
+    state: Arc<SharedShard>,
     config: NodeConfig,
     knobs: Arc<crate::diagnostics::Knobs>,
     scan_queue: Option<mpsc::Sender<ScanJob>>,
-    rerank_slots: Arc<tokio::sync::Semaphore>,
+    exact_lanes: ExactLanes,
 }
 
 async fn run_exact_fp32_driver(
     drv: &ShardDriver,
     exec: SearchShardExec,
 ) -> Result<DonePayload, Status> {
-    let parallel = resolved_rerank_parallel(drv.config.rerank_parallel);
-    let permits = drv
-        .rerank_slots
-        .clone()
-        .acquire_many_owned(parallel as u32)
+    let lane = drv.exact_lanes.hold().await?;
+    tokio::task::spawn_blocking(move || run_exact_fp32_shard_scan(exec, &lane))
         .await
-        .map_err(|_| Status::unavailable("exact rerank worker budget closed"))?;
-    tokio::task::spawn_blocking(move || {
-        let _permits = permits;
-        run_exact_fp32_shard_scan(exec, parallel)
-    })
-    .await
-    .map_err(|e| Status::internal(format!("exact FP32 scan task failed: {e}")))?
+        .map_err(|e| Status::internal(format!("exact FP32 scan task failed: {e}")))?
 }
 
 async fn recv_start_shard_search(
@@ -480,7 +458,7 @@ impl NodeServiceImpl {
                 config: self.config.clone(),
                 knobs: Arc::clone(&self.knobs),
                 scan_queue: self.config.coalesce.then(|| self.scan_queue()),
-                rerank_slots: Arc::clone(&self.rerank_slots),
+                exact_lanes: self.exact_lanes.clone(),
             };
             tokio::spawn(drive_search_shard(inbound, tx, drv));
             Ok(Response::new(ReceiverStream::new(rx)))

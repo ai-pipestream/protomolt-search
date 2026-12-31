@@ -78,7 +78,7 @@ impl CoordinatorServiceImpl {
         opened: &crate::pb::StreamIdentityLimits,
     ) -> crate::pb::StreamIdentityLimits {
         crate::pb::StreamIdentityLimits {
-            timeout_ms: self.identity_timeout_ms().min(opened.timeout_ms),
+            timeout_ms: self.fanout_timeout_ms().min(opened.timeout_ms),
             ..*opened
         }
     }
@@ -143,34 +143,44 @@ impl StreamFanout {
         }
     }
 
+    /// Leave what the collected rows hold to the request, which holds them
+    /// until it is answered.
+    pub(in crate::coordinator) fn hand_over_held(&mut self) {
+        if let Some(scope) = &self.scope {
+            scope.hold_results(self.held.take());
+        }
+    }
+
     /// Ask every open shard for its hits' identities, noting each in
     /// `awaited` as its request goes out; returns how many shards were
     /// asked. A shard that can no longer be asked is marked and named.
     async fn request_identities(
-        &self,
+        &mut self,
         expected: &[Vec<u64>],
         awaited: &mut [bool],
     ) -> Result<usize, Status> {
         let mut remaining = 0usize;
-        for (shard, tx) in self.floor_txs.iter().enumerate() {
-            if let Some(tx) = tx {
-                remaining += 1;
-                awaited[shard] = true;
-                tx.send(StreamSearchRequest {
-                    payload: Some(stream_search_request::Payload::ResolveIdentities(
-                        crate::pb::ResolveStreamIdentities {
-                            vector_ids: expected[shard].clone(),
-                        },
-                    )),
-                })
-                .await
-                .map_err(|_| {
-                    let error = Status::unavailable(format!(
-                        "shard {shard}: identity request stream closed"
-                    ));
-                    self.mark_failed(shard, &error);
-                    error
-                })?;
+        for shard in 0..self.floor_txs.len() {
+            let Some(tx) = &self.floor_txs[shard] else {
+                continue;
+            };
+            remaining += 1;
+            awaited[shard] = true;
+            let request = StreamSearchRequest {
+                payload: Some(stream_search_request::Payload::ResolveIdentities(
+                    crate::pb::ResolveStreamIdentities {
+                        vector_ids: expected[shard].clone(),
+                    },
+                )),
+            };
+            if tx.send(request).await.is_err() {
+                let error =
+                    Status::unavailable(format!("shard {shard}: identity request stream closed"));
+                if let Some(broke) = self.breaks_after_scan(shard, &error) {
+                    return Err(broke);
+                }
+                self.mark_failed(shard, &error);
+                return Err(error);
             }
         }
         Ok(remaining)
@@ -196,6 +206,13 @@ impl StreamFanout {
             if !asked[inbound.shard()] {
                 continue;
             }
+            if let Inbound::Failed(shard, error) = &inbound {
+                if terminal[*shard].is_none() {
+                    if let Some(broke) = self.breaks_after_scan(*shard, error) {
+                        return Err(broke);
+                    }
+                }
+            }
             // A shard whose terminal summary is in is asked nothing more.
             let Some((shard, message)) = self.message(inbound, terminal, true)? else {
                 continue;
@@ -215,6 +232,7 @@ impl StreamFanout {
             match message.payload {
                 Some(stream_search_response::Payload::Identities(found)) => {
                     exchange.absorb(shard, found)?;
+                    self.held.texts(exchange.payload_bytes)?;
                 }
                 Some(stream_search_response::Payload::Summary(summary)) => {
                     if !exchange.received[shard] || Some(&summary) != scans[shard].as_ref() {

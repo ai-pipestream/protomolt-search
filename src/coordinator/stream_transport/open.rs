@@ -12,8 +12,10 @@ pub(crate) struct StreamOpen<'a> {
     vector: &'a [f32],
     initial_floor: Option<f32>,
     candidate_depth: Option<u32>,
-    /// The most rows the caller keeps of all the shards send.
+    /// The most rows, or parents of a collapse, that the caller keeps of all
+    /// the shards send.
     keep_rows: Option<u32>,
+    keep_parents: Option<u32>,
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
@@ -38,11 +40,6 @@ impl<'a> StreamOpen<'a> {
         }
         if let Some(limits) = &identity_limits {
             crate::query_identity::validate_limits(limits)?;
-            if collapse_parents {
-                return Err(Status::invalid_argument(
-                    "collapse streams do not support identity limits",
-                ));
-            }
         }
         Ok(Self {
             request_id,
@@ -50,6 +47,7 @@ impl<'a> StreamOpen<'a> {
             initial_floor,
             candidate_depth,
             keep_rows: None,
+            keep_parents: None,
             collapse_parents,
             filters,
             identity_limits,
@@ -61,20 +59,16 @@ impl<'a> StreamOpen<'a> {
 
     /// Ask every shard to attach each row's identity to the batch that
     /// carries the row, so a row is whole the moment it arrives.
-    pub(crate) fn with_inline_identities(mut self) -> Result<Self, Status> {
-        if self.collapse_parents {
-            return Err(Status::invalid_argument(
-                "collapse streams do not carry inline identities",
-            ));
-        }
+    pub(crate) fn with_inline_identities(mut self) -> Self {
         self.inline_identities = true;
-        Ok(self)
+        self
     }
 
     /// Tell every shard that the caller keeps no more than `rows` rows, and
-    /// those that tie the last of them. A collapse keeps parents, not rows.
-    pub(crate) fn with_keep_rows(mut self, rows: Option<u32>) -> Self {
+    /// those that tie the last of them, or, of a collapse, `parents` parents.
+    pub(crate) fn keeping(mut self, rows: Option<u32>, parents: Option<u32>) -> Self {
         self.keep_rows = rows;
+        self.keep_parents = parents;
         self
     }
 
@@ -97,22 +91,26 @@ impl<'a> StreamOpen<'a> {
         &self,
         target: ReadTarget<'_>,
         read_context: Option<crate::pb::VectorReadContext>,
+        as_of: Option<crate::pb::RowsAsOf>,
         floor_token: u64,
-        filter: Option<crate::pb::FilterExpr>,
-        floor_share_ppm: Option<u32>,
-        allow_partial_results: bool,
+        asked: ShardAsk,
+        terms: &FanoutTerms,
     ) -> StreamSearchRequest {
         let filters = self.filters;
         StreamSearchRequest {
             payload: Some(stream_search_request::Payload::Start(StartStreamSearch {
+                left_out: asked.left_out,
+                ask_every_child: asked.every_child,
                 vector_field: target.field.to_string(),
                 embedding_model: target.model.to_string(),
                 read_context,
+                as_of,
                 request_id: self.request_id.to_string(),
                 vector: self.vector.to_vec(),
                 initial_floor: self.initial_floor,
                 candidate_depth: self.candidate_depth,
                 keep_rows: self.keep_rows,
+                keep_parents: self.keep_parents,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,
@@ -122,21 +120,32 @@ impl<'a> StreamOpen<'a> {
                 floor_token,
                 collapse_parents: self.collapse_parents,
                 geo_filters: filters.geo.clone(),
-                filter,
+                filter: asked.filter,
                 identity_limits: self.identity_limits,
                 floor_prune: filters.floor_prune,
                 floor_k: filters.floor_k.or(self.candidate_depth),
-                floor_share_ppm,
+                floor_share_ppm: asked.floor_share_ppm,
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
                 prune_floor: filters.prune_floor,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
-                allow_partial_results,
+                allow_partial_results: terms.allows_partial(),
+                caller_timeout_ms: Some(terms.wait_ms()),
                 exact_fp32_scan: filters.exact_fp32_scan,
             })),
         }
     }
+}
+
+/// The parts of a Start that differ from shard to shard.
+struct ShardAsk {
+    /// The nodes below the shard the request already goes on without.
+    left_out: Vec<String>,
+    /// Whether a relay asks its children whatever the filter rules out.
+    every_child: bool,
+    filter: Option<crate::pb::FilterExpr>,
+    floor_share_ppm: Option<u32>,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -175,8 +184,8 @@ impl CoordinatorServiceImpl {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
         self.check_vector_scan(query.filters, query.collapse_parents)?;
-        let admission = self.vector_read_barrier()?;
-        check_open_mask(n_nodes, admission.is_some(), mask)?;
+        let admission = self.vector_read_barrier(mask)?;
+        check_open_mask(n_nodes, self.scoped_vector_scan(), mask)?;
         let terms = self.fanout_terms();
         let receipt_by = terms.deadline();
         let udp_socket = self.floor_socket().cloned();
@@ -228,7 +237,9 @@ impl CoordinatorServiceImpl {
             scope: self.request_scope.clone(),
             races: (0..n_nodes).map(|_| None).collect(),
             copies: vec![Default::default(); n_nodes],
+            held: self.result_memory.hold(),
             failovers,
+            broke_after_scan: None,
         })
     }
 }
@@ -267,10 +278,15 @@ impl CoordinatorServiceImpl {
             Ok::<_, Status>(query.start(
                 self.read_target()?,
                 read_context.clone(),
+                self.pinned_rows(shard),
                 token,
-                Self::shard_filter_tree(query.filters, open.mask, shard),
-                open.floor_shares.get(shard).copied().flatten(),
-                open.terms.allows_partial(),
+                ShardAsk {
+                    left_out: self.known_left_out(shard),
+                    every_child: self.asks_every_shard,
+                    filter: Self::shard_filter_tree(query.filters, open.mask, shard),
+                    floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
+                },
+                open.terms,
             ))
         };
         let primary = self.node_addrs[shard].as_str();
@@ -296,6 +312,7 @@ impl CoordinatorServiceImpl {
             .expect("fresh channel accepts the Start message");
         let reader = StreamReader {
             tag: super::CopyTag::first(shard),
+            addr: addr.to_string(),
             client: self.node_client(addr)?,
             requests: requests_rx,
             merged: open.merged.clone(),

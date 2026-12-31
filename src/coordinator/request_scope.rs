@@ -19,8 +19,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, kept_row_needs, lost_shard_failure, may_degrade,
-    no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, kept_row_needs, lacks_rows, lost_shard_failure,
+    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,11 @@ struct ScopeState {
     /// Whether a relay shard reported a timeout below it in this run.
     relay_timed_out: Vec<bool>,
     lost_targets: HashSet<String>,
+    /// The nodes a relay's caller already goes on without.
+    told_left_out: Vec<String>,
+    /// The relays that say what their first reads lack: they take the names
+    /// of nodes to leave out without a version.
+    says_what_it_lacks: Vec<bool>,
     issues: Vec<QueryIssue>,
     stats: Vec<ShardQueryStats>,
     /// Rows kept from shards that stopped answering, each with the
@@ -87,17 +92,83 @@ struct ScopeState {
     /// stands only on every shard it asks, and by a stage that runs once
     /// the answer's rows are merged.
     shards_held: bool,
+    /// Set by a route whose answer stands only on every row of its shards.
+    every_row_needed: bool,
+    /// Whether a filter ruled shards out of a fan-out.
+    ruled_shards_out: bool,
+    /// The shards that said they are still bringing back rows.
+    coming_back: Vec<Option<coming_back::ComingBack>>,
     /// What the lexical selection was scored under. A later stage that
     /// scores more rows for it reads these: summed again after a loss, the
     /// statistics would lack the lost shard and no score would compare.
     lexical_basis: Option<LexicalBasis>,
+    /// Which shards' rows the answer may hold under the ids the clustered
+    /// vector backend knows them by.
+    #[cfg(feature = "net")]
+    behind_backend: Vec<bool>,
+    copies: other_copies::CopiesRead,
 }
 
 impl ScopeState {
-    /// Every issue recorded: those relays passed up, then the request's own
-    /// in the order they happened, so the last loss is the latest.
-    fn all_issues(&self) -> impl Iterator<Item = &QueryIssue> {
-        self.relayed.iter().flatten().chain(&self.issues)
+    fn new(primaries: &[String]) -> Self {
+        let shards = primaries.len();
+        Self {
+            shards: vec![Coverage::Unplanned; shards],
+            below: vec![None; shards],
+            relayed: vec![Vec::new(); shards],
+            relay_timed_out: vec![false; shards],
+            lost_targets: HashSet::new(),
+            told_left_out: Vec::new(),
+            says_what_it_lacks: vec![false; shards],
+            issues: Vec::new(),
+            stats: Vec::new(),
+            retained: HashMap::new(),
+            timed_out: false,
+            shards_held: false,
+            every_row_needed: false,
+            ruled_shards_out: false,
+            coming_back: vec![None; shards],
+            lexical_basis: None,
+            #[cfg(feature = "net")]
+            behind_backend: vec![false; shards],
+            copies: other_copies::CopiesRead::new(primaries),
+        }
+    }
+}
+
+impl ScopeState {
+    /// Every issue recorded: those relays passed up, the shards that lack
+    /// rows, then the request's own in the order they happened, so the last
+    /// loss is the latest.
+    fn all_issues(&self) -> impl Iterator<Item = QueryIssue> + '_ {
+        let relayed = self.relayed.iter().flatten().cloned();
+        relayed
+            .chain(coming_back::issues(&self.coming_back, &self.relayed))
+            .chain(self.issues.iter().cloned())
+    }
+
+    /// How shard `shard`, which stands for `leaves` of them, counts in the
+    /// answer. `None` for one no fan-out planned. One that only gave its
+    /// statistics counts when it gave them without some of its rows.
+    fn coverage_of(&self, shard: usize, leaves: u32) -> Option<QueryCoverage> {
+        let told = self.coming_back[shard].as_ref();
+        let counted = |complete, partial, missing| QueryCoverage {
+            shards_planned: leaves,
+            shards_complete: complete,
+            shards_partial: partial,
+            shards_missing: missing,
+            timed_out: false,
+        };
+        let coverage = match (self.shards[shard], self.below[shard]) {
+            // Lost to a first read, and then not asked for rows: it is missing still.
+            (Coverage::Unplanned, Some(below)) if below.shards_missing > 0 => below,
+            (Coverage::Unplanned, _) if told.is_none() => return None,
+            (Coverage::Complete | Coverage::Partial, Some(below)) => below,
+            (Coverage::Unplanned | Coverage::Complete, _) => counted(leaves, 0, 0),
+            (Coverage::Partial, None) => counted(0, leaves, 0),
+            (Coverage::Missing, _) => counted(0, 0, leaves),
+        };
+        Some(coming_back::short_of(coverage, told))
     }
 }
 
@@ -107,8 +178,12 @@ pub(crate) struct RequestScope {
     query_deadline: Instant,
     /// Each shard's primary address, in fan-out order.
     primaries: Vec<String>,
+    /// Whether each shard has another copy that this run was not told to read.
+    copied: Vec<bool>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
+    /// The memory of the rows its finished streams collected.
+    results: Mutex<Vec<super::ResultHold>>,
 }
 
 impl RequestScope {
@@ -118,27 +193,37 @@ impl RequestScope {
         ledger: Arc<HealthLedger>,
     ) -> Self {
         let now = Instant::now();
-        let shards = primaries.len();
         Self {
             policy,
             fanout_deadline: now + policy.fanout_budget(),
             query_deadline: now + policy.budget,
-            primaries,
             ledger,
-            state: Mutex::new(ScopeState {
-                shards: vec![Coverage::Unplanned; shards],
-                below: vec![None; shards],
-                relayed: vec![Vec::new(); shards],
-                relay_timed_out: vec![false; shards],
-                lost_targets: HashSet::new(),
-                issues: Vec::new(),
-                stats: Vec::new(),
-                retained: HashMap::new(),
-                timed_out: false,
-                shards_held: false,
-                lexical_basis: None,
-            }),
+            results: Mutex::default(),
+            state: Mutex::new(ScopeState::new(&primaries)),
+            copied: vec![false; primaries.len()],
+            primaries,
         }
+    }
+
+    /// Hold the rows of a finished stream until the request has its answer.
+    pub(crate) fn hold_results(&self, hold: super::ResultHold) {
+        let mut results = self.results.lock().expect("request scope poisoned");
+        results.push(hold);
+    }
+
+    /// Gives back what [`Self::hold_results`] holds when it is dropped. Tasks
+    /// that still close streams keep the scope itself for longer.
+    pub(crate) fn until_answered(&self) -> impl Drop + '_ {
+        struct Answered<'a>(&'a RequestScope);
+        impl Drop for Answered<'_> {
+            fn drop(&mut self) {
+                let results = self.0.results.lock();
+                results
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clear();
+            }
+        }
+        Answered(self)
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ScopeState> {
@@ -153,12 +238,14 @@ impl RequestScope {
 
     /// Hold the request to answers every asked shard stands behind, from
     /// here on: `route` counts rows or returns an exact set. Fails when the
-    /// request already goes on without a shard.
+    /// request already goes on without a shard, or without some of its rows.
     pub(crate) fn require_every_shard(&self, route: &str) -> Result<(), Status> {
         let mut state = self.state();
         state.shards_held = true;
-        let lost = state.all_issues().find(|issue| is_shard_loss(issue));
-        lost.map_or(Ok(()), |issue| Err(lost_shard_failure(route, issue)))
+        state.every_row_needed = true;
+        let short = |issue: &QueryIssue| is_shard_loss(issue) || lacks_rows(issue);
+        let found = state.all_issues().find(short);
+        found.map_or(Ok(()), |issue| Err(lost_shard_failure(route, &issue)))
     }
 
     /// Hold the request to the shards it still asks, from here on: the
@@ -189,11 +276,31 @@ impl RequestScope {
         (now + self.policy.shard_timeout).min(end)
     }
 
+    /// Whether a wait until `deadline` uses up the request's fan-out budget. One that
+    /// ends before it is ended by the shard timeout.
+    pub(crate) fn ends_the_budget(&self, deadline: Instant) -> bool {
+        deadline >= self.fanout_deadline
+    }
+
     pub(crate) fn is_lost(&self, shard: usize) -> bool {
         matches!(
             self.state().shards.get(shard),
             Some(Coverage::Partial | Coverage::Missing)
         )
+    }
+
+    /// Note whether rows of `shard` may stand in the answer under the ids
+    /// the clustered vector backend knows them by: they have to be the
+    /// shard's until the answer is complete.
+    #[cfg(feature = "net")]
+    pub(crate) fn stands_behind_backend(&self, shard: usize, stands: bool) {
+        self.state().behind_backend[shard] = stands;
+    }
+
+    /// Whether each shard was noted by [`Self::stands_behind_backend`].
+    #[cfg(feature = "net")]
+    pub(crate) fn behind_backend(&self) -> Vec<bool> {
+        self.state().behind_backend.clone()
     }
 
     /// Whether the request goes on without any shard.
@@ -256,15 +363,9 @@ impl RequestScope {
                 elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
             });
         }
+        state.copies.failed(loss.shard, loss.error);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);
-    }
-
-    /// Mark the health of a shard whose failure fails the request. Nothing
-    /// of the request changes: no answer goes on without the shard.
-    pub(crate) fn failed(&self, shard: usize, error: &Status) {
-        self.ledger
-            .issue(&self.primaries[shard], shard_reason(error));
     }
 
     /// Record that the answer dropped a lost shard's primary rows that had
@@ -283,31 +384,15 @@ impl RequestScope {
         });
     }
 
-    /// Record that a shard's replica answered because its primary failed.
-    /// The rows are complete, so this is recorded whatever the request
-    /// allows.
-    pub(crate) fn failover(&self, shard: usize, stage: QueryStage, primary_error: &Status) {
-        let primary = &self.primaries[shard];
-        self.state().issues.push(QueryIssue {
-            reason: QueryIssueReason::ReplicaFailover as i32,
-            stage: stage as i32,
-            shard: Some(shard as u32),
-            target: primary.clone(),
-            detail: primary_error.message().to_string(),
-            rows_retained: 0,
-        });
-        self.ledger
-            .issue(primary, QueryIssueReason::ReplicaFailover);
-    }
-
     /// Record a shard that answered a stage. A relay that went on without
     /// shards below it has answered, but not in full: its statistic is WARN,
     /// and only a full answer of the primary sees the primary well.
     pub(crate) fn answered(&self, answer: ShardAnswer<'_>) {
         let mut state = self.state();
-        let whole = state.below[answer.shard].is_none_or(|below| {
-            below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
-        });
+        let whole = state.coming_back[answer.shard].is_none()
+            && state.below[answer.shard].is_none_or(|below| {
+                below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
+            });
         let by_primary = self.primaries[answer.shard] == answer.target;
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
@@ -324,7 +409,9 @@ impl RequestScope {
             });
         }
         drop(state);
-        if by_primary && whole {
+        if !by_primary {
+            self.by_replica(answer.shard, answer.stage);
+        } else if whole {
             self.ledger.query_ok(answer.target);
         }
     }
@@ -354,7 +441,15 @@ impl RequestScope {
         coverage: Option<QueryCoverage>,
         issues: Vec<QueryIssue>,
     ) -> Result<(), Status> {
-        complete_or_refused(shard, status, &issues, self.allows_partial())?;
+        let partial =
+            self.allows_partial() || (self.serves_without_rows() && issues.iter().all(lacks_rows));
+        complete_or_refused(shard, status, &issues, partial)?;
+        // A node the relay was told to leave out is listed already.
+        let known = self.state().left_out(shard);
+        let issues: Vec<QueryIssue> = issues
+            .into_iter()
+            .filter(|issue| !(is_shard_loss(issue) && known.contains(&issue.target)))
+            .collect();
         for reason in issues.iter().map(|issue| issue.reason) {
             if let Ok(reason) = QueryIssueReason::try_from(reason) {
                 self.ledger.issue(&self.primaries[shard], reason);
@@ -424,7 +519,7 @@ impl RequestScope {
         if planned == 0 || missing < planned {
             return Ok(());
         }
-        let issues: Vec<QueryIssue> = state.all_issues().cloned().collect();
+        let issues: Vec<QueryIssue> = state.all_issues().collect();
         Err(no_shard_answered(planned, &issues))
     }
 
@@ -448,27 +543,20 @@ impl RequestScope {
                 || state.issues.iter().any(stage_timed_out),
             ..Default::default()
         };
-        for ((shard, below), leaves) in state.shards.iter().zip(&state.below).zip(leaves) {
-            let (planned, complete, partial, missing) = match (shard, below) {
-                (Coverage::Unplanned, _) => continue,
-                (Coverage::Complete | Coverage::Partial, Some(below)) => (
-                    below.shards_planned,
-                    below.shards_complete,
-                    below.shards_partial,
-                    below.shards_missing,
-                ),
-                (Coverage::Complete, None) => (leaves, leaves, 0, 0),
-                (Coverage::Partial, None) => (leaves, 0, leaves, 0),
-                (Coverage::Missing, _) => (leaves, 0, 0, leaves),
+        for (shard, leaves) in leaves.into_iter().enumerate() {
+            let Some(shard) = state.coverage_of(shard, leaves) else {
+                continue;
             };
-            coverage.shards_planned = coverage.shards_planned.saturating_add(planned);
-            coverage.shards_complete = coverage.shards_complete.saturating_add(complete);
-            coverage.shards_partial = coverage.shards_partial.saturating_add(partial);
-            coverage.shards_missing = coverage.shards_missing.saturating_add(missing);
+            coverage.shards_planned = coverage.shards_planned.saturating_add(shard.shards_planned);
+            coverage.shards_complete = coverage
+                .shards_complete
+                .saturating_add(shard.shards_complete);
+            coverage.shards_partial = coverage.shards_partial.saturating_add(shard.shards_partial);
+            coverage.shards_missing = coverage.shards_missing.saturating_add(shard.shards_missing);
         }
         // Shards answer in whatever order the network delivers; the answer
         // lists them by shard, with the issues of a whole stage last.
-        let mut issues: Vec<QueryIssue> = state.all_issues().cloned().collect();
+        let mut issues: Vec<QueryIssue> = state.all_issues().collect();
         issues.sort_by_key(|issue| (issue.shard.is_none(), issue.shard, issue.stage));
         let mut shard_stats = state.stats.clone();
         shard_stats.sort_by_key(|stats| (stats.shard, stats.stage));
@@ -485,9 +573,13 @@ impl RequestScope {
     }
 }
 
+mod coming_back;
 #[cfg(test)]
 mod coverage_tests;
+mod left_out;
 mod lexical_basis;
+pub(super) mod other_copies;
+mod replicas;
 mod stages;
 
 #[cfg(test)]

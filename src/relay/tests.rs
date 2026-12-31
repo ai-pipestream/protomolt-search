@@ -9,7 +9,7 @@ use crate::stats_identity::StatsClaim;
 
 use super::health::merge_health;
 use super::map::{MapSnapshot, MapSource, RelayMap, TokenRegistry, TokenTuple, RETAINED_TOKENS};
-use super::merge_lexical::merge_term_stats;
+use super::merge_lexical::{merge_term_stats, refuse_unmerged_bm25};
 
 use super::*;
 
@@ -57,6 +57,7 @@ fn fixed_relay() -> RelayService {
             replica: None,
             hash_range: None,
             placement: None,
+            slot_offset: None,
         })
         .collect();
     let map = MapSnapshot {
@@ -210,8 +211,91 @@ fn grpc_timeouts_parse() {
     assert_eq!(grpc_timeout(&m), None);
 }
 
+#[test]
+fn a_version_of_one_childs_rows_is_not_forwarded() {
+    let mut request = crate::pb::Bm25QueryRequest::default();
+    refuse_unmerged_bm25("Bm25Query", &request).unwrap();
+    request.as_of = Some(crate::pb::RowsAsOf::default());
+    let refused = refuse_unmerged_bm25("Bm25Query", &request).unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unimplemented);
+    assert!(refused.message().contains("as_of"), "{refused}");
+}
+
+#[tokio::test]
+async fn reads_of_one_childs_version_are_not_forwarded() {
+    let relay = fixed_relay();
+    let rescore = crate::pb::VectorRescoreRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let exact = crate::pb::ExactVectorRescoreRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let fetch = crate::pb::FetchValuesRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let stats = TermStatsRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        expected_stats_epoch: 1,
+        ..Default::default()
+    };
+    let aggregate = crate::pb::AggregateShardRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let quantiles = crate::pb::QuantileCountsRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        ..Default::default()
+    };
+    let browse = crate::pb::BrowseShardRequest {
+        as_of: Some(crate::pb::RowsAsOf::default()),
+        k: 1,
+        ..Default::default()
+    };
+    for refused in [
+        relay
+            .handle_term_stats(tonic::Request::new(stats))
+            .await
+            .err(),
+        relay
+            .handle_aggregate_shard(tonic::Request::new(aggregate))
+            .await
+            .err(),
+        relay
+            .handle_quantile_counts(tonic::Request::new(quantiles))
+            .await
+            .err(),
+        relay
+            .handle_browse_shard(tonic::Request::new(browse))
+            .await
+            .err(),
+        relay
+            .handle_vector_rescore(tonic::Request::new(rescore))
+            .await
+            .err(),
+        relay
+            .handle_exact_vector_rescore(tonic::Request::new(exact))
+            .await
+            .err(),
+        relay
+            .handle_fetch_values(tonic::Request::new(fetch))
+            .await
+            .err(),
+    ] {
+        let refused = refused.expect("a relay names no rows");
+        assert_eq!(refused.code(), tonic::Code::Unimplemented);
+        assert!(refused.message().contains("as_of"), "{refused}");
+    }
+}
+
 fn share(doc_count: u64, dfs: &[u32], known: bool, positions: bool) -> TermStatsResponse {
     TermStatsResponse {
+        coverage: None,
+        issues: Vec::new(),
+        rows: None,
+        prefix_matches: Vec::new(),
         version_only: false,
         visibility_fingerprint: Vec::new(),
         visibility_columns_known: Vec::new(),
@@ -239,6 +323,7 @@ fn request() -> TermStatsRequest {
             field: "title".into(),
             terms: vec!["court".into(), "opinion".into()],
         }],
+        ..Default::default()
     }
 }
 
@@ -257,13 +342,14 @@ fn version_probes_refuse_legacy_mixed_or_nonempty_statistics() {
     let merged = merge_term_stats(&request, &[probe.clone(), probe.clone()]).unwrap();
     assert!(merged.version_only);
     assert_eq!(merged.doc_count, 0);
-    for case in 0..5 {
+    for case in 0..6 {
         let mut malformed = probe.clone();
         match case {
             0 => malformed.version_only = false,
             1 => malformed.doc_count = 1,
             2 => malformed.total_doc_length = 1,
             3 => malformed.doc_frequencies.push(0),
+            4 => malformed.prefix_matches.push(Default::default()),
             _ => malformed.field_stats.push(Default::default()),
         }
         assert_eq!(
@@ -384,6 +470,16 @@ fn health_merges_contiguous_children_and_refuses_gaps() {
         !merged.wal_clocked && merged.wal_generation == 0,
         "a relay has no WAL"
     );
+
+    // A document behind a vector without one: 100 of each, and 101 rows.
+    let behind = [report(0, 100, 101), report(101, 5, 5)];
+    assert_eq!(
+        merge_health("", &children, &behind).unwrap().document_slots,
+        106
+    );
+    // Documents that wait for their vectors, before vectors without documents.
+    let apart = merge_health("", &children, &[report(0, 0, 5), report(5, 6, 2)]).unwrap();
+    assert_eq!(apart.num_vectors.max(apart.document_slots), 11);
 
     let err = merge_health("", &children, &[report(0, 100, 100), report(105, 5, 5)]).unwrap_err();
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);

@@ -5,7 +5,14 @@ use super::*;
 use crate::coordinator::request_entry::{KeptRows, ShardReport};
 use crate::coordinator::request_scope::KeptRow;
 use crate::coordinator::stream_search::HeldRow;
-use crate::pb::QueryStage;
+use crate::pb::{DocumentIdentity, QueryStage};
+
+/// The rows of a finished answer that the request was not told of yet.
+pub(super) struct Resolved {
+    result: StreamRunResult,
+    /// Per shard the query went on without, the rows the answer keeps.
+    kept: Vec<Vec<KeptRow>>,
+}
 
 impl StreamRun<'_> {
     /// The floor the shards pruned under at the end: the last one shared,
@@ -15,12 +22,26 @@ impl StreamRun<'_> {
         self.completion.last_floor.max(cap)
     }
 
+    /// Turn the collected rows into the answer: [`Self::resolve`] and
+    /// [`Self::answer`] in one, for a run that no other follows.
     pub(super) async fn finish(
         mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<StreamRunResult, Status> {
-        self.known.refuse_unknown(self.query.filters)?;
-        let shared_floor = self.shared_floor();
+        match self.resolve(coordinator).await {
+            Ok(resolved) => Ok(self.answer(coordinator, resolved)),
+            Err(status) => Err(self.end(coordinator, status)),
+        }
+    }
+
+    /// The rows of the answer, with the rerank candidates the shards still
+    /// hold for them.
+    pub(super) async fn resolve(
+        &mut self,
+        coordinator: &CoordinatorServiceImpl,
+    ) -> Result<Resolved, Status> {
+        self.refuse_unknown_columns(coordinator)?;
+        self.refuse_short(coordinator)?;
         self.collector.publish(
             coordinator,
             self.scoring_fingerprint.as_deref().unwrap_or_default(),
@@ -29,92 +50,118 @@ impl StreamRun<'_> {
         // Per shard the query went on without, the rows the answer keeps.
         let mut kept: Vec<Vec<KeptRow>> = self.completion.lost.iter().map(|_| Vec::new()).collect();
         let lost = &self.completion.lost;
-        match self.collector {
+        let empty = StreamCollector::new(self.query.k, self.query.collect);
+        let mut keep = |shard: u32, id: u64, identity: Option<&DocumentIdentity>| {
+            if lost[shard as usize].is_some() {
+                kept[shard as usize].push(KeptRow {
+                    id,
+                    identity: Some(identity.cloned()),
+                });
+            }
+        };
+        let rows = match std::mem::replace(&mut self.collector, empty) {
             StreamCollector::Rows(rows) => {
-                let all = rows.finish();
-                for row in all
-                    .iter()
-                    .filter(|row| lost[row.hit.shard as usize].is_some())
-                {
-                    kept[row.hit.shard as usize].push(KeptRow {
-                        id: row.hit.vector_id,
-                        identity: Some(row.identity.as_deref().cloned()),
-                    });
+                let all = rows.finish()?;
+                for HeldRow { hit, identity } in &all {
+                    keep(hit.shard, hit.vector_id, identity.as_deref());
                 }
-                let limits = self.identity_limits.as_ref();
-                let limits = limits.map(|opened| coordinator.exchange_limits(opened));
-                let exchange = RowExchange {
-                    fanout: &mut self.fanout,
-                    scans: &self.completion.summaries,
-                    terminal: &mut self.completion.terminal,
-                    limits: limits.as_ref(),
-                };
-                result.hits = exchange.hits(all).await?;
+                result.shards = all.iter().map(|row| row.hit.shard).collect();
+                let rows = all.iter().map(|row| row.hit).collect();
+                result.hits = all.into_iter().map(streamed_hit).collect();
+                rows
             }
             StreamCollector::Parents(parents) => {
-                let seen;
-                (result.hits, result.groups, result.chunk_floor, seen) =
-                    parents.finish(self.query.k);
-                let chunks = result.groups.iter().flat_map(|group| &group.chunks);
-                for hit in result.hits.iter().chain(chunks) {
-                    for (shard, kept) in kept.iter_mut().enumerate() {
-                        let held = seen.contains(&(shard as u32, hit.vector_id));
-                        let listed = kept.iter().any(|row| row.id == hit.vector_id);
-                        if lost[shard].is_some() && held && !listed {
-                            // A collapse stream carries no identities.
-                            kept.push(KeptRow {
-                                id: hit.vector_id,
-                                identity: None,
-                            });
-                        }
-                    }
+                let parents = parents.finish(self.query.k);
+                for chunk in parents.groups.iter().flatten() {
+                    keep(chunk.shard, chunk.id, chunk.identity.as_deref());
                 }
+                let (rows, hits) = parents.hits();
+                result.hits = hits;
+                result.chunk_floor = parents.chunk_floor;
+                result.groups = parents.into_groups();
+                rows
             }
+        };
+        if let Some(opened) = &self.identity_limits {
+            let limits = coordinator.exchange_limits(opened);
+            let exchange = HitExchange {
+                fanout: &mut self.fanout,
+                scans: &self.completion.summaries,
+                terminal: &mut self.completion.terminal,
+                limits: &limits,
+            };
+            exchange.fill(&rows, &mut result.hits).await?;
         }
+        Ok(Resolved { result, kept })
+    }
+
+    /// Refuse a filter on a column no shard knows, unless no scan finished
+    /// that could say so: with every shard lost, no column is misspelled.
+    fn refuse_unknown_columns(&self, coordinator: &CoordinatorServiceImpl) -> Result<(), Status> {
+        let done = &self.completion;
+        let scanned = |(asked, scan): (&bool, &Option<StreamSearchSummary>)| {
+            *asked && scan.as_ref().is_some_and(|scan| !scan.no_scan_finished())
+        };
+        if !done.asked.iter().zip(&done.summaries).any(scanned) {
+            // A relay may have rows of shards that broke off, and no finished
+            // scan below it: it knows as little as a shard that was lost.
+            let broken = |scan: &StreamSearchSummary| scan.no_scan_finished();
+            let mut scans = done.summaries.iter().flatten();
+            if done.lost.iter().any(Option::is_some) || scans.any(broken) {
+                return Ok(());
+            }
+            // The shards were lost before this scan, or a filter's placement
+            // left none to ask.
+            coordinator.require_an_answer()?;
+        }
+        self.known.refuse_unknown(self.query.filters)
+    }
+
+    /// The finished answer, told to the request.
+    pub(super) fn answer(
+        mut self,
+        coordinator: &CoordinatorServiceImpl,
+        Resolved { result, kept }: Resolved,
+    ) -> StreamRunResult {
+        self.fanout.hand_over_held();
+        let shared_floor = self.shared_floor();
         let rows_kept: Vec<usize> = kept.iter().map(Vec::len).collect();
         let above = result.hits.iter().filter(|hit| hit.score >= shared_floor);
         let short = above.count() < self.query.k as usize;
         self.completion
             .report(coordinator, kept, short, self.started.elapsed());
-        Ok(self.completion.finish(result, &rows_kept))
+        self.completion.finish(result, &rows_kept)
     }
 }
 
-/// The post-scan exchange of a row stream.
-struct RowExchange<'a> {
+fn streamed_hit(HeldRow { hit, identity }: HeldRow) -> ScoredHit {
+    ScoredHit {
+        vector_id: hit.vector_id,
+        score: hit.score,
+        parent_id: 0,
+        identity: identity.map(|identity| *identity),
+        rerank_candidate: None,
+    }
+}
+
+/// The post-scan exchange for the hits of the answer.
+struct HitExchange<'a> {
     fanout: &'a mut StreamFanout,
     scans: &'a [Option<StreamSearchSummary>],
     terminal: &'a mut [Option<StreamSearchSummary>],
-    limits: Option<&'a crate::pb::StreamIdentityLimits>,
+    limits: &'a crate::pb::StreamIdentityLimits,
 }
 
-impl RowExchange<'_> {
-    /// The kept rows with the identity each arrived with. When the stream
-    /// resolves rerank candidates, the shards still answering are asked for
-    /// them, and the identity they resolve must be the one they streamed.
-    async fn hits(self, all: Vec<HeldRow>) -> Result<Vec<ScoredHit>, Status> {
-        let mut hits: Vec<ScoredHit> = Vec::with_capacity(all.len());
-        let mut rows: Vec<MergedHit> = Vec::new();
-        for HeldRow { hit, identity } in all {
-            if self.limits.is_some() {
-                rows.push(hit);
-            }
-            hits.push(ScoredHit {
-                vector_id: hit.vector_id,
-                score: hit.score,
-                parent_id: 0,
-                identity: identity.map(|identity| *identity),
-                rerank_candidate: None,
-            });
-        }
-        let Some(limits) = self.limits else {
-            return Ok(hits);
-        };
+impl HitExchange<'_> {
+    /// Give each hit its rerank candidate. The shards still answering are
+    /// asked for the `rows` the hits are, and the identity they resolve must
+    /// be the one they streamed.
+    async fn fill(self, rows: &[MergedHit], hits: &mut [ScoredHit]) -> Result<(), Status> {
         let (resolved, mut candidates) = self
             .fanout
-            .resolve_identities_and_candidates(&rows, self.scans, self.terminal, limits)
+            .resolve_identities_and_candidates(rows, self.scans, self.terminal, self.limits)
             .await?;
-        for (row, hit) in rows.iter().zip(&mut hits) {
+        for (row, hit) in rows.iter().zip(hits) {
             let key = (row.shard, row.vector_id);
             if resolved
                 .get(&key)
@@ -127,7 +174,7 @@ impl RowExchange<'_> {
             }
             hit.rerank_candidate = candidates.remove(&key).flatten();
         }
-        Ok(hits)
+        Ok(())
     }
 }
 

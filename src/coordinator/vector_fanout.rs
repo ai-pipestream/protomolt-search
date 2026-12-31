@@ -60,6 +60,8 @@ pub(super) struct ShardQueryCtx {
     pub(super) vector_field: Arc<str>,
     pub(super) embedding_model: Arc<str>,
     pub(super) admission: Option<Arc<crate::vector_read::VectorReadBarrier>>,
+    /// Per shard, the version of its rows an admitted request reads.
+    pub(super) as_of: Arc<Vec<Option<crate::pb::RowsAsOf>>>,
     pub(super) request_id: Arc<str>,
     pub(super) vector: Arc<Vec<f32>>,
     pub(super) k: u32,
@@ -78,6 +80,10 @@ pub(super) struct ShardQueryCtx {
     /// tree with the clauses its placement leaf implies removed. A hedge
     /// leg reads the same entry as its primary.
     pub(super) shard_filters: Arc<Vec<Option<crate::pb::FilterExpr>>>,
+    /// Per shard, the nodes below it the request already goes on without.
+    pub(super) left_out: Arc<Vec<Vec<String>>>,
+    /// Whether a relay asks its children whatever the filter rules out.
+    pub(super) every_child: bool,
     /// Per shard, the proportional `floor_share_ppm`.
     pub(super) shard_floor_shares: Arc<Vec<Option<u32>>>,
     /// Merges every shard's published floor into the running global max.
@@ -110,6 +116,11 @@ pub(super) fn floor_message(floor: f32) -> SearchShardRequest {
 fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequest, Status> {
     Ok(SearchShardRequest {
         payload: Some(search_shard_request::Payload::Start(StartShardSearch {
+            left_out: ctx
+                .left_out
+                .get(shard as usize)
+                .cloned()
+                .unwrap_or_default(),
             vector_field: ctx.vector_field.to_string(),
             embedding_model: ctx.embedding_model.to_string(),
             read_context: ctx
@@ -117,6 +128,7 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
                 .as_ref()
                 .map(|barrier| barrier.context(shard as usize))
                 .transpose()?,
+            as_of: ctx.as_of.get(shard as usize).cloned().flatten(),
             request_id: ctx.request_id.to_string(),
             k: ctx.k,
             vector: ctx.vector.as_ref().clone(),
@@ -142,7 +154,9 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             prune_floor: ctx.filters.prune_floor,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
+            caller_timeout_ms: Some(ctx.terms.wait_ms()),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
+            ask_every_child: ctx.every_child,
         })),
     })
 }
@@ -358,11 +372,9 @@ impl CoordinatorServiceImpl {
     ) -> Result<FanoutResult, Status> {
         self.check_vector_scan(filters, false)?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_search(request_id, vector, k, tie_complete, filters)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.fanout_search(request_id, vector, k, tie_complete, filters))
+                .await;
         }
         let ask = VectorAsk {
             request_id,

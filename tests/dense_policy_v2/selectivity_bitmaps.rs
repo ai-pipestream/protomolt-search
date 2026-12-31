@@ -1,6 +1,7 @@
 //! Allocation-free bitmap selectivity parity across multi-shard, replica,
 //! visibility, and filtered `AUTO` queries without materializing ID sets.
 
+use pipestream_search::harness::TEST_MODEL;
 use std::sync::Arc;
 
 use super::*;
@@ -52,7 +53,11 @@ fn selective_docs(base_doc: usize, total_docs: usize) -> Vec<AddDocumentsRequest
         .collect()
 }
 
-fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseExecutionPolicy {
+pub(super) fn selectivity_band_policy(
+    live: &LiveIdentity,
+    precision: DenseScorePrecision,
+    bands: &[(u32, u32)],
+) -> DenseExecutionPolicy {
     let points = bands
         .iter()
         .map(|&(ppm, depth)| DensePolicyPoint {
@@ -63,8 +68,8 @@ fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseEx
             measured_recall_ppm: 990_000,
             mode: DenseExecutionMode::Balanced as i32,
             technique: DenseTechnique::HnswWalk as i32,
-            selection_precision: DenseScorePrecision::Quantized as i32,
-            output_precision: DenseScorePrecision::Quantized as i32,
+            selection_precision: precision as i32,
+            output_precision: precision as i32,
             filter_strategy: DenseFilterStrategy::Speed as i32,
             shape: DenseExecutionShape::Unary as i32,
             approximate_p50_us: 10,
@@ -81,7 +86,7 @@ fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseEx
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "selectivity-v2".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,
@@ -101,7 +106,7 @@ fn selectivity_band_policy(live: &LiveIdentity, bands: &[(u32, u32)]) -> DenseEx
     .unwrap()
 }
 
-fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
+pub(super) fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
     QueryRequest {
         k: 2,
         selection: Some(SelectionQuery {
@@ -114,7 +119,7 @@ fn court_filtered_auto(vector: &[f32]) -> QueryRequest {
                             id: "vec".into(),
                             query: Some(search_query::Query::Dense(DenseQuery {
                                 field: "vector".into(),
-                                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                                embedding_model: TEST_MODEL.into(),
                                 vector: vector.to_vec(),
                                 execution_mode: DenseExecutionMode::Auto as i32,
                                 ..Default::default()
@@ -147,10 +152,7 @@ async fn spawn_selective_node(
             slot_offset: (shard * span) as u64,
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             facet_fields: vec!["tenant".into(), "court".into()],
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         },
     )
     .await;
@@ -166,6 +168,7 @@ async fn spawn_selective_node(
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             slice.to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -197,10 +200,10 @@ async fn multi_shard_replica_filtered_auto_selectivity_never_materializes_id_set
             Default::default(),
         )
         .with_topology_generation(GENERATION)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
     let live = base.live_dense_identity().await.unwrap();
     let vec_ids = base
-        .vector_membership("vector", pipestream_search::harness::TEST_MODEL)
+        .vector_membership("vector", TEST_MODEL)
         .await
         .unwrap()
         .ids;
@@ -214,8 +217,11 @@ async fn multi_shard_replica_filtered_auto_selectivity_never_materializes_id_set
         live.corpus_rows,
     );
 
-    let coordinator =
-        base.with_dense_execution_policy(selectivity_band_policy(&live, &[(expected_ppm, 6)]));
+    let coordinator = base.with_dense_execution_policy(selectivity_band_policy(
+        &live,
+        DenseScorePrecision::Quantized,
+        &[(expected_ppm, 6)],
+    ));
     let qvec = unit_vectors(1, DIM, 0x4A5E_8002);
     // `coordinator` is `base` moved, so the two ID reads above count on it.
     assert_eq!(membership_id_decodes(&coordinator), 2);
@@ -262,12 +268,12 @@ fn tenant_visibility_service(coordinator: CoordinatorServiceImpl) -> CollectionS
     ))
 }
 
-fn local_selective_node(
+/// A shard whose `index` already holds the vectors of `slice`.
+pub(super) fn local_selective_node(
     shard: usize,
     span: usize,
     vec_rows: usize,
-    shift: &[f32],
-    scale: &[f32],
+    index: VectorIndex,
     slice: &[f32],
 ) -> Arc<NodeServiceImpl> {
     let mut store = Bm25Store::new().with_columns(ColumnKind::Facet, &["tenant", "court"]);
@@ -297,19 +303,14 @@ fn local_selective_node(
             },
         );
     }
-    let mut inner = seeded_index(DIM, 4, shift, scale);
-    inner.add(slice, DIM).unwrap();
     Arc::new(
         NodeServiceImpl::new(
-            Some(fake_ann::fake_ann_index(inner)),
+            Some(index),
             NodeConfig {
                 slot_offset: (shard * span) as u64,
                 analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
                 facet_fields: vec!["tenant".into(), "court".into()],
-                ..pipestream_search::harness::stated_embedding(
-                    pipestream_search::harness::TEST_MODEL,
-                    DIM,
-                )
+                ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
             },
         )
         .with_bm25(Some(Bm25Shard::Building(store)))
@@ -329,7 +330,10 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
     let nodes: Vec<_> = (0..2)
         .map(|shard| {
             let slice = &corpus[shard * VEC_ROWS * DIM..(shard + 1) * VEC_ROWS * DIM];
-            local_selective_node(shard, SPAN, VEC_ROWS, &shift, &scale, slice)
+            let mut inner = seeded_index(DIM, 4, &shift, &scale);
+            inner.add(slice, DIM).unwrap();
+            let index = fake_ann::fake_ann_index(inner);
+            local_selective_node(shard, SPAN, VEC_ROWS, index, slice)
         })
         .collect();
 
@@ -339,7 +343,7 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
             Default::default(),
         )
         .with_topology_generation(GENERATION)
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
+        .with_vector_field("vector", TEST_MODEL);
     let live = base.live_dense_identity().await.unwrap();
     // 26 vector rows (0..13 and 20..33): even IDs have tenant='acme' (7 + 7 = 14 rows);
     // IDs divisible by 6 have tenant='acme' && court='ca9' ({0,6,12,24,30} = 5 rows).
@@ -348,6 +352,7 @@ async fn multi_shard_visibility_and_filtered_auto_never_materialize_id_sets() {
 
     let coordinator = base.with_dense_execution_policy(selectivity_band_policy(
         &live,
+        DenseScorePrecision::Quantized,
         &[(vis_ppm, 4), (flt_ppm, 6)],
     ));
     // A clone shares the decode count of the coordinator the service runs.

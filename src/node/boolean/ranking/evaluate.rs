@@ -13,6 +13,8 @@ struct Evaluation<'a> {
     /// coordinator's traversal order and the order the signals sum in.
     scoring: Vec<usize>,
     depth: usize,
+    /// What an exact FP32 leaf scores on.
+    lane: Option<&'a HeldLane>,
 }
 
 /// One accumulator per member, in member order (slot ascending), not one
@@ -205,6 +207,7 @@ impl<'a> Evaluation<'a> {
             dense,
             &candidates,
             self.req,
+            self.lane,
             |slot, score| match candidates.binary_search(&slot) {
                 Ok(position) => {
                     acc[at[position]] += score;
@@ -271,6 +274,7 @@ impl<'a> Evaluation<'a> {
                         dense,
                         &in_leaf,
                         self.req,
+                        self.lane,
                         |slot, score| {
                             if let Ok(position) = candidate_slots.binary_search(&slot) {
                                 spread[position] = Some(score);
@@ -296,7 +300,7 @@ impl<'a> Evaluation<'a> {
                 leaf.membership.test(slot as usize)
                     || leaf.filter_recheck.as_ref().is_some_and(|filter| {
                         guard.bm25.as_ref().is_some_and(|store| {
-                            slot < store.next_doc_id()
+                            (slot as usize) < self.evaluated.read.documents(guard)
                                 && filter.passes(slot, &ShardNumericRead(store))
                         })
                     })
@@ -361,6 +365,7 @@ impl<'a> Evaluation<'a> {
                     percentiles: spec.percentiles.clone(),
                     doc_ids: Vec::new(),
                     restrict_doc_ids: false,
+                    as_of: req.as_of.clone(),
                 },
                 Some(&self.evaluated.members),
             )?)),
@@ -374,6 +379,7 @@ impl NodeServiceImpl {
     pub(in crate::node) fn run_evaluate_boolean(
         &self,
         req: crate::pb::BooleanShardRequest,
+        lane: Option<&HeldLane>,
     ) -> Result<crate::pb::BooleanShardResponse, Status> {
         if req.depth == 0 {
             return Err(Status::invalid_argument(
@@ -382,8 +388,8 @@ impl NodeServiceImpl {
         }
         let depth = req.depth as usize;
         let guard = read_shard(&self.state);
-        guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
-        let receipt = guard.vector_read_receipt(VectorRead {
+        let as_of = AsOf::named(req.as_of.as_ref(), self.config.slot_offset);
+        let (_, receipt) = guard.vector_read_receipt(VectorRead {
             field: None,
             model: "",
             context: Some(&crate::pb::VectorReadContext {
@@ -391,9 +397,14 @@ impl NodeServiceImpl {
                 expected_stats_epoch: req.expected_stats_epoch,
                 expected_stats_incarnation: req.expected_stats_incarnation.clone(),
             }),
+            as_of,
         })?;
-        let evaluated: EvaluatedBoolean =
-            evaluate_boolean_membership(&guard, &req, self.knobs.segment_pruning())?;
+        let evaluated: EvaluatedBoolean = evaluate_boolean_membership(
+            &guard,
+            &req,
+            self.config.slot_offset,
+            self.knobs.segment_pruning(),
+        )?;
         let eval = Evaluation {
             node: self,
             guard: &guard,
@@ -401,6 +412,7 @@ impl NodeServiceImpl {
             evaluated: &evaluated,
             scoring: scoring_leaves(&req, &evaluated),
             depth,
+            lane,
         };
         let mut stages_known: Vec<crate::pb::BooleanStagesKnown> = req
             .leaves
@@ -422,7 +434,7 @@ impl NodeServiceImpl {
             matched: evaluated.members.count(),
             segments_total: evaluated.prune.segments_total,
             segments_skipped: evaluated.prune.segments_skipped,
-            stats_epoch: guard.stats_epoch,
+            stats_epoch: as_of.map_or(guard.stats_epoch, |_| req.expected_stats_epoch),
             filters_known: evaluated
                 .leaves
                 .iter()

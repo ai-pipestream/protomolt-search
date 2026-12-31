@@ -117,6 +117,23 @@ pub(super) fn check_manifests(
     Ok((manifest, top_generation))
 }
 
+/// The children of a split that a live move finishes begin at ids that no
+/// source begins at. Source and children serve side by side until the
+/// cutover, and a call tells them apart by the first id.
+pub(super) fn check_children_ids(gens: &[PathBuf], slot_offsets: &[u64]) -> Result<(), String> {
+    for gen in gens {
+        let source = read_gen_manifest(gen)?.slot_offset;
+        if let Some(child) = slot_offsets.iter().position(|first_id| *first_id == source) {
+            return Err(format!(
+                "child {child} would start at id {source}, where the shard of {} starts; the \
+                 child runs beside that shard until the cutover and needs a first id of its own",
+                gen.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Create a split's output directory.
 pub(super) fn create_out_dir(out_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(out_dir)
@@ -181,6 +198,9 @@ pub(super) fn replay_clocked(
         cutoffs.push(WalCutoff {
             generation: current.generation,
             high_watermark,
+            // Read after the clock: a source that takes its first write since a
+            // restart changes its identity, and the new one covers the old clocks.
+            log_id: read_gen_manifest(gen)?.log_id,
         });
         #[cfg(test)]
         if let Some(step) = AFTER_CUTOFF.take() {

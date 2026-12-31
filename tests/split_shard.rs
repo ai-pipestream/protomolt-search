@@ -4,6 +4,7 @@
 
 mod common;
 
+use pipestream_search::harness::TEST_MODEL;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,6 +38,12 @@ mod lost_writes;
 #[path = "common/write_calls.rs"]
 mod write_calls;
 
+#[path = "common/stopped_agent.rs"]
+mod stopped_agent;
+use stopped_agent::stop_agent;
+
+#[path = "split_shard/closed_child.rs"]
+mod closed_child;
 #[path = "split_shard/left_copy.rs"]
 mod left_copy;
 #[path = "split_shard/partial_rows.rs"]
@@ -77,7 +84,7 @@ fn agent_config(dir: &std::path::Path, control_addr: &str, node_addr: &str) -> N
         data_dir: dir.join("a-data"),
         node_addr: node_addr.to_string(),
         advertise_host: "127.0.0.1".to_string(),
-        replica_listen: "127.0.0.1:0".parse().unwrap(),
+        replica_listen: pipestream_search::harness::replica_listen(),
         lease_ms: 60_000,
         report_ms: 10_000,
         reconcile_ms: 10_000,
@@ -87,6 +94,7 @@ fn agent_config(dir: &std::path::Path, control_addr: &str, node_addr: &str) -> N
         phrase_index: None,
         tls: None,
         max_message_bytes: pipestream_search::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     }
 }
 
@@ -138,6 +146,7 @@ async fn add_vector_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
     let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
         corpus[i * DIM..(i + 1) * DIM].to_vec(),
         DIM as u32,
+        TEST_MODEL,
     )]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
@@ -187,7 +196,7 @@ async fn signature(c: &CoordinatorServiceImpl) -> Vec<String> {
             c,
             Request::new(SearchRequest {
                 field: "vector".into(),
-                embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                embedding_model: TEST_MODEL.into(),
                 k: 10,
                 vector: queries[q * DIM..(q + 1) * DIM].to_vec(),
                 ..Default::default()
@@ -228,9 +237,8 @@ async fn reconcile(addr: &str) -> ClusterPlan {
         .into_inner()
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
-    let dir = tempdir("split");
+/// The source shard `s0`: loaded, flushed, and behind an address.
+async fn source(dir: &std::path::Path) -> (NodeServiceImpl, String) {
     let node_a = NodeServiceImpl::open(shard_config(dir.join("a/shard")), None).unwrap();
     let (addr_a, _handle_a) = serve_node(node_a.clone()).await;
     let corpus = unit_vectors(2_000, DIM, 0xCA11_0001);
@@ -246,8 +254,12 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
         ingest_keyed(&addr_a, i).await.unwrap();
     }
     client(&addr_a).await.flush(FlushRequest {}).await.unwrap();
+    (node_a, addr_a)
+}
 
-    let coordinator = CoordinatorServiceImpl::new(vec![addr_a.clone()])
+/// A coordinator over the source, and the address of a plane that splits it.
+async fn plane_over(dir: &std::path::Path, addr_a: &str) -> (CoordinatorServiceImpl, String) {
+    let coordinator = CoordinatorServiceImpl::new(vec![addr_a.to_string()])
         .with_bm25(
             Some(NATIVE_ANALYSIS_BACKEND.to_string()),
             Default::default(),
@@ -276,18 +288,28 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
     let control_addr =
         serve_control(ClusterControlService::new(plane).with_coordinator(coordinator.clone()))
             .await;
-    let agent = NodeAgent::new(
-        agent_config(&dir, &control_addr, &addr_a),
+    (coordinator, control_addr)
+}
+
+/// An agent whose configuration has the source shard.
+fn agent_beside(
+    node_a: &NodeServiceImpl,
+    dir: &std::path::Path,
+    control_addr: &str,
+    addr_a: &str,
+) -> NodeAgent {
+    NodeAgent::new(
+        agent_config(dir, control_addr, addr_a),
         vec![ServedShard::configured(
             "s0",
             node_a.clone(),
-            addr_a.clone(),
+            addr_a.to_string(),
             Some((0, u64::MAX)),
         )],
-    );
-    agent.register().await.unwrap();
-    assert_eq!(agent.report_all().await.unwrap(), 1);
-    let plan = reconcile(&control_addr).await;
+    )
+}
+
+fn assert_splits_the_source(plan: &ClusterPlan) {
     let split = plan
         .actions
         .iter()
@@ -299,53 +321,30 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
         ("s0", "a")
     );
     assert_eq!((split.hash_lo, split.hash_hi), (0, u64::MAX));
+}
 
-    // Rows that land after the plan (and after the flush the baseline is
-    // cut at) must reach the children through the live tail; rows after
-    // the fence are refused by name. The hook runs after the fence and
-    // the final drain, right before completion.
-    for i in DOCS..DOCS + 5 {
-        ingest_keyed(&addr_a, i).await.unwrap();
-    }
-    let want = signature(&coordinator).await;
+/// Try a row right before the split completes, and count the refusals.
+fn count_refusals_at_the_fence(
+    agent: &NodeAgent,
+    addr_a: &str,
+) -> Arc<std::sync::atomic::AtomicU64> {
     let fenced_refusals = Arc::new(std::sync::atomic::AtomicU64::new(0));
-    {
-        let (addr, refusals) = (addr_a.clone(), Arc::clone(&fenced_refusals));
-        agent.set_before_complete(Some(Arc::new(move || {
-            let (addr, refusals) = (addr.clone(), Arc::clone(&refusals));
-            Box::pin(async move {
-                let error = ingest_keyed(&addr, 999).await.unwrap_err();
-                assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-                assert!(error.message().contains("fenced"), "{}", error.message());
-                assert!(error.message().contains("s0-0"), "{}", error.message());
-                refusals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            })
-        })));
-    }
-    let started = std::time::Instant::now();
-    agent.run_once().await.unwrap();
-    eprintln!("split of s0: {} ms", started.elapsed().as_millis());
-    assert_eq!(
-        agent
-            .stats()
-            .splits_completed
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-    assert_eq!(
-        fenced_refusals.load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
-    agent.set_before_complete(None);
+    let (addr, refusals) = (addr_a.to_string(), Arc::clone(&fenced_refusals));
+    agent.set_before_complete(Some(Arc::new(move || {
+        let (addr, refusals) = (addr.clone(), Arc::clone(&refusals));
+        Box::pin(async move {
+            let error = ingest_keyed(&addr, 999).await.unwrap_err();
+            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
+            assert!(error.message().contains("fenced"), "{}", error.message());
+            assert!(error.message().contains("s0-0"), "{}", error.message());
+            refusals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
+    })));
+    fenced_refusals
+}
 
-    // The plane: the source's record is gone, two primaries tile the
-    // range and conserve the rows, the topology moved on.
-    let plan = reconcile(&control_addr).await;
-    assert!(plan
-        .actions
-        .iter()
-        .all(|a| a.kind != PlacementActionKind::SplitShard as i32 || a.shard_id != "s0"));
-    assert!(plan.replicas.iter().all(|r| r.shard_id != "s0"));
+/// Two primaries `s0-0` and `s0-1` tile the source's range and have its rows.
+fn assert_children_tile_the_range(plan: &ClusterPlan) {
     let mut children: Vec<_> = plan
         .replicas
         .iter()
@@ -372,6 +371,71 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
         "the keys spread over both halves"
     );
     assert_ne!(children[0].slot_offset, children[1].slot_offset);
+}
+
+fn splits_completed(agent: &NodeAgent) -> u64 {
+    let completed = &agent.stats().splits_completed;
+    completed.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The agent after a restart: it serves the children, and not the source.
+async fn agent_again(
+    node_a: &NodeServiceImpl,
+    dir: &std::path::Path,
+    control_addr: &str,
+    addr_a: &str,
+) -> NodeAgent {
+    let agent = agent_beside(node_a, dir, control_addr, addr_a);
+    assert!(
+        agent.shard_ids().is_empty(),
+        "the retired source is filtered"
+    );
+    let mut opened = agent.open_placed().await.unwrap();
+    opened.sort();
+    assert_eq!(opened, vec!["s0-0".to_string(), "s0-1".to_string()]);
+    agent.register().await.unwrap();
+    agent
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
+    let dir = tempdir("split");
+    let (node_a, addr_a) = source(&dir).await;
+    let (coordinator, control_addr) = plane_over(&dir, &addr_a).await;
+    let agent = agent_beside(&node_a, &dir, &control_addr, &addr_a);
+    agent.register().await.unwrap();
+    assert_eq!(agent.report_all().await.unwrap(), 1);
+    let plan = reconcile(&control_addr).await;
+    assert_splits_the_source(&plan);
+
+    // Rows that land after the plan (and after the flush the baseline is
+    // cut at) must reach the children through the live tail; rows after
+    // the fence are refused by name. The hook runs after the fence and
+    // the final drain, right before completion.
+    for i in DOCS..DOCS + 5 {
+        ingest_keyed(&addr_a, i).await.unwrap();
+    }
+    let want = signature(&coordinator).await;
+    let fenced_refusals = count_refusals_at_the_fence(&agent, &addr_a);
+    let started = std::time::Instant::now();
+    agent.run_once().await.unwrap();
+    eprintln!("split of s0: {} ms", started.elapsed().as_millis());
+    assert_eq!(splits_completed(&agent), 1);
+    assert_eq!(
+        fenced_refusals.load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+    agent.set_before_complete(None);
+
+    // The plane: the source's record is gone, two primaries tile the
+    // range and conserve the rows, the topology moved on.
+    let plan = reconcile(&control_addr).await;
+    assert!(plan
+        .actions
+        .iter()
+        .all(|a| a.kind != PlacementActionKind::SplitShard as i32 || a.shard_id != "s0"));
+    assert!(plan.replicas.iter().all(|r| r.shard_id != "s0"));
+    assert_children_tile_the_range(&plan);
     assert!(plan.topology_generation > 1);
     let routes = coordinator.current_topology_routes();
     assert_eq!(
@@ -400,35 +464,12 @@ async fn a_primary_splits_online_into_two_children_that_tile_its_range() {
 
     // A second pass finds nothing to do.
     agent.run_once().await.unwrap();
-    assert_eq!(
-        agent
-            .stats()
-            .splits_completed
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
+    assert_eq!(splits_completed(&agent), 1);
 
     // A restart: the retired source is not served again, the children
     // come back from their placed records, and the fleet reports two.
-    agent.stop();
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let agent = NodeAgent::new(
-        agent_config(&dir, &control_addr, &addr_a),
-        vec![ServedShard::configured(
-            "s0",
-            node_a.clone(),
-            addr_a.clone(),
-            Some((0, u64::MAX)),
-        )],
-    );
-    assert!(
-        agent.shard_ids().is_empty(),
-        "the retired source is filtered"
-    );
-    let mut opened = agent.open_placed().await.unwrap();
-    opened.sort();
-    assert_eq!(opened, vec!["s0-0".to_string(), "s0-1".to_string()]);
-    agent.register().await.unwrap();
+    stop_agent(&agent, &["s0-0", "s0-1"]).await;
+    let agent = agent_again(&node_a, &dir, &control_addr, &addr_a).await;
     assert_eq!(agent.report_all().await.unwrap(), 2);
     assert_eq!(signature(&coordinator).await, want);
     let plan = reconcile(&control_addr).await;

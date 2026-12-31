@@ -5,6 +5,9 @@ mod percentiles;
 
 use self::fold::AggregateFold;
 use super::*;
+use crate::pb::AggregateShardResponse;
+
+type AggregateTask = tokio::task::JoinHandle<Result<AggregateShardResponse, Status>>;
 
 impl CoordinatorServiceImpl {
     /// Fan out an aggregation across shards and merge exact partials in shard
@@ -19,7 +22,7 @@ impl CoordinatorServiceImpl {
             fields.aggregate(filters, compiled)?;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
+            let (pinned, reads) = self.pin_whole_read(None).await?;
             let result = Box::pin(pinned.fanout_aggregate(filters, compiled, doc_ids)).await;
             pinned.validate_read_versions(&reads).await?;
             return result;
@@ -48,6 +51,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 filter: Self::shard_filter_tree(filters, mask.as_ref(), shard),
                 geo_filters: filters.geo.clone(),
                 aggregations: aggregations.to_vec(),
@@ -59,7 +63,7 @@ impl CoordinatorServiceImpl {
                 restrict_doc_ids: doc_ids.is_some(),
             };
             let client = self.node_client(node);
-            let asked = self.shard_call(shard, deadline);
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard,
                 tokio::spawn(async move {
@@ -69,22 +73,34 @@ impl CoordinatorServiceImpl {
                 }),
             ));
         }
-        let mut responses = Vec::with_capacity(tasks.len());
-        for (shard, task) in tasks {
-            responses.push((
-                shard,
-                task.await
-                    .map_err(|e| Status::internal(format!("aggregate task failed: {e}")))??,
-            ));
-        }
-        self.merge_aggregate_responses(
+        let (responses, away) = self.aggregate_answers(tasks).await?;
+        let folded = self.merge_aggregate_responses(
             filters,
             compiled,
             mask.as_ref(),
             responses,
             PercentileScope::Ids(doc_ids),
-        )
-        .await
+        );
+        self.known_without(folded.await, away)
+    }
+
+    /// The shards' answers to `tasks`, beside the error of one this request goes
+    /// on without.
+    async fn aggregate_answers(
+        &self,
+        tasks: Vec<(usize, AggregateTask)>,
+    ) -> Result<(Vec<(usize, AggregateShardResponse)>, Option<Status>), Status> {
+        let mut responses = Vec::with_capacity(tasks.len());
+        let mut away = None;
+        for (shard, task) in tasks {
+            let answer = task
+                .await
+                .map_err(|e| Status::internal(format!("aggregate task failed: {e}")))?;
+            if let Some(answer) = self.wanted_answer(shard, answer, &mut away)? {
+                responses.push((shard, answer));
+            }
+        }
+        Ok((responses, away))
     }
 
     /// The merge of the shards' folds (`AggregateShard` answers, or the
@@ -133,6 +149,7 @@ impl CoordinatorServiceImpl {
             },
             histograms: hist_results,
             percentiles: pct_results,
+            ..Default::default()
         })
     }
 }

@@ -71,7 +71,7 @@ impl NodeServiceImpl {
         doc_ids: &[u64],
         expected_wal_generation: Option<u64>,
     ) -> Result<DeleteDocumentsResponse, Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let wal_generation = Self::check_wal_generation(guard, expected_wal_generation)?;
         let offset = self.config.slot_offset;
         let rows = physical_rows(guard);
@@ -87,11 +87,11 @@ impl NodeServiceImpl {
             }
             slots.push((*id, local as usize));
         }
-        let mut deleted = 0u64;
+        let mut retired = Vec::new();
         let mut already_deleted = 0u64;
         for (id, slot) in slots {
             if guard.live_docs.delete(slot) {
-                deleted += 1;
+                retired.push(id);
                 wal_append_or_degrade(
                     &mut guard.wal,
                     wal_record::Op::DeleteDocument(LoggedDeleteDocument { doc_id: id }),
@@ -100,9 +100,10 @@ impl NodeServiceImpl {
                 already_deleted += 1;
             }
         }
+        let deleted = retired.len() as u64;
         if deleted > 0 {
-            guard.advance_stats_epoch();
-            guard.parents = None;
+            guard.advance_stats_epoch_retiring(&retired);
+            guard.parents = Default::default();
         }
         Ok(DeleteDocumentsResponse {
             deleted,
@@ -118,7 +119,7 @@ impl NodeServiceImpl {
         replacements: &[Replacement],
         expected_wal_generation: Option<u64>,
     ) -> Result<CommitReplacementsResponse, Status> {
-        guard.check_index_owned_write()?;
+        self.check_takes_writes(guard)?;
         let wal_generation = Self::check_wal_generation(guard, expected_wal_generation)?;
         let offset = self.config.slot_offset;
         let artifact_rows = active_artifact_rows(guard);
@@ -163,11 +164,11 @@ impl NodeServiceImpl {
             }
             pairs.push((*replacement, old as usize));
         }
-        let mut committed = 0u64;
+        let mut retired = Vec::new();
         let mut already_committed = 0u64;
         for (replacement, old) in pairs {
             if guard.live_docs.delete(old) {
-                committed += 1;
+                retired.push(replacement.old_doc_id);
                 wal_append_or_degrade(
                     &mut guard.wal,
                     wal_record::Op::Replacement(LoggedReplacement {
@@ -179,9 +180,10 @@ impl NodeServiceImpl {
                 already_committed += 1;
             }
         }
+        let committed = retired.len() as u64;
         if committed > 0 {
-            guard.advance_stats_epoch();
-            guard.parents = None;
+            guard.advance_stats_epoch_retiring(&retired);
+            guard.parents = Default::default();
         }
         Ok(CommitReplacementsResponse {
             committed,

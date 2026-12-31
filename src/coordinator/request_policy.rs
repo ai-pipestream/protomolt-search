@@ -11,6 +11,13 @@ use crate::query_status::MAX_TIMEOUT_MS;
 /// its response; a short request holds back a tenth of its budget instead.
 pub(crate) const ASSEMBLY_RESERVE: Duration = Duration::from_millis(500);
 
+/// The most a relay keeps back of the time its parent waits; of a short wait it
+/// keeps back an eighth instead.
+const RELAY_RESERVE: Duration = Duration::from_secs(1);
+
+/// The budget of a request that has no limit but its caller's deadline.
+const LONGEST_BUDGET: Duration = Duration::from_millis(MAX_TIMEOUT_MS as u64);
+
 /// What a request asks of its own execution. An absent field takes the
 /// coordinator's configured value.
 #[derive(Clone, Copy, Debug, Default)]
@@ -18,6 +25,9 @@ pub(crate) struct RequestAsks {
     pub(crate) allow_partial_results: Option<bool>,
     pub(crate) shard_timeout_ms: Option<u32>,
     pub(crate) query_timeout_ms: Option<u32>,
+    /// The query timeout, which is for searches, does not bound this request: only the
+    /// caller's gRPC deadline does.
+    pub(crate) without_query_timeout: bool,
     pub(crate) include_shard_stats: bool,
     /// A request that resumes from a cursor is strict: a page of a partial
     /// answer cannot be continued.
@@ -33,6 +43,10 @@ pub(crate) struct RequestPolicy {
     /// The whole request's budget: the query timeout, or the caller's
     /// shorter gRPC deadline.
     pub(crate) budget: Duration,
+    /// The part of the budget no fan-out may use: the response is made in it.
+    reserve: Duration,
+    /// As [`RequestAsks::without_query_timeout`].
+    pub(crate) without_query_timeout: bool,
 }
 
 fn timeout_of(asked: Option<u32>, configured: Duration, name: &str) -> Result<Duration, Status> {
@@ -59,37 +73,54 @@ impl RequestPolicy {
             defaults.shard_timeout,
             "shard_timeout_ms",
         )?;
-        let query_timeout = timeout_of(
-            asks.query_timeout_ms,
-            defaults.query_timeout,
-            "query_timeout_ms",
-        )?;
+        let query_timeout = if asks.without_query_timeout {
+            LONGEST_BUDGET
+        } else {
+            timeout_of(
+                asks.query_timeout_ms,
+                defaults.query_timeout,
+                "query_timeout_ms",
+            )?
+        };
+        let budget = grpc_budget.map_or(query_timeout, |grpc| grpc.min(query_timeout));
         Ok(Self {
             allow_partial: !asks.has_cursor
                 && asks.allow_partial_results.unwrap_or(allow_partial_default),
             include_shard_stats: asks.include_shard_stats,
             shard_timeout,
-            budget: grpc_budget.map_or(query_timeout, |grpc| grpc.min(query_timeout)),
+            budget,
+            reserve: (budget / 10).min(ASSEMBLY_RESERVE),
+            without_query_timeout: asks.without_query_timeout,
         })
     }
 
     /// The policy a relay serves one call of its parent under. The parent
     /// says whether a child may be left out; the relay's own shard timeout
-    /// bounds each child, and the call has no budget of its own beyond the
-    /// parent's deadline.
-    pub(crate) fn relayed(allow_partial: bool, shard_timeout: Duration) -> Self {
+    /// bounds each child, and so does the time the parent waits, when it said so,
+    /// less what the relay needs to answer in time.
+    pub(crate) fn relayed(
+        allow_partial: bool,
+        shard_timeout: Duration,
+        parent_waits: Option<Duration>,
+    ) -> Self {
+        let (budget, reserve) = match parent_waits {
+            Some(waits) => (waits.min(LONGEST_BUDGET), (waits / 8).min(RELAY_RESERVE)),
+            None => (LONGEST_BUDGET, ASSEMBLY_RESERVE),
+        };
         Self {
             allow_partial,
             include_shard_stats: false,
             shard_timeout,
-            budget: Duration::from_millis(u64::from(MAX_TIMEOUT_MS)),
+            budget,
+            reserve,
+            without_query_timeout: false,
         }
     }
 
     /// The part of the budget the fan-outs may use; the rest assembles the
     /// response.
     pub(crate) fn fanout_budget(&self) -> Duration {
-        self.budget - (self.budget / 10).min(ASSEMBLY_RESERVE)
+        self.budget - self.reserve
     }
 }
 
@@ -116,7 +147,7 @@ mod tests {
         let configured = FanoutLimits {
             shard_timeout: Duration::from_millis(700),
             query_timeout: Duration::from_millis(900),
-            hedge_delay: None,
+            ..Default::default()
         };
         let policy = RequestPolicy::resolve(RequestAsks::default(), configured, false, None);
         let policy = policy.unwrap();
@@ -127,6 +158,7 @@ mod tests {
             allow_partial_results: Some(true),
             shard_timeout_ms: Some(40),
             query_timeout_ms: Some(60),
+            without_query_timeout: false,
             include_shard_stats: true,
             has_cursor: false,
         };
@@ -193,13 +225,23 @@ mod tests {
 
     #[test]
     fn a_relayed_call_takes_the_parents_rule_and_the_relays_own_shard_timeout() {
-        let policy = RequestPolicy::relayed(true, Duration::from_secs(7));
+        let policy = RequestPolicy::relayed(true, Duration::from_secs(7), None);
         assert!(policy.allow_partial);
         assert_eq!(policy.shard_timeout, Duration::from_secs(7));
         assert_eq!(
             policy.budget,
             Duration::from_millis(u64::from(MAX_TIMEOUT_MS))
         );
-        assert!(!RequestPolicy::relayed(false, Duration::from_secs(7)).allow_partial);
+        assert!(!RequestPolicy::relayed(false, Duration::from_secs(7), None).allow_partial);
+    }
+
+    #[test]
+    fn a_relay_keeps_back_an_eighth_of_its_parents_wait_and_at_most_a_second() {
+        let children = |waits| {
+            let waits = Some(Duration::from_millis(waits));
+            RequestPolicy::relayed(true, Duration::from_secs(120), waits).fanout_budget()
+        };
+        assert_eq!(children(600), Duration::from_millis(525));
+        assert_eq!(children(120_000), Duration::from_secs(119));
     }
 }

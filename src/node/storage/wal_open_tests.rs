@@ -11,10 +11,20 @@ use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::pb::AddDocumentsRequest;
 use crate::vector::EMBEDDED_TURBOVEC;
 
+#[path = "first_log_tests.rs"]
+mod first_log;
+#[path = "install_crash_tests.rs"]
+mod install_crash;
+#[path = "kept_rows_tests.rs"]
+mod kept_rows;
+#[path = "last_flush_tests.rs"]
+mod last_flush;
 #[path = "late_calibration_tests.rs"]
 mod late_calibration;
 #[path = "missing_manifest_tests.rs"]
 mod missing_manifest;
+#[path = "overlapping_compactions_tests.rs"]
+mod overlapping_compactions;
 #[path = "seal_crash_tests.rs"]
 mod seal_crash;
 #[path = "stat_error_tests.rs"]
@@ -31,6 +41,8 @@ mod wal_collection;
 mod wal_cutover;
 #[path = "wal_fence_tests.rs"]
 mod wal_fence;
+#[path = "wal_write_memory_tests.rs"]
+mod wal_write_memory;
 
 const DIM: usize = 64;
 

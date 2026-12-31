@@ -28,6 +28,7 @@
 //! discriminant: no label registry, no map, no lock.
 
 mod gauges;
+mod last_message;
 mod registry;
 mod render;
 mod routes;
@@ -46,6 +47,7 @@ pub(crate) use registry_tests::sample;
 pub use gauges::{
     GaugeProvider, MemberGaugeProvider, MemberGauges, PeerRejectionGauges, ShardGauges,
 };
+pub use last_message::StreamMessage;
 pub use registry::{
     add_ingested, dense_passes_dropped_totals, dense_policy_drift_total, read, read_with_member,
     record_dense_pass_dropped, record_dense_policy_drift, record_scan, record_scan_pass,

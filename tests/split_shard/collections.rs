@@ -41,14 +41,16 @@ pub(super) struct Ready {
 impl Ready {
     /// A new agent over the same source and data directory, as after a
     /// restart of the node.
-    fn agent_again(&self) -> NodeAgent {
+    pub(super) fn agent_again(&self) -> NodeAgent {
         let source = ServedShard::configured(
             "s0",
             self.node.clone(),
             self.addr.clone(),
             Some((0, u64::MAX)),
         );
-        NodeAgent::new(self.config.clone(), vec![source])
+        let agent = NodeAgent::new(self.config.clone(), vec![source]);
+        crate::common::fixed_disk(&agent);
+        agent
     }
 }
 
@@ -93,6 +95,7 @@ pub(super) async fn split_ready(
     };
     let source = ServedShard::configured("s0", node.clone(), addr.clone(), Some((0, u64::MAX)));
     let agent = NodeAgent::new(config.clone(), vec![source]);
+    crate::common::fixed_disk(&agent);
     agent.register().await.unwrap();
     assert_eq!(agent.report_all().await.unwrap(), 1);
     let plan = reconcile_collection(&control, collection).await;
@@ -225,7 +228,7 @@ async fn an_interrupted_split_finishes_after_the_documented_moves() {
         result = ready.agent.run_once() => panic!("the split ended before the cut: {result:?}"),
         () = reached.notified() => {}
     }
-    ready.agent.stop();
+    stop_agent(&ready.agent, &["s0-0", "s0-1"]).await;
     let d = data_dir.display();
     sh(format!(
         "cd '{d}'\nmv collection/books/shards/* .\nmv collection/books/splits/s0 s0.split\n\

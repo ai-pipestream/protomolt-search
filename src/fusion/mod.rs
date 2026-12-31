@@ -24,7 +24,7 @@ mod cut;
 mod tests;
 
 pub use blend::{blend_fuse, Combination, Normalization};
-pub(crate) use cut::{LegBudget, LegCut};
+pub(crate) use cut::{LegBudget, LegCut, MAX_LEG_TIES};
 
 /// The default RRF constant (the value used in the RRF literature).
 pub const DEFAULT_RRF_K: f64 = 60.0;

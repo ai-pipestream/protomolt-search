@@ -2,11 +2,22 @@
 
 use super::*;
 
+mod at_pin;
+mod beside;
 mod exact;
 mod fleet;
 mod provider;
 mod quality;
 mod resolve;
+mod transport;
+#[cfg(test)]
+mod without_vectors_tests;
+
+pub(crate) use transport::{plan_is_staged, DenseTransport};
+pub use transport::{BM25_STREAM_BY_DEFAULT, STREAM_HNSW_BY_DEFAULT, STREAM_SEARCH_BY_DEFAULT};
+
+pub(in crate::coordinator) use at_pin::BackendsAtPin;
+pub(in crate::coordinator) use provider::is_configured_ann;
 
 pub(crate) struct ExactRerankScores {
     pub scores: HashMap<u64, f32>,
@@ -79,8 +90,9 @@ impl CoordinatorServiceImpl {
         let mut exec = DenseScanExecution::default();
         let mut regimes = crate::vector::FilterRegimeCounts::default();
         for &(shard, stats) in shard_stats {
-            let nonempty =
-                self.shard_is_nonempty(shard) || stats.is_some_and(|s| s.parts_total > 0);
+            let without = stats.is_some_and(ShardScanStats::states_no_vectors);
+            let nonempty = (self.shard_is_nonempty(shard) && !without)
+                || stats.is_some_and(|s| s.parts_total > 0);
             if nonempty {
                 exec.evidence.consulted_shards += 1;
             }
@@ -158,7 +170,8 @@ impl CoordinatorServiceImpl {
             {
                 continue;
             }
-            let nonempty = self.shard_is_nonempty(shard) || s.parts_total > 0;
+            let nonempty =
+                (self.shard_is_nonempty(shard) && !s.states_no_vectors()) || s.parts_total > 0;
             if nonempty {
                 exec.evidence.consulted_shards += 1;
                 if s.parts_total > 0 {
@@ -264,6 +277,8 @@ pub struct FleetVectorIdentity {
     pub scoring_fingerprint: String,
     pub dimensions: u32,
     pub rows: u64,
+    /// Whether the provider answers a plain search by walking a graph.
+    pub walks: bool,
 }
 
 /// Execution transport of the query route resolving a dense leaf.
@@ -272,8 +287,11 @@ pub(crate) enum DenseRouteMode {
     /// Single dense leaf: streams under `--stream-search`.
     #[default]
     SingleLeaf,
-    /// Composite `RRF` / `ScoreBlend` / `Cascade`: always executes unary leg
-    /// rounds.
+    /// Composite `RRF` / `ScoreBlend` whose vector leg can stream: streams
+    /// under `--stream-search`, as a single leaf does.
+    CompositeStreamed,
+    /// Composite `Cascade`, and an `RRF` / `ScoreBlend` whose request needs
+    /// both legs in one call: always executes unary leg rounds.
     CompositeUnary,
     /// Composite `Decomposed`: always streams its vector leg via
     /// `StreamSearch`.

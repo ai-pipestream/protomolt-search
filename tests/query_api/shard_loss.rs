@@ -11,6 +11,9 @@ use pipestream_search::pb::{
 /// Nothing listens on port 1: a connection to it is refused at once.
 const DEAD: &str = "http://127.0.0.1:1";
 
+/// Nor on port 2.
+const ALSO_DEAD: &str = "http://127.0.0.1:2";
+
 /// The two-shard fleet alone, and the same two shards with a third address
 /// that is dead: once under a coordinator that accepts partial answers
 /// unless a request says otherwise, once under one that refuses them.
@@ -42,8 +45,9 @@ async fn fleets() -> Fleets {
     }
 }
 
-fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes(qvec: &[f32]) -> [(&'static str, SelectionQuery); 4] {
     [
+        ("browse", cel_filter("f", "year >= 2")),
         ("dense", dense_leaf("vec", qvec)),
         ("lexical", lexical_leaf("lex", "zebra")),
         ("fp32", fp32_dense_leaf("vec", qvec)),
@@ -244,14 +248,13 @@ async fn shard_stats_list_every_shard_asked_when_the_request_wants_them() {
 
 /// Routes whose answers are exact sets, each with the start of the name it
 /// executes under.
-fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 3] {
+fn routes_that_need_every_shard(qvec: &[f32]) -> [(&'static str, SelectionQuery); 2] {
     let both_legs = vec![dense_leaf("vec", qvec), lexical_leaf("lex", "zebra")];
     let must = vec![
         lexical_leaf("body", "document"),
         cel_filter("adult", "year >= 1"),
     ];
     [
-        ("browse", cel_filter("f", "year >= 2")),
         ("boolean", boolean(must, Vec::new(), Vec::new(), 0, None)),
         (
             "hybrid_search:decomposed",
@@ -286,7 +289,7 @@ async fn a_route_that_needs_every_shard_counts_each_one_and_fails_without_one() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_fleet_none_of_whose_shards_answers_fails_whatever_the_request_accepts() {
     let fleets = fleets().await;
-    let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), DEAD.into()])
+    let nobody = CoordinatorServiceImpl::new(vec![DEAD.into(), ALSO_DEAD.into()])
         .with_allow_partial_results(true)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let request = asking(dense_leaf("vec", &fleets.qvec), Some(true));
@@ -449,5 +452,55 @@ async fn a_variant_comparison_needs_every_shard_whatever_its_arms_accept() {
         );
         let error = compared.expect_err("a comparison over part of the fleet");
         assert_eq!(error.code(), tonic::Code::Unavailable, "{arm}: {error}");
+    }
+}
+
+/// The check of a vector search against what each shard holds waits for a
+/// silent shard no longer than the shard timeout: for a search that sets its
+/// own controls, and for a query.
+#[tokio::test(start_paused = true)]
+async fn the_check_of_a_dense_search_waits_for_a_shard_no_longer_than_the_shard_timeout() {
+    let fleet = FaultyFleet::start().await;
+    let raw = |partial: bool| SearchRequest {
+        field: "vector".into(),
+        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        k: 8,
+        vector: fleet.qvec.clone(),
+        floor_prune: Some(false),
+        shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+        allow_partial_results: Some(partial),
+        ..Default::default()
+    };
+    for (coordinator, replicated) in [(fleet.coordinator(), false), (fleet.replicated(), true)] {
+        fleet.faults.hang("GetVectorBackend");
+        let answer = coordinator.search(Request::new(raw(true)));
+        let answer = after(SHARD_TIMEOUT_MS, answer).await;
+        let refused = coordinator.search(Request::new(raw(false)));
+        let refused = after(SHARD_TIMEOUT_MS, refused).await;
+        let request = QueryRequest {
+            k: 8,
+            selection: Some(dense_leaf("vec", &fleet.qvec)),
+            shard_timeout_ms: Some(SHARD_TIMEOUT_MS),
+            allow_partial_results: Some(false),
+            ..Default::default()
+        };
+        let asked = query(&coordinator, request);
+        let asked = after(SHARD_TIMEOUT_MS, asked).await;
+        fleet.faults.heal();
+        let answer = answer.unwrap().into_inner();
+        assert!(answer.issues.iter().any(|issue| {
+            issue.reason() == QueryIssueReason::ShardTimeout
+                && issue.stage() == QueryStage::Admission
+                && issue.shard == Some(1)
+        }));
+        assert_eq!(refused.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        match asked {
+            // It starts over on the replica, once the shard timeout is over.
+            Ok(answer) => assert!(replicated && answer.coverage == coverage(2, 2, 0)),
+            Err(error) => {
+                assert!(!replicated, "{error}");
+                assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+            }
+        }
     }
 }

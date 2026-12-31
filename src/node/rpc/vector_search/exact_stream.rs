@@ -9,7 +9,7 @@ use super::exact_scan::{
 use super::own_top::OwnTop;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    BatchPacking, StreamScanCtx, StreamScanResult,
+    BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult,
 };
 use super::validate_query_dim;
 
@@ -19,7 +19,7 @@ struct ExactStreamLoop<'a> {
     packing: BatchPacking<'a>,
     allow: Option<&'a crate::boolean_bits::Bits>,
     ranges: &'a [(usize, usize)],
-    parallel: usize,
+    lane: &'a HeldLane,
 }
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ struct ExactStreamTotals {
     fp32_pages: u64,
     fp32_tasks: u32,
     stopped: bool,
-    emitted_slots: Vec<u32>,
+    emitted_rows: EmittedRows,
 }
 
 struct ChunkScratch {
@@ -53,8 +53,8 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     let scored = run
-        .exact
-        .score_slots_profiled(&run.ctx.start.vector, &scratch.slots, run.parallel)
+        .lane
+        .score(run.exact, &run.ctx.start.vector, &scratch.slots)
         .map_err(|e| Status::internal(format!("exact FP32 stream scan failed: {e}")))?;
     out.blocks += 1;
     out.fp32_rows += scored.rows.len() as u64;
@@ -86,10 +86,12 @@ fn score_and_emit_chunk(
         return Ok(false);
     }
     out.emitted += batch.slots.len() as u64;
-    Ok(
-        emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_slots)
-            == VectorStreamControl::Stop,
-    )
+    let sent = emit_stream_batch(&batch, run.ctx, &run.packing, &mut out.emitted_rows);
+    if let Some(own) = &mut scratch.own {
+        own.trim(&run.ctx.scan_tx, run.packing.stride());
+        out.emitted = own.kept();
+    }
+    Ok(sent == VectorStreamControl::Stop)
 }
 
 fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, Status> {
@@ -100,7 +102,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
     };
     let mut out = ExactStreamTotals::default();
     let mut scratch = ChunkScratch {
-        own: OwnTop::of(&run.ctx.start),
+        own: OwnTop::of(&run.ctx.start, run.packing.parents),
         slots: Vec::new(),
         batch_slots: Vec::new(),
         batch_scores: Vec::new(),
@@ -136,6 +138,7 @@ fn stream_exact_chunks(run: ExactStreamLoop<'_>) -> Result<ExactStreamTotals, St
             start = end;
         }
     }
+    out.emitted_rows.settle(scratch.own.as_ref());
     Ok(out)
 }
 
@@ -182,6 +185,8 @@ fn build_exact_stream_summary(
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
         rows_version: Vec::new(),
+        data_version: Vec::new(),
+        without_vectors: false,
     }
 }
 
@@ -194,21 +199,13 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
         .unwrap_or_else(|| format!("exact-fp32:dim={dim}"))
 }
 
-pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) -> StreamScanResult {
-    let parents = if ctx.start.collapse_parents {
-        let n = exact_row_span(&read_shard(&ctx.state));
-        Some(NodeServiceImpl::parent_map(&ctx.state, ctx.slot_offset, n)?)
-    } else {
-        None
-    };
+pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) -> StreamScanResult {
+    let collapse = ctx.start.collapse_parents;
     let guard = read_shard(&ctx.state);
     let rows = exact_row_span(&guard);
-    if let Some(p) = parents.as_ref() {
-        guard.check_stats_epoch(p.claim.epoch, &p.claim.incarnation())?;
-        if p.rows.len() != rows {
-            return Err(Status::aborted("shard grew between setup and scan; retry"));
-        }
-    }
+    let parents = collapse
+        .then(|| guard.parent_map(ctx.slot_offset, rows))
+        .transpose()?;
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, ctx.slot_offset, Some(rows))?;
     validate_query_dim(&ctx.start.vector, dim)?;
     let scoring_fingerprint = scoring_fingerprint_for(&guard, dim);
@@ -217,7 +214,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         &ctx.start.geo_filters,
         &ctx.geo_regions,
         ctx.start.filter.as_ref(),
-        VectorRead::of_stream(&ctx.start),
+        VectorRead::of_stream(&ctx.start, ctx.slot_offset),
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
@@ -234,18 +231,13 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         .inline_identities
         .then(|| scan_identity_snapshot(&guard))
         .transpose()?;
-    let totals = stream_exact_chunks(ExactStreamLoop {
+    let mut totals = stream_exact_chunks(ExactStreamLoop {
         ctx: &ctx,
         exact,
-        packing: BatchPacking {
-            slot_offset: ctx.slot_offset,
-            parents: parents.as_ref(),
-            identities: inline_identities.as_ref(),
-            include_rerank_candidate: ctx.start.include_rerank_candidate,
-        },
+        packing: BatchPacking::of(&ctx, parents.as_ref(), inline_identities.as_ref()),
         allow: allow.as_ref(),
         ranges: &ranges,
-        parallel,
+        lane,
     })?;
     let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
     if certified && totals.fp32_rows != admitted {
@@ -263,7 +255,7 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
                 rows,
                 allow,
                 ctx.start.include_rerank_candidate,
-                totals.emitted_slots.clone(),
+                std::mem::take(&mut totals.emitted_rows),
             )
         })
         .transpose()?;
@@ -271,6 +263,8 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, parallel: usize) ->
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
     // Only a collapse scan answers, and from the guard it scanned under.
     terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
+    terminal.without_vectors = guard.holds_no_vectors();
     terminal.rows_version = guard.rows_version()?;
+    terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
     Ok((terminal, identities))
 }

@@ -119,17 +119,7 @@ impl RaftHost {
         config: &HostConfig,
         transport: ClusterTransport,
     ) -> Result<Self, Status> {
-        transport.limits.validate(config.snapshot_chunk_bytes)?;
-        if transport.directory.group() != identity {
-            return Err(Status::invalid_argument(
-                "peer directory is for another group",
-            ));
-        }
-        if !transport.directory.knows(node_id) {
-            return Err(Status::failed_precondition(format!(
-                "peer directory does not register this node ({node_id}); its own certificate must be bound before it serves"
-            )));
-        }
+        check_transport(&transport, identity, node_id, config)?;
         let socket = tokio::net::TcpListener::bind(transport.listen)
             .await
             .map_err(|e| Status::unavailable(format!("raft listener {}: {e}", transport.listen)))?;
@@ -143,6 +133,7 @@ impl RaftHost {
             Arc::clone(&transport.directory),
             transport.client_tls,
             transport.limits.clone(),
+            config.peer_pings(),
             isolation.clone(),
             timing.clone(),
         );
@@ -196,6 +187,7 @@ impl RaftHost {
     fn listener_host(&self) -> ListenerHost {
         ListenerHost {
             raft: self.raft.clone(),
+            store: Arc::clone(&self.store),
             hold: self.hold.clone(),
             staging: Arc::clone(&self.staging),
             rejections: Arc::clone(&self.snapshot_rejections),
@@ -264,6 +256,8 @@ impl RaftHost {
             #[cfg(feature = "tls")]
             forwarder: None,
             #[cfg(any(test, feature = "fault-injection"))]
+            barrier_gate: std::sync::Mutex::new(None),
+            #[cfg(any(test, feature = "fault-injection"))]
             grant_gate: std::sync::Mutex::new(None),
             #[cfg(any(test, feature = "fault-injection"))]
             lease_clock: std::sync::Mutex::new(None),
@@ -316,4 +310,26 @@ impl RaftHost {
             .map_err(|e| Status::internal(format!("raft bootstrap: {e}")))?;
         Ok(())
     }
+}
+
+/// Refuse a transport that is for another group, or whose peers would not know this node.
+#[cfg(feature = "tls")]
+fn check_transport(
+    transport: &ClusterTransport,
+    identity: &SourceAuthorityIdentity,
+    node_id: NodeId,
+    config: &HostConfig,
+) -> Result<(), Status> {
+    transport.limits.validate(config.snapshot_chunk_bytes)?;
+    if transport.directory.group() != identity {
+        return Err(Status::invalid_argument(
+            "peer directory is for another group",
+        ));
+    }
+    if !transport.directory.knows(node_id) {
+        return Err(Status::failed_precondition(format!(
+            "peer directory does not register this node ({node_id}); its own certificate must be bound before it serves"
+        )));
+    }
+    Ok(())
 }

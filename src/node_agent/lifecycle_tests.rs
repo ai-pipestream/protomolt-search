@@ -10,12 +10,14 @@ use std::time::Duration;
 use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tokio::time::Instant;
-use tonic::transport::{Channel, Endpoint, Server, Uri};
+use tonic::transport::server::Router;
+use tonic::transport::{Endpoint, Server, Uri};
 use tonic::{Code, Request, Response, Status};
 
 use super::lifecycle::renew_interval;
 use super::{NodeAgent, NodeAgentConfig};
 use crate::control_plane::{ClusterControlService, ControlPolicy, DurableControlPlane};
+use crate::http2::Channel;
 use crate::node::NodeConfig;
 use crate::pb::cluster_control_client::ClusterControlClient;
 use crate::pb::cluster_control_server::{ClusterControl, ClusterControlServer};
@@ -23,7 +25,12 @@ use crate::pb::{
     ClusterPlan, CompletePlacementActionRequest, DrainNodeRequest, GetClusterPlanRequest,
     NodeLease, PlanBalanceRequest, PlanBalanceResponse, ReconcileClusterRequest,
     RegisterNodeRequest, RenewNodeLeaseRequest, ReportShardRequest, RollbackClusterRequest,
+    ShardReplicaState,
 };
+
+mod slow_answers;
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 /// A plane whose clock runs `ahead_ms` ahead of this host's. It grants
 /// the scripted lease lengths in order, the last one from then on,
@@ -32,7 +39,8 @@ use crate::pb::{
 /// the first `unavailable` registrations, fails the renewal numbered in
 /// `failed` with the code beside it, and notes when each renewal arrived.
 /// Each plan read takes the next of `plans`, and an empty plan after them.
-/// It notes the actions that are `completed`.
+/// It notes each `completed` action and each `reported` copy, and refuses to
+/// take a copy of the shards in `refused`.
 #[derive(Clone)]
 pub(super) struct ScriptedPlane {
     ahead_ms: i64,
@@ -40,13 +48,19 @@ pub(super) struct ScriptedPlane {
     register_after: Duration,
     answer_after: Duration,
     plan_after: Duration,
-    unavailable: usize,
-    failed: Option<(usize, Code)>,
+    pub(super) unavailable: usize,
+    pub(super) failed: Option<(usize, Code)>,
+    /// The lease that each registration and renewal says the node goes by.
+    pub(super) heard: Arc<Mutex<Vec<u64>>>,
     grants: Arc<AtomicUsize>,
     registrations: Arc<AtomicUsize>,
     renewed_at: Arc<Mutex<Vec<Instant>>>,
     pub(super) plans: Arc<Mutex<VecDeque<ClusterPlan>>>,
     pub(super) completed: Arc<Mutex<Vec<u64>>>,
+    pub(super) reported: Arc<Mutex<Vec<ShardReplicaState>>>,
+    pub(super) refused: &'static [&'static str],
+    /// The next report finds that the lease has ended, and this happens meanwhile.
+    pub(super) ends_the_lease: Arc<Mutex<Option<Meanwhile>>>,
 }
 
 impl ScriptedPlane {
@@ -59,11 +73,15 @@ impl ScriptedPlane {
             plan_after: Duration::ZERO,
             unavailable: 0,
             failed: None,
+            heard: Arc::default(),
             grants: Arc::default(),
             registrations: Arc::default(),
             renewed_at: Arc::default(),
             plans: Arc::default(),
             completed: Arc::default(),
+            reported: Arc::default(),
+            refused: &[],
+            ends_the_lease: Arc::default(),
         }
     }
 
@@ -80,6 +98,7 @@ impl ScriptedPlane {
             expires_unix_ms: (host_ms + self.ahead_ms) as u64 + lease_ms,
             control_revision: nth as u64 + 1,
             lease_ms,
+            write_grants: Vec::new(),
         }
     }
 }
@@ -101,7 +120,9 @@ impl ClusterControl for ScriptedPlane {
             return Err(Status::unavailable("not yet"));
         }
         tokio::time::sleep(self.register_after).await;
-        Ok(Response::new(self.grant(request.into_inner().node_id)))
+        let request = request.into_inner();
+        self.heard.lock().unwrap().push(request.grants_revision);
+        Ok(Response::new(self.grant(request.node_id)))
     }
 
     async fn renew_node_lease(
@@ -117,7 +138,9 @@ impl ClusterControl for ScriptedPlane {
         if let Some((_, code)) = self.failed.filter(|(failed, _)| *failed == nth) {
             return Err(Status::new(code, "scripted"));
         }
-        Ok(Response::new(self.grant(request.into_inner().node_id)))
+        let request = request.into_inner();
+        self.heard.lock().unwrap().push(request.grants_revision);
+        Ok(Response::new(self.grant(request.node_id)))
     }
 
     async fn get_cluster_plan(&self, _: Request<GetClusterPlanRequest>) -> Plan {
@@ -130,8 +153,17 @@ impl ClusterControl for ScriptedPlane {
         not_served()
     }
 
-    async fn report_shard(&self, _: Request<ReportShardRequest>) -> Plan {
-        not_served()
+    async fn report_shard(&self, request: Request<ReportShardRequest>) -> Plan {
+        let replica = request.into_inner().replica.unwrap();
+        if let Some(happens) = self.ends_the_lease.lock().unwrap().take() {
+            happens();
+            return Err(Status::failed_precondition("the lease has ended"));
+        }
+        if self.refused.contains(&replica.shard_id.as_str()) {
+            return Err(Status::invalid_argument("scripted"));
+        }
+        self.reported.lock().unwrap().push(replica);
+        Ok(Response::new(ClusterPlan::default()))
     }
 
     async fn complete_placement_action(
@@ -151,6 +183,13 @@ impl ClusterControl for ScriptedPlane {
         not_served()
     }
 
+    async fn force_promote_replica(
+        &self,
+        _: Request<crate::pb::ForcePromoteReplicaRequest>,
+    ) -> Plan {
+        not_served()
+    }
+
     async fn plan_balance(
         &self,
         _: Request<PlanBalanceRequest>,
@@ -161,22 +200,22 @@ impl ClusterControl for ScriptedPlane {
 
 /// A channel to `plane` over an in-memory pipe.
 pub(super) fn channel_to<P: ClusterControl>(plane: ClusterControlServer<P>) -> Channel {
+    channel_over(Server::builder().add_service(plane))
+}
+
+pub(super) fn channel_over(services: Router) -> Channel {
     let (near, far) = tokio::io::duplex(64 * 1024);
-    tokio::spawn(
-        Server::builder()
-            .add_service(plane)
-            .serve_with_incoming(tokio_stream::once(Ok::<_, std::io::Error>(far))),
-    );
+    let far = tokio_stream::once(Ok::<_, std::io::Error>(far));
+    tokio::spawn(services.serve_with_incoming(far));
     let mut near = Some(near);
-    Endpoint::from_static("http://plane.invalid").connect_with_connector_lazy(tower::service_fn(
-        move |_: Uri| {
-            let near = near.take();
-            async move {
-                near.map(TokioIo::new)
-                    .ok_or_else(|| std::io::Error::other("the pipe is already taken"))
-            }
-        },
-    ))
+    let connector = tower::service_fn(move |_: Uri| {
+        let near = near.take();
+        async move {
+            near.map(TokioIo::new)
+                .ok_or_else(|| std::io::Error::other("the pipe is already taken"))
+        }
+    });
+    Channel::over(Endpoint::from_static("http://plane.invalid"), connector)
 }
 
 fn data_dir(tag: &str) -> PathBuf {
@@ -211,6 +250,7 @@ pub(super) fn agent_over(channel: Channel, tag: &str) -> NodeAgent {
             phrase_index: None,
             tls: None,
             max_message_bytes: crate::MAX_MESSAGE_BYTES,
+            keepalive: Default::default(),
         },
         Vec::new(),
     );
@@ -237,7 +277,7 @@ async fn ended_now(loops: Vec<tokio::task::JoinHandle<()>>) {
 }
 
 /// Run the agent's loops for `run_for` and stop them.
-async fn run_loops(agent: &NodeAgent, run_for: Duration) {
+pub(super) async fn run_loops(agent: &NodeAgent, run_for: Duration) {
     let (stop, shutdown) = watch::channel(false);
     let loops = agent.start(shutdown).unwrap();
     tokio::time::sleep(run_for).await;
@@ -331,12 +371,13 @@ async fn a_retried_registration_times_the_first_wait_from_the_granted_attempt() 
     assert_eq!(plane.registrations.load(Ordering::SeqCst), 2);
 }
 
-/// The node spends 12 s of a 15 s lease starting up. The first renewal
-/// is already due when the lease loop starts, and goes out then.
+/// The answer to the registration takes 12 s, and the lease can have begun before
+/// that. The first renewal is already due when the lease loop starts, and goes out
+/// then.
 #[tokio::test(start_paused = true)]
-async fn a_slow_start_comes_out_of_the_first_wait() {
+async fn a_slow_registration_comes_out_of_the_first_wait() {
     let plane = ScriptedPlane {
-        plan_after: Duration::from_secs(12),
+        register_after: Duration::from_secs(12),
         ..ScriptedPlane::new(0, &[15_000])
     };
     let seen = renewal_times(&plane, "slowstart", Duration::from_secs(23)).await;
@@ -356,13 +397,13 @@ async fn a_refused_renewal_registers_again_and_waits_on_the_new_lease() {
     assert_eq!(plane.registrations.load(Ordering::SeqCst), 2);
 }
 
-/// Shutdown arrives while the node is still starting, and the first
-/// renewal is already due when the lease loop starts. A stopping node
-/// does not send it.
+/// Shutdown arrives while the node still waits for its registration, and
+/// the first renewal is already due when the lease loop starts. A stopping
+/// node does not send it.
 #[tokio::test(start_paused = true)]
 async fn a_node_stopped_during_a_slow_start_sends_no_renewal() {
     let plane = ScriptedPlane {
-        plan_after: Duration::from_secs(12),
+        register_after: Duration::from_secs(12),
         ..ScriptedPlane::new(0, &[15_000])
     };
     let served = ClusterControlServer::new(plane.clone());
@@ -378,20 +419,26 @@ async fn a_node_stopped_during_a_slow_start_sends_no_renewal() {
     remove_data_dir(&agent);
 }
 
-/// The plane takes 1.5 s over each renewal and is unavailable to the
-/// second. The node keeps its lease and the 6 s length the first renewal
-/// was granted, and tries again a third of that after the attempt that
-/// failed was sent.
+/// The plane is unavailable to the second renewal. The node keeps its lease, but its
+/// shards take no more writes when that ends. So it tries again a second after it
+/// sent the attempt that failed, or at once when that took longer, and goes on with
+/// the 6 s length that the first renewal was granted.
 #[tokio::test(start_paused = true)]
-async fn a_failed_renewal_is_tried_again_on_the_last_granted_length() {
-    let plane = ScriptedPlane {
-        answer_after: Duration::from_millis(1_500),
-        failed: Some((1, Code::Unavailable)),
-        ..ScriptedPlane::new(0, &[15_000, 6_000])
-    };
-    let seen = renewal_times(&plane, "failed", Duration::from_millis(10_750)).await;
-    assert_eq!(seen, [5_000, 7_000, 9_000]);
-    assert_eq!(plane.registrations.load(Ordering::SeqCst), 1);
+async fn a_failed_renewal_is_tried_again_after_a_second() {
+    for (answer_after, expected) in [
+        (1, [5_000, 7_000, 8_000, 10_000]),
+        (1_500, [5_000, 7_000, 8_500, 10_500]),
+    ] {
+        let plane = ScriptedPlane {
+            answer_after: Duration::from_millis(answer_after),
+            failed: Some((1, Code::Unavailable)),
+            ..ScriptedPlane::new(0, &[15_000, 6_000])
+        };
+        let tag = format!("failed-{answer_after}");
+        let seen = renewal_times(&plane, &tag, Duration::from_millis(12_250)).await;
+        assert_eq!(seen[..4], expected);
+        assert_eq!(plane.registrations.load(Ordering::SeqCst), 1);
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -434,7 +481,8 @@ async fn the_real_planes_policy_length_reaches_an_agent_that_asked_for_none() {
     let plane = DurableControlPlane::in_memory(ControlPolicy {
         lease_ms: 15_000,
         ..Default::default()
-    });
+    })
+    .with_a_still_clock();
     let service = ClusterControlService::new(plane).into_server(crate::MAX_MESSAGE_BYTES);
     let agent = agent_over(channel_to(service), "policy");
     run_loops(&agent, Duration::from_secs(61)).await;

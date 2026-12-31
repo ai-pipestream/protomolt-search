@@ -3,6 +3,7 @@
 
 use tonic::{Status, Streaming};
 
+use super::merge_lexical::refuse_as_of;
 use crate::coordinator::RequestFilters;
 use crate::pb::{search_shard_request, SearchShardRequest};
 use crate::read_to_end::ReadToEnd;
@@ -27,6 +28,7 @@ pub(super) async fn read_start(
             "relay: scoped vector scans require child read receipt composition",
         ));
     }
+    refuse_as_of("SearchShard", start.as_of.as_ref())?;
     if let Some(msg) = crate::node::collapse_conflict(&start) {
         return Err(Status::invalid_argument(msg));
     }

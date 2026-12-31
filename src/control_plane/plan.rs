@@ -35,6 +35,7 @@ impl DurableControlPlane {
                     replica: route.replica.clone(),
                     hash_range: Some((route.hash_lo, route.hash_hi)),
                     placement: None,
+                    slot_offset: route.slot_offset,
                 })
                 .collect(),
         )
@@ -44,6 +45,7 @@ impl DurableControlPlane {
         ClusterPlan {
             collection: state.collection.clone(),
             control_revision: state.revision,
+            control_history: state.state_id.clone(),
             topology_generation: state.topology.generation,
             nodes: Self::plan_nodes(state),
             replicas: Self::plan_replicas(state),
@@ -55,6 +57,28 @@ impl DurableControlPlane {
                     shard_id: refusal.shard_id.clone(),
                     kind: refusal.kind,
                     reason: refusal.reason.clone(),
+                })
+                .collect(),
+            replaced_shards: (state.replaced.iter())
+                .map(|replaced| crate::pb::ReplacedShard {
+                    shard_id: replaced.shard_id.clone(),
+                    generation: replaced.highest_generation(),
+                    hash_lo: replaced.hash_lo,
+                    hash_hi: replaced.hash_hi,
+                    slot_offset: replaced.slot_offset,
+                })
+                .collect(),
+            forced_promotions: state
+                .forced_promotions
+                .iter()
+                .map(|forced| crate::pb::ForcedPromotion {
+                    shard_id: forced.shard_id.clone(),
+                    node_id: forced.node_id.clone(),
+                    replaced_node_id: forced.replaced_node_id.clone(),
+                    records_given_up: forced.records_given_up,
+                    replaced_position: forced.replaced_position.clone().map(Into::into),
+                    promoted_position: forced.promoted_position.clone().map(Into::into),
+                    unix_ms: forced.unix_ms,
                 })
                 .collect(),
             topology_history: state
@@ -73,6 +97,7 @@ impl DurableControlPlane {
                     hash_hi: route.hash_hi,
                     has_placement: false,
                     placement: 0,
+                    slot_offset: route.slot_offset,
                 })
                 .collect(),
         }
@@ -122,6 +147,14 @@ impl DurableControlPlane {
                 analysis_fingerprint: replica.analysis_fingerprint.clone(),
                 immutable_segments: replica.immutable_segments,
                 tombstones: replica.tombstones,
+                log_position: replica.log_position.clone().map(Into::into),
+                first_log_id: replica.first_log_id.clone(),
+                closed: replica.closed.clone(),
+                closed_for: replica.closed_for,
+                asks_to_close_for: replica.asks_to_close_for,
+                removed: replica.removed,
+                given_up: replica.given_up,
+                configured: replica.configured,
             })
             .collect()
     }
@@ -130,7 +163,9 @@ impl DurableControlPlane {
         state
             .actions
             .iter()
+            .filter(|action| !Self::drops_the_last_copy(state, action))
             .map(|action| PlacementAction {
+                hands_over: Self::hands_over(state, action),
                 collection: state.collection.clone(),
                 action_id: action.action_id,
                 kind: action.kind,

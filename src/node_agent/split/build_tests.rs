@@ -3,6 +3,7 @@
 
 use crate::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use crate::harness::serve_node;
+use crate::harness::TEST_MODEL;
 use crate::node::{NodeConfig, NodeServiceImpl};
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::node_service_server::NodeService;
@@ -28,6 +29,7 @@ async fn empty_shard(
     slot_limit: Option<u64>,
 ) -> (ServedShard, Client) {
     let config = NodeConfig {
+        vector_embedding: crate::harness::test_embedding(DIM),
         slot_offset,
         slot_limit,
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
@@ -57,6 +59,7 @@ async fn add_vectors(client: &mut Client, rows: usize) -> Result<(), tonic::Stat
     let vectors = AddVectorsRequest::vectors_only(
         (0..rows * DIM).map(|i| (i % 7) as f32 + 1.0).collect(),
         DIM as u32,
+        TEST_MODEL,
     );
     client
         .add_vectors(tokio_stream::iter([vectors]))
@@ -104,8 +107,11 @@ fn agent(shards: Vec<ServedShard>) -> NodeAgent {
         phrase_index: None,
         tls: None,
         max_message_bytes: crate::MAX_MESSAGE_BYTES,
+        keepalive: Default::default(),
     };
-    NodeAgent::new(config, shards)
+    let agent = NodeAgent::new(config, shards);
+    agent.inner.grants.stand_still();
+    agent
 }
 
 /// The plane's record of a shard on this node, as of its last report.
@@ -288,7 +294,6 @@ async fn a_restart_mid_split_keeps_the_reserved_ranges() {
     let source = super::SplitSource {
         node: served.node.clone(),
         addr: served.addr.clone(),
-        index: dir.join("unused.tv"),
     };
     let action = |ranges: &[(u64, u64)]| PlacementAction {
         action_id: 7,

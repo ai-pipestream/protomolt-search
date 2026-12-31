@@ -17,7 +17,7 @@ type Block = (Vec<AddDocumentsRequest>, Vec<f32>, Vec<OffsetSpan>);
 /// were written in the same order, so that equality IS the join.
 pub(super) async fn send_blocks(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
     done: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -43,7 +43,7 @@ pub(super) async fn send_blocks(
     let mut next_report = (done / 100_000 + 1) * 100_000;
     while let Some((docs, vectors, spans)) = brx.recv().await {
         let rows = docs.len();
-        send_block(client, shard, docs, (vectors, spans), dim).await?;
+        send_block(client, shard, docs, (vectors, spans), (dim, &plan.model)).await?;
         added_docs += rows;
         added_vectors += rows;
         if added_docs >= next_report {
@@ -60,11 +60,11 @@ pub(super) async fn send_blocks(
 /// Send one block: its documents, then its vectors with their spans in
 /// batches of 512, each checked for the count the node added.
 async fn send_block(
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
     docs: Vec<AddDocumentsRequest>,
     (vectors, spans): (Vec<f32>, Vec<OffsetSpan>),
-    dim: usize,
+    (dim, model): (usize, &str),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let rows = docs.len();
     let response = client
@@ -78,7 +78,7 @@ async fn send_block(
         )
         .into());
     }
-    let batches = court::vector_batches(&vectors, &spans, dim, 512)?;
+    let batches = court::vector_batches(&vectors, &spans, dim, 512, model)?;
     let response = client
         .add_vectors(tokio_stream::iter(batches))
         .await?

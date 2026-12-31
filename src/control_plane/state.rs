@@ -1,12 +1,13 @@
 //! The durable control state as stored: nodes, replicas, routes, and actions.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::pb::{NodeCapacity, PlacementActionKind};
 
+pub(super) use super::log_position::StoredLogPosition;
 use super::storage;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -79,8 +80,40 @@ pub(super) struct StoredNode {
     pub(super) addr: String,
     pub(super) state: StoredNodeState,
     pub(super) lease_token: u64,
+    /// When the last lease ends that the node can go by. A shorter one after it does
+    /// not end earlier, because its answer can be lost.
     pub(super) expires_unix_ms: u64,
     pub(super) capacity: StoredCapacity,
+    /// The number of the last report or completed action that the plane took
+    /// under this lease.
+    #[serde(default)]
+    pub(super) heard: u64,
+    /// The longest that the node can go by a lease from when it asked for the last
+    /// one. A state from before this was noted does not say it, and the node can have
+    /// asked for the longest one that there is.
+    #[serde(default = "longest_lease_ms")]
+    pub(super) lease_ms: u64,
+    /// What the node can go by for the writes of each shard.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) grants: BTreeMap<String, StoredGrant>,
+}
+
+/// The longest lease that the plane grants.
+pub(super) const LONGEST_LEASE_MS: u64 = 300_000;
+
+fn longest_lease_ms() -> u64 {
+    LONGEST_LEASE_MS
+}
+
+/// The right of a node to the writes of one shard ([`super::grants`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredGrant {
+    /// The revision of the last lease that has it.
+    pub(super) revision: u64,
+    /// That of the last one that lets it outlast the lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) outlasting: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -110,9 +143,82 @@ pub(super) struct StoredReplica {
     pub(super) analysis_fingerprint: String,
     pub(super) immutable_segments: u32,
     pub(super) tombstones: u64,
+    /// How far the copy's log reaches, as last reported; `None` when the
+    /// copy stated no position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) log_position: Option<StoredLogPosition>,
+    /// The first log of the shard that this is a copy of, as its node stated it: empty
+    /// when the shard has none, and nothing when the node did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) first_log_id: Option<String>,
+    /// Whether the node has reported or made the copy since it registered last,
+    /// and since a removal of it was last called off. Before that, the node can
+    /// have another disk, or have removed the copy.
+    #[serde(default)]
+    pub(super) confirmed: bool,
+    /// Why the node does not serve this copy, which it has not removed; empty
+    /// when it does. A closed copy is never ready.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub(super) closed: String,
+    /// The action for which the node has closed this copy for clients; 0 while it
+    /// lets them in.
+    #[serde(default)]
+    pub(super) closed_for: u64,
+    /// The copy action for which this copy asks its source to take no more writes;
+    /// 0 for none.
+    #[serde(default)]
+    pub(super) asks_to_close_for: u64,
+    /// Nothing of this copy is on its node any more, by what that has recorded.
+    #[serde(default)]
+    pub(super) removed: bool,
+    /// An operator gave the copy up (give-up-copy); absent means no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) given_up: bool,
+    /// The node's configuration names the shard, so it takes no copy of it.
+    #[serde(default)]
+    pub(super) configured: bool,
+    /// Whether another copy has become the primary since this one was made. It
+    /// does not get the rows that the primary has taken from then on, so no search
+    /// goes to it before it is made again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) is_of_an_earlier_primary: bool,
+}
+
+/// A promotion an operator forced, with what it gave up.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub(super) struct StoredForcedPromotion {
+    pub(super) shard_id: String,
+    pub(super) node_id: String,
+    pub(super) replaced_node_id: String,
+    pub(super) records_given_up: Option<u64>,
+    pub(super) replaced_position: Option<StoredLogPosition>,
+    pub(super) promoted_position: Option<StoredLogPosition>,
+    pub(super) unix_ms: u64,
 }
 
 impl StoredReplica {
+    /// Whether this one is there, so that another copy can be removed or this one
+    /// can become the primary.
+    pub(super) fn is_sure(&self) -> bool {
+        self.ready && self.confirmed
+    }
+
+    pub(super) fn is_closed(&self) -> bool {
+        !self.closed.is_empty()
+    }
+
+    /// Whether the node neither replaces nor removes this copy for the plane.
+    pub(super) fn stays_as_it_is(&self) -> bool {
+        self.is_closed() || self.configured
+    }
+
+    /// Whether this is a primary that no other copy may replace while its node
+    /// holds a lease: it is closed, and can have writes that they lack.
+    pub(super) fn is_closed_primary(&self) -> bool {
+        self.role == StoredRole::Primary && self.is_closed()
+    }
+
     /// Whether this shard and `other` can hold the same rows, or a part of
     /// them, as far as their analyzers tell. A node reports one fingerprint
     /// per text field, all zeros while no row uses it. Which rows a split
@@ -135,6 +241,21 @@ pub(super) struct StoredRoute {
     pub(super) replica: Option<String>,
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
+    /// The shard's first id. A route stored before it was recorded lacks it,
+    /// and so differs from the one its shard's report asks for: the next
+    /// reconciliation publishes the route with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) slot_offset: Option<u64>,
+}
+
+impl StoredRoute {
+    /// Whether this has `copy` as its primary or its replica. A node can serve
+    /// several shards at one address, so the range counts too.
+    pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
+        let is_at = |addr: &str| addr == copy.addr;
+        (self.hash_lo, self.hash_hi) == (copy.hash_lo, copy.hash_hi)
+            && (is_at(&self.addr) || self.replica.as_deref().is_some_and(is_at))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -145,16 +266,9 @@ pub(super) struct StoredTopology {
 }
 
 impl StoredTopology {
-    /// Whether a route has `copy` as its primary or its replica. A node can
-    /// serve several shards at one address, so the range counts too.
+    /// Whether a route has `copy` as its primary or its replica.
     pub(super) fn leads_to(&self, copy: &StoredReplica) -> bool {
-        let range = (copy.hash_lo, copy.hash_hi);
-        let mut routes = self.routes.iter();
-        routes.any(|route| {
-            let has_it = |addr: &str| addr == copy.addr;
-            let leads = has_it(&route.addr) || route.replica.as_deref().is_some_and(has_it);
-            leads && (route.hash_lo, route.hash_hi) == range
-        })
+        self.routes.iter().any(|route| route.leads_to(copy))
     }
 }
 
@@ -190,7 +304,11 @@ pub(super) struct StoredReplaced {
     pub(super) hash_lo: u64,
     pub(super) hash_hi: u64,
     pub(super) slot_offset: u64,
-    /// The copies on other nodes whose removal is not queued yet. One that was
+    /// The first log of the shard ([`StoredReplica::first_log_id`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) first_log_id: Option<String>,
+    /// The copies on other nodes whose removal is not queued yet, and the ones under
+    /// this name that have rows of another shard, which are not removed. One that was
     /// still on its way has no address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) copies: Vec<StoredReplica>,
@@ -224,6 +342,11 @@ pub(super) struct StoredState {
     /// a named collection.
     #[serde(default)]
     pub(super) collection: String,
+    /// The identity of this state ([`crate::pb::ClusterPlan::control_history`]),
+    /// drawn once, when the plane makes a new, empty state. A file without one
+    /// is refused: giving an old backup a new identity would make every node
+    /// follow it as a newer state.
+    pub(super) state_id: String,
     pub(super) revision: u64,
     pub(super) next_token: u64,
     pub(super) next_action: u64,
@@ -239,6 +362,9 @@ pub(super) struct StoredState {
     /// What the last reconcile could not queue, with the reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) refused: Vec<StoredRefusal>,
+    /// Promotions forced with ForcePromoteReplica, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) forced_promotions: Vec<StoredForcedPromotion>,
     /// The latest shards that splits and merges have replaced, oldest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) replaced: Vec<StoredReplaced>,
@@ -249,6 +375,7 @@ impl Default for StoredState {
         Self {
             format: 1,
             collection: String::new(),
+            state_id: String::new(),
             revision: 1,
             next_token: 1,
             next_action: 1,
@@ -262,17 +389,36 @@ impl Default for StoredState {
             actions: Vec::new(),
             completed_actions: BTreeSet::new(),
             refused: Vec::new(),
+            forced_promotions: Vec::new(),
             replaced: Vec::new(),
         }
     }
 }
 
-pub(super) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-        .min(u128::from(u64::MAX)) as u64
+/// Why a control state file does not open, naming the way out when it was
+/// written before state ids.
+pub(super) fn parse_error(path: &Path, bytes: &[u8], error: &serde_json::Error) -> String {
+    let value: Option<serde_json::Value> = serde_json::from_slice(bytes).ok();
+    match value.as_ref().and_then(serde_json::Value::as_object) {
+        Some(fields) if !fields.contains_key("state_id") => without_id(path),
+        _ => format!("parse control state {}: {error}", path.display()),
+    }
+}
+
+/// The refusal of a state file that names no state id.
+pub(super) fn without_id(path: &Path) -> String {
+    format!(
+        "control state {} names no state_id: it was written before control states had \
+         identities. With every control service stopped, add \"state_id\" with a new random \
+         value (32 hex digits) to the file, then start the service; the node agents follow \
+         that state from then on",
+        path.display()
+    )
+}
+
+/// A new state's identity: 16 random bytes in hex.
+pub(super) fn new_state_id() -> Result<String, String> {
+    crate::wal::new_log_id().map_err(|error| format!("draw a control state id: {error}"))
 }
 
 pub(super) fn replica_key(shard_id: &str, node_id: &str) -> String {

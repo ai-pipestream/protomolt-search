@@ -2,12 +2,13 @@
 
 mod exact_scan;
 mod exact_stream;
+mod own_parents;
 mod own_top;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
 
-pub(crate) use own_top::check_keep_rows;
+pub(crate) use own_top::check_kept;
 pub(crate) use search_shard::collapse_conflict;
 
 use crate::node::*;
@@ -118,13 +119,17 @@ pub(super) fn build_search_shard_done(
 }
 
 fn run_vector_rescore(
-    state: &Arc<RwLock<ShardState>>,
+    state: &Arc<SharedShard>,
     offset: u64,
     req: VectorRescoreRequest,
 ) -> Result<VectorRescoreResponse, Status> {
     let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
     let guard = read_shard(state);
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, stats_epoch) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     let (_, visibility_columns_known) = filter_known_flags(
         guard.bm25.as_ref(),
         &[],
@@ -134,7 +139,7 @@ fn run_vector_rescore(
     );
     let mut response = VectorRescoreResponse {
         vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
         visibility_columns_known,
@@ -149,8 +154,13 @@ fn run_vector_rescore(
     validate_query_dim(&req.vector, dim)?;
     let n = index.len();
     let mut mask = vec![false; n];
-    let slots =
-        guard.visible_candidate_slots(req.visibility.as_ref(), &req.candidate_ids, offset, n)?;
+    let slots = guard.visible_candidate_slots(
+        &read,
+        req.visibility.as_ref(),
+        &req.candidate_ids,
+        offset,
+        read.vectors(n),
+    )?;
     let allowed = slots.len();
     for slot in slots {
         mask[slot] = true;
@@ -176,14 +186,18 @@ fn run_vector_rescore(
 }
 
 fn run_exact_vector_rescore(
-    state: &Arc<RwLock<ShardState>>,
+    state: &Arc<SharedShard>,
     offset: u64,
-    parallel: usize,
+    lane: &HeldLane,
     req: ExactVectorRescoreRequest,
 ) -> Result<ExactVectorRescoreResponse, Status> {
     let scope = crate::visibility::VisibilityScope::new(req.visibility.as_ref())?;
     let guard = read_shard(state);
-    guard.check_stats_epoch(req.expected_stats_epoch, &req.expected_stats_incarnation)?;
+    let (read, stats_epoch) = guard.rows_and_epoch(
+        AsOf::named(req.as_of.as_ref(), offset),
+        req.expected_stats_epoch,
+        &req.expected_stats_incarnation,
+    )?;
     let (_, visibility_columns_known) = filter_known_flags(
         guard.bm25.as_ref(),
         &[],
@@ -193,7 +207,7 @@ fn run_exact_vector_rescore(
     );
     let response = ExactVectorRescoreResponse {
         vector_binding: guard.vector_binding(&req.field, &req.embedding_model)?,
-        stats_epoch: guard.stats_epoch,
+        stats_epoch,
         stats_incarnation: guard.stats_incarnation.bytes()?,
         visibility_fingerprint: scope.fingerprint().to_vec(),
         visibility_columns_known,
@@ -212,21 +226,20 @@ fn run_exact_vector_rescore(
                 .map_or(0, ExactVectorStore::len),
         )
         .max(guard.bm25.as_ref().map_or(0, |s| s.next_doc_id() as usize));
-    let slots =
-        guard.visible_candidate_slots(req.visibility.as_ref(), &req.candidate_ids, offset, n)?;
+    let slots = guard.visible_candidate_slots(
+        &read,
+        req.visibility.as_ref(),
+        &req.candidate_ids,
+        offset,
+        read.vectors(n),
+    )?;
     if slots.is_empty() {
         return Ok(response);
     }
     let (exact, dim) = NodeServiceImpl::prepare_exact_sidecar(&guard, offset, Some(n))?;
     let slots = exact.filter_present_slots(slots);
-    let scored = score_exact_slots_checked(
-        exact,
-        dim,
-        &req.vector,
-        &slots,
-        req.max_logical_bytes,
-        parallel,
-    )?;
+    let scored =
+        score_exact_slots_checked(exact, dim, &req.vector, &slots, req.max_logical_bytes, lane)?;
     Ok(ExactVectorRescoreResponse {
         hits: scored
             .rows
@@ -270,17 +283,9 @@ impl NodeServiceImpl {
             let req = request.into_inner();
             let offset = self.config.slot_offset;
             let state = self.state.clone();
-            let parallel = resolved_rerank_parallel(self.config.rerank_parallel);
-            let lanes = crate::exact_vectors::rerank_task_count(req.candidate_ids.len(), parallel);
-            let permits = self
-                .rerank_slots
-                .clone()
-                .acquire_many_owned(lanes as u32)
-                .await
-                .map_err(|_| Status::unavailable("exact rerank worker budget closed"))?;
+            let lane = self.exact_lanes.hold().await?;
             let result = tokio::task::spawn_blocking(move || {
-                let _permits = permits;
-                run_exact_vector_rescore(&state, offset, parallel, req)
+                run_exact_vector_rescore(&state, offset, &lane, req)
             })
             .await
             .map_err(|e| Status::internal(format!("exact vector rescore task failed: {e}")))??;

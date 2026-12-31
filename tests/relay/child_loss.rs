@@ -127,6 +127,7 @@ async fn a_child_lost_after_its_floor_went_up_takes_its_relay_out_of_the_answer(
     let query = unit_vectors(1, DIM, 0x0C0D_E002);
     let over = |addrs: Vec<String>| {
         CoordinatorServiceImpl::new(addrs)
+            .with_stream_search(false)
             .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
     };
     let asked = || first_leaf.calls("SearchShard");
@@ -192,11 +193,13 @@ async fn a_replica_that_answers_under_a_floor_of_its_failed_primary_is_asked_aga
     let asked = || first_leaf.calls("SearchShard");
     // What the fleet answers when relay B's replica is the only copy.
     let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()])
+        .with_stream_search(false)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let whole = search(&through_the_replica, &query, true).await.unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
     let one_pass = asked();
     let root = CoordinatorServiceImpl::new(vec![a, b.clone()])
+        .with_stream_search(false)
         .with_replicas(vec![None, Some(b_replica.clone())])
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let refused = tonic::Code::Unavailable;
@@ -255,6 +258,7 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     let query = unit_vectors(1, DIM, 0x0C0D_E003);
     let asked = || first_leaf.calls("SearchShard");
     let through_the_replica = CoordinatorServiceImpl::new(vec![a.clone(), b_replica.clone()])
+        .with_stream_search(false)
         .with_vector_field("vector", pipestream_search::harness::TEST_MODEL);
     let whole = search(&through_the_replica, &query, true).await.unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
@@ -262,6 +266,7 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
     // The hedge waits well past the floor, which goes out as soon as relay
     // A's first leaf is asked, so the replica always starts under it.
     let root = CoordinatorServiceImpl::new(vec![a, b])
+        .with_stream_search(false)
         .with_replicas(vec![None, Some(b_replica)])
         .with_limits(FanoutLimits {
             hedge_delay: Some(std::time::Duration::from_millis(500)),
@@ -292,8 +297,13 @@ async fn a_replica_that_wins_a_hedge_under_a_floor_of_its_slow_primary_is_asked_
         "the replica twice"
     );
     assert_eq!(bits(&answer.hits), bits(&whole.hits));
-    assert_eq!(answer.status, QueryStatus::Success as i32, "{answer:?}");
-    assert!(answer.issues.is_empty(), "{:?}", answer.issues);
+    // It is named under the shard of the root, and no leaf is missing.
+    assert_eq!(answer.status, QueryStatus::Warn as i32, "{answer:?}");
+    let named: Vec<_> = (answer.issues.iter())
+        .map(|it| (it.reason(), it.stage(), it.shard))
+        .collect();
+    let by_the_replica = QueryIssueReason::ReplicaAnswered;
+    assert_eq!(named, [(by_the_replica, QueryStage::Dense, Some(1))]);
     assert_eq!(answer.coverage, whole.coverage);
 
     // The fan-out's own counts include the pass it dropped, and the hedge

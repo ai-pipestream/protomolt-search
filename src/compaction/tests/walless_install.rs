@@ -56,10 +56,33 @@ async fn an_install_refused_before_its_marker_leaves_nothing_staged() {
     std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
 }
 
+/// The files are those of another image from the next start on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_half_installed_image_refuses_the_cutover() {
+    let (index_path, node) = walless_fixture("half-installed", 120);
+    let manifest = SegmentCatalog::manifest_path(&crate::node::segments_root(&index_path));
+    let before = std::fs::read(&manifest).unwrap();
+    segment_staging_hook::install_at(
+        segment_staging_hook::Point::CutoverSeal,
+        index_path.clone(),
+        |node| {
+            crate::node::write_shard(&node.state).half_installed = Some("no room".into());
+            Ok(())
+        },
+    );
+    let refused = compact_by_num(&node).await.unwrap_err();
+    assert!(refused.message().contains("half way"), "{refused}");
+    assert!(!marker_path(&index_path).exists());
+    assert_eq!(std::fs::read(&manifest).unwrap(), before);
+    assert_eq!(served_texts(&node).len(), 120);
+    drop(node);
+    std::fs::remove_dir_all(index_path.parent().unwrap()).unwrap();
+}
+
 /// The other side of the marker: a publication that fails once the marker
 /// is written rolls back at once (the manifest the cutover kept, the staged
 /// outputs removed, the marker removed), and the work directory stays for
-/// inspection, refused by name until it is removed.
+/// inspection until the next run clears it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_publication_failed_after_the_marker_rolls_back_and_keeps_the_work_dir() {
     let (index_path, node) = walless_fixture("publish-after-marker", 120);
@@ -87,13 +110,6 @@ async fn a_publication_failed_after_the_marker_rolls_back_and_keeps_the_work_dir
     assert!(default_work_dir(&index_path).exists());
     assert_eq!(served_texts(&node).len(), 120);
 
-    let status = compact_by_num(&node).await.unwrap_err();
-    assert!(
-        status.message().contains("compaction work directory")
-            && status.message().contains("is not empty"),
-        "{status}"
-    );
-    std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     let response = compact_by_num(&node).await.unwrap();
     assert_eq!((response.rows_before, response.rows_after), (120, 120));
     assert_eq!(served_texts(&node).len(), 120);
@@ -187,9 +203,6 @@ async fn a_marker_step_that_fails(fault: MarkerFault, name: &str) {
     assert_eq!(kept.exists(), !rolled_back);
     if let Some(blocker) = blocker {
         std::fs::remove_dir(blocker).unwrap();
-    }
-    if rolled_back {
-        std::fs::remove_dir_all(default_work_dir(&index_path)).unwrap();
     }
 
     seal_five_more_rows(&node);

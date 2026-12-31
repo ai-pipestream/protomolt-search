@@ -16,6 +16,25 @@ pub fn validate_stats_request(request: &crate::pb::TermStatsRequest) -> Result<(
             "a version-only probe cannot request terms or fields",
         ));
     }
+    if !request.version_only && !request.prefixes.is_empty() {
+        return Err(Status::invalid_argument(
+            "the words that begin with a prefix are listed with a version-only probe alone",
+        ));
+    }
+    if request.as_of.is_some() && (request.version_only || !request.left_out.is_empty()) {
+        return Err(Status::invalid_argument(
+            "as_of names the rows of one shard to count: not with left_out or a version-only probe",
+        ));
+    }
+    let named = request.expected_stats_epoch != 0;
+    let may_name =
+        request.as_of.is_some() || !request.left_out.is_empty() || request.allow_partial_results;
+    if (named && !may_name) || (!named && request.as_of.is_some()) {
+        return Err(Status::invalid_argument(
+            "the expected version goes with left_out or allow_partial_results, where it stands \
+             for the shards left out, or with as_of, which it was given with",
+        ));
+    }
     Ok(())
 }
 
@@ -34,6 +53,19 @@ pub fn validate_stats_mode(version_only: bool, response: &TermStatsResponse) -> 
         return Err(Status::failed_precondition(
             "a version-only probe returned corpus statistics",
         ));
+    }
+    Ok(())
+}
+
+/// Refuse an answer that does not tell what each of the `asked` prefixes of a
+/// version probe found.
+pub fn validate_prefix_matches(asked: usize, response: &TermStatsResponse) -> Result<(), Status> {
+    let told = response.prefix_matches.len();
+    if told != asked {
+        return Err(Status::failed_precondition(format!(
+            "a version probe told the words of {told} prefixes for {asked}; use matching node \
+             and coordinator builds"
+        )));
     }
     Ok(())
 }

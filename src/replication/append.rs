@@ -11,7 +11,7 @@ use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
 
 use super::batch::{Held, Piece, Run, MAX_STREAM_ROWS};
 use super::sync::ReplicaWriter;
-use super::{to_replica, vector_row};
+use super::{from_source_model, to_replica, vector_row};
 use crate::replication_wire::{
     encode_replay_first_id, encode_stable_keys, plan_keyed_streams, STABLE_KEYS_METADATA,
     WAL_REPLAY_METADATA,
@@ -23,8 +23,9 @@ const DIFFERENT_VECTOR_IDS: &str = "replica assigned different vector ids";
 fn keyed_stream<T>(
     requests: Vec<T>,
     keys: &[Vec<u8>],
+    turn: Option<u64>,
 ) -> Result<tonic::Request<tokio_stream::Iter<std::vec::IntoIter<T>>>, String> {
-    let mut request = to_replica(tokio_stream::iter(requests));
+    let mut request = to_replica(tokio_stream::iter(requests), turn);
     if !keys.is_empty() {
         request.metadata_mut().insert_bin(
             STABLE_KEYS_METADATA,
@@ -104,15 +105,16 @@ impl ReplicaWriter {
         if !Self::admit(add.first_id, rows, tip, "vector")? {
             return Ok(());
         }
+        let source = self.source_embedding.as_ref();
         let requests = if add.stable_routing_keys.is_empty() {
-            vec![batch]
+            vec![from_source_model(batch, source)?]
         } else {
             batch
                 .vectors
                 .chunks_exact(dim)
                 .enumerate()
-                .map(|(row, vector)| vector_row(&batch, row, vector))
-                .collect()
+                .map(|(row, vector)| from_source_model(vector_row(&batch, row, vector), source))
+                .collect::<Result<_, _>>()?
         };
         let mut first_id = add.first_id;
         for piece in pieces(rows, 0, add.stable_routing_keys, requests) {
@@ -246,7 +248,7 @@ impl ReplicaWriter {
         match std::mem::replace(&mut self.held, Held::Nothing) {
             Held::Nothing => Ok(()),
             Held::Documents(run) => {
-                let mut request = keyed_stream(run.requests, &run.keys)?;
+                let mut request = keyed_stream(run.requests, &run.keys, self.turn)?;
                 request.metadata_mut().insert_bin(
                     WAL_REPLAY_METADATA,
                     tonic::metadata::MetadataValue::from_bytes(&encode_replay_first_id(
@@ -257,7 +259,7 @@ impl ReplicaWriter {
                     .await
             }
             Held::Vectors(run) => {
-                let request = keyed_stream(run.requests, &run.keys)?;
+                let request = keyed_stream(run.requests, &run.keys, self.turn)?;
                 let response = self.add_vectors(request).await?;
                 if response.first_id != run.first_id || response.added != run.rows {
                     return Err(DIFFERENT_VECTOR_IDS.to_string());

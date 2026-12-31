@@ -20,11 +20,8 @@ impl CoordinatorServiceImpl {
     ) -> Result<FanoutResult, Status> {
         self.check_vector_scan(filters, true)?;
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_search_collapse(request_id, vector, k, filters)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.fanout_search_collapse(request_id, vector, k, filters)).await;
         }
         let ask = vector_fanout::VectorAsk {
             request_id,

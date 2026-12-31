@@ -1,3 +1,6 @@
+#[cfg(feature = "local-core")]
+#[path = "turbo_native_parity_gate/bundles.rs"]
+mod bundles;
 #[path = "turbo_native_parity_gate/glossary_support.rs"]
 mod glossary_support;
 #[cfg(feature = "local-core")]
@@ -6,6 +9,9 @@ mod scratch;
 #[cfg(feature = "local-core")]
 #[path = "turbo_native_parity_gate/static_embed.rs"]
 mod static_embed;
+#[cfg(feature = "local-core")]
+#[path = "turbo_native_parity_gate/transformer_batches.rs"]
+mod transformer_batches;
 
 use pipestream_search::analyzer::{
     analysis_fingerprint, analyze_document_native, analyze_document_turbo, body_spec,

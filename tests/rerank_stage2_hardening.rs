@@ -3,6 +3,8 @@
 //! commensurate Stage-2 score pools, and remote tie-break / indented snippets.
 #![cfg(feature = "net")]
 
+use pipestream_search::analyzer::RemoteClient;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::{
     analyzer::{body_spec, TURBO_ANALYSIS_BACKEND},
     authorization::PolicyAuthority,
@@ -25,7 +27,7 @@ use pipestream_search::{
 };
 use std::sync::Arc;
 use tonic::{Code, Request, Status};
-use turbo_client::{RemoteClient, RemoteEndpointConfig, RemotePriority};
+use turbo_client::{RemoteEndpointConfig, RemotePriority};
 
 const DIM: usize = 32;
 const QUERY_TEXT: &str = "maritime appellate constitutional jurisdiction";
@@ -98,14 +100,14 @@ async fn build_cluster(extra_textless: usize) -> Cluster {
             .unwrap();
         let vslice = vectors[span.start * DIM..span.end * DIM].to_vec();
         link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            vslice, DIM as u32,
+            vslice, DIM as u32, TEST_MODEL,
         )]))
         .await
         .unwrap();
         nodes.push(node);
     }
     let coord = CoordinatorServiceImpl::with_local_nodes(nodes.clone())
-        .with_vector_field("vector", pipestream_search::harness::TEST_MODEL)
+        .with_vector_field("vector", TEST_MODEL)
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default());
     Cluster {
         coord,
@@ -140,7 +142,7 @@ fn lexical_sel(text: &str) -> SelectionQuery {
 fn dense_sel(qvec: &[f32], query_text: &str) -> SelectionQuery {
     let q = Sq::Dense(DenseQuery {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         vector: qvec.to_vec(),
         execution_mode: DenseExecutionMode::Exhaustive as i32,
         query_text: query_text.into(),
@@ -343,10 +345,7 @@ async fn stage2_rerank_enforces_field_grants_visibility_and_lost_shard_skip() {
     assert!(vresp.hits.len() == 3 && vresp.hits.iter().all(|h| h.doc_id % 2 == 1));
 
     let (addr0, srv0) = serve_node((*c.nodes[0]).clone()).await;
-    let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let dead_addr = format!("http://{}", dead.local_addr().unwrap());
-    drop(dead);
-    let base_p = CoordinatorServiceImpl::new(vec![addr0, dead_addr])
+    let base_p = CoordinatorServiceImpl::new(vec![addr0, "http://127.0.0.1:1".into()])
         .with_bm25(Some(TURBO_ANALYSIS_BACKEND.into()), Default::default());
     let mut preq = q_req(3, 3, lexical_sel("zebra appellate"));
     preq.allow_partial_results = Some(true);

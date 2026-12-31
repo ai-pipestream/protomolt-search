@@ -38,6 +38,9 @@ struct Plan {
     block_rows: usize,
     /// What made the embeddings file, when it records that.
     model_record: Option<court::Provenance>,
+    /// The model every vector batch names: the record's, else the
+    /// `--embedding-model` flag's.
+    model: String,
     /// The chunks the run leaves out, as the record names them.
     skip: Option<court::SkipList>,
     /// The chunks in the source: the rows kept and the chunks left out.
@@ -50,7 +53,7 @@ pub(crate) async fn run(
     nodes_arg: String,
     security: ToolClient,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let Some((plan, shift, scale)) = plan(nodes_arg, &security)? else {
+    let Some((plan, backend)) = plan(nodes_arg, &security)? else {
         return Ok(());
     };
     check_models(&plan, &security).await?;
@@ -63,7 +66,8 @@ pub(crate) async fn run(
                 Some(arg("analysis-addr", "http://127.0.0.1:59111")),
                 Default::default(),
             );
-    configure_backends(&coordinator, plan.dim, &shift, &scale).await;
+    let range = &plan.node_addrs[plan.first_shard..plan.end_shard];
+    configure_backends(&coordinator, &security, range, &backend, plan.dim).await?;
     let mut indexed = 0u64;
     for (shard, addr) in plan
         .node_addrs
@@ -75,7 +79,10 @@ pub(crate) async fn run(
         indexed += ingest_shard(&plan, &security, shard, addr).await?;
     }
     report_indexed(&plan, indexed)?;
-    eprintln!("remote ingest complete");
+    eprintln!(
+        "remote ingest complete; vector backend: {}",
+        backend.describe()
+    );
     Ok(())
 }
 
@@ -115,7 +122,7 @@ fn report_indexed(plan: &Plan, indexed: u64) -> Result<(), String> {
 }
 
 /// Refuse to touch any node of this driver's range whose model is not the
-/// one the embeddings file records.
+/// one its vector batches will name.
 async fn check_models(
     plan: &Plan,
     security: &ToolClient,
@@ -131,22 +138,23 @@ async fn check_models(
         let mut client = NodeServiceClient::new(security.connect(addr).await?);
         let health = client.health(HealthRequest {}).await?.into_inner();
         let held = health.vector_embedding.map(|e| e.model).unwrap_or_default();
-        court::check_model(
-            plan.model_record.as_ref(),
-            &held,
-            &format!("shard {shard} at {addr}"),
-        )?;
+        if held != plan.model {
+            return Err(format!(
+                "the embeddings were made by {:?}, but shard {shard} at {addr} is bound to {held:?}",
+                plan.model
+            )
+            .into());
+        }
     }
     Ok(())
 }
 
-/// Read the flags and the files into a [`Plan`] and the calibration, or
+/// Read the flags and the files into a [`Plan`] and the vector backend, or
 /// `None` after `--fit-only` has published the calibration.
-#[allow(clippy::type_complexity)]
 fn plan(
     nodes_arg: String,
     security: &ToolClient,
-) -> Result<Option<(Plan, Vec<f32>, Vec<f32>)>, Box<dyn std::error::Error>> {
+) -> Result<Option<(Plan, Backend)>, Box<dyn std::error::Error>> {
     let chunks_path = arg("chunks", "/work/court-corpus/chunks.ndjson");
     let embeddings_path = arg("embeddings", "/work/court-corpus/embeddings-static.bin");
     let node_addrs: Vec<String> = nodes_arg
@@ -182,6 +190,7 @@ fn plan(
     let dim = dim as usize;
     let model_record = checked_record(&embeddings_path, dim, m)?;
     court::check_skips(model_record.as_ref(), skip.as_ref())?;
+    let model = batch_model(model_record.as_ref())?;
     let calibration_path = arg("calibration", "");
     let block_rows: usize = arg("ingest-block", "8192")
         .parse()
@@ -189,11 +198,16 @@ fn plan(
     if block_rows == 0 {
         return Err("--ingest-block must be at least 1".into());
     }
-    let (shift, scale) = load_or_fit_calibration(&calibration_path, &embeddings_path, dim)?;
+    let fit_only = std::env::args().any(|a| a == "--fit-only");
+    let backend =
+        Backend::from_args(|| load_or_fit_calibration(&calibration_path, &embeddings_path, dim))?;
+    if fit_only && matches!(backend, Backend::Hnsw(_)) {
+        return Err("--fit-only fits the TurboVec calibration; the hnsw backend has none".into());
+    }
     // `--fit-only` stops here: one driver fits and publishes the file,
     // then the per-shard drivers all load it instead of re-streaming the
     // embeddings file once each.
-    if std::env::args().any(|a| a == "--fit-only") {
+    if fit_only {
         eprintln!("--fit-only: calibration ready, no shards touched");
         return Ok(None);
     }
@@ -210,10 +224,28 @@ fn plan(
         dim,
         block_rows,
         model_record,
+        model,
         skip,
         corpus,
     };
-    Ok(Some((plan, shift, scale)))
+    Ok(Some((plan, backend)))
+}
+
+/// The model each vector batch names: the record's, else the
+/// `--embedding-model` flag's. A flag that names another model than the
+/// record is refused, naming both.
+fn batch_model(record: Option<&court::Provenance>) -> Result<String, String> {
+    let flag =
+        std::env::args().find_map(|arg| arg.strip_prefix("--embedding-model=").map(str::to_string));
+    match (record, flag) {
+        (Some(record), Some(flag)) if flag != record.model => Err(format!(
+            "--embedding-model={flag:?}, but the embeddings file's record says {:?}; \
+             pass the record's model or no flag",
+            record.model
+        )),
+        (Some(record), _) => Ok(record.model.clone()),
+        (None, _) => pipestream_search::security::embedding_model_flag(),
+    }
 }
 
 /// The record of what made the embeddings file, when it has one. A record of
@@ -359,7 +391,7 @@ async fn ingest_shard(
 /// not.
 async fn resume_shard(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     shard: usize,
 ) -> Result<usize, Box<dyn std::error::Error>> {
     let (start, end) = plan.bounds[shard];
@@ -389,7 +421,7 @@ async fn resume_shard(
             paired_vectors(&cp, &ep, skip.as_ref(), shard, from..from + count, dim)
         });
         let (values, spans) = vf.await??;
-        let batches = court::vector_batches(&values, &spans, dim, 512)?;
+        let batches = court::vector_batches(&values, &spans, dim, 512, &plan.model)?;
         let response = client
             .add_vectors(tokio_stream::iter(batches))
             .await?
@@ -442,13 +474,14 @@ fn paired_vectors(
 /// embeddings file.
 async fn send_vectors_only(
     plan: &Plan,
-    client: &mut NodeServiceClient<tonic::transport::Channel>,
+    client: &mut NodeServiceClient<pipestream_search::http2::Channel>,
     start: usize,
     n: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dim = plan.dim;
     let (tx, rx) = mpsc::channel::<AddVectorsRequest>(8);
     let ep = plan.embeddings_path.clone();
+    let model = plan.model.clone();
     let vf = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let mut emb = EmbBlock::open(&ep, start as u64, dim).map_err(|e| e.to_string())?;
         let mut batch: Vec<f32> = Vec::with_capacity(512 * dim);
@@ -458,12 +491,13 @@ async fn send_vectors_only(
                 tx.blocking_send(AddVectorsRequest::vectors_only(
                     std::mem::replace(&mut batch, Vec::with_capacity(512 * dim)),
                     dim as u32,
+                    &model,
                 ))
                 .map_err(|e| e.to_string())?;
             }
         }
         if !batch.is_empty() {
-            tx.blocking_send(AddVectorsRequest::vectors_only(batch, dim as u32))
+            tx.blocking_send(AddVectorsRequest::vectors_only(batch, dim as u32, &model))
                 .map_err(|e| e.to_string())?;
         }
         Ok(())

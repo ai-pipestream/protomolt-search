@@ -5,6 +5,7 @@ use super::recover::*;
 use super::tail::*;
 use super::writer::*;
 use super::*;
+use crate::harness::TEST_MODEL;
 use crate::pb::wal::{wal_record, WalRecord};
 use crate::pb::wal::{FlushMarker, LoggedAddDocuments, LoggedAddVectors, SnapshotMarker};
 use crate::pb::{AddDocumentsRequest, AddVectorsRequest};
@@ -48,6 +49,11 @@ fn manifest(bucket_count: u32) -> WalManifest {
         derived: Vec::new(),
         columns: None,
         vector_field: String::new(),
+        log_id: "test-log".into(),
+        earlier: Vec::new(),
+        made_from: None,
+        took_in: Vec::new(),
+        first_log_id: String::new(),
     }
 }
 
@@ -69,7 +75,7 @@ fn a_manifest_without_provider_state_has_no_backend_config() {
 fn add_op(id: u64) -> wal_record::Op {
     wal_record::Op::AddVectors(LoggedAddVectors {
         first_id: id,
-        batch: Some(AddVectorsRequest::vectors_only(vec![1.0; 8], 8)),
+        batch: Some(AddVectorsRequest::vectors_only(vec![1.0; 8], 8, TEST_MODEL)),
         stable_routing_keys: Vec::new(),
     })
 }
@@ -221,7 +227,10 @@ fn invalid_vector_bindings_leave_no_record() {
 
 mod clocked;
 mod frames;
+mod identity;
+mod kept;
 mod marker_sync;
+mod origin;
 mod recover;
 mod sources;
 mod torture;

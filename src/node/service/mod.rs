@@ -1,20 +1,32 @@
 //! Shard service state container, startup initialization, and runtime diagnostics.
 
+use crate::node::storage::TailSealer;
 use crate::node::*;
 
 mod attach;
 mod builder;
+mod closed;
 mod fence;
+mod grants;
+mod hand_over;
+#[cfg(feature = "net")]
+mod lacks;
 mod layout_diagnostics;
 mod open;
+mod write_call;
 
+pub use self::closed::WhileOpen;
 pub(in crate::node) use self::fence::Brings;
+pub use self::grants::{HostTime, WriteGrants};
+pub use self::hand_over::Closing;
+#[cfg(feature = "net")]
+pub(crate) use self::lacks::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
 pub struct NodeServiceImpl {
     /// Locked shard state; see [`ShardState`].
-    pub(crate) state: Arc<RwLock<ShardState>>,
+    pub(crate) state: Arc<SharedShard>,
     /// Commits share a permit; compaction reserves the final tail while
     /// analysis runs. Waiting writers yield without blocking shard reads.
     pub(crate) mutation_gate: Arc<tokio::sync::RwLock<()>>,
@@ -27,9 +39,14 @@ pub struct NodeServiceImpl {
     /// append lands between final child catch-up and topology publication;
     /// fenced shards refuse ingest streams while continuing to serve queries.
     pub(in crate::node) ingest_fence: Arc<tokio::sync::watch::Sender<fence::IngestFences>>,
+    /// Whether the shard answers calls at all ([`Self::close_for`]).
+    pub(in crate::node) closed: closed::Closed,
     /// What the stream brings that this handle serves, as far as a fence goes
     /// by it.
     pub(in crate::node) stream_brings: fence::Brings,
+    /// The write calls of this shard that have a name, and the one that this handle serves.
+    pub(in crate::node) open_writes: crate::write_calls::OpenWrites,
+    pub(in crate::node) write_call: Option<Arc<crate::write_calls::OpenWrite>>,
     pub(crate) config: NodeConfig,
     /// Bearer principals for public callers; cluster members use mTLS.
     pub(in crate::node) principals: Option<Arc<crate::security::Principals>>,
@@ -38,8 +55,9 @@ pub struct NodeServiceImpl {
     /// Shared scan queue for coalesced searches; the scheduler task is
     /// spawned on first use (shared across service clones).
     pub(in crate::node) scan_jobs: Arc<std::sync::OnceLock<mpsc::Sender<ScanJob>>>,
-    /// Lane budget shared by every exact-rerank request on this node.
-    pub(in crate::node) rerank_slots: Arc<tokio::sync::Semaphore>,
+    /// The lanes exact FP32 scoring runs on, shared with the process's other
+    /// shards.
+    pub(in crate::node) exact_lanes: ExactLanes,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -54,6 +72,8 @@ pub struct NodeServiceImpl {
     pub(crate) phrase_index: Option<Arc<crate::phrases::PhraseIndex>>,
     /// Mutex serializing tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
+    /// Writes the tail out, over the same state and lock.
+    pub(in crate::node) sealer: Arc<TailSealer>,
     /// Single-compaction gate per shard; concurrent `CompactShard` calls refuse.
     pub(crate) compacting: Arc<std::sync::atomic::AtomicBool>,
     /// Notification fired after each flush so the node agent reports to the control plane.
@@ -69,6 +89,11 @@ pub struct NodeServiceImpl {
     /// Automatically pinned first-document lexical handshake on this shard.
     pub(in crate::node) auto_turbo_handshake:
         Arc<std::sync::Mutex<Option<turbo_client::IndexGenerationHandshake>>>,
+    /// Set on the clone that brings the rows back which the last stop kept in
+    /// the log. The shard takes no write from any other until they are.
+    pub(in crate::node) restores_rows: bool,
+    /// How many rows the last stop kept in the log, until they are back.
+    pub(in crate::node) kept_rows: std::sync::Weak<u64>,
 }
 
 /// Open the shard's vocabulary listener at `<index path>.vocab/`,
@@ -137,40 +162,45 @@ impl NodeServiceImpl {
             crate::reshard::read_generation_binding(wal.dir())
                 .unwrap_or_else(|error| panic!("cannot recover mapped binding: {error}"))
         });
+        let kept_rows = wal
+            .as_ref()
+            .and_then(|wal| wal.kept_rows())
+            .map_or_else(Default::default, |kept| kept.watch());
         let vocab = open_vocab(&config);
-        let rerank_parallel = resolved_rerank_parallel(config.rerank_parallel);
+        let exact_lanes = ExactLanes::shared(resolved_rerank_parallel(config.rerank_parallel));
         let knobs = Arc::new(node_knobs(&config));
         let configured_handshake = config.turbo_handshake.clone().map(Arc::new);
-        Ok(Self {
-            knobs,
-            state: Arc::new(RwLock::new(ShardState {
+        let sealer = Arc::new(TailSealer {
+            state: Arc::new(SharedShard::new(ShardState {
                 index,
-                empty_image: Default::default(),
-                exact_vectors: None,
-                multi_res_vectors: Default::default(),
-                bm25: None,
-                live_docs: LiveDocs::default(),
                 wal,
-                parents: None,
                 mapped_binding,
                 vector_field: config.vector_field.clone(),
                 vector_embedding: config.vector_embedding.clone(),
                 stats_epoch: 1,
-                rows_revision: 0,
-                files_current: false,
-                stats_incarnation: Default::default(),
-                pending_compaction: None,
+                ..ShardState::default()
             })),
+            config: config.clone(),
+            seal_lock: Arc::default(),
+        });
+        config.write_memory.cover(&sealer);
+        Ok(Self {
+            knobs,
+            state: Arc::clone(&sealer.state),
             ingest_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             mutation_gate: Arc::new(tokio::sync::RwLock::new(())),
             ingest_fence: Arc::new(tokio::sync::watch::Sender::default()),
+            closed: closed::Closed::default(),
             stream_brings: fence::Brings::Other,
-            seal_lock: Arc::new(std::sync::Mutex::new(())),
+            open_writes: crate::write_calls::OpenWrites::behind(config.keepalive),
+            write_call: None,
+            seal_lock: Arc::clone(&sealer.seal_lock),
+            sealer,
             compacting: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             config,
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
-            rerank_slots: Arc::new(tokio::sync::Semaphore::new(rerank_parallel)),
+            exact_lanes,
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
@@ -180,6 +210,8 @@ impl NodeServiceImpl {
             nlp_columns: None,
             turbo_handshake: configured_handshake,
             auto_turbo_handshake: Arc::new(std::sync::Mutex::new(None)),
+            restores_rows: false,
+            kept_rows,
         })
     }
 
@@ -207,12 +239,7 @@ impl NodeServiceImpl {
     /// Refuse a shard whose configured slot limit is at or below its
     /// offset, or below the ids it already holds.
     pub fn check_slot_limit(&self) -> Result<(), String> {
-        let guard = crate::node::read_shard(&self.state);
-        let vectors = guard.index.as_ref().map_or(0, |index| index.len() as u64);
-        let documents = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |shard| u64::from(shard.next_doc_id()));
+        let (vectors, documents) = crate::node::read_shard(&self.state).vector_and_document_slots();
         self.config.check_slot_limit(vectors.max(documents))
     }
 
@@ -322,47 +349,11 @@ impl NodeServiceImpl {
 
     /// Build the tonic server for this service with explicit decoding and
     /// encoding message size limits (see [`crate::MAX_MESSAGE_BYTES`]).
-    pub fn into_server(self, max_message_bytes: usize) -> NodeServiceServer<Self> {
-        NodeServiceServer::new(self)
+    pub fn into_server(self, max_message_bytes: usize) -> WhileOpen<NodeServiceServer<Self>> {
+        let server = NodeServiceServer::new(self.clone())
             .max_decoding_message_size(max_message_bytes)
-            .max_encoding_message_size(max_message_bytes)
-    }
-
-    /// Capture lineage with its physical version. The cache publication and
-    /// each scan's final read guard must both still match that version.
-    pub(in crate::node) fn parent_map(
-        state: &Arc<std::sync::RwLock<ShardState>>,
-        slot_offset: u64,
-        n: usize,
-    ) -> Result<ParentMap, Status> {
-        const SELF_PARENT_TAG: u64 = 1 << 63;
-        let built = {
-            let guard = read_shard(state);
-            let claim = crate::stats_identity::StatsClaim::required(
-                guard.stats_epoch,
-                &guard.stats_incarnation.bytes()?,
-            )?;
-            if let Some(cached) = &guard.parents {
-                if cached.claim == claim && cached.rows.len() == n {
-                    return Ok(cached.clone());
-                }
-            }
-            let store = guard.bm25.as_ref().map(Bm25Shard::as_index);
-            let rows = (0..n)
-                .map(|slot| {
-                    store
-                        .and_then(|s| s.lineage(slot as u32))
-                        .map(|l| l.parent_id)
-                        .unwrap_or(SELF_PARENT_TAG | (slot_offset + slot as u64))
-                })
-                .collect();
-            ParentMap {
-                claim,
-                rows: Arc::new(rows),
-            }
-        };
-        write_shard(state).publish_parent_map(&built)?;
-        Ok(built)
+            .max_encoding_message_size(max_message_bytes);
+        WhileOpen::of(&self, server)
     }
 
     /// A new provider image for `dim`: wrapped as the tail of a

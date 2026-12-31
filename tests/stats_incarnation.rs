@@ -1,8 +1,9 @@
+use pipestream_search::stats_identity::is_stale_stats_epoch;
 use pipestream_search::{
     analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND},
     coordinator::CoordinatorServiceImpl,
     link::NodeLink,
-    node::{NodeConfig, NodeServiceImpl},
+    node::{NodeConfig, NodeServiceImpl, WhileOpen},
     pb::{node_service_server::NodeServiceServer, AddDocumentsRequest},
 };
 use std::collections::VecDeque;
@@ -37,7 +38,7 @@ impl Drop for RouteWait {
     }
 }
 
-type NodeServer = NodeServiceServer<NodeServiceImpl>;
+type NodeServer = WhileOpen<NodeServiceServer<NodeServiceImpl>>;
 
 /// Keep the TCP listener and pooled connection fixed while replacing the
 /// complete handler. This isolates address reuse from transport retry timing.
@@ -135,7 +136,7 @@ async fn node_values(texts: &[&str], varying: bool) -> NodeServer {
             ..Default::default()
         },
     ));
-    NodeLink::Local(node.clone())
+    NodeLink::local(node.clone())
         .add_documents(tokio_stream::iter(
             texts
                 .iter()
@@ -439,7 +440,7 @@ async fn public_query_value_fetch_keeps_the_preselection_lifetime() {
 }
 
 #[tokio::test]
-async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation() {
+async fn a_query_never_retries_in_another_lifetime_than_it_pinned() {
     use pipestream_search::pb::search_service_server::SearchService;
     for (streaming, during_identity) in [(false, false), (true, false), (false, true), (true, true)]
     {
@@ -474,13 +475,12 @@ async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation
             assert_eq!(done.status, FAILED);
             assert!(done.response.is_none());
             assert_eq!(done.error_code, tonic::Code::FailedPrecondition as u32);
-            assert!(done.error_message.contains("query data changed"));
+            assert!(done.error_message.contains("stale stats epoch"));
         } else {
             let error = SearchService::query(&coordinator, tonic::Request::new(public_query()))
                 .await
                 .unwrap_err();
-            assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-            assert!(error.message().contains("query data changed"));
+            assert!(is_stale_stats_epoch(&error), "{error}");
         }
         if during_identity {
             assert!(
@@ -488,9 +488,10 @@ async fn final_query_validation_rejects_a_retry_that_changed_the_read_generation
                 "the query must reach identity resolution before replacement"
             );
         } else {
-            assert!(
-                service.scoring_calls.load(Ordering::SeqCst) >= 2,
-                "the lexical delegate must retry successfully before the final read check"
+            assert_eq!(
+                service.scoring_calls.load(Ordering::SeqCst),
+                1,
+                "the statistics are read again at the pinned version, which has ended"
             );
         }
         handle.abort();
@@ -528,9 +529,7 @@ async fn cursor_rejects_a_new_lifetime_even_when_ids_and_scores_are_unchanged() 
 async fn query_pins_a_reachable_replica_for_selection_and_values_under_a_failover_warning() {
     use pipestream_search::pb::{search_service_server::SearchService, *};
     let (replica, _, handle) = start(node(&["rust", "rust"]).await).await;
-    let unused = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let unavailable = format!("http://{}", unused.local_addr().unwrap());
-    drop(unused);
+    let unavailable = "http://127.0.0.1:1".to_string();
     let coordinator = coordinator(unavailable.clone()).with_replicas(vec![Some(replica)]);
     let mut query = public_query();
     query.sort = vec![QuerySort {
@@ -599,14 +598,13 @@ async fn aggregate_refuses_replacement_at_every_read_boundary() {
         search_service_server::SearchService, AggregateOp, AggregateRequest, Aggregation,
         PercentileSpec,
     };
-    for (route, varying, skip) in [
-        ("AggregateShard", true, 0),
-        ("QuantileCounts", true, 0),
-        ("QuantileCounts", true, 1),
-        ("TermStats", false, 1),
+    for (route, skip) in [
+        ("AggregateShard", 0),
+        ("QuantileCounts", 0),
+        ("QuantileCounts", 1),
     ] {
-        let original = node_values(&["alpha", "beta", "gamma"], varying).await;
-        let replacement = node_values(&["alpha", "beta", "gamma"], varying).await;
+        let original = node_values(&["alpha", "beta", "gamma"], true).await;
+        let replacement = node_values(&["alpha", "beta", "gamma"], true).await;
         let (address, service, handle) = start(original).await;
         service.before_reads.lock().unwrap().insert(
             route.into(),

@@ -1,48 +1,50 @@
 //! Health and shard-layout merges across children.
 
+use std::cmp::Ordering;
+
 use tonic::{Request, Response, Status};
 
 use crate::pb::{HealthRequest, HealthResponse};
 
 use super::{grpc_timeout, RelayService};
-
-/// The span a child's health report covers in the global id space, the
-/// same reading the root takes when it derives one interval per target.
-pub(super) fn health_span(report: &HealthResponse) -> u64 {
-    report.num_vectors.max(report.bm25_docs)
-}
+use crate::slot_range::rows_of;
 
 /// The children in slot order, given each one's `(offset, span)`, refused by
-/// name when a child's range overlaps the next or leaves a gap before it.
-pub(super) fn contiguous_order(
+/// name when a child's range overlaps the next or, unless `gaps_allowed`,
+/// leaves a gap before it. A child asked nothing has no range here and is in
+/// no order. An answer that goes on without some node has gaps where that
+/// node's slots are.
+pub(super) fn slot_order(
     children: &[String],
-    ranges: &[(u64, u64)],
+    ranges: &[Option<(u64, u64)>],
+    gaps_allowed: bool,
 ) -> Result<Vec<usize>, Status> {
-    let mut order: Vec<usize> = (0..ranges.len()).collect();
-    order.sort_by_key(|&i| ranges[i].0);
-    for pair in order.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        let end = ranges[a].0.checked_add(ranges[a].1).ok_or_else(|| {
+    let mut held: Vec<(usize, u64, u64)> = ranges
+        .iter()
+        .enumerate()
+        .filter_map(|(child, range)| range.map(|(offset, span)| (child, offset, span)))
+        .collect();
+    held.sort_by_key(|&(_, offset, _)| offset);
+    let name = |child: usize| children.get(child).map_or("", String::as_str);
+    for pair in held.windows(2) {
+        let ((a, offset, span), (b, next, _)) = (pair[0], pair[1]);
+        let end = offset.checked_add(span).ok_or_else(|| {
             Status::failed_precondition(format!("relay: child {a}'s slot range overflows"))
         })?;
-        if end != ranges[b].0 {
-            let relation = if end > ranges[b].0 {
-                "overlaps"
-            } else {
-                "leaves a gap before"
-            };
-            return Err(Status::failed_precondition(format!(
-                "relay: child {a} ({}) covers slots {}..{end} and {relation} child {b} ({}) at \
-                 slot {}; a relay serves contiguous children only, so the range the parent \
-                 derives from one health report is real",
-                children.get(a).map_or("", String::as_str),
-                ranges[a].0,
-                children.get(b).map_or("", String::as_str),
-                ranges[b].0
-            )));
-        }
+        let relation = match end.cmp(&next) {
+            Ordering::Greater => "overlaps",
+            Ordering::Less if !gaps_allowed => "leaves a gap before",
+            _ => continue,
+        };
+        return Err(Status::failed_precondition(format!(
+            "relay: child {a} ({}) covers slots {offset}..{end} and {relation} child {b} ({}) \
+             at slot {next}; a relay serves contiguous children only, so the range the parent \
+             derives from one health report is real",
+            name(a),
+            name(b),
+        )));
     }
-    Ok(order)
+    Ok(held.into_iter().map(|(child, _, _)| child).collect())
 }
 
 /// The one embedding the children hold, an empty child that states none
@@ -88,11 +90,11 @@ pub fn merge_health(
             "relay: a relay coordinator has no children",
         ));
     }
-    let ranges: Vec<(u64, u64)> = reports
+    let ranges: Vec<Option<(u64, u64)>> = reports
         .iter()
-        .map(|report| (report.slot_offset, health_span(report)))
+        .map(|report| Some((report.slot_offset, rows_of(report))))
         .collect();
-    let order = contiguous_order(children, &ranges)?;
+    let order = slot_order(children, &ranges, false)?;
     let first = &reports[order[0]];
     let last = &reports[*order.last().expect("non-empty")];
     let mut merged = HealthResponse {
@@ -137,11 +139,13 @@ pub fn merge_health(
         merged.live_docs += report.live_docs;
         merged.deleted_docs += report.deleted_docs;
     }
-    // The replication tip relative to the relay's base: the last child's
-    // tip, rebased. A relay has no WAL of its own and no live revision,
-    // and says so with zeros and `wal_clocked = false`; it never invents
-    // a watermark for a subtree.
-    merged.document_slots = (last.slot_offset - first.slot_offset) + last.document_slots;
+    // The end of the last child's rows relative to the relay's base. The sum of
+    // the children's vectors falls short of it when a child before the last has
+    // documents that wait for theirs, so it is what tells a parent the range.
+    // A relay has no WAL of its own and no live revision, and says so with
+    // zeros and `wal_clocked = false`; it never invents a watermark for a
+    // subtree.
+    merged.document_slots = (last.slot_offset - first.slot_offset) + rows_of(last);
     merged.live_revision = 0;
     merged.wal_generation = 0;
     merged.wal_high_watermark = 0;

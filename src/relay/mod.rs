@@ -9,14 +9,17 @@
 //! the [`MapSource`] reading it was made under and refuses by name when
 //! that reading is no longer current.
 
+mod backend_rows;
 mod bitmaps;
 mod bm25_legs;
+mod bm25_progress;
 mod bm25_stream;
 mod boolean;
 mod diagnostics;
 mod expand_parents;
 mod fanout;
 mod fetch;
+mod first_reads;
 mod floors_seen;
 mod health;
 mod lexical;
@@ -40,6 +43,7 @@ mod stream_search;
 mod stream_state;
 #[cfg(test)]
 mod tests;
+mod unasked;
 mod values;
 mod vector;
 
@@ -57,13 +61,15 @@ pub use self::merge_values::merge_aggregate_shares;
 pub use self::vector::merge_vector_backend;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tonic::Status;
+use tonic::{Response, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
 use crate::pb::node_service_server::NodeServiceServer;
+use crate::rows_coming_back::{beside, ToldByChildren};
 use crate::stats_identity::stale_stats_epoch_status;
 use crate::stats_identity::{StatsClaim, StatsIncarnation};
 
@@ -82,18 +88,6 @@ pub struct RelayInner {
 }
 
 impl RelayInner {
-    /// The current map reading and a coordinator frozen over exactly
-    /// its children: the pair every decision starts from.
-    fn pin(&self) -> (MapSnapshot, CoordinatorServiceImpl) {
-        let snapshot = self.map.current();
-        let frozen = self.base.frozen_over(
-            snapshot.topology_generation,
-            &snapshot.map.routes,
-            snapshot.map.placement.clone(),
-        );
-        (snapshot, frozen)
-    }
-
     /// Refuse by name when the map moved since `pinned` was taken.
     fn still_current(&self, pinned: &MapSnapshot, route: &str) -> Result<(), Status> {
         let now = self.map.current();
@@ -118,6 +112,9 @@ impl RelayInner {
 #[derive(Clone)]
 pub struct RelayService {
     inner: Arc<RelayInner>,
+    /// What the children have said, in the call this clone serves, of rows
+    /// they are still bringing back.
+    told: Arc<ToldByChildren>,
 }
 
 impl std::ops::Deref for RelayService {
@@ -129,6 +126,40 @@ impl std::ops::Deref for RelayService {
 }
 
 impl RelayService {
+    /// Serve one call that selects or counts rows on a clone of its own, and
+    /// pass on what the children say meanwhile of rows they lack.
+    async fn telling<T, Served>(
+        &self,
+        serve: impl FnOnce(Self) -> Served,
+    ) -> Result<Response<T>, Status>
+    where
+        Served: Future<Output = Result<Response<T>, Status>>,
+    {
+        let relay = Self {
+            inner: Arc::clone(&self.inner),
+            told: Arc::default(),
+        };
+        let told = Arc::clone(&relay.told);
+        let answer = serve(relay).await?;
+        beside(told.together(), async { Ok(answer) }).await
+    }
+
+    /// The current map reading and a coordinator frozen over exactly
+    /// its children: the pair every decision starts from. The call this
+    /// clone serves passes on what those children say of rows they lack.
+    fn pin(&self) -> (MapSnapshot, CoordinatorServiceImpl) {
+        let snapshot = self.map.current();
+        let frozen = self
+            .base
+            .frozen_over(
+                snapshot.topology_generation,
+                &snapshot.map.routes,
+                snapshot.map.placement.clone(),
+            )
+            .passing_on(Arc::clone(&self.told));
+        (snapshot, frozen)
+    }
+
     /// A relay over `coordinator`'s shard set. The coordinator supplies
     /// the child links, the UDP key, the placement mask, and the stream
     /// fan-out; the relay adds the node-facing surface.
@@ -156,6 +187,7 @@ impl RelayService {
                 stats_incarnation: Default::default(),
                 signals: Arc::new(Mutex::new(HashMap::new())),
             }),
+            told: Arc::default(),
         }
     }
 
@@ -219,31 +251,58 @@ impl RelayService {
         Ok(self.token_tuple(token)?.epochs)
     }
 
-    /// One request per child with the parent's claim translated into
-    /// that child's, or the stale-epoch refusal when the token is not
-    /// one this relay can translate under the current map.
+    /// The parent's claim on each of `children`, or the stale-epoch refusal when
+    /// the token is not one this relay can translate under the current map.
+    ///
+    /// A child that was lost to the read the token comes from has no version
+    /// under it. Only a request that leaves it out, by its address in
+    /// `left_out`, may go by that token: any other would take the child's rows
+    /// under counts that lack them. It is refused as if the child were away, so
+    /// that a parent that can do without this relay does.
     pub(super) fn child_claims(
         &self,
-        token: u64,
-        incarnation: &[u8],
-        children: usize,
+        (token, incarnation): (u64, &[u8]),
+        children: &[String],
+        left_out: &[String],
     ) -> Result<Vec<StatsClaim>, Status> {
         self.stats_incarnation.check(token, token, incarnation)?;
         let claims = self.translate_epoch(token)?;
-        if claims.len() != children {
+        if claims.len() != children.len() {
             return Err(stale_stats_epoch_status(format!(
-                "relay token {token} names {} children and the map has {children}; refetch \
-                 TermStats",
-                claims.len()
+                "relay token {token} names {} children and the map has {}; refetch TermStats",
+                claims.len(),
+                children.len()
             )));
         }
-        Ok(claims)
+        let lost = |(child, claim): &(&String, &StatsClaim)| {
+            token != 0 && claim.epoch == 0 && !left_out.contains(child)
+        };
+        match children.iter().zip(&claims).find(lost) {
+            None => Ok(claims),
+            Some((child, _)) => Err(Status::unavailable(format!(
+                "relay: {child} did not answer when the request began, so no call of it can \
+                 take the child in"
+            ))),
+        }
     }
+}
+
+/// How long the parent waits for this relay: as it said in the request, or by the
+/// deadline of the call, whichever ends first. None when it said neither.
+fn parent_waits(said_ms: Option<u32>, deadline: Option<Duration>) -> Option<Duration> {
+    let said = said_ms.map(|ms| Duration::from_millis(u64::from(ms)));
+    said.into_iter().chain(deadline).min()
 }
 
 /// The gRPC deadline of a request, from its `grpc-timeout` header.
 pub(crate) fn grpc_timeout(metadata: &tonic::metadata::MetadataMap) -> Option<Duration> {
-    let text = metadata.get("grpc-timeout")?.to_str().ok()?;
+    metadata
+        .get("grpc-timeout")
+        .and_then(|value| parsed_timeout(value.to_str().ok()?))
+}
+
+/// What a `grpc-timeout` header says.
+pub(crate) fn parsed_timeout(text: &str) -> Option<Duration> {
     let (digits, unit) = text.split_at(text.len().checked_sub(1)?);
     let value: u64 = digits.parse().ok()?;
     let duration = match unit {

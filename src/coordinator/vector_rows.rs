@@ -1,4 +1,5 @@
 //! Request-owned shard capability discovery.
+use super::dense_execution::is_configured_ann;
 use super::health_ledger::HealthLedger;
 use super::CoordinatorServiceImpl;
 use std::collections::HashMap;
@@ -23,7 +24,8 @@ pub(crate) struct ShardVectorRowProbe {
     observed: Vec<(String, u64)>,
     silent: Vec<String>,
     cache: Arc<Mutex<HashMap<String, u64>>>,
-    /// Where each answering shard's leaf shard count is kept.
+    /// Where each answering shard's leaf shard count is kept, and whether
+    /// it walks a graph.
     ledger: Arc<HealthLedger>,
 }
 
@@ -35,7 +37,9 @@ impl ShardVectorRowProbe {
             match result {
                 Ok(Probed::Backend(addr, backend)) => {
                     self.ledger.leaves_reported(&addr, backend.leaf_shards);
-                    if backend.descriptor.is_some() {
+                    if let Some(descriptor) = &backend.descriptor {
+                        let walks = is_configured_ann(descriptor.quality_contract());
+                        self.ledger.walks_reported(&addr, walks);
                         self.observed.push((addr, backend.num_vectors));
                     }
                 }
@@ -73,7 +77,7 @@ async fn probe_backend(
     deadline: tokio::time::Instant,
 ) -> Probed {
     let ask = |mut link: crate::link::NodeLink| async move {
-        link.get_vector_backend(crate::pb::GetVectorBackendRequest {})
+        link.get_vector_backend(crate::pb::GetVectorBackendRequest::default())
             .await
             .map(tonic::Response::into_inner)
     };
@@ -122,11 +126,13 @@ impl CoordinatorServiceImpl {
         if self.has_clustered_vectors() || self.node_addrs.is_empty() {
             return probe;
         }
-        // A shard the request already goes on without is not probed again.
+        // A shard the request already goes on without is not probed again, nor
+        // is a relay it goes on without a part of: that part would count for
+        // the whole in every later request.
         let uncached: Vec<usize> = {
             let cache = probe.cache.lock().expect("shard vector row cache poisoned");
             (0..self.node_addrs.len())
-                .filter(|shard| !self.shard_lost(*shard))
+                .filter(|shard| !self.shard_lost(*shard) && self.known_left_out(*shard).is_empty())
                 .filter(|shard| cache.get(&self.node_addrs[*shard]).copied().unwrap_or(0) == 0)
                 .collect()
         };
@@ -162,8 +168,47 @@ impl CoordinatorServiceImpl {
                 "shard {shard} ({addr}) reports no leaf shards with its vector backend"
             )));
         }
-        self.health.leaves_reported(addr, backend.leaf_shards);
+        self.keep_leaf_shards(addr, backend.leaf_shards, backend.issues.is_empty());
         Ok(())
+    }
+
+    /// Keep that the target at `addr` answers for `leaves` leaf shards. A relay
+    /// whose answer is not `whole` counts as many below a node it lost as it last
+    /// heard of, which may be too few, so that never lowers what is known: a later
+    /// answer without the node would else look whole.
+    pub(crate) fn keep_leaf_shards(&self, addr: &str, leaves: u32, whole: bool) {
+        let known = match whole {
+            true => 0,
+            false => self.health.leaves(&[addr.to_string()])[0],
+        };
+        self.health.leaves_reported(addr, leaves.max(known));
+    }
+
+    /// The request for shard `shard`'s vector backend: a relay reports it
+    /// without the nodes this request already goes on without.
+    pub(crate) fn backend_request_of(&self, shard: usize) -> crate::pb::GetVectorBackendRequest {
+        crate::pb::GetVectorBackendRequest {
+            left_out: self.known_left_out(shard),
+            allow_partial_results: false,
+            caller_timeout_ms: Some(self.fanout_timeout_ms()),
+        }
+    }
+
+    /// Keep the vector rows `shard` reported for later requests, unless this
+    /// one goes on without a part of them.
+    pub(crate) fn note_vector_rows(&self, shard: usize, rows: u64) {
+        if self.known_left_out(shard).is_empty() {
+            self.shard_vector_rows
+                .lock()
+                .expect("shard vector row cache poisoned")
+                .insert(self.node_addrs[shard].clone(), rows);
+        }
+    }
+
+    /// The leaf shards behind every target here, by what each reported last.
+    pub(crate) fn leaf_shards_below(&self) -> u32 {
+        let leaves = self.health.leaves(&self.node_addrs);
+        leaves.into_iter().fold(0, u32::saturating_add)
     }
 
     /// Refresh the per-shard row counts the floor shares are computed from.

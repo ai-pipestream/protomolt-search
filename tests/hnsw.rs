@@ -41,6 +41,10 @@ mod hedge_floor_cost;
 mod multi_shard_floor_pruning;
 #[path = "hnsw/opportunistic_cost.rs"]
 mod opportunistic_cost;
+#[path = "hnsw/primary_down.rs"]
+mod primary_down;
+#[path = "hnsw/seed_left_out.rs"]
+mod seed_left_out;
 #[path = "hnsw/seeded_cap.rs"]
 mod seeded_cap;
 #[path = "hnsw/seeded_cap_cost.rs"]
@@ -53,5 +57,9 @@ mod seeded_failover;
 mod seeded_pass;
 #[path = "hnsw/stream_certificates_and_identities.rs"]
 mod stream_certificates_and_identities;
+#[path = "hnsw/stream_walks.rs"]
+mod stream_walks;
 #[path = "hnsw/tail_and_patience.rs"]
 mod tail_and_patience;
+#[path = "hnsw/walks_remembered.rs"]
+mod walks_remembered;

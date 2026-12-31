@@ -4,6 +4,7 @@ use tokio::net::TcpListener;
 use tonic::transport::server::Router;
 use tonic::transport::Server;
 
+use pipestream_search::config::Config;
 use pipestream_search::harness;
 
 use super::TaskHandle;
@@ -48,22 +49,22 @@ pub(super) fn secured_server(
 /// material when installed.
 pub(super) async fn secure_channel(
     addr: &str,
-) -> Result<tonic::transport::Channel, Box<dyn std::error::Error>> {
+) -> Result<pipestream_search::http2::Channel, Box<dyn std::error::Error>> {
     let endpoint = tonic::transport::Endpoint::from_shared(
         pipestream_search::security::process_secure_url(addr),
     )?;
     let endpoint = pipestream_search::security::secure_endpoint(endpoint)?;
-    Ok(endpoint.connect().await?)
+    let limit = pipestream_search::http2::Keepalive::default().timeout;
+    Ok(pipestream_search::http2::watched(endpoint, limit).await?)
 }
 
-/// A secured server builder with the process's HTTP/2 flow-control windows.
-pub(super) fn windowed_server(
-    tls: Option<&pipestream_search::security::ServerTls>,
+/// A secured server builder with the process's HTTP/2 settings.
+pub(super) fn serving_server(
+    cfg: &Config,
     require_client: bool,
 ) -> Result<Server, Box<dyn std::error::Error>> {
-    Ok(secured_server(tls, require_client)?
-        .initial_stream_window_size(pipestream_search::H2_STREAM_WINDOW)
-        .initial_connection_window_size(pipestream_search::H2_CONN_WINDOW))
+    let server = secured_server(cfg.tls.as_ref(), require_client)?;
+    Ok(pipestream_search::http2::serving(server, cfg.keepalive))
 }
 
 /// Serve `router` on `listener` until the shutdown flag is raised.

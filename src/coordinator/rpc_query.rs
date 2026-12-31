@@ -53,7 +53,11 @@ impl CoordinatorServiceImpl {
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
             self.serve_request(asks, grpc_budget, |scoped| async move {
-                let (mut response, _) = scoped.search_with_evidence(req, false).await?;
+                let search = |scoped: Self| {
+                    let req = req.clone();
+                    async move { scoped.search_with_evidence(req, false, None).await }
+                };
+                let (mut response, _) = scoped.run_confirmed(search).await?;
                 response.set_outcome(scoped.disclosed_outcome()?);
                 Ok(Response::new(response))
             })
@@ -64,16 +68,19 @@ impl CoordinatorServiceImpl {
 
     /// The vector search of an admitted request, with what its scan did.
     /// Narrows the search to its vector field and pins its read versions,
-    /// each by running the search again on the narrowed clone.
+    /// each by running the search again on the narrowed clone. A planned
+    /// `transport` comes from the dense plan; without one, a plain `Search`
+    /// takes the one its raw controls imply.
     pub(crate) async fn search_with_evidence(
         &self,
         mut req: SearchRequest,
         exact_fp32_scan: bool,
+        transport: Option<DenseTransport>,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         if !req.field.is_empty() {
             let scoped = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
-            return Box::pin(scoped.search_with_evidence(req, exact_fp32_scan)).await;
+            return Box::pin(scoped.search_with_evidence(req, exact_fp32_scan, transport)).await;
         }
         if self.scoped_vector_scan() && self.query_read_versions.is_none() {
             let mut filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
@@ -82,12 +89,10 @@ impl CoordinatorServiceImpl {
             filters.floor_clamp_min = req.floor_clamp_min;
             filters.exact_fp32_scan = exact_fp32_scan;
             self.check_vector_scan(&filters, req.collapse_parents)?;
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result = Box::pin(pinned.search_with_evidence(req, exact_fp32_scan)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_read_versions().await?;
+            return Box::pin(pinned.search_with_evidence(req, exact_fp32_scan, transport)).await;
         }
-        self.search_vectors(req, exact_fp32_scan).await
+        self.search_vectors(req, exact_fp32_scan, transport).await
     }
 
     /// The validated vector search past admission, scoping, and read pinning.
@@ -95,6 +100,7 @@ impl CoordinatorServiceImpl {
         &self,
         req: SearchRequest,
         exact_fp32_scan: bool,
+        planned: Option<DenseTransport>,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         self.vector_field()?;
         let k = self.resolve_k(req.k)?;
@@ -126,27 +132,12 @@ impl CoordinatorServiceImpl {
         }
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
-        let rows = if !self.has_clustered_vectors() {
-            self.search_vector_identity().await?.rows
-        } else if exact_fp32_scan {
-            self.ensure_shard_vector_rows().await?;
-            self.clustered_quality_identity()
-                .await?
-                .map_or(0, |id| id.rows)
-        } else {
-            0
+        let raw_transport = |walks| {
+            let walks = walks && !req.enumerate_all && !exact_fp32_scan;
+            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks))
         };
-
-        #[cfg(feature = "net")]
-        let (mut response, exec) = if self.clustered_vectors.is_some() && !exact_fp32_scan {
-            self.search_clustered(request_id, &req, k, &filters).await?
-        } else {
-            self.search_shards(request_id, &req, k, &filters, rows)
-                .await?
-        };
-        #[cfg(not(feature = "net"))]
         let (mut response, exec) = self
-            .search_shards(request_id, &req, k, &filters, rows)
+            .search_fleet(request_id, &req, k, &filters, raw_transport)
             .await?;
         if req.floor_prune == Some(true) {
             let ran = floor_mode_run(filters.floor_prune_mode, response.seeded_cap_dropped);
@@ -163,6 +154,36 @@ impl CoordinatorServiceImpl {
         Ok((response, exec))
     }
 
+    /// The search on the backend that holds the vectors: the shards, or the
+    /// clustered one unless the request rescores every row. `transport` names
+    /// the one to run on for shards that walk a graph, or do not.
+    async fn search_fleet(
+        &self,
+        request_id: String,
+        req: &SearchRequest,
+        k: u32,
+        filters: &RequestFilters,
+        transport: impl Fn(bool) -> DenseTransport,
+    ) -> Result<(SearchResponse, DenseScanExecution), Status> {
+        if !self.has_clustered_vectors() {
+            let scan = |on| self.search_shards(request_id.clone(), req, k, filters, on);
+            let ((response, mut exec), rows) = self.scan_checked(transport, scan).await?;
+            exec.evidence.rows = rows;
+            return Ok((response, exec));
+        }
+        #[cfg(feature = "net")]
+        if !filters.exact_fp32_scan {
+            return self.search_clustered(request_id, req, k, filters).await;
+        }
+        self.ensure_shard_vector_rows().await?;
+        let corpus = self.clustered_quality_identity().await?;
+        let (response, mut exec) = self
+            .search_shards(request_id, req, k, filters, transport(false))
+            .await?;
+        exec.evidence.rows = corpus.map_or(0, |id| id.rows);
+        Ok((response, exec))
+    }
+
     #[cfg(feature = "net")]
     async fn search_clustered(
         &self,
@@ -171,8 +192,6 @@ impl CoordinatorServiceImpl {
         k: u32,
         filters: &RequestFilters,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        // The backend's one index answers with the rows of every shard.
-        self.require_every_shard("the clustered vector backend")?;
         let (hits, groups, chunk_floor, parents_colocated, shards_skipped) = if req.collapse_parents
         {
             let (collapsed, shards_skipped) = self
@@ -189,6 +208,7 @@ impl CoordinatorServiceImpl {
             let result = self
                 .clustered_vector_candidates(&request_id, &req.vector, k, None, false, filters)
                 .await?;
+            let shards_skipped = result.shards_skipped();
             let hits = result
                 .hits
                 .into_iter()
@@ -200,7 +220,7 @@ impl CoordinatorServiceImpl {
                     rerank_candidate: None,
                 })
                 .collect();
-            (hits, Vec::new(), 0.0, false, result.shards_skipped)
+            (hits, Vec::new(), 0.0, false, shards_skipped)
         };
         let rows = self
             .clustered_quality_identity()
@@ -222,17 +242,19 @@ impl CoordinatorServiceImpl {
         ))
     }
 
+    /// The search on the shards. The caller knows how many rows they hold and
+    /// puts that into the evidence.
     async fn search_shards(
         &self,
         request_id: String,
         req: &SearchRequest,
         k: u32,
         filters: &RequestFilters,
-        rows: u64,
+        transport: DenseTransport,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
-        if self.stream_search {
+        if transport.streams() {
             return self
-                .search_shards_streaming(request_id, req, k, filters, rows)
+                .search_shards_streaming(request_id, req, k, filters)
                 .await;
         }
         let result = if req.collapse_parents {
@@ -248,7 +270,7 @@ impl CoordinatorServiceImpl {
             )
             .await?
         };
-        let exec = self.evidence_from_fanout(&result, rows);
+        let exec = self.evidence_from_fanout(&result, 0);
         Ok((unary_search_response(request_id, result), exec))
     }
 
@@ -260,7 +282,6 @@ impl CoordinatorServiceImpl {
         req: &SearchRequest,
         k: u32,
         filters: &RequestFilters,
-        rows: u64,
     ) -> Result<(SearchResponse, DenseScanExecution), Status> {
         let collapse = req.collapse_parents;
         let run = self
@@ -270,14 +291,14 @@ impl CoordinatorServiceImpl {
                 k,
                 initial_floor: None,
                 filters,
-                collapse,
+                collect: super::stream_run::Collect::parents_if(collapse),
             })
             .await?;
         // The run's own skip set: evidence names the shards it consulted.
         let exec = self.evidence_from_summaries(
             &run.summaries,
             run.skipped.as_deref(),
-            rows,
+            0,
             run.shards_floor_pruned,
         );
         let mut response = stream_search_response(request_id, &run.summaries, run.hits);
@@ -298,7 +319,10 @@ fn stream_search_response(
     summaries: &[StreamSearchSummary],
     hits: Vec<ScoredHit>,
 ) -> SearchResponse {
+    let (segments_total, segments_skipped) = summed_segments(summaries);
     SearchResponse {
+        segments_total,
+        segments_skipped,
         filter_regimes: summed_filter_regimes(summaries),
         tail_enumerated_rows: summed_tail_enumerated_rows(summaries),
         patience_stopped: summed_patience_stopped(summaries),
@@ -438,15 +462,6 @@ impl CoordinatorServiceImpl {
                 "min_score must be finite (NaN and -inf are not valid floors)",
             ));
         }
-        if !base.score_stages.is_empty()
-            || !base.stats_fields.is_empty()
-            || !base.cardinality_fields.is_empty()
-            || !base.projections.is_empty()
-        {
-            return Err(Status::invalid_argument(
-                "phrase max-group scoring is not yet certified with score stages, stats, cardinality, or projections; use filters and facets, or issue an ordinary Bm25Search",
-            ));
-        }
         let weight_per_token = if options.weight_per_token == 0.0 {
             1.0
         } else {
@@ -458,8 +473,15 @@ impl CoordinatorServiceImpl {
             options.max_weight
         };
         let filter = crate::cel::compile_filter(&base.filter)?;
-        let (hits, facets, range_facets) = self
-            .fanout_phrase(&base, k, weight_per_token, max_weight, filter.as_ref())
+        let projections = compile_projections(&base.projections)?;
+        let (hits, facets, range_facets, stats, cardinality, _) = self
+            .fanout_phrase(
+                &base,
+                k,
+                (weight_per_token, max_weight),
+                &projections,
+                filter.as_ref(),
+            )
             .await?;
         let kth_best = if hits.len() == k as usize {
             hits.last()
@@ -477,8 +499,8 @@ impl CoordinatorServiceImpl {
             kth_best,
             facets,
             range_facets,
-            stats: Vec::new(),
-            cardinality: Vec::new(),
+            stats,
+            cardinality,
             phrase_routing: Vec::new(),
             prefix_expansions: Vec::new(),
             synonym_expansions: Vec::new(),

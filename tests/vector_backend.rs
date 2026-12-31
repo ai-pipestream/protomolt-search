@@ -4,6 +4,7 @@ mod common;
 
 use common::{embedded_backend_request, fit_calibration, start_empty_node, unit_vectors, DIM};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::node_service_client::NodeServiceClient;
 use pipestream_search::pb::{
     AddVectorsRequest, BroadcastVectorBackendRequest, GetVectorBackendRequest,
@@ -21,8 +22,7 @@ fn configured_request() -> pipestream_search::pb::ConfigureVectorBackendRequest 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn descriptor_and_opaque_config_round_trip_over_grpc() {
     let (addr, handle) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
     let mut client = NodeServiceClient::connect(addr).await.unwrap();
@@ -42,7 +42,7 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
     assert!(retry.already_configured);
 
     let report = client
-        .get_vector_backend(GetVectorBackendRequest {})
+        .get_vector_backend(GetVectorBackendRequest::default())
         .await
         .unwrap()
         .into_inner();
@@ -65,6 +65,7 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(8, DIM, 0xBACC_E002),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -76,18 +77,15 @@ async fn descriptor_and_opaque_config_round_trip_over_grpc() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn coordinator_broadcasts_provider_config_and_reports_partial_failure() {
     let (addr_a, handle_a) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
     let (addr_b, handle_b) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
     let (addr_c, handle_c) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
     let mut occupied = NodeServiceClient::connect(addr_c.clone()).await.unwrap();
@@ -95,6 +93,7 @@ async fn coordinator_broadcasts_provider_config_and_reports_partial_failure() {
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(4, DIM, 0xBACC_E003),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -136,6 +135,7 @@ async fn first_batch_completes_generic_wal_provider_metadata() {
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             unit_vectors(8, DIM, 0xBACC_E004),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -171,6 +171,7 @@ async fn calibrate_and_load(addr: &str, shift: &[f32], scale: &[f32], rows: &[f3
         .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
             rows.to_vec(),
             DIM as u32,
+            TEST_MODEL,
         )]))
         .await
         .unwrap();
@@ -245,19 +246,17 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     use tonic::Request;
 
     let (addr_a, handle_a) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
     let (addr_b, handle_b) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
+        TEST_MODEL, DIM,
     ))
     .await;
-    let (addr_c, handle_c) = start_empty_node(pipestream_search::harness::stated_embedding(
-        pipestream_search::harness::TEST_MODEL,
-        DIM,
-    ))
+    let (addr_c, handle_c) = start_empty_node(NodeConfig {
+        slot_offset: 1_000,
+        ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
+    })
     .await;
     let corpus = unit_vectors(96, DIM, 0xBACC_E010);
     let (shift_a, scale_a) = fit_calibration(DIM, 4, &unit_vectors(512, DIM, 0xBACC_E011));
@@ -276,7 +275,7 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     }
     let query = SearchRequest {
         field: "vector".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         k: 3,
         vector: corpus[..DIM].to_vec(),
         ..Default::default()
@@ -303,7 +302,9 @@ async fn a_fleet_calibrated_two_ways_is_refused_before_a_shard_is_asked() {
     // Two ways: refused before a shard is asked, named in health, and no
     // rows taken.
     let mixed = CoordinatorServiceImpl::new(vec![addr_a.clone(), addr_c.clone()])
-        .with_topology_generation(1);
+        .with_topology_generation(1)
+        .with_slot_offsets(vec![Some(0), Some(1_000)])
+        .unwrap();
     check_two_ways_refused(&mixed, query).await;
     handle_a.abort();
     handle_b.abort();

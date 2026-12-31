@@ -1,15 +1,9 @@
-//! What the agent reads off the host and its shards: row counts,
-//! fingerprints, disk and memory, and a peer's health.
+//! What the agent reads off the host and its shards: fingerprints,
+//! disk and memory, and a peer's health.
 
 use std::path::Path;
 
 use crate::pb::{HealthRequest, HealthResponse};
-
-/// The row count a shard reports: the larger of its vector and document
-/// tips (aligned shards have one number).
-pub fn rows_of(health: &HealthResponse) -> u64 {
-    health.num_vectors.max(health.document_slots)
-}
 
 /// The analyzer of each text field as one string, in field-table order:
 /// its fingerprint, zeros for a field that no row uses, and `unnamed` for
@@ -22,19 +16,24 @@ pub fn fingerprint_string(analyzers: &[Option<u64>]) -> String {
     analyzers.iter().map(field).collect::<Vec<_>>().join(",")
 }
 
-/// The health of the node listening at `addr`.
-pub(super) async fn node_health(addr: &str) -> Result<HealthResponse, String> {
+/// The health of the node listening at `addr`, or an error once `keepalive`
+/// says the node does not answer.
+pub(super) async fn node_health(
+    addr: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<HealthResponse, String> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|e| format!("node address {addr}: {e}"))?;
+    let endpoint = crate::http2::calling(endpoint, keepalive);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(
-        crate::pb::node_service_client::NodeServiceClient::new(endpoint.connect_lazy())
-            .health(HealthRequest {})
-            .await
-            .map_err(|e| format!("health of {addr}: {e}"))?
-            .into_inner(),
-    )
+    let channel = crate::http2::dialing(endpoint, keepalive.timeout);
+    let mut client = crate::pb::node_service_client::NodeServiceClient::new(channel);
+    let health = client.health(HealthRequest {});
+    let what = format!("health of {addr}");
+    Ok(crate::http2::within(keepalive, &what, health)
+        .await?
+        .into_inner())
 }
 
 /// Bytes on disk of a shard's file family: the index path and every

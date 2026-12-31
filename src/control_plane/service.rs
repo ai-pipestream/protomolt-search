@@ -14,7 +14,6 @@ use crate::pb::{
 };
 
 use super::balance::{bare_addr, BalancePool};
-use super::state::now_ms;
 use super::{cluster_membership, DurableControlPlane};
 
 #[derive(Clone)]
@@ -110,7 +109,9 @@ impl ClusterControlService {
         }
         let current = coordinator.current_topology_generation();
         if generation == current {
-            if routes == coordinator.current_topology_routes() {
+            let live = coordinator.current_topology_routes();
+            let mut pairs = routes.iter().zip(&live);
+            if routes.len() == live.len() && pairs.all(|(stored, live)| stored.agrees_with(live)) {
                 return Ok(());
             }
             return Err(Status::failed_precondition(format!(
@@ -134,7 +135,7 @@ impl ClusterControlService {
     /// Reconcile the durable state and, unless `dry_run`, publish the
     /// topology it yields.
     fn reconcile(&self, dry_run: bool) -> Result<ClusterPlan, Status> {
-        let (plan, _changed) = self.plane.reconcile(dry_run, now_ms())?;
+        let (plan, _changed) = self.plane.reconcile(dry_run, self.plane.now_ms())?;
         if !dry_run {
             self.publish_if_needed()?;
         }
@@ -254,7 +255,7 @@ impl ClusterControl for ClusterControlService {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
             self.plane
-                .register(request.into_inner(), now_ms())
+                .register(request.into_inner(), self.plane.now_ms())
                 .map(Response::new)
         })
         .await
@@ -268,7 +269,7 @@ impl ClusterControl for ClusterControlService {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
             self.plane
-                .renew(request.into_inner(), now_ms())
+                .renew(request.into_inner(), self.plane.now_ms())
                 .map(Response::new)
         })
         .await
@@ -281,8 +282,9 @@ impl ClusterControl for ClusterControlService {
         crate::metrics::timed(Route::DrainNode, request, |request| async move {
             self.membership(&request)?;
             self.admit(&request.get_ref().collection)?;
-            self.plane.drain(request.into_inner(), now_ms())?;
-            let (plan, _changed) = self.plane.reconcile(false, now_ms())?;
+            self.plane
+                .drain(request.into_inner(), self.plane.now_ms())?;
+            let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
             self.publish_if_needed()?;
             Ok(Response::new(plan))
         })
@@ -300,8 +302,8 @@ impl ClusterControl for ClusterControlService {
             if let Some(replica) = &req.replica {
                 self.admit(&replica.collection)?;
             }
-            self.plane.report(req, now_ms())?;
-            let (plan, _changed) = self.plane.reconcile(false, now_ms())?;
+            self.plane.report(req, self.plane.now_ms())?;
+            let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
             self.publish_if_needed()?;
             Ok(Response::new(plan))
         })
@@ -318,8 +320,9 @@ impl ClusterControl for ClusterControlService {
             |request| async move {
                 self.membership(&request)?;
                 self.admit(&request.get_ref().collection)?;
-                self.plane.complete_action(request.into_inner(), now_ms())?;
-                let (plan, _changed) = self.plane.reconcile(false, now_ms())?;
+                self.plane
+                    .complete_action(request.into_inner(), self.plane.now_ms())?;
+                let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
                 self.publish_if_needed()?;
                 Ok(Response::new(plan))
             },
@@ -368,10 +371,26 @@ impl ClusterControl for ClusterControlService {
             let pool_of = |addr: &str| -> BalancePool {
                 pools.get(bare_addr(addr)).cloned().unwrap_or_default()
             };
-            let response = self
-                .plane
-                .plan_balance(&request, row_bytes, &pool_of, now_ms())?;
+            let response =
+                self.plane
+                    .plan_balance(&request, row_bytes, &pool_of, self.plane.now_ms())?;
             Ok(Response::new(response))
+        })
+        .await
+    }
+
+    async fn force_promote_replica(
+        &self,
+        request: Request<crate::pb::ForcePromoteReplicaRequest>,
+    ) -> Result<Response<ClusterPlan>, Status> {
+        crate::metrics::timed(Route::ForcePromoteReplica, request, |request| async move {
+            self.membership(&request)?;
+            self.admit(&request.get_ref().collection)?;
+            self.plane
+                .force_promote(request.into_inner(), self.plane.now_ms())?;
+            let (plan, _changed) = self.plane.reconcile(false, self.plane.now_ms())?;
+            self.publish_if_needed()?;
+            Ok(Response::new(plan))
         })
         .await
     }

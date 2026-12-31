@@ -36,7 +36,7 @@ fn catalog_binding(path: &std::path::Path) -> Option<StoredBinding> {
 
 /// A source bound to [`binding`] and flushed, holding no rows: its
 /// address, its WAL generation, and its server.
-async fn bound_source(config: NodeConfig) -> (String, u64, ServerTask) {
+async fn bound_source(config: NodeConfig) -> (String, (u64, String), ServerTask) {
     let (address, server) = common::start_empty_node(config).await;
     let mut source = NodeServiceClient::connect(address.clone()).await.unwrap();
     let binding = binding();
@@ -50,15 +50,22 @@ async fn bound_source(config: NodeConfig) -> (String, u64, ServerTask) {
     source.apply_wal_binding(request).await.unwrap();
     source.flush(pb::FlushRequest {}).await.unwrap();
     let health = source.health(pb::HealthRequest {}).await.unwrap();
-    (address, health.into_inner().wal_generation, server)
+    let health = health.into_inner();
+    (address, (health.wal_generation, health.wal_log_id), server)
+}
+
+/// An empty directory of the test's own under the target's temporary one.
+fn fresh_root(name: &str) -> std::path::PathBuf {
+    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    root
 }
 
 #[tokio::test]
 async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() {
-    let root = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("index_contract_live_tail_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = fresh_root("index_contract_live_tail");
     let config = |name: &str| NodeConfig {
         vector_field: "semantic".into(),
         index_path: Some(root.join(format!("{name}.tv"))),
@@ -67,7 +74,7 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
         integer_fields: vec!["id".into()],
         ..Default::default()
     };
-    let (source, source_wal_generation, source_server) = bound_source(config("source")).await;
+    let (source, (generation, log_id), source_server) = bound_source(config("source")).await;
 
     // The first child accepts the binding and leaves the index contract
     // out of its reply; the tail stops there, before the second.
@@ -87,8 +94,10 @@ async fn the_live_tail_stops_at_a_child_that_does_not_acknowledge_the_binding() 
         source,
         source_hash_lo: 0,
         source_hash_hi: u64::MAX,
-        source_wal_generation,
+        source_slot_offset: None,
+        source_wal_generation: generation,
         source_clock: 0,
+        source_log_id: log_id,
         old_topology_generation: 1,
         new_topology_generation: 2,
         children: vec![child(&old, 0, MID), child(&late, MID + 1, u64::MAX)],

@@ -14,6 +14,7 @@ use std::future::Future;
 use std::time::Duration;
 
 use hyper_util::rt::TokioIo;
+use pipestream_search::http2::Channel;
 use pipestream_search::link::NodeLink;
 use tokio::task::JoinHandle;
 use tokio_stream::wrappers::UnboundedReceiverStream;
@@ -53,8 +54,8 @@ where
             }
         }
     });
-    let channel =
-        Endpoint::from_static("http://in-process.invalid").connect_with_connector_lazy(connector);
+    let endpoint = Endpoint::from_static("http://in-process.invalid");
+    let channel = Channel::over(endpoint, connector);
     (NodeLink::remote(channel), server)
 }
 
@@ -82,10 +83,22 @@ pub async fn timed_out<T: Debug>(
     tokio::pin!(call);
     tokio::select! {
         early = &mut call => panic!("ended before the silent peer was asked: {early:?}"),
-        () = asked => tokio::time::pause(),
+        () = asked => {}
     }
+    runs_out(timeout, started, call).await
+}
+
+/// What `rest` came to: the rest of a call that has `timeout`, was made after
+/// `started`, and has already asked a peer that says nothing. As in
+/// [`timed_out`], the clock is paused and the timeout runs out at once.
+pub async fn runs_out<T>(
+    timeout: Duration,
+    started: tokio::time::Instant,
+    rest: impl Future<Output = T>,
+) -> T {
+    tokio::time::pause();
     let paused = tokio::time::Instant::now();
-    let answer = call.await;
+    let answer = rest.await;
     let after_pause = paused.elapsed();
     tokio::time::resume();
     let waited = started.elapsed();

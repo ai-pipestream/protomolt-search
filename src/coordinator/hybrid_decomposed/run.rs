@@ -24,6 +24,9 @@ pub(super) struct DecomposedRun<'a> {
     pub(super) summaries: Vec<Option<StreamSearchSummary>>,
     pub(super) clustered_counts: Vec<u32>,
     pub(super) identity: Option<IdentitySession>,
+    /// Per shard that sent a lexical leg, the state of its data under the
+    /// call.
+    pub(super) lexical_versions: Vec<(usize, Vec<u8>)>,
 }
 
 impl<'a> DecomposedRun<'a> {
@@ -58,6 +61,7 @@ impl<'a> DecomposedRun<'a> {
             summaries: vec![None; shards],
             clustered_counts: vec![0; shards],
             identity: None,
+            lexical_versions: Vec::new(),
         }
     }
 
@@ -72,7 +76,7 @@ impl<'a> DecomposedRun<'a> {
             if self.mask.as_ref().is_some_and(|mask| mask.skipped[shard]) {
                 continue;
             }
-            let request = self.round.shard_request(
+            let mut request = self.round.shard_request(
                 coordinator.bm25_params,
                 shard,
                 ShardVectorRead {
@@ -87,6 +91,8 @@ impl<'a> DecomposedRun<'a> {
                 true,
                 true,
             );
+            request.caller_timeout_ms = Some(coordinator.fanout_timeout_ms());
+            request.ask_every_child = coordinator.asks_every_shard;
             let mut client = coordinator.node_client(node)?;
             let asked = coordinator.shard_call(shard, coordinator.fanout_deadline());
             tasks.push(tokio::spawn(async move {
@@ -102,8 +108,8 @@ impl<'a> DecomposedRun<'a> {
         &mut self,
         coordinator: &CoordinatorServiceImpl,
     ) -> Result<(), Status> {
-        if !self.round.terms().is_empty() {
-            let admission = coordinator.vector_read_barrier()?;
+        if !self.round.lexical().terms.is_empty() {
+            let admission = coordinator.vector_read_barrier(self.mask.as_ref())?;
             for task in self.spawn_lexical(coordinator, &admission)? {
                 let (shard, response) = task.await.map_err(|error| {
                     Status::internal(format!("bm25 leg task failed: {error}"))
@@ -119,6 +125,8 @@ impl<'a> DecomposedRun<'a> {
                     &response.geo_columns_known,
                     &response.filter_columns_known,
                 )?;
+                self.lexical_versions
+                    .push((shard as usize, response.data_version));
                 self.lexical_counts
                     .insert(shard, response.bm25_hits.len() as u32);
                 for hit in response.bm25_hits {
@@ -170,6 +178,7 @@ impl<'a> DecomposedRun<'a> {
             ids.entry(shard).or_default().push(doc);
         }
         let scores = coordinator
+            .ruling_out(self.mask.clone())
             .fanout_vector_rescore(
                 self.round.query().input().vector(),
                 ids,

@@ -11,6 +11,8 @@ pub(crate) mod wire;
 
 mod batch;
 mod embed;
+#[cfg(feature = "net")]
+mod embed_remote;
 mod lattice;
 pub(crate) mod native;
 #[cfg(feature = "net")]
@@ -20,6 +22,8 @@ mod probe;
 mod projection;
 #[cfg(feature = "net")]
 mod remote;
+#[cfg(feature = "net")]
+mod remote_client;
 mod spec;
 mod spec_convert;
 mod status;
@@ -44,18 +48,20 @@ use tonic::Status;
 pub(crate) use batch::join_all;
 pub use batch::{analyze_batch, analyze_batch_streams};
 pub use embed::{
-    embed_text, embed_text_with_options, embed_texts_with_options, embedder_identity,
-    EmbedderIdentity,
+    embed_text, embed_text_with_model, embed_text_with_options, embed_texts_with_options,
+    embedder_identity, EmbedderIdentity,
 };
 pub use native::{analyze_document_native, analyze_document_native_dual};
 #[cfg(feature = "net")]
 pub use pool::{
     connect_verified_turbo_client, evict_unhealthy_turbo_channel, remote_client_for,
-    remote_endpoint_config_for, shared_channel, turbo_pool_generation,
+    remote_endpoint_config_for, turbo_pool_generation,
 };
 pub use probe::judge_query_embedding;
 #[cfg(feature = "net")]
 pub use projection::analyzed_from_search_projection;
+#[cfg(feature = "net")]
+pub use remote_client::RemoteClient;
 pub use spec::{
     analysis_fingerprint, analyzer_by_name, body_spec, cased_body_spec, cased_twin_spec,
     normalize_prefix, turbo_handshake, uax29_body_spec, validate_dual_cased_spec, ANALYZER_NAMES,

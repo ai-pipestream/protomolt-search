@@ -14,6 +14,9 @@
 //! replay so logged derived values are verified rather than derived
 //! again. The live reshard tail routes each keyed row to its child alone,
 //! and applies the source's mapped binding to every child.
+//!
+//! Every call names the shard it is meant for, so no log is read from, or
+//! written to, another shard that answers at the address.
 
 mod append;
 mod batch;
@@ -25,25 +28,35 @@ mod half_row_tests;
 mod live;
 #[cfg(test)]
 mod live_fixture;
+#[cfg(test)]
+mod open_row_tests;
+#[cfg(test)]
+mod restart_tests;
+#[cfg(test)]
+mod restore_tests;
 mod sync;
 #[cfg(test)]
 mod tests;
 
 use std::path::{Path, PathBuf};
 
+use crate::http2::Channel;
 use serde::{Deserialize, Serialize};
-use tonic::transport::Channel;
+use tonic::service::interceptor::InterceptedService;
 
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{HealthRequest, HealthResponse};
+use crate::pb::{HealthRequest, HealthResponse, ShardIdentity};
+use crate::shard_name::NamesShard;
 
 pub use self::cutover::{atomic_live_cutover, source_range_in};
-pub use self::live::{catch_up_children_once, initialize_live_reshard, LiveSource};
-pub use self::sync::sync_once;
+pub use self::live::{
+    catch_up_children_once, catch_up_children_once_within, initialize_live_reshard, LiveSource,
+};
+pub use self::sync::{is_behind, is_behind_within, sync_once, sync_once_within};
 pub use crate::replication_wire::{
     decode_replay_first_id, decode_stable_keys, encode_replay_first_id, encode_stable_keys,
-    plan_keyed_streams, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA, STABLE_KEYS_METADATA,
-    WAL_REPLAY_METADATA,
+    plan_keyed_streams, FOLLOW_TURN_METADATA, MAX_STREAM_KEY_BYTES, REPLICA_WRITE_METADATA,
+    STABLE_KEYS_METADATA, WAL_REPLAY_METADATA,
 };
 
 /// One child of a live reshard: where it serves, the hash range and
@@ -79,8 +92,14 @@ pub struct LiveReshardState {
     pub source: String,
     pub source_hash_lo: u64,
     pub source_hash_hi: u64,
+    /// The source's first id. A state recorded without it takes it from the
+    /// source in the next round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_slot_offset: Option<u64>,
     pub source_wal_generation: u64,
     pub source_clock: u64,
+    /// The identity of the source log the children follow.
+    pub source_log_id: String,
     pub old_topology_generation: u64,
     pub new_topology_generation: u64,
     pub children: Vec<LiveChild>,
@@ -186,6 +205,16 @@ pub struct ReplicaCursor {
     pub replica: String,
     pub wal_generation: u64,
     pub clock: u64,
+    /// The identity of the primary log the cursor is in
+    /// (`HealthResponse::wal_log_id`). Empty only before the first
+    /// catch-up of a cursor at clock 0, which adopts the primary's live
+    /// log.
+    #[serde(default)]
+    pub log_id: String,
+    /// The identities that log wrote under before its restarts, as the
+    /// primary stated them with the records (`ReadWalResponse.earlier`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub log_earlier: Vec<crate::wal::EarlierLog>,
 }
 
 /// Every replica cursor a process keeps.
@@ -227,7 +256,9 @@ impl ReplicaState {
     }
 }
 
-fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
+/// A channel to the node at `addr` that gives the node up once `keepalive` says
+/// it does not answer.
+fn channel(addr: &str, keepalive: crate::http2::Keepalive) -> Result<Channel, String> {
     let endpoint =
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(addr))
             .map_err(|error| format!("invalid node address {addr}: {error}"))?
@@ -235,26 +266,86 @@ fn client(addr: &str) -> Result<NodeServiceClient<Channel>, String> {
             .initial_stream_window_size(crate::H2_STREAM_WINDOW)
             .initial_connection_window_size(crate::H2_CONN_WINDOW);
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    Ok(NodeServiceClient::new(endpoint.connect_lazy())
+    Ok(crate::http2::watching(endpoint, keepalive.timeout))
+}
+
+/// A node client on [`channel`], with the message size limits of the cluster.
+fn client(
+    addr: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<NodeServiceClient<Channel>, String> {
+    Ok(NodeServiceClient::new(channel(addr, keepalive)?)
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES))
 }
 
-async fn health_of(addr: &str, what: &str) -> Result<HealthResponse, String> {
-    Ok(client(addr)?
-        .health(HealthRequest {})
-        .await
-        .map_err(|error| format!("{what} health {addr}: {error}"))?
+/// A node client whose every call names the shard it is meant for, so that a
+/// node of another shard that answers at the address refuses it.
+type ShardClient = NodeServiceClient<InterceptedService<Channel, NamesShard>>;
+
+/// [`client`] for `shard`, which `health` came from. Refused when that node
+/// is another shard, or does not check the calls it gets.
+fn shard_client(
+    addr: &str,
+    health: &HealthResponse,
+    shard: &ShardIdentity,
+    keepalive: crate::http2::Keepalive,
+) -> Result<ShardClient, String> {
+    crate::shard_name::confirm(health.shard.as_ref(), shard)
+        .map_err(|error| format!("node {addr}: {error}"))?;
+    let names = NamesShard(shard.clone());
+    Ok(
+        NodeServiceClient::with_interceptor(channel(addr, keepalive)?, names)
+            .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
+            .max_encoding_message_size(crate::MAX_MESSAGE_BYTES),
+    )
+}
+
+/// Name the source's embedding model on a vector batch copied from its log.
+/// A receiver checks the model of each vector batch it is sent, and a copy
+/// carries the vectors the source took, of the model the source declares.
+fn from_source_model(
+    mut batch: crate::pb::AddVectorsRequest,
+    source: Option<&crate::pb::VectorEmbedding>,
+) -> Result<crate::pb::AddVectorsRequest, String> {
+    let embedding = source.ok_or_else(|| {
+        "the source declares no embedding, so the model of its vectors cannot be named to \
+         the receiver"
+            .to_string()
+    })?;
+    batch.embedding_model = embedding.model.clone();
+    Ok(batch)
+}
+
+async fn health_of(
+    addr: &str,
+    what: &str,
+    keepalive: crate::http2::Keepalive,
+) -> Result<HealthResponse, String> {
+    let mut node = client(addr, keepalive)?;
+    let health = node.health(HealthRequest {});
+    let what = format!("{what} health {addr}");
+    Ok(crate::http2::within(keepalive, &what, health)
+        .await?
         .into_inner())
 }
 
-/// A write that brings a replica what its primary has logged.
-fn to_replica<T>(write: T) -> tonic::Request<T> {
+/// A write that brings a replica what its primary has logged, in the turn of
+/// the copy's catch-up ([`FOLLOW_TURN_METADATA`]) when it has one.
+fn to_replica<T>(write: T, turn: Option<u64>) -> tonic::Request<T> {
     let mut request = tonic::Request::new(write);
+    mark_replica(&mut request, turn);
+    request
+}
+
+/// Mark `request` as [`to_replica`] does.
+fn mark_replica<T>(request: &mut tonic::Request<T>, turn: Option<u64>) {
     let says_so = tonic::metadata::MetadataValue::from_static("1");
     let metadata = request.metadata_mut();
     metadata.insert(REPLICA_WRITE_METADATA, says_so);
-    request
+    if let Some(turn) = turn {
+        metadata.insert(FOLLOW_TURN_METADATA, turn.into());
+    }
 }
 
 /// A one-row append stream carrying the row's stable routing key.
@@ -307,5 +398,6 @@ fn vector_row(
             .cloned()
             .into_iter()
             .collect(),
+        embedding_model: String::new(),
     }
 }

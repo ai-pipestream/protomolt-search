@@ -193,6 +193,7 @@ async fn recover_if_stopped(cluster: &mut Cluster, what: &str) -> bool {
     running
 }
 
+#[cfg(feature = "fault-injection")]
 #[path = "control_raft_snapshots/concurrent_staging_and_verification.rs"]
 mod concurrent_staging_and_verification;
 #[path = "control_raft_snapshots/final_chunk_ownership.rs"]
@@ -210,3 +211,5 @@ mod publication_and_group_refusals;
 mod receive_bounds_and_hashing;
 #[path = "control_raft_snapshots/transfer_admission_and_corruption.rs"]
 mod transfer_admission_and_corruption;
+#[path = "control_raft_snapshots/unseeded_member_appends.rs"]
+mod unseeded_member_appends;

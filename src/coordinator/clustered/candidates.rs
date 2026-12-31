@@ -69,7 +69,7 @@ impl TopKCollector {
         Ok(None)
     }
 
-    fn finish(self, shards_skipped: u32) -> ClusteredVectorResult {
+    fn finish(self, mask: Option<crate::placement::ShardMask>) -> ClusteredVectorResult {
         let Self {
             k,
             tie_complete,
@@ -93,7 +93,7 @@ impl TopKCollector {
                 .into_iter()
                 .map(|hit| (hit.vector_id, hit.score))
                 .collect(),
-            shards_skipped,
+            mask,
         }
     }
 }
@@ -209,12 +209,18 @@ impl CoordinatorServiceImpl {
         if k == 0 {
             return Ok(ClusteredVectorResult {
                 hits: Vec::new(),
-                shards_skipped: 0,
+                mask: None,
             });
         }
         let mask = self.clustered_mask(request_id, filters);
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, mask.as_ref(), initial_floor)
+            .open_clustered_stream(
+                request_id,
+                vector,
+                filters,
+                mask.as_ref(),
+                (QueryStage::Dense, initial_floor),
+            )
             .await?;
         let mut collector = TopKCollector {
             k: k as usize,
@@ -250,7 +256,7 @@ impl CoordinatorServiceImpl {
                 .collect(),
             completion.scoring_fingerprint.clone(),
         );
-        Ok(collector.finish(mask.map_or(0, |mask| mask.skipped_count())))
+        Ok(collector.finish(mask))
     }
 
     /// Exact product-shard-local vector legs over one provider stream. The
@@ -269,7 +275,13 @@ impl CoordinatorServiceImpl {
             return Ok(vec![Vec::new(); self.node_addrs.len()]);
         }
         let mut stream = self
-            .open_clustered_stream(request_id, vector, filters, mask, None)
+            .open_clustered_stream(
+                request_id,
+                vector,
+                filters,
+                mask,
+                (QueryStage::Hybrid, None),
+            )
             .await?;
         let mut legs = LocalLegs {
             cut,
@@ -277,7 +289,11 @@ impl CoordinatorServiceImpl {
                 .map(|_| BinaryHeap::with_capacity(cut.k + 1))
                 .collect(),
             tied: vec![Vec::new(); self.node_addrs.len()],
-            active: ranges.iter().map(|range| range.shard).collect(),
+            active: ranges
+                .iter()
+                .map(|range| range.shard)
+                .filter(|&shard| !self.shard_lost(shard as usize))
+                .collect(),
             labels: HashSet::new(),
             last_floor: f32::NEG_INFINITY,
         };

@@ -146,6 +146,7 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
     node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus.clone(),
         DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -339,6 +340,7 @@ async fn replace_row_1_once_its_vector_lands(
     node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus[4 * DIM..].to_vec(),
         DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
     )]))
     .await
     .unwrap();
@@ -435,6 +437,7 @@ async fn delete_and_append_then_replace_are_consistent_across_read_paths() {
     node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
         corpus[..4 * DIM].to_vec(),
         DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
     )]))
     .await
     .unwrap();

@@ -20,10 +20,17 @@ impl CoordinatorServiceImpl {
             let req = request.into_inner();
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                let (mut response, _) = scoped.execute_hybrid_with_evidence(req).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
-                Ok(Response::new(response))
+            self.serve_search(asks, grpc_budget, |scoped| {
+                let req = req.clone();
+                async move {
+                    let search = |scoped: Self| {
+                        let req = req.clone();
+                        async move { scoped.execute_hybrid_with_evidence(req).await }
+                    };
+                    let (mut response, _) = scoped.run_confirmed(search).await?;
+                    response.set_outcome(scoped.disclosed_outcome()?);
+                    Ok(Response::new(response))
+                }
             })
             .await
         })
@@ -36,6 +43,9 @@ impl CoordinatorServiceImpl {
         &self,
         mut req: HybridSearchRequest,
     ) -> Result<(HybridSearchResponse, DenseScanExecution), Status> {
+        if let Some(answer) = self.hybrid_at_one_version(&req).await? {
+            return Ok(answer);
+        }
         if !req.field.is_empty() {
             let named = self.for_vector_field(&req.field, &req.embedding_model)?;
             req.field.clear();
@@ -52,9 +62,10 @@ impl CoordinatorServiceImpl {
             FusionMode::Cascade | FusionMode::Unspecified
         ) || legs.vector_weight != 0.0;
         let rows = self
-            .check_hybrid_raw_controls(&req, legs.fusion_mode, runs_vector)
+            .check_hybrid_raw_controls(&req, legs, &filters, runs_vector)
             .await?;
-        let (mut hits, mut cascade_hits, mut debug, mut exec) = match legs.fusion_mode {
+        let ((mut hits, mut cascade_hits), mut debug, mut exec, expansions) = match legs.fusion_mode
+        {
             FusionMode::Cascade | FusionMode::Unspecified => {
                 let query = CascadeQuery::from_request(
                     &request_id,
@@ -63,13 +74,15 @@ impl CoordinatorServiceImpl {
                     legs.min_vector_score,
                     &filters,
                 )?;
-                let (cascade_hits, debug, exec) = self.fanout_cascade_with_terms(query).await?;
-                (Vec::new(), cascade_hits, debug, exec)
+                let answer = self.fanout_cascade_with_terms(query).await?;
+                let hits = (Vec::new(), answer.hits);
+                (hits, answer.debug, answer.exec, answer.expansions)
             }
             _ => {
                 let query = HybridQuery::from_request(&request_id, &req, k, legs, &filters)?;
-                let (hits, debug, exec) = self.fanout_hybrid_with_terms(query).await?;
-                (hits, Vec::new(), debug, exec)
+                let answer = self.fanout_hybrid_with_terms(query).await?;
+                let hits = (answer.hits, Vec::new());
+                (hits, answer.debug, answer.exec, answer.expansions)
             }
         };
         if exec.evidence.rows == 0 {
@@ -83,14 +96,15 @@ impl CoordinatorServiceImpl {
             .map_err(dense_status)?;
         }
         if let Some(boost) = &req.boost {
-            self.apply_boost(
-                boost,
-                req.analysis.as_ref(),
-                &mut hits,
-                &mut cascade_hits,
-                &mut debug,
-            )
-            .await?;
+            self.ruling_out(self.vector_scan_mask(filters.tree.as_ref()))
+                .apply_boost(
+                    boost,
+                    req.analysis.as_ref(),
+                    &mut hits,
+                    &mut cascade_hits,
+                    &mut debug,
+                )
+                .await?;
         }
         Ok((
             HybridSearchResponse {
@@ -98,22 +112,54 @@ impl CoordinatorServiceImpl {
                 hits,
                 cascade_hits,
                 debug,
+                prefix_expansions: expansions.prefixes,
+                synonym_expansions: expansions.synonyms,
                 ..Default::default()
             },
             exec,
         ))
     }
 
+    /// A search that reads more than its legs, all of it at the versions pinned
+    /// here: a boost reads its own statistics, and the words that begin with a
+    /// prefix are read before any, with the versions. None for another search, and within a request
+    /// that pinned its versions.
+    async fn hybrid_at_one_version(
+        &self,
+        req: &HybridSearchRequest,
+    ) -> Result<Option<(HybridSearchResponse, DenseScanExecution)>, Status> {
+        let reads_more = req.boost.is_some() || !req.prefixes.is_empty();
+        if !reads_more || self.query_read_versions.is_some() {
+            return Ok(None);
+        }
+        let filters = RequestFilters::compile(&req.geo_filters, &req.filter)?;
+        let mask = self.vector_scan_mask(filters.tree.as_ref());
+        let search = |pinned: Self| {
+            let req = req.clone();
+            Box::pin(async move { pinned.execute_hybrid_with_evidence(req).await })
+        };
+        let words = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+        let reader = self.listing([words]);
+        let answer = reader.at_one_version(mask.as_ref(), search).await?;
+        Ok(Some(answer))
+    }
+
     async fn check_hybrid_raw_controls(
         &self,
         req: &HybridSearchRequest,
-        fusion_mode: FusionMode,
+        legs: HybridLegs,
+        filters: &RequestFilters,
         runs_vector: bool,
     ) -> Result<u64, Status> {
         let raw = raw_hybrid_controls(req);
         if runs_vector {
-            let decomposed = fusion_mode == FusionMode::Decomposed;
-            self.validate_hybrid_raw_dense_controls(&raw, decomposed)
+            if raw.has_any() {
+                // Whether the vector leg streams depends on what they hold.
+                self.ensure_shard_vector_rows().await?;
+            }
+            let streaming = legs.fusion_mode == FusionMode::Decomposed
+                || self.hybrid_vector_leg_streams(legs, filters);
+            self.validate_hybrid_raw_dense_controls(&raw, streaming)
                 .await
         } else {
             crate::dense_execution::validate_raw_controls(&raw, None).map_err(dense_status)?;
@@ -172,9 +218,9 @@ fn raw_hybrid_controls(req: &HybridSearchRequest) -> crate::dense_execution::Raw
 }
 
 fn validate_hybrid_rpc_query(req: &HybridSearchRequest) -> Result<(), Status> {
-    if req.text.is_empty() {
+    if req.text.is_empty() && req.prefixes.is_empty() {
         return Err(Status::invalid_argument(
-            "hybrid search requires query text",
+            "hybrid search requires query text or a term prefix",
         ));
     }
     if req.vector.is_empty() {

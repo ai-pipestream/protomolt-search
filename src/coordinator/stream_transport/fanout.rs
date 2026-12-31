@@ -2,6 +2,7 @@
 
 use super::CopyRole;
 use super::*;
+use crate::stats_identity::stale_stats_epoch_status;
 
 /// One open `StreamSearch` fan-out: a merged inbound lane plus the
 /// per-shard signal lanes (authoritative stream sender + optional UDP token).
@@ -31,10 +32,15 @@ pub(crate) struct StreamFanout {
     /// Per shard, the copy to ask when the answering one fails, until the
     /// fan-out asks it or no longer needs it (`failover.rs`).
     pub(in crate::coordinator) failovers: Vec<Option<super::failover::StreamFailover>>,
+    /// The shard whose copy broke after its scan while another copy was at
+    /// hand, with the error as it was received (`stream_run/takeover.rs`).
+    pub(in crate::coordinator) broke_after_scan: Option<(usize, Status)>,
     /// Per shard, its replica while it races the primary (`race.rs`).
     pub(in crate::coordinator) races: Vec<Option<super::failover::OpenCopy>>,
     /// Per shard, the copies it opened and the one answering (`copy_tag.rs`).
     pub(in crate::coordinator) copies: Vec<super::ShardCopies>,
+    /// The memory of the rows collected from it.
+    pub(in crate::coordinator) held: crate::coordinator::ResultHold,
 }
 
 /// A consumer's shard timeout. Once it has passed, it counts down the
@@ -282,6 +288,21 @@ impl StreamFanout {
         }
     }
 
+    /// `shard`'s copy broke after its scan, when its rows are in and only
+    /// their candidates are missing. Returns the error that ends this
+    /// fan-out, when another copy is at hand that may answer in its place.
+    pub(in crate::coordinator) fn breaks_after_scan(
+        &mut self,
+        shard: usize,
+        error: &Status,
+    ) -> Option<Status> {
+        let other = self.failovers[shard].is_some();
+        (other && crate::query_status::replica_may_answer(error)).then(|| {
+            self.broke_after_scan = Some((shard, error.clone()));
+            shard_failure(shard, error)
+        })
+    }
+
     /// Mark the health of a shard that failed or timed out on this fan-out.
     pub(in crate::coordinator) fn mark_failed(&self, shard: usize, error: &Status) {
         if let Some(scope) = &self.scope {
@@ -353,8 +374,11 @@ impl StreamFanout {
 
 /// The error a shard's failure ends the query with. It keeps the code the
 /// failure counts under, so a query that fails is reported for what
-/// stopped it.
+/// stopped it, and says so when the shard's data had moved on.
 pub(crate) fn shard_failure(shard: usize, error: &Status) -> Status {
+    if is_stale_stats(error) {
+        return stale_stats_epoch_status(format_args!("shard {shard} failed: {}", error.message()));
+    }
     let code = crate::query_status::shard_code(error);
     Status::new(code, format!("shard {shard} failed: {error}"))
 }

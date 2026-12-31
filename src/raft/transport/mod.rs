@@ -12,6 +12,7 @@
 mod answer;
 mod authenticate;
 mod client;
+mod connections;
 mod directory;
 mod finalize;
 mod network;
@@ -19,18 +20,21 @@ mod rejections;
 mod stage;
 mod wire;
 
+use self::connections::Connections;
+pub(super) use self::connections::Pings;
 pub use self::directory::certificate_sha256;
 pub(crate) use self::network::classify;
 pub(crate) use self::stage::ListenerHost;
 use self::wire::*;
 
 use super::reasons;
-use super::state_machine::{SnapshotCompletion, SnapshotStaging};
+use super::state_machine::{SharedStore, SnapshotCompletion, SnapshotStaging};
 use super::types::{
     entry_from_proto, entry_to_proto, log_id_from_proto, log_id_to_proto,
     stored_membership_from_proto, stored_membership_to_proto, vote_from_proto, vote_to_proto,
     ControlRaft, NodeId,
 };
+use crate::http2::Channel;
 use crate::pb::storage::{
     raft_append_entries_response::Outcome as AppendOutcome,
     raft_install_snapshot_response::Outcome as InstallOutcome,
@@ -58,7 +62,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Endpoint;
 use tonic::{Request, Response, Status};
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -103,6 +107,7 @@ pub struct Isolation {
 /// The RPC service in front of one node's Raft instance.
 pub struct RaftTransportService {
     raft: Raft<ControlRaft>,
+    store: SharedStore,
     node_id: NodeId,
     directory: Arc<PeerDirectory>,
     isolation: Isolation,
@@ -226,8 +231,7 @@ pub(crate) const ANSWERED: &str = "psearch-raft-answer";
 struct Shared {
     node_id: NodeId,
     directory: Arc<PeerDirectory>,
-    client_tls: ClientTls,
-    limits: TransportLimits,
+    connections: Connections,
     isolation: Isolation,
     timing: tonic::metadata::MetadataValue<tonic::metadata::Ascii>,
     rejections: PeerRejections,
@@ -279,21 +283,22 @@ pub struct TonicNetworkFactory {
     shared: Arc<Shared>,
 }
 
-/// The caller side of a forwarded lease: one channel per ask, to the
-/// leader the library named, under the same identity, timing and
-/// isolation rules as the library's own calls.
+/// The caller side of a forwarded lease: it asks the leader the library
+/// named over the connection of the library's short calls, under the same
+/// identity, timing and isolation rules.
 #[derive(Clone)]
 pub(crate) struct LeaseForwarder {
     shared: Arc<Shared>,
 }
 
-/// One caller-side channel to one peer, dialed lazily and redialed by the
-/// channel after a failure.
+/// The caller side of one peer.
 pub struct TonicNetwork {
     shared: Arc<Shared>,
     target: NodeId,
     addr: String,
-    client: Option<RaftTransportClient<Channel>>,
+    /// Snapshot chunks go over a connection of their own, so that no heartbeat waits
+    /// behind one.
+    for_snapshots: Option<RaftTransportClient<Channel>>,
 }
 
 type Rpc<E> = RPCError<NodeId, BasicNode, E>;

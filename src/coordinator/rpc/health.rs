@@ -46,14 +46,14 @@ async fn probe_shard(
 }
 
 /// The fleet's status from its targets': a shard none of whose targets
-/// answers is CRITICAL; a shard with a target that does not answer, or with
-/// a query issue standing against it, is WARN, because its queries are
-/// still answered.
+/// answers as that shard is CRITICAL; a shard with a target that does not,
+/// or with a query issue standing against it, is WARN, because its queries
+/// are still answered.
 pub(crate) fn fleet_status(targets: &[ShardHealth]) -> HealthStatus {
     let mut shards: std::collections::BTreeMap<u32, (bool, bool)> = Default::default();
     for target in targets {
         let (answers, clean) = shards.entry(target.shard).or_insert((false, true));
-        *answers |= target.reachable;
+        *answers |= target.status != HealthStatus::Critical as i32;
         *clean &= target.status == HealthStatus::Ok as i32;
     }
     let mut fleet = HealthStatus::Ok;
@@ -221,6 +221,7 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 terms: Vec::new(),
                 fields: Vec::new(),
+                ..Default::default()
             };
             tasks.spawn(async move {
                 match tokio::time::timeout(Duration::from_secs(2), client.term_stats(request)).await
@@ -253,9 +254,11 @@ impl CoordinatorServiceImpl {
 
     /// Tell the record of query issues which primaries answered this probe,
     /// then grade each target: a primary a query issue still stands against
-    /// is WARN until it has answered both a probe and a query since.
-    fn grade_targets(&self, targets: &mut [ShardHealth]) {
-        for target in targets.iter().filter(|t| t.reachable && !t.is_replica) {
+    /// is WARN until it has answered both a probe and a query since. A
+    /// target that is CRITICAL stays so.
+    pub(super) fn grade_targets(&self, targets: &mut [ShardHealth]) {
+        let answers = |t: &ShardHealth| t.status != HealthStatus::Critical as i32;
+        for target in targets.iter().filter(|t| answers(t) && !t.is_replica) {
             self.health.probe_ok(&target.addr);
         }
         for target in targets.iter_mut().filter(|t| !t.is_replica) {
@@ -263,7 +266,7 @@ impl CoordinatorServiceImpl {
                 continue;
             };
             target.standing_issue = standing as i32;
-            if target.reachable {
+            if answers(target) {
                 target.status = HealthStatus::Warn as i32;
             }
         }
@@ -294,18 +297,7 @@ impl CoordinatorServiceImpl {
                 Err(e) => return Err(Status::internal(format!("health probe task failed: {e}"))),
             }
         }
-        // A reachable node that serves another collection is a
-        // misconfiguration, named here rather than counted here.
-        for target in &mut targets {
-            if let Some(health) = &target.health {
-                if health.collection != self.collection {
-                    target.error = format!(
-                        "node serves collection {:?}, but this coordinator is {:?}",
-                        health.collection, self.collection
-                    );
-                }
-            }
-        }
+        super::misplaced::name_misplaced(&self.collection, &mut targets);
         Ok(targets)
     }
 
@@ -313,6 +305,8 @@ impl CoordinatorServiceImpl {
     #[cfg(feature = "net")]
     async fn clustered_vector_health(&self) -> Option<ClusteredVectorHealth> {
         let backend = self.clustered_vectors.as_ref()?;
+        let recorded = self.clustered_built_from.shards.iter();
+        let recorded_rows = recorded.map(|shard| shard.rows).sum();
         Some(match backend.health().await {
             Ok(health) => {
                 // The score-space identity a quality profile binds to;
@@ -340,6 +334,7 @@ impl CoordinatorServiceImpl {
                     topology_generation: health.topology_generation,
                     scoring_fingerprint,
                     dimensions,
+                    recorded_rows,
                 }
             }
             Err(status) => ClusteredVectorHealth {
@@ -352,6 +347,7 @@ impl CoordinatorServiceImpl {
                 topology_generation: 0,
                 scoring_fingerprint: String::new(),
                 dimensions: 0,
+                recorded_rows,
             },
         })
     }

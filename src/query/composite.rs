@@ -70,11 +70,18 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
         _ => None,
     };
     let t_sel = std::time::Instant::now();
-    let request = hybrid_request(&mut run, &legs, &leg_opts, legacy.as_ref().map(|(_, b)| b));
-    let (response, exec) = base
-        .coordinator
-        .execute_hybrid_with_evidence(request)
-        .await?;
+    let request = hybrid_request(&mut run, &legs, &leg_opts, legacy.as_ref().map(|(_, b)| b))?;
+    // The plan has chosen the transport of its dense leg already.
+    let coordinator = match run.dense.transport {
+        Some(crate::coordinator::DenseTransport::Unary(_)) => {
+            &base.coordinator.clone().with_stream_search(false)
+        }
+        Some(crate::coordinator::DenseTransport::Streaming) => {
+            &base.coordinator.clone().with_stream_hnsw(true)
+        }
+        None => base.coordinator,
+    };
+    let (response, exec) = coordinator.execute_hybrid_with_evidence(request).await?;
     if let Some(p) = run.prof.as_mut() {
         p.selection_ms = ms(t_sel);
         p.shards_skipped = exec.shards_skipped;
@@ -118,6 +125,10 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     } else {
         composite_receipt(run.dense, exec.evidence, base.coordinator.answer_is_whole())?
     };
+    answer.prefix_expansions.extend(response.prefix_expansions);
+    answer
+        .synonym_expansions
+        .extend(response.synonym_expansions);
     if let Some(bound) = &run.one_pass {
         answer
             .synonym_expansions
@@ -150,9 +161,9 @@ fn hybrid_request(
     legs: &Legs<'_>,
     leg_opts: &HybridLegOptions,
     legacy_boost: Option<&BoostRescore>,
-) -> HybridSearchRequest {
+) -> Result<HybridSearchRequest, Status> {
     let knobs = run.dense.knobs;
-    HybridSearchRequest {
+    Ok(HybridSearchRequest {
         request_id: run.base.req.request_id.clone(),
         text: run.effective_text(legs.lexical),
         vector: legs.dense.vector.clone(),
@@ -169,9 +180,12 @@ fn hybrid_request(
         patience_saturation_ppm: knobs.patience_saturation_ppm,
         patience_hops: knobs.patience_hops,
         include_rerank_candidate: run.base.coordinator.rerank_spec().is_some(),
-        pre_analyzed_terms: run.residual_terms(legs.lexical),
+        pre_analyzed_terms: run.residual_terms(legs.lexical)?,
+        phrase: legs.lexical.phrase,
+        prefixes: legs.lexical.prefixes.clone(),
+        synonyms: legs.lexical.synonyms.clone(),
         ..Default::default()
-    }
+    })
 }
 
 /// The owning shard and inline candidate payload of every shortlisted

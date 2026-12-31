@@ -35,6 +35,14 @@ id of the first, and the write-ahead log generation.
 server and positional. Coordinates must be finite. Batches apply in stream order
 under the shard's write lock, so no search observes a partly applied batch.
 
+Each batch that carries vectors names the embedding model they came from
+(`embedding_model`). The node compares it with the embedding its vector field
+holds: the mapped binding's, else the one the node was started with
+(`--vector-embedding-model`). A batch without a model is `INVALID_ARGUMENT`; a
+different model, or a node that declares no embedding, is
+`FAILED_PRECONDITION` naming both. Replication and live split copies name the
+source shard's model the same way.
+
 ## Protobuf-native ingest
 
 `NodeService.IngestMapped` takes your serialized protobuf messages as they
@@ -66,6 +74,24 @@ both with no query-time join. `IngestMappedResponse.added` counts rows and
 hashes each document's stable key into one topology generation and forwards one
 ordinary stream per owning shard. The generation must be named explicitly; zero
 is rejected, so an automatic retry cannot cross a reshard cutover.
+
+The shard map must state `slot_offset`, the first global id, for every shard.
+The coordinator asks each address which shard it is before it sends a
+document, and names the shard again in each stream, so a node that is another
+shard stores nothing. A write is refused:
+
+- with `FAILED_PRECONDITION` when the map leaves out a first id, or when a
+  node does not say which shard it is (a relay, or an older build);
+- with `UNAVAILABLE` when another shard answers at a shard's address. The
+  message names the shard, its address, and what the node there is.
+
+A write that ends with an error because its connection was lost can have been
+stored all the same: only the answer is missing. Sending the rows again adds them
+a second time, also under the same stable key. Look for them first, or delete the
+ones that are there twice.
+
+A direct `IngestMapped`, `AddDocuments` or `AddVectors` call to a node names
+no shard and goes to the node that answers.
 
 - Under a placement tree (`docs/placement.md`, predicate partitioning: the
   partition function is a filter-dialect predicate) the coordinator first evaluates
@@ -127,8 +153,8 @@ It is rejected by name on an in-memory shard, a shard with no log whose catalog
 does not qualify for compaction from its sealed segments, a generation
 that began from a snapshot install (its
 log does not hold that history), a compaction or bulk build already running, no
-analysis backend, a non-empty work directory, or a work directory on another
-filesystem.
+analysis backend, a work directory that is in use or holds files that no compaction
+of this shard left, or a work directory on another filesystem.
 
 Global ids change across a compaction. A cursor issued before the cutover is
 rejected by name on resumption.
@@ -194,6 +220,10 @@ every hash and count before it can serve.
 Queries read every segment and the tail as one shard, with global statistics and
 chained block-max cursors. `--seal-tail-docs` (default 500,000) seals a full
 tail into a new immutable segment between documents; 0 seals on flush only.
+`--write-memory-bytes` (default a quarter of the machine's or container's
+memory) limits what the unsealed rows of all shards of a process take together:
+the largest tail is sealed to make room, and a write waits, or is refused when
+no tail can be sealed.
 Sealed vector images are memory-mapped by default (`--vector-mmap=false` loads
 them into memory instead).
 

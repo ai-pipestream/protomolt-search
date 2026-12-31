@@ -8,7 +8,7 @@
 #   docker run --rm -p 50051:50051 pipestream-search \
 #     --role=node --index=/shard/shard.tv --vector-field=embedding
 
-FROM rust:1-bookworm AS build
+FROM rust:1.101.0-bookworm AS build
 RUN apt-get update \
     && apt-get install -y --no-install-recommends protobuf-compiler \
     && rm -rf /var/lib/apt/lists/*

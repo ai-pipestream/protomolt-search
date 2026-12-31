@@ -4,20 +4,34 @@ use std::future::Future;
 
 use super::*;
 use crate::pb::QueryStage;
-use crate::query_status::both_failed;
+use crate::query_status::{both_failed, may_degrade, shard_reason};
 
 /// One shard, and the request in whose health record it is marked when a
 /// call to it fails.
 pub(in crate::coordinator) struct ShardMark {
     shard: usize,
+    /// The request goes on without the answer when the shard is away.
+    dispensable: bool,
     scope: Option<Arc<super::request_scope::RequestScope>>,
+    /// The version the request holds the shard to, and where it may have been
+    /// remembered from.
+    held: Option<(Arc<crate::stats_cache::StatsCache>, StatsClaim)>,
 }
 
 impl ShardMark {
-    /// Pass `answer` on, marking the shard when it is a failure.
+    /// Pass `answer` on, marking the shard when it is a failure. A version that
+    /// the shard refuses as out of date is not remembered for the next request.
     pub(in crate::coordinator) fn noted<T>(&self, answer: Result<T, Status>) -> Result<T, Status> {
         if let (Err(error), Some(scope)) = (&answer, &self.scope) {
-            scope.failed(self.shard, error);
+            match self.dispensable && may_degrade(shard_reason(error)) {
+                true => scope.did_without(self.shard, error),
+                false => scope.failed(self.shard, error),
+            }
+        }
+        if let (Err(error), Some((cache, claim))) = (&answer, &self.held) {
+            if is_stale_stats(error) {
+                cache.outdated(self.shard, *claim);
+            }
         }
         answer
     }
@@ -80,9 +94,20 @@ impl FailedCopy {
 pub(in crate::coordinator) struct ShardCall {
     mark: ShardMark,
     deadline: tokio::time::Instant,
+    /// What has run out at the deadline, for the error of a silent shard.
+    limit: &'static str,
+    /// The request leaves the shard alone, so the call is not made.
+    left_alone: bool,
 }
 
 impl ShardCall {
+    /// This call, for a caller that goes on without the answer of a shard that is
+    /// away: its failure ends no search.
+    pub(in crate::coordinator) fn dispensable(mut self) -> Self {
+        self.mark.dispensable = true;
+        self
+    }
+
     /// Until when the shard's answer is awaited.
     pub(in crate::coordinator) fn deadline(&self) -> tokio::time::Instant {
         self.deadline
@@ -97,10 +122,16 @@ impl ShardCall {
         what: &str,
         call: impl Future<Output = Result<Response<T>, Status>>,
     ) -> Result<T, Status> {
+        if self.left_alone {
+            return Err(Status::unavailable(format!(
+                "{what}: the shard did not say in time at which version it stands"
+            )));
+        }
         let answer = match tokio::time::timeout_at(self.deadline, call).await {
             Ok(answer) => answer.map(Response::into_inner),
             Err(_) => Err(Status::deadline_exceeded(format!(
-                "{what} exceeded the shard timeout"
+                "{what} exceeded {}",
+                self.limit
             ))),
         };
         self.mark.noted(answer)
@@ -117,15 +148,39 @@ impl CoordinatorServiceImpl {
         ShardCall {
             mark: self.shard_mark(shard),
             deadline,
+            limit: match &self.request_scope {
+                Some(scope) if scope.ends_the_budget(deadline) => {
+                    "the time the request had for its shards"
+                }
+                _ => "the shard timeout",
+            },
+            left_alone: false,
         }
+    }
+
+    /// As [`Self::shard_call`], for a call whose answer this request does
+    /// without when the shard is away: see [`Self::wanted_answer`].
+    pub(in crate::coordinator) fn shard_call_if_heard(
+        &self,
+        shard: usize,
+        deadline: tokio::time::Instant,
+    ) -> ShardCall {
+        let mut call = self.shard_call(shard, self.deadline_of(shard, deadline));
+        call.left_alone = self.leaves_alone(shard);
+        call.mark.dispensable = self.rules_out(shard);
+        call
     }
 
     /// The health mark of `shard`, for a call that runs on a clock of its
     /// own.
     pub(in crate::coordinator) fn shard_mark(&self, shard: usize) -> ShardMark {
+        let claims = self.query_read_versions.as_ref();
+        let held = claims.and_then(|claims| claims.get(shard));
         ShardMark {
             shard,
+            dispensable: false,
             scope: self.request_scope.clone(),
+            held: held.map(|claim| (Arc::clone(&self.stats_cache), *claim)),
         }
     }
 
@@ -140,6 +195,18 @@ impl CoordinatorServiceImpl {
         if let Some(scope) = &self.request_scope {
             scope.every_shard_answered(mask.map(|mask| mask.skipped.as_slice()));
         }
+    }
+
+    /// As [`Self::every_shard_answered`], for a relay's first read: every child
+    /// that was not lost to it answered.
+    pub(crate) fn every_child_answered(&self) {
+        self.every_shard_answered(None);
+    }
+
+    /// The issues recorded so far, for a relay to say which children failed it.
+    pub(crate) fn lost_children(&self) -> Vec<crate::pb::QueryIssue> {
+        let scope = self.request_scope.as_ref();
+        scope.map_or_else(Vec::new, |scope| scope.outcome().issues)
     }
 
     /// Hold this request to the shards it still asks, from here on. A stage
@@ -184,6 +251,24 @@ impl CoordinatorServiceImpl {
         T: Send + 'static,
         Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
     {
+        self.ask_shards_naming(stage, what, shards, call, |_, error| error)
+            .await
+    }
+
+    /// As [`Self::ask_shards`], with each shard's error as `named` gives it: a
+    /// relay's parent has to be told which child failed.
+    pub(crate) async fn ask_shards_naming<T, Fut>(
+        &self,
+        stage: QueryStage,
+        what: &'static str,
+        shards: impl IntoIterator<Item = usize>,
+        call: impl Fn(usize, crate::link::NodeLink) -> Fut,
+        named: impl Fn(usize, Status) -> Status,
+    ) -> Result<Vec<(usize, T)>, Status>
+    where
+        T: Send + 'static,
+        Fut: Future<Output = Result<Response<T>, Status>> + Send + 'static,
+    {
         let deadline = self.fanout_deadline();
         let mut tasks = Vec::new();
         for shard in shards {
@@ -204,7 +289,7 @@ impl CoordinatorServiceImpl {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("{what} task failed: {error}")))?;
-            match answer {
+            match answer.map_err(|error| named(shard, error)) {
                 Ok(answer) => answers.push((shard, answer)),
                 Err(error) if self.lose_shard(shard, stage, &error, elapsed) => {}
                 Err(error) => return Err(error),

@@ -4,6 +4,7 @@
 use super::*;
 use common::fit_calibration;
 use pipestream_search::harness::seeded_index;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::pb::DensePrecisionRequest;
 
 fn staged_policy_for(
@@ -37,7 +38,7 @@ fn staged_policy_for(
     DenseExecutionPolicy::from_document(DenseExecutionPolicyDocument {
         format_version: pipestream_search::dense_policy::FORMAT_VERSION,
         policy_id: "staged-drift-v2".into(),
-        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+        embedding_model: TEST_MODEL.into(),
         provider_backend: live.provider_backend.clone(),
         scoring_fingerprint: live.scoring_fingerprint.clone(),
         corpus_generation: live.corpus_generation,
@@ -72,7 +73,7 @@ fn auto_precision_request(
                 id: "vec".into(),
                 query: Some(search_query::Query::Dense(DenseQuery {
                     field: "vector".into(),
-                    embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                    embedding_model: TEST_MODEL.into(),
                     vector: vector.to_vec(),
                     execution_mode: DenseExecutionMode::Auto as i32,
                     precision: precision as i32,
@@ -95,10 +96,7 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
         let index = seeded_index(DIM, 4, &shift, &scale);
         let cfg = NodeConfig {
             slot_offset: (shard * PER_SHARD) as u64,
-            ..pipestream_search::harness::stated_embedding(
-                pipestream_search::harness::TEST_MODEL,
-                DIM,
-            )
+            ..pipestream_search::harness::stated_embedding(TEST_MODEL, DIM)
         };
         let (addr, handle) = start_node(index, cfg).await;
         let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
@@ -107,6 +105,7 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
             .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
                 slice.to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap();
@@ -116,29 +115,46 @@ async fn staged_policy_on_non_staging_fleet_fails_closed_to_exhaustive_and_count
 
     let base = CoordinatorServiceImpl::new(addrs).with_topology_generation(GENERATION);
     let live = base.live_dense_identity().await.unwrap();
-    let coordinator = base.with_dense_execution_policy(staged_policy_for(&live, 5, 20, 32));
     let qvec = unit_vectors(1, DIM, 0x4A5E_7002);
-
-    let precisions = [
-        DensePrecisionRequest::Quantized,
-        DensePrecisionRequest::Fp32,
-    ];
-    for (prec, drifts) in precisions.into_iter().zip(1..) {
-        let outcome = run_query(&coordinator, auto_precision_request(&qvec, 5, prec))
-            .await
-            .dense_execution
-            .unwrap();
-        assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exhaustive as i32);
-        assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
-        assert!(!outcome.policy_qualified);
-        assert!(
-            outcome
-                .fallback_reason
-                .contains("staged bit-plane selection"),
-            "{}",
-            outcome.fallback_reason
-        );
-        assert_eq!(dense_policy_drifts(&coordinator), drifts, "prec={prec:?}");
+    // A streaming coordinator asks the unary route for the staged point,
+    // the only route staged selection has: the same drift, counted once.
+    for stream in [false, true] {
+        let coordinator = base
+            .clone()
+            .with_stream_search(stream)
+            .with_stream_hnsw(true)
+            .with_dense_execution_policy(staged_policy_for(&live, 5, 20, 32));
+        let precisions = [
+            DensePrecisionRequest::Quantized,
+            DensePrecisionRequest::Fp32,
+        ];
+        for (prec, drifts) in precisions.into_iter().zip(1..) {
+            let outcome = run_query(&coordinator, auto_precision_request(&qvec, 5, prec))
+                .await
+                .dense_execution
+                .unwrap();
+            assert_eq!(outcome.resolved_mode, DenseExecutionMode::Exhaustive as i32);
+            assert_eq!(outcome.coverage, DenseCoverage::ExhaustiveCertified as i32);
+            assert!(!outcome.policy_qualified);
+            assert!(
+                outcome
+                    .fallback_reason
+                    .contains("staged bit-plane selection"),
+                "stream={stream}: {}",
+                outcome.fallback_reason
+            );
+            let shape = if stream {
+                DenseExecutionShape::Streaming
+            } else {
+                DenseExecutionShape::Unary
+            };
+            assert_eq!(outcome.shape(), shape, "stream={stream}");
+            assert_eq!(
+                dense_policy_drifts(&coordinator),
+                drifts,
+                "stream={stream} prec={prec:?}"
+            );
+        }
     }
     for h in handles {
         h.abort();

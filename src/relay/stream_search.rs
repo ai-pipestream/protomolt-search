@@ -104,10 +104,11 @@ async fn read_start(
             "relay does not yet compose scoped vector read receipts",
         ));
     }
+    super::merge_lexical::refuse_as_of("StreamSearch", start.as_of.as_ref())?;
     if start.initial_floor.is_some_and(f32::is_nan) {
         return Err(Status::invalid_argument("initial_floor must not be NaN"));
     }
-    crate::node::check_keep_rows(&start)?;
+    crate::node::check_kept(&start)?;
     crate::node::validate_geo_filters(&start.geo_filters)?;
     if let Some(f) = start.filter.as_ref() {
         crate::filter::validate_filter(f)?;
@@ -187,8 +188,8 @@ impl RelayService {
         request: Request<Streaming<StreamSearchRequest>>,
     ) -> Result<Response<<Self as NodeService>::StreamSearchStream>, Status> {
         crate::metrics::timed_stream(Route::StreamSearch, request, |request| async move {
-            let deadline =
-                grpc_timeout(request.metadata()).map(|d| tokio::time::Instant::now() + d);
+            let budget = grpc_timeout(request.metadata());
+            let deadline = budget.map(|d| tokio::time::Instant::now() + d);
             let mut inbound = ReadToEnd::new(request);
             let start = read_start(&mut inbound).await?;
             let filters = stream_filters(&start);
@@ -211,14 +212,24 @@ impl RelayService {
             );
             let (tx, rx) = mpsc::channel::<Result<StreamSearchResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
+            // How long the parent waits is said for the scan. The identities it
+            // asks for after that have a wait of their own.
+            let waits = super::parent_waits(start.caller_timeout_ms, budget)
+                .filter(|_| start.identity_limits.is_none());
             // A child's part in the identity exchange cannot be left out:
             // the rows the parent selects are resolved by the child that
-            // sent them.
-            let partial = start.allow_partial_results && start.identity_limits.is_none();
+            // sent them. A child that lacks rows has its part in it for the
+            // others.
+            let coordinator = frozen
+                .relaying(start.allow_partial_results, waits)
+                .leaving_out(&start.left_out)
+                .asking_every_shard(start.ask_every_child)
+                .for_vector_field(&start.vector_field, &start.embedding_model)?;
+            if start.identity_limits.is_some() {
+                coordinator.hold_shards();
+            }
             let args = StreamArgs {
-                coordinator: frozen
-                    .relaying(partial)
-                    .for_vector_field(&start.vector_field, &start.embedding_model)?,
+                coordinator,
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

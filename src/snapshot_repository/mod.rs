@@ -42,6 +42,12 @@ pub struct Artifact {
     pub sha256: String,
 }
 
+/// A snapshot of every row writes no count of missing ones, so its
+/// manifest has the bytes and the digest that older builds give it.
+fn is_zero(rows: &u64) -> bool {
+    *rows == 0
+}
+
 /// The manifest as it is written to `snapshot-manifest.json`. Field
 /// order is the encoding order, so the same manifest always encodes to
 /// the same bytes and its SHA-256 pins it.
@@ -57,10 +63,29 @@ pub struct RepositoryManifest {
     pub vector_rows: u64,
     pub document_rows: u64,
     pub live_rows: u64,
+    /// Rows the shard held at the export that are not in the artifacts: a
+    /// row that waited for its vector, and the unsealed rows beside it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unsealed_rows: u64,
     pub analysis_fingerprints: Vec<u64>,
     pub wal_generation: u64,
     pub wal_high_watermark: u64,
     pub wal_clocked: bool,
+    /// The identity of the log `wal_generation` names; empty exactly
+    /// when `wal_clocked` is false.
+    #[serde(default)]
+    pub wal_log_id: String,
+    /// The identities that log wrote under before its restarts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_earlier_logs: Vec<crate::wal::EarlierLog>,
+    /// The logs other than `wal_log_id` that the shard had every record of, each up
+    /// to its end (`WalManifest::passed_through`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wal_took_in: Vec<crate::wal::EarlierLog>,
+    /// The first log of the shard (`WalManifest::first_log_id`), or nothing if
+    /// nobody knows it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wal_first_log_id: String,
     pub artifacts: Vec<Artifact>,
 }
 
@@ -93,6 +118,14 @@ impl RepositoryManifest {
             return Err(format!(
                 "{MANIFEST_FILE} names layout {:?}; this build reads only {LAYOUT_SEGMENTS:?}",
                 self.layout
+            ));
+        }
+        if self.wal_clocked == self.wal_log_id.is_empty() {
+            return Err(format!(
+                "{MANIFEST_FILE} has wal_clocked={} with wal_log_id {:?}: a clocked image names \
+                 the log it was cut from, an unclocked one names none (an image from before \
+                 log identities is rebuilt)",
+                self.wal_clocked, self.wal_log_id
             ));
         }
         let has_retained = self.artifacts.iter().any(|artifact| {
@@ -139,10 +172,20 @@ impl RepositoryManifest {
             vector_rows: self.vector_rows,
             document_rows: self.document_rows,
             live_rows: self.live_rows,
+            unsealed_rows: self.unsealed_rows,
             analysis_fingerprints: self.analysis_fingerprints.clone(),
             wal_generation: self.wal_generation,
             wal_high_watermark: self.wal_high_watermark,
             wal_clocked: self.wal_clocked,
+            wal_log_id: self.wal_log_id.clone(),
+            wal_earlier_logs: (self.wal_earlier_logs.iter())
+                .map(|it| crate::pb::LogEnd {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            wal_took_in: self.wal_took_in.iter().cloned().map(Into::into).collect(),
+            wal_first_log_id: self.wal_first_log_id.clone(),
             artifacts: self
                 .artifacts
                 .iter()
@@ -167,10 +210,25 @@ impl RepositoryManifest {
             vector_rows: manifest.vector_rows,
             document_rows: manifest.document_rows,
             live_rows: manifest.live_rows,
+            unsealed_rows: manifest.unsealed_rows,
             analysis_fingerprints: manifest.analysis_fingerprints.clone(),
             wal_generation: manifest.wal_generation,
             wal_high_watermark: manifest.wal_high_watermark,
             wal_clocked: manifest.wal_clocked,
+            wal_log_id: manifest.wal_log_id.clone(),
+            wal_earlier_logs: (manifest.wal_earlier_logs.iter())
+                .map(|it| crate::wal::EarlierLog {
+                    log_id: it.log_id.clone(),
+                    end_clock: it.end_clock,
+                })
+                .collect(),
+            wal_took_in: manifest
+                .wal_took_in
+                .iter()
+                .cloned()
+                .map(Into::into)
+                .collect(),
+            wal_first_log_id: manifest.wal_first_log_id.clone(),
             artifacts: manifest
                 .artifacts
                 .iter()
@@ -223,4 +281,4 @@ pub fn validate_artifact_path(file: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -87,5 +87,6 @@ cluster_control_over_collections! {
     reconcile_cluster: ReconcileClusterRequest => ClusterPlan,
     get_cluster_plan: GetClusterPlanRequest => ClusterPlan,
     rollback_cluster: RollbackClusterRequest => ClusterPlan,
+    force_promote_replica: ForcePromoteReplicaRequest => ClusterPlan,
     plan_balance: PlanBalanceRequest => PlanBalanceResponse,
 }

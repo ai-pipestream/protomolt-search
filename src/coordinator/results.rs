@@ -32,27 +32,6 @@ impl HybridLegs {
     }
 }
 
-/// Build wire leg payloads, omitting `vector` or `(terms, dfs)` when that leg's
-/// weight is zero so shards skip the disabled leg's scan altogether.
-pub(super) fn leg_payloads(
-    vector: &[f32],
-    terms: &[String],
-    global: &CorpusStats,
-    legs: HybridLegs,
-) -> (Vec<f32>, Vec<String>, Vec<u32>) {
-    let vector = if legs.vector_weight == 0.0 {
-        Vec::new()
-    } else {
-        vector.to_vec()
-    };
-    let (terms, dfs) = if legs.bm25_weight == 0.0 {
-        (Vec::new(), Vec::new())
-    } else {
-        (terms.to_vec(), global.dfs.clone())
-    };
-    (vector, terms, dfs)
-}
-
 /// How the shards' providers answered a request's filter, summed over their
 /// terminal summaries; `None` when none reported a regime.
 pub(super) fn summed_filter_regimes(
@@ -70,6 +49,16 @@ pub(super) fn summed_filter_regimes(
 pub(super) fn summed_tail_enumerated_rows(summaries: &[StreamSearchSummary]) -> u64 {
     summaries.iter().fold(0u64, |acc, summary| {
         acc.saturating_add(summary.tail_enumerated_rows)
+    })
+}
+
+/// Sealed segments across the shards that answered, and those skipped.
+pub(super) fn summed_segments(summaries: &[StreamSearchSummary]) -> (u32, u32) {
+    summaries.iter().fold((0, 0), |(total, skipped), summary| {
+        (
+            u32::saturating_add(total, summary.segments_total),
+            u32::saturating_add(skipped, summary.segments_skipped),
+        )
     })
 }
 

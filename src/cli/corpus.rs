@@ -3,7 +3,9 @@
 use std::path::Path;
 
 use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
-use pipestream_search::config::{ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap};
+use pipestream_search::config::{
+    ClusteredTransportConfig, ClusteredTurboVecConfig, CollectionConfig, Config, ShardMap,
+};
 use pipestream_search::control_plane::ClusterControlService;
 use pipestream_search::coordinator::{shard_map_routes, CoordinatorServiceImpl};
 
@@ -89,17 +91,20 @@ fn base_coordinator(startup: &Startup<'_>, dataset: &CorpusSpec<'_>) -> Coordina
         .with_limits(pipestream_search::coordinator::FanoutLimits {
             shard_timeout: Duration::from_millis(u64::from(cfg.shard_timeout_ms)),
             query_timeout: Duration::from_millis(u64::from(cfg.query_timeout_ms)),
+            version_check_timeout: Duration::from_millis(cfg.version_check_timeout_ms.into()),
             hedge_delay: (cfg.hedge_delay_ms > 0)
                 .then(|| Duration::from_millis(cfg.hedge_delay_ms)),
         })
         .with_allow_partial_results(cfg.allow_partial_results)
         .with_replicas(dataset.replica_addrs.to_vec())
         .with_stream_search(cfg.stream_search)
+        .with_stream_hnsw(cfg.stream_hnsw)
         .with_bm25_stream(cfg.bm25_stream)
         .with_max_k(cfg.max_k)
         .with_signal_batch(cfg.signal_batch)
         .with_shard_pruning(cfg.shard_pruning)
         .with_max_rerank_bytes(cfg.max_rerank_bytes)
+        .with_result_memory(cfg.result_memory.clone())
         .with_topology_generation(dataset.shard_map.map_or(0, |map| map.generation))
         .with_collection(dataset.name);
     if let Some(tls) = &cfg.client_tls {
@@ -117,9 +122,9 @@ fn with_turbo(
     mut coordinator: CoordinatorServiceImpl,
 ) -> Result<CoordinatorServiceImpl, Box<dyn std::error::Error>> {
     if cfg.turbo_one_pass_query {
-        let analyzer = turbo_client::OnePassQueryBuilder::new().build()?;
         let nlp_spec = cfg.turbo_nlp_columns.clone().unwrap_or_default();
-        coordinator = coordinator.with_one_pass_query(analyzer, nlp_spec);
+        coordinator =
+            coordinator.with_one_pass_query(turbo_client::OnePassQueryBuilder::new, nlp_spec)?;
     }
     if let Some(ref ep) = cfg.turbo_rerank_endpoint {
         let remote_opts = pipestream_search::analyzer::RemoteCallOptions {
@@ -189,8 +194,8 @@ fn clustered_backend(
     cfg: &Config,
     clustered: &ClusteredTurboVecConfig,
 ) -> Result<ClusteredTurboVecBackend, Box<dyn std::error::Error>> {
-    Ok(match clustered {
-        ClusteredTurboVecConfig::InProcess {
+    Ok(match &clustered.transport {
+        ClusteredTransportConfig::InProcess {
             nodes,
             state,
             allow_ephemeral,
@@ -213,7 +218,7 @@ fn clustered_backend(
             };
             ClusteredTurboVecBackend::in_process(service)
         }
-        ClusteredTurboVecConfig::External { endpoint } => {
+        ClusteredTransportConfig::External { endpoint } => {
             ClusteredTurboVecBackend::external(endpoint, cfg.max_message_bytes)?
         }
     })
@@ -232,7 +237,9 @@ fn with_shard_map(
         .placement
         .clone()
         .map(|tree| (tree, routes.iter().map(|route| route.placement).collect()));
-    coordinator = coordinator.with_hot_topology_placed(ranges, placement)?;
+    coordinator = coordinator
+        .with_slot_offsets(routes.iter().map(|route| route.slot_offset).collect())?
+        .with_hot_topology_placed(ranges, placement)?;
     // The map's [[derived]] table is the index's declaration; the
     // coordinator routes and scopes with it for the life of the process.
     if !map.derived.is_empty() {
@@ -274,7 +281,12 @@ pub(super) async fn build_corpus(
             "a clustered TurboVec collection requires the embedding its vectors came from \
              (--vector-embedding-model, -dims, -similarity, -normalize); there is no default",
         )?;
-        coordinator = coordinator.with_clustered_turbovec(backend, field, embedding);
+        coordinator = coordinator.with_clustered_turbovec(
+            backend,
+            field,
+            embedding,
+            clustered.built_from.clone(),
+        );
     }
     if let Some(map) = dataset.shard_map {
         coordinator = with_shard_map(&dataset, map, coordinator)?;

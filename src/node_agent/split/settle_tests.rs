@@ -1,8 +1,10 @@
 //! Whose split a record on disk is: a shard can have the name of one that was
 //! split here before.
 
+use super::super::super::files::{is_absent, leave_mark};
+use super::super::super::moves::record_of_move;
 use super::super::super::state::{retired_marker, split_dir, write_retired_marker, REMOVED_DIR};
-use super::super::restore_split_fence;
+use super::super::restore_fences;
 use super::fence::assert_fenced;
 use super::open_row::add_document;
 use super::reopened::NOWHERE;
@@ -149,7 +151,7 @@ async fn a_source_stays_closed_only_under_a_plan_that_has_its_split() {
     let node = running.agent.served("s0").unwrap().node;
     for (name, change, closed) in plans {
         stopped_behind_the_fence(&running).await;
-        restore_split_fence(&dir.join("data"), "", "s0", &node);
+        restore_fences(&dir.join("data"), "", "s0", &node);
         let (action, mut plan) = planned("a", 1);
         plan.actions.push(action);
         change(&mut plan);
@@ -193,7 +195,7 @@ async fn a_split_that_has_ended_does_not_hold_off_the_next_one() {
     };
     ended.write(&split_dir).unwrap();
     let node = agent.served("s0").unwrap().node;
-    restore_split_fence(&dir.join("data"), "", "s0", &node);
+    restore_fences(&dir.join("data"), "", "s0", &node);
     assert_eq!(node.ingest_fence(), None);
     let started = opened(&agent, &next).await.unwrap();
     assert_eq!((started.state.action_id, started.state.built), (2, false));
@@ -261,9 +263,10 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     stopped_behind_the_fence(&running).await;
     let agent = &running.agent;
     let node = agent.served("s0").unwrap().node;
-    let primary = source(&dir.join("b")).await;
+    let here = agent.shard_addr("s0").unwrap();
+    let (_b, b_addr, _b_server) = copied(dir.join("b"), &here).await;
     let (_, mut plan) = planned("b", 1);
-    plan.replicas[0].addr.clone_from(&primary.addr);
+    plan.replicas[0].addr = b_addr;
     plan.replicas[0].generation = 1;
     plan.replicas.push(ShardReplicaState {
         node_id: "a".to_string(),
@@ -273,6 +276,9 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     });
     agent.settle_splits(&plan).await.unwrap();
     running.assert_source_is_closed("before the image").await;
+    // Nobody counts on the copy, so the image goes over it without a word from
+    // the plane. There is none here.
+    agent.update_placed("s0", |it| it.ready = false).unwrap();
     let copy = PlacementAction {
         shard_id: "s0".to_string(),
         source_node_id: "b".to_string(),
@@ -285,6 +291,16 @@ async fn a_new_image_takes_the_fence_of_the_old_one_away() {
     assert_eq!(agent.placed("s0").unwrap().source_generation, 1);
     agent.settle_splits(&plan).await.unwrap();
     assert_eq!(node.ingest_fence(), None);
+    for copy in &mut plan.replicas {
+        let is_here = copy.node_id == "a";
+        copy.role = match is_here {
+            true => ShardReplicaRole::Primary as i32,
+            false => ShardReplicaRole::Replica as i32,
+        };
+    }
+    // The copy reports before it leads, to a plane that answers now.
+    crate::node_agent::takeover_report_tests::with_a_plane(agent);
+    agent.settle_moves(&plan).await.unwrap();
     running.write_to_source().await.unwrap();
     running.stop().await;
     std::fs::remove_dir_all(&dir).unwrap();
@@ -316,7 +332,8 @@ async fn a_marker_ends_the_record_of_its_own_split() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A node that stops while it removes placed shards goes on at its next start.
+/// A node that stops while it removes placed shards goes on at its next start,
+/// and no split or move of theirs is left.
 /// One record that it cannot read holds off none of the others.
 #[tokio::test]
 async fn a_start_ends_the_splits_of_the_shards_that_were_being_removed() {
@@ -325,7 +342,9 @@ async fn a_start_ends_the_splits_of_the_shards_that_were_being_removed() {
     let root = agent.root().unwrap();
     let state = SplitState::load(&agent.split_dir("s0").unwrap()).unwrap();
     let state = state.unwrap();
+    let mark = |id: &str| record_of_move(&dir.join("data"), "", id).unwrap();
     for id in ["gone", "here-again", "unread"] {
+        leave_mark(&mark(id)).unwrap();
         let record = SplitState {
             shard_id: id.to_string(),
             ..state.clone()
@@ -342,6 +361,7 @@ async fn a_start_ends_the_splits_of_the_shards_that_were_being_removed() {
     };
     agent.open_placed().await.unwrap();
     assert_eq!((is_over("gone"), is_over("here-again")), (true, false));
+    assert!(is_absent(&mark("gone")) && mark("here-again").is_file());
     assert!(root.join(REMOVED_DIR).exists(), "one could not be ended");
     std::fs::remove_file(&unread).unwrap();
     agent.open_placed().await.unwrap();
@@ -380,7 +400,7 @@ async fn a_retired_shard_takes_no_rest_of_a_row() {
     let marker = retired_marker(&data, "", "s0").unwrap();
     write_retired_marker(&marker, "split by action 7\n").unwrap();
     let node = running.agent.served("s0").unwrap().node;
-    restore_split_fence(&data, "", "s0", &node);
+    restore_fences(&data, "", "s0", &node);
     assert_fenced(running.write_to_source().await, "the vector");
     running.stop().await;
     std::fs::remove_dir_all(&dir).unwrap();

@@ -4,6 +4,7 @@ use tonic::Status;
 
 use crate::pb::{Bm25QueryRequest, Bm25QueryResponse, TermStatsRequest, TermStatsResponse};
 
+use super::merge_dictionary::merge_prefix_matches;
 use super::merge_util::{by_score_then_id, join_flags, merge_known, or_flags, or_into};
 
 /// Sum the children's statistics shares into the parent's view of one
@@ -31,6 +32,7 @@ pub fn merge_term_stats(
     for (shard, child) in children.iter().enumerate() {
         scope.validate_response(child)?;
         crate::visibility::validate_stats_mode(request.version_only, child)?;
+        crate::visibility::validate_prefix_matches(request.prefixes.len(), child)?;
         or_into(
             &mut visibility_columns_known,
             &child.visibility_columns_known,
@@ -53,6 +55,14 @@ pub fn merge_term_stats(
             add_field_share(&request.fields[fi], field, share, shard)?;
         }
     }
+    let prefixes = request.prefixes.iter().enumerate();
+    acc.prefix_matches = prefixes
+        .map(|(at, lookup)| {
+            let found = children.iter().map(|child| &child.prefix_matches[at]);
+            let found = found.map(|it| (it.known, it.count, &it.terms[..]));
+            merge_prefix_matches(lookup.cap, found)
+        })
+        .collect();
     acc.visibility_fingerprint = scope.fingerprint().to_vec();
     acc.visibility_columns_known = visibility_columns_known;
     Ok(acc)
@@ -80,6 +90,12 @@ fn empty_term_stats(request: &TermStatsRequest) -> TermStatsResponse {
         stats_incarnation: Vec::new(),
         visibility_fingerprint: Vec::new(),
         visibility_columns_known: Vec::new(),
+        // A relay's rows are its children's, which hold versions of their
+        // own: its callers score under the statistics claim.
+        rows: None,
+        prefix_matches: Vec::new(),
+        coverage: None,
+        issues: Vec::new(),
     }
 }
 
@@ -195,15 +211,24 @@ fn add_field_share(
     Ok(())
 }
 
-/// The two request shapes this level does not merge: column statistics
-/// fold floating-point partials in an order the root pins, and an exact
-/// cardinality is a union of values, not a sum. Both are refused by name
-/// rather than answered with a different reduction.
-pub(super) fn refuse_bm25_aggregates(
-    route: &str,
-    stats_fields: &[String],
-    cardinality_fields: &[String],
-) -> Result<(), Status> {
+/// A version of the rows is one child's: this level names none.
+pub(super) fn refuse_as_of(route: &str, as_of: Option<&crate::pb::RowsAsOf>) -> Result<(), Status> {
+    as_of.map_or(Ok(()), |_| {
+        Err(Status::unimplemented(format!(
+            "relay: {route} with as_of is not served through a relay; each child holds a \
+             version of its own rows, and this level names none"
+        )))
+    })
+}
+
+/// The request shapes this level does not merge: column statistics fold
+/// floating-point partials in an order the root pins, an exact cardinality
+/// is a union of values, not a sum, and a version of the rows is one
+/// child's. Each is refused by name rather than answered with a different
+/// reduction.
+pub(super) fn refuse_unmerged_bm25(route: &str, req: &Bm25QueryRequest) -> Result<(), Status> {
+    let (stats_fields, cardinality_fields) = (&req.stats_fields, &req.cardinality_fields);
+    refuse_as_of(route, req.as_of.as_ref())?;
     if !stats_fields.is_empty() {
         return Err(Status::unimplemented(format!(
             "relay: {route} with stats_fields {stats_fields:?} is not served through a relay; \
@@ -362,6 +387,7 @@ pub fn merge_bm25_responses(
     let mut hits = Vec::new();
     let mut facet_shares = Vec::new();
     let mut known = Bm25Known::default();
+    let heeded = !req.left_out.is_empty() && shares.iter().all(|share| share.left_out_heeded);
     let mut projection_types = vec![crate::pb::ScalarValueType::Unspecified; req.projections.len()];
     for (shard, share) in shares.into_iter().enumerate() {
         known.add(shard, &share)?;
@@ -407,5 +433,8 @@ pub fn merge_bm25_responses(
         projection_types: projection_types.into_iter().map(|ty| ty as i32).collect(),
         segments_total: known.segments_total,
         segments_skipped: known.segments_skipped,
+        coverage: None,
+        issues: Vec::new(),
+        left_out_heeded: heeded,
     })
 }

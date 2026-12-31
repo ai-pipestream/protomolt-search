@@ -4,9 +4,11 @@
 use super::*;
 use crate::tap::Tap;
 use common::{fit_calibration, unit_vectors};
+use pipestream_search::analyzer::RemoteClient;
 use pipestream_search::analyzer::{body_spec, TURBO_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::mock_analysis::MockAnalysis;
+use pipestream_search::harness::TEST_MODEL;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
 use pipestream_search::pb::search_service_server::SearchService;
@@ -20,7 +22,7 @@ use pipestream_search::turbo_bridge::rerank::{
 use tonic::{Code, Request, Status};
 use turbo_client::proto::result::analysis_service_server::AnalysisServiceServer;
 use turbo_client::proto::result::RerankAndHighlightRequest;
-use turbo_client::{RemoteClient, RemoteEndpointConfig, RemotePriority};
+use turbo_client::{RemoteEndpointConfig, RemotePriority};
 
 const DIM: usize = 32;
 pub(crate) const QUERY_TEXT: &str = "constitutional appellate jurisdiction";
@@ -91,6 +93,7 @@ impl Fixture {
             link.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
                 vectors[span.start * DIM..span.end * DIM].to_vec(),
                 DIM as u32,
+                TEST_MODEL,
             )]))
             .await
             .unwrap_or_else(|e| panic!("shard {shard} vectors: {e}"));
@@ -155,7 +158,7 @@ impl Fixture {
                     id: "vec".into(),
                     query: Some(search_query::Query::Dense(DenseQuery {
                         field: "vector".into(),
-                        embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+                        embedding_model: TEST_MODEL.into(),
                         vector: self.vectors[row * DIM..(row + 1) * DIM].to_vec(),
                         execution_mode: pipestream_search::pb::DenseExecutionMode::Exhaustive
                             as i32,

@@ -3,8 +3,10 @@
 use tonic::{Request, Response, Status};
 
 use crate::metrics::Route;
+use crate::pb::QueryStage;
 
-use super::fanout::{fan_out, fan_out_claimed, in_caller_order, read_metadata, Opened};
+use super::fanout::{fan_out, fan_out_claimed, in_caller_order, read_metadata};
+use super::first_reads::{ask_children, tell_parent, Terms};
 use super::merge_browse::merge_browse_pages;
 use super::merge_util::{add_count, route_ids};
 use super::merge_values::merge_aggregate_shares;
@@ -22,22 +24,6 @@ macro_rules! set_claim {
 pub(super) use set_claim;
 
 impl RelayService {
-    /// The relay's receipt over the children's, under the parent's claim.
-    pub(super) fn opened_receipt<R: crate::visibility::ScopedReadResponse>(
-        &self,
-        opened: &Opened,
-        visibility: Option<&crate::pb::DocumentVisibility>,
-        shares: &[R],
-    ) -> Result<crate::pb::VectorReadReceipt, Status> {
-        self.read_receipt(
-            &opened.pinned,
-            opened.children.clone(),
-            visibility,
-            Some(&opened.claims),
-            shares,
-        )
-    }
-
     pub(super) async fn handle_get_documents(
         &self,
         request: Request<crate::pb::GetDocumentsRequest>,
@@ -45,6 +31,7 @@ impl RelayService {
         crate::metrics::timed(Route::GetDocuments, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("GetDocuments", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "GetDocuments",
                 req.visibility.as_ref(),
@@ -54,7 +41,9 @@ impl RelayService {
             let ranges = self
                 .ranges_of(&opened.frozen, &opened.children, timeout)
                 .await?;
-            let slot_offset = ranges.first().map_or(0, |&(offset, _)| offset);
+            // The children may be listed in any order.
+            let slot_offset = ranges.iter().map(|&(offset, _)| offset).min();
+            let slot_offset = slot_offset.unwrap_or(0);
             let mut document_slots = 0u64;
             for (shard, &(_, span)) in ranges.iter().enumerate() {
                 add_count(&mut document_slots, span, shard, "document slot")?;
@@ -68,6 +57,7 @@ impl RelayService {
                         visibility: req.visibility.clone(),
                         expected_stats_epoch: claim.epoch,
                         expected_stats_incarnation: claim.incarnation(),
+                        as_of: None,
                     })
                 })
                 .collect();
@@ -108,30 +98,27 @@ impl RelayService {
         crate::metrics::timed(Route::ResolveParents, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let opened = self.open_children(
+            super::merge_lexical::refuse_as_of("ResolveParents", req.as_of.as_ref())?;
+            let opened = self.open_children_without(
                 "ResolveParents",
                 req.visibility.as_ref(),
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
-            // Ids routed by slot range; every child answers, an empty
-            // list included, since the receipt needs every child.
-            let ranges = self
-                .ranges_of(&opened.frozen, &opened.children, timeout)
-                .await?;
-            let requests = route_ids(&ranges, &req.doc_ids)?
-                .into_iter()
-                .zip(&opened.claims)
-                .map(|(doc_ids, claim)| {
-                    Some(crate::pb::ResolveParentsRequest {
-                        doc_ids,
-                        visibility: req.visibility.clone(),
-                        expected_stats_epoch: claim.epoch,
-                        expected_stats_incarnation: claim.incarnation(),
-                        fields: req.fields.clone(),
-                    })
-                })
-                .collect();
+            // Ids routed by slot range; every child asked answers, an empty
+            // list included, since the receipt needs each one's version.
+            let by_child = self.route_opened(&opened, &req.doc_ids, timeout).await?;
+            let requests = opened.requests(by_child, |doc_ids, claim| {
+                crate::pb::ResolveParentsRequest {
+                    doc_ids,
+                    visibility: req.visibility.clone(),
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    fields: req.fields.clone(),
+                    left_out: req.left_out.clone(),
+                    as_of: None,
+                }
+            });
             let shares = fan_out(
                 &opened.frozen,
                 &opened.children,
@@ -175,6 +162,7 @@ impl RelayService {
         crate::metrics::timed(Route::AggregateShard, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("AggregateShard", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "AggregateShard",
                 req.visibility.as_ref(),
@@ -218,6 +206,7 @@ impl RelayService {
         crate::metrics::timed(Route::QuantileCounts, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
+            super::merge_lexical::refuse_as_of("QuantileCounts", req.as_of.as_ref())?;
             let opened = self.open_children(
                 "QuantileCounts",
                 req.visibility.as_ref(),
@@ -228,9 +217,9 @@ impl RelayService {
             // per child as the plan route translates it.
             let plan_claims = match req.boolean.as_ref() {
                 Some(plan) => Some(self.child_claims(
-                    plan.expected_stats_epoch,
-                    &plan.expected_stats_incarnation,
-                    opened.children.len(),
+                    (plan.expected_stats_epoch, &plan.expected_stats_incarnation),
+                    &opened.children,
+                    &[],
                 )?),
                 None => None,
             };
@@ -288,25 +277,48 @@ impl RelayService {
             for sort in &req.sort {
                 crate::sortkeys::target_field(&sort.column)?;
             }
-            let opened = self.open_children(
+            super::merge_lexical::refuse_as_of("BrowseShard", req.as_of.as_ref())?;
+            let mut opened = self.open_children_without(
                 "BrowseShard",
                 req.visibility.as_ref(),
-                req.expected_stats_epoch,
-                &req.expected_stats_incarnation,
+                (req.expected_stats_epoch, &req.expected_stats_incarnation),
+                &req.left_out,
             )?;
+            let terms = Terms {
+                // A child that is lost here keeps the version the parent holds of it.
+                allow_partial: req.allow_partial_results && req.expected_stats_epoch != 0,
+                caller_timeout_ms: req.caller_timeout_ms,
+                timeout,
+                left_out: &req.left_out,
+            };
+            let relaying = terms.applied_to(opened.frozen.clone());
             // The boundary is a row's keys and id, which each child
             // applies to its rows as sent.
-            let shares: Vec<crate::pb::BrowseShardResponse> = fan_out_claimed(
-                &opened,
-                &req,
-                set_claim!(),
-                timeout,
+            let requests = opened.requests(std::iter::repeat(()), |(), claim| {
+                crate::pb::BrowseShardRequest {
+                    expected_stats_epoch: claim.epoch,
+                    expected_stats_incarnation: claim.incarnation(),
+                    allow_partial_results: terms.allow_partial,
+                    caller_timeout_ms: Some(relaying.fanout_timeout_ms()),
+                    ..req.clone()
+                }
+            });
+            let answered = ask_children(
+                &relaying,
+                requests,
                 "browse",
+                QueryStage::Browse,
                 |mut link, request| async move { link.browse_shard(request).await },
             )
             .await?;
+            opened.left_out.fill(true);
+            for (child, _) in &answered {
+                opened.left_out[*child] = false;
+            }
+            let shares = super::fanout::shares_only(answered);
             let mut merged = merge_browse_pages(&req, &shares)?;
             let receipt = self.opened_receipt(&opened, req.visibility.as_ref(), &shares)?;
+            tell_parent(&relaying, &mut merged, terms.allow_partial)?;
             merged.stats_epoch = receipt.stats_epoch;
             merged.stats_incarnation = receipt.stats_incarnation;
             merged.visibility_fingerprint = receipt.visibility_fingerprint;

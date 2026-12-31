@@ -6,6 +6,15 @@ mod term_stats;
 use crate::fusion::{LegBudget, LegCut};
 use crate::node::*;
 
+/// `answer` to a request that named nodes to leave out, or `named_any` none: this
+/// node has no other rows than its own.
+fn heeding(named_any: bool, answer: Bm25QueryResponse) -> Response<Bm25QueryResponse> {
+    Response::new(Bm25QueryResponse {
+        left_out_heeded: named_any,
+        ..answer
+    })
+}
+
 impl NodeServiceImpl {
     pub(super) async fn handle_expand_term_prefix(
         &self,
@@ -20,6 +29,7 @@ impl NodeServiceImpl {
                     &req.prefix,
                     req.cap as usize,
                     req.visibility.as_ref(),
+                    req.as_of.as_ref(),
                 )
             })
             .await
@@ -50,7 +60,7 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
-                service.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref())
+                service.scan_dictionary(&req.field, &req.prefix, cap, req.visibility.as_ref(), None)
             })
             .await
             .map_err(|e| Status::internal(format!("suggest terms task failed: {e}")))?
@@ -66,10 +76,11 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::Bm25Query, request, |request| async move {
             let service = self.clone();
             let req = request.into_inner();
+            let named_any = !req.left_out.is_empty();
             tokio::task::spawn_blocking(move || service.run_bm25_query(req))
                 .await
                 .map_err(|e| Status::internal(format!("bm25 query task failed: {e}")))?
-                .map(Response::new)
+                .map(|answer| heeding(named_any, answer))
         })
         .await
     }
@@ -81,12 +92,14 @@ impl NodeServiceImpl {
         crate::metrics::timed(Route::Bm25PhraseQuery, request, |request| async move {
             let service = self.clone();
             let req = request.into_inner();
+            let query = req.query.as_ref();
+            let named_any = query.is_some_and(|query| !query.left_out.is_empty());
             tokio::task::spawn_blocking(move || service.run_bm25_phrase_query(req))
                 .await
                 .map_err(|error| {
                     Status::internal(format!("bm25 phrase query task failed: {error}"))
                 })?
-                .map(Response::new)
+                .map(|answer| heeding(named_any, answer))
         })
         .await
     }
@@ -137,9 +150,11 @@ impl NodeServiceImpl {
             }
             let service = self.clone();
             tokio::task::spawn_blocking(move || {
-                let mut legs = service.compute_legs(LegCompute {
+                let legs = service.compute_legs(LegCompute {
                     vector: &req.vector,
                     terms: &req.terms,
+                    bm25_field: &req.bm25_field,
+                    phrase: req.phrase.as_ref(),
                     analysis_fingerprint: req.analysis_fingerprint,
                     global_doc_count: req.global_doc_count,
                     global_total_doc_length: req.global_total_doc_length,
@@ -153,7 +168,7 @@ impl NodeServiceImpl {
                         regions: geo_regions,
                         tree: req.filter.as_ref(),
                     },
-                    vector_read: VectorRead::of_legs(&req),
+                    vector_read: VectorRead::of_legs(&req, service.config.slot_offset),
                     include_rerank_candidate: req.include_rerank_candidate,
                     max_answer_bytes: LegBudget::MESSAGE,
                     vector_controls: VectorLegControls {
@@ -168,30 +183,7 @@ impl NodeServiceImpl {
                         floor_clamp_min: req.floor_clamp_min,
                     },
                 })?;
-                Ok(ShardLegsResponse {
-                    vector_hits: legs
-                        .vector
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
-                        })
-                        .collect(),
-                    bm25_hits: legs
-                        .bm25
-                        .into_iter()
-                        .map(|(doc_id, score)| RawLegHit {
-                            doc_id,
-                            score: score as f32,
-                            rerank_candidate: legs.rerank_candidates.remove(&doc_id),
-                        })
-                        .collect(),
-                    geo_columns_known: legs.geo_columns_known,
-                    filter_columns_known: legs.filter_columns_known,
-                    read_receipt: legs.read_receipt,
-                    vector_scan: legs.vector_scan,
-                })
+                Ok(legs_response(legs))
             })
             .await
             .map_err(|e| Status::internal(format!("shard legs task failed: {e}")))?
@@ -212,5 +204,35 @@ impl NodeServiceImpl {
                 .map(Response::new)
         })
         .await
+    }
+}
+
+/// The two ranked legs as they go out, each row with its rerank candidate
+/// when the request asked for them.
+fn legs_response(mut legs: LegResults) -> ShardLegsResponse {
+    ShardLegsResponse {
+        vector_hits: legs
+            .vector
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.get(&doc_id).cloned(),
+            })
+            .collect(),
+        bm25_hits: legs
+            .bm25
+            .into_iter()
+            .map(|(doc_id, score)| RawLegHit {
+                doc_id,
+                score: score as f32,
+                rerank_candidate: legs.rerank_candidates.remove(&doc_id),
+            })
+            .collect(),
+        geo_columns_known: legs.geo_columns_known,
+        filter_columns_known: legs.filter_columns_known,
+        read_receipt: legs.read_receipt,
+        vector_scan: legs.vector_scan,
+        data_version: legs.data_version,
     }
 }

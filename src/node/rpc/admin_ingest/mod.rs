@@ -4,6 +4,10 @@ mod documents;
 mod snapshot;
 mod wal_feed;
 
+#[cfg(feature = "net")]
+pub(crate) use snapshot::StagedImage;
+
+use crate::node::write_memory::InFlight;
 use crate::node::*;
 
 /// Whether the exact-vector sidecar covers every row the shard serves.
@@ -20,6 +24,27 @@ fn exact_vectors_available(guard: &ShardState) -> bool {
 }
 
 impl NodeServiceImpl {
+    /// Wait for room for `batch` and count it until the returned value
+    /// drops. Vectors for documents the tail already holds always get in:
+    /// until they arrive those documents cannot be written out.
+    async fn vector_room(&self, batch: &AddVectorsRequest) -> Result<InFlight, Status> {
+        let awaited = {
+            let guard = read_shard(&self.state);
+            let vectors = guard.index.as_ref().map_or(0, |i| i.len() as u64);
+            guard
+                .bm25
+                .as_ref()
+                .is_some_and(|shard| u64::from(shard.next_doc_id()) > vectors)
+        };
+        if !awaited {
+            self.write_room().await?;
+        }
+        Ok(self
+            .config
+            .write_memory
+            .receive(prost::Message::encoded_len(batch) as u64))
+    }
+
     pub(super) async fn handle_compact_shard(
         &self,
         request: Request<crate::pb::CompactShardRequest>,
@@ -40,47 +65,29 @@ impl NodeServiceImpl {
         _request: Request<HealthRequest>,
     ) -> Result<Response<HealthResponse>, Status> {
         let guard = read_shard(&self.state);
-        let (num_vectors, dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
-            match guard.index.as_ref() {
-                Some(index) => {
-                    let descriptor = index.descriptor();
-                    (
-                        index.len() as u64,
-                        index.dim_opt().unwrap_or(0) as u32,
-                        index.bits_per_dimension().unwrap_or(self.config.bit_width) as u32,
-                        descriptor.backend_kind,
-                        descriptor.scoring_fingerprint,
-                        format!("{:?}", descriptor.quality_contract).to_ascii_lowercase(),
-                    )
-                }
-                None => (
-                    0,
-                    0,
-                    self.config.bit_width as u32,
-                    self.config.vector_backend.clone(),
-                    String::new(),
-                    String::new(),
-                ),
-            };
+        let (num_vectors, document_slots) = guard.vector_and_document_slots();
+        let (dim, bit_width, vector_backend, scoring_fingerprint, quality_contract) =
+            self.vector_shape(&guard);
         let bm25_docs = guard.bm25.as_ref().map_or(0, Bm25Shard::doc_count);
-        let document_slots = guard
-            .bm25
-            .as_ref()
-            .map_or(0, |shard| u64::from(shard.next_doc_id()));
         let exact_vector_rows = guard.exact_vectors.as_ref().map_or(0, |s| s.len() as u64);
         let exact_vectors_available = exact_vectors_available(&guard);
         let exact_vectors_mmap = guard
             .exact_vectors
             .as_ref()
             .is_some_and(ExactVectorStore::is_mapped);
-        let physical_docs = physical_rows(&guard);
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
-        let (wal_generation, wal_high_watermark, wal_clocked) =
-            guard.wal.as_ref().map_or((0, 0, false), |wal| {
-                (wal.generation(), wal.high_watermark(), true)
-            });
+        let physical_docs = guard.rows_with_the_log();
+        let deleted_docs = guard.deleted_with_the_log();
+        let wal = guard.wal.as_ref();
         let vector_embedding = guard.stated_embedding()?;
+        let sealed_rows = super::backend_rows::sealed_rows(&guard, self.config.slot_offset)?;
+        // While rows are on their way back from the log, a part that seems to
+        // be missing can be the next one to come back.
+        let open_rows = match guard.rows_in_the_log() {
+            Some(_) => None,
+            None => guard.open_rows(self.config.slot_offset),
+        };
         Ok(Response::new(HealthResponse {
+            sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,
             document_contract_version: crate::document_contract::VERSION,
@@ -102,11 +109,47 @@ impl NodeServiceImpl {
             live_docs: physical_docs - deleted_docs,
             deleted_docs,
             live_revision: guard.live_docs.revision(),
-            wal_generation,
-            wal_high_watermark,
-            wal_clocked,
+            wal_generation: wal.map_or(0, |wal| wal.generation()),
+            wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
+            wal_clocked: wal.is_some(),
+            wal_log_id: wal.map_or_else(String::new, |wal| wal.log_id().to_string()),
+            wal_made_from: wal.and_then(|wal| wal.made_from()).map(Into::into),
+            wal_earlier_logs: wal.map_or_else(Vec::new, earlier_logs),
+            wal_took_in: wal.map_or_else(Vec::new, |wal| {
+                wal.took_in().into_iter().map(Into::into).collect()
+            }),
+            wal_first_log_id: wal.map_or_else(String::new, |wal| wal.first_log_id().to_string()),
             document_slots,
+            shard: Some(self.shard_identity()),
+            open_rows,
+            plan_refused: self.plan_refused().unwrap_or_default(),
+            follow_turn: self.follow_turn().unwrap_or(0),
         }))
+    }
+
+    /// The vector shape health states: dimension, bits per dimension, backend
+    /// kind, scoring fingerprint and quality contract, or the configured
+    /// backend and bit width while the shard has no index.
+    fn vector_shape(&self, guard: &ShardState) -> (u32, u32, String, String, String) {
+        match guard.index.as_ref() {
+            Some(index) => {
+                let descriptor = index.descriptor();
+                (
+                    index.dim_opt().unwrap_or(0) as u32,
+                    index.bits_per_dimension().unwrap_or(self.config.bit_width) as u32,
+                    descriptor.backend_kind,
+                    descriptor.scoring_fingerprint,
+                    format!("{:?}", descriptor.quality_contract).to_ascii_lowercase(),
+                )
+            }
+            None => (
+                0,
+                self.config.bit_width as u32,
+                self.config.vector_backend.clone(),
+                String::new(),
+                String::new(),
+            ),
+        }
     }
 
     pub(super) async fn handle_get_vector_backend(
@@ -114,8 +157,7 @@ impl NodeServiceImpl {
         _request: Request<GetVectorBackendRequest>,
     ) -> Result<Response<GetVectorBackendResponse>, Status> {
         let guard = read_shard(&self.state);
-        let physical_docs = physical_rows(&guard);
-        let deleted_docs = guard.live_docs.deleted_count().min(physical_docs);
+        let deleted_docs = guard.deleted_with_the_log();
         let (wal_generation, wal_high_watermark) = guard
             .wal
             .as_ref()
@@ -133,9 +175,14 @@ impl NodeServiceImpl {
                 wal_generation,
                 wal_high_watermark,
                 stats_epoch,
+                read_epoch: stats_epoch,
+                read_incarnation: stats_incarnation.clone(),
                 stats_incarnation,
                 leaf_shards: 1,
                 vector_embedding,
+                shard: Some(self.shard_identity()),
+                coverage: None,
+                issues: Vec::new(),
             }));
         };
         let config = index
@@ -144,15 +191,20 @@ impl NodeServiceImpl {
         Ok(Response::new(GetVectorBackendResponse {
             descriptor: Some(wire_backend_descriptor(index)),
             config: Some(wire_backend_config(&config)),
-            num_vectors: index.len() as u64,
+            num_vectors: guard.vector_and_document_slots().0,
             host: Some(crate::dense_policy::local_host_profile()),
             deleted_docs,
             wal_generation,
             wal_high_watermark,
             stats_epoch,
+            read_epoch: stats_epoch,
+            read_incarnation: stats_incarnation.clone(),
             stats_incarnation,
             leaf_shards: 1,
             vector_embedding,
+            shard: Some(self.shard_identity()),
+            coverage: None,
+            issues: Vec::new(),
         }))
     }
 
@@ -183,13 +235,21 @@ impl NodeServiceImpl {
             let mut inbound = request.into_inner();
             let mut added = 0u64;
             let mut first_id = 0u64;
-            while let Some(batch) = inbound.message().await? {
+            while let Some(mut batch) = inbound.message().await? {
+                if !batch.vectors.is_empty() {
+                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                }
+                batch.embedding_model.clear();
                 let service = self.clone();
                 let key = keys.next_row("vector")?;
+                let _in_flight = self.vector_room(&batch).await?;
                 let mutation = self.mutation_gate.clone().read_owned().await;
                 let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
                     let _mutation = mutation;
-                    service.apply_batch(batch, key)
+                    let applied = service.apply_batch(batch, key)?;
+                    let memory = &service.config.write_memory;
+                    memory.vectors_landed(&service.sealer);
+                    Ok::<_, Status>(applied)
                 })
                 .await
                 .map_err(|e| Status::internal(format!("add task failed: {e}")))??;
@@ -220,8 +280,11 @@ impl NodeServiceImpl {
 
     pub(super) async fn handle_flush(
         &self,
-        _request: Request<FlushRequest>,
+        request: Request<FlushRequest>,
     ) -> Result<Response<FlushResponse>, Status> {
+        // A catch-up flushes before it moves its cursor: one of a turn that
+        // has ended learns so here.
+        self.check_replay_turn(self.brought_by(&request, Brings::Other))?;
         let service = self.clone();
         let mutation = self.mutation_gate.clone().read_owned().await;
         let resp = tokio::task::spawn_blocking(move || {
@@ -275,4 +338,15 @@ impl NodeServiceImpl {
         }
         Ok(Response::new(resp))
     }
+}
+
+/// The identities the log `wal` wrote under before its restarts, as health
+/// and the WAL feed state them.
+pub(super) fn earlier_logs(wal: &crate::wal::WalWriter) -> Vec<crate::pb::LogEnd> {
+    (wal.earlier().iter())
+        .map(|it| crate::pb::LogEnd {
+            log_id: it.log_id.clone(),
+            end_clock: it.end_clock,
+        })
+        .collect()
 }

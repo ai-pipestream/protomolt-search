@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
-use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Error as TransportError, Server};
 
 use crate::coordinator::CoordinatorServiceImpl;
@@ -262,11 +261,13 @@ pub fn write_shards(
 /// Without this, small gRPC writes (a shard's FloorUpdates, small Done
 /// messages) can stall ~40ms on the Nagle/delayed-ACK interaction, which
 /// dominates query latency on loopback and hurts on real networks too.
+/// Once the stream is dropped, the port is free.
 pub fn nodelay_incoming(
     listener: TcpListener,
 ) -> impl tokio_stream::Stream<Item = std::io::Result<tokio::net::TcpStream>> {
     use tokio_stream::StreamExt;
-    TcpListenerStream::new(listener).map(|accepted| {
+    let listener = crate::listener::OwnedListener::from(listener);
+    listener.incoming().map(|accepted| {
         accepted.inspect(|stream| {
             let _ = stream.set_nodelay(true);
         })
@@ -302,9 +303,7 @@ pub async fn start_opened_node(
     node.spawn_floor_listener(addr);
     let diagnostics = node.diagnostics_server(MAX_MESSAGE_BYTES);
     let handle = tokio::spawn(
-        Server::builder()
-            .initial_stream_window_size(crate::H2_STREAM_WINDOW)
-            .initial_connection_window_size(crate::H2_CONN_WINDOW)
+        crate::http2::serving(Server::builder(), Default::default())
             .add_service(NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES))
             .add_service(diagnostics)
             .serve_with_incoming(nodelay_incoming(listener)),
@@ -346,14 +345,40 @@ pub async fn serve_node(node: NodeServiceImpl) -> (String, JoinHandle<Result<(),
     node.spawn_floor_listener(addr);
     let diagnostics = node.diagnostics_server(MAX_MESSAGE_BYTES);
     let handle = tokio::spawn(
-        Server::builder()
-            .initial_stream_window_size(crate::H2_STREAM_WINDOW)
-            .initial_connection_window_size(crate::H2_CONN_WINDOW)
+        crate::http2::serving(Server::builder(), Default::default())
             .add_service(NodeServiceImpl::into_server(node, MAX_MESSAGE_BYTES))
             .add_service(diagnostics)
             .serve_with_incoming(nodelay_incoming(listener)),
     );
     (format!("http://{addr}"), handle)
+}
+
+/// Flush the shards behind `links` and state the rows they then hold
+/// sealed, as the settings of a clustered vector backend built from them do.
+/// Panics on a shard that seals none, one without an index path for example.
+pub async fn sealed_backend_rows(links: Vec<crate::link::NodeLink>) -> crate::pb::BackendRows {
+    let mut shards = Vec::with_capacity(links.len());
+    for mut link in links {
+        link.flush(crate::pb::FlushRequest {}).await.expect("flush");
+        let health = link.health(crate::pb::HealthRequest {}).await;
+        let health = health.expect("health").into_inner();
+        shards.push(health.sealed_rows.expect("the shard sealed rows"));
+    }
+    crate::pb::BackendRows { shards }
+}
+
+/// [`sealed_backend_rows`] of the nodes that serve at `addrs`.
+pub async fn sealed_backend_rows_at(addrs: &[String]) -> crate::pb::BackendRows {
+    let mut links = Vec::with_capacity(addrs.len());
+    for addr in addrs {
+        let endpoint = tonic::transport::Endpoint::from_shared(addr.clone()).expect("address");
+        let limit = crate::http2::Keepalive::default().timeout;
+        let channel = crate::http2::dialed(endpoint, limit)
+            .await
+            .expect("connect");
+        links.push(crate::link::NodeLink::remote(channel));
+    }
+    sealed_backend_rows(links).await
 }
 
 /// Start a relay coordinator over
@@ -385,9 +410,7 @@ pub async fn start_relay_over(
     let relay = crate::relay::RelayService::new(std::sync::Arc::new(coordinator));
     relay.spawn_floor_listener(addr);
     let handle = tokio::spawn(
-        Server::builder()
-            .initial_stream_window_size(crate::H2_STREAM_WINDOW)
-            .initial_connection_window_size(crate::H2_CONN_WINDOW)
+        crate::http2::serving(Server::builder(), Default::default())
             .add_service(relay.clone().into_server(MAX_MESSAGE_BYTES))
             .add_service(relay.diagnostics_server(MAX_MESSAGE_BYTES))
             .serve_with_incoming(nodelay_incoming(listener)),
@@ -402,9 +425,7 @@ pub async fn start_coordinator(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr: SocketAddr = listener.local_addr().unwrap();
     let handle = tokio::spawn(
-        Server::builder()
-            .initial_stream_window_size(crate::H2_STREAM_WINDOW)
-            .initial_connection_window_size(crate::H2_CONN_WINDOW)
+        crate::http2::serving(Server::builder(), Default::default())
             .add_service(CoordinatorServiceImpl::into_server(
                 CoordinatorServiceImpl::new(node_addrs),
                 MAX_MESSAGE_BYTES,
@@ -473,3 +494,8 @@ pub mod fake_ann;
 /// A provider wrapper that holds a streaming scan until the stream delivers
 /// the event a test is about.
 pub mod staged_scan;
+
+#[cfg(all(test, target_os = "linux"))]
+mod incoming_tests;
+mod replica_ports;
+pub use replica_ports::replica_listen;

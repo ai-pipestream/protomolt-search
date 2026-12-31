@@ -2,9 +2,12 @@
 
 use super::*;
 use common::faulty_node::serve_faulty_in_process;
-use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
+use common::in_process_node::serve_in_process;
+pub(crate) use pipestream_search::analyzer::TURBO_ANALYSIS_BACKEND;
+use pipestream_search::clustered_turbovec::ClusteredTurboVecBackend;
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::NodeServiceImpl;
+use pipestream_search::MAX_MESSAGE_BYTES;
 
 pub(crate) const DIM: usize = 64;
 pub(crate) const SHARD_DOCS: usize = 4;
@@ -75,7 +78,7 @@ pub(crate) fn fleet_corpus() -> Vec<f32> {
     unit_vectors(N_DOCS, DIM, 0xC0FE_0001)
 }
 
-fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
+pub(crate) fn fleet_document(id: usize, identities: bool) -> AddDocumentsRequest {
     let text = if id.is_multiple_of(2) {
         format!("zebra document {id}")
     } else {
@@ -153,6 +156,7 @@ pub(crate) struct FaultyFleet {
     pub(crate) qvec: Vec<f32>,
     links: [NodeLink; 3],
     _handles: [ShardGuard; 3],
+    _dir: dir::TestDir,
 }
 
 impl FaultyFleet {
@@ -162,12 +166,22 @@ impl FaultyFleet {
 
     pub(crate) async fn start_with_identities(identities: bool) -> Self {
         let analysis = TURBO_ANALYSIS_BACKEND;
-        let spec_0 = fleet_shard_spec(0, identities, analysis);
+        static FLEETS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let fleet = FLEETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = dir::tempdir(&format!("fleet{fleet}"));
+        let stored = |shard| {
+            let mut spec = fleet_shard_spec(shard, identities, analysis);
+            spec.config.index_path = Some(dir.join(format!("shard{shard}.tv")));
+            spec.config.wal = true;
+            spec.config.wal_buckets = 8;
+            spec
+        };
+        let spec_0 = stored(0);
         let node_0 = NodeServiceImpl::new(None, spec_0.config.clone());
         let shard_0_calls = Faults::default();
         let (link_0, shard_0) = serve_faulty_in_process(node_0, shard_0_calls.clone());
         load_linked_shard(link_0.clone(), spec_0).await;
-        let spec = fleet_shard_spec(1, identities, analysis);
+        let spec = stored(1);
         let node = NodeServiceImpl::new(None, spec.config.clone());
         let faults = Faults::default();
         let (faulty_link, faulty) = serve_faulty_in_process(node.clone(), faults.clone());
@@ -184,7 +198,26 @@ impl FaultyFleet {
             qvec: fleet_corpus()[..DIM].to_vec(),
             links: [link_0, faulty_link, steady_link],
             _handles: [shard_0.into(), faulty.into(), steady.into()],
+            _dir: dir,
         }
+    }
+
+    /// [`Self::coordinator`] with `backend` for its vectors, built from the
+    /// rows the shards hold now.
+    pub(crate) async fn over(&self, backend: ClusteredTurboVecBackend) -> CoordinatorServiceImpl {
+        let nodes = vec![self.node(0), self.node(1)];
+        let built_from = pipestream_search::harness::sealed_backend_rows(nodes).await;
+        self.coordinator().with_clustered_turbovec(
+            backend,
+            "vector",
+            pipestream_search::harness::embedding(pipestream_search::harness::TEST_MODEL, DIM),
+            built_from,
+        )
+    }
+
+    /// Shard `shard`'s node, past the faults of shard 1's primary address.
+    pub(crate) fn node(&self, shard: usize) -> NodeLink {
+        self.links[[0, 2][shard]].clone()
     }
 
     /// A coordinator over nodes of the fleet, given by address.
@@ -200,10 +233,27 @@ impl FaultyFleet {
             })
     }
 
+    /// Shard 1's node without the faults: for a change behind a query's back.
+    pub(crate) fn steady_link(&self) -> NodeLink {
+        self.links[2].clone()
+    }
+
     /// A coordinator over shard 0 and shard 1's primary that accepts a
     /// partial answer unless a request refuses one.
     pub(crate) fn coordinator(&self) -> CoordinatorServiceImpl {
         self.coordinator_of(&[&self.shard_0, &self.primary])
+            .with_allow_partial_results(true)
+    }
+
+    /// [`Self::coordinator`] with a relay before shard 0. A relay names no
+    /// rows, so the versions of both shards are read again at a query's end.
+    pub(crate) fn beside_a_relay(&self) -> CoordinatorServiceImpl {
+        let below = std::sync::Arc::new(self.coordinator_of(&[&self.shard_0]));
+        let relay = pipestream_search::relay::RelayService::new(below);
+        let (link, _) = serve_in_process(relay.into_server(MAX_MESSAGE_BYTES));
+        let name = "in-process://relay".to_string();
+        self.coordinator_of(&[&name, &self.primary])
+            .with_link(&name, link)
             .with_allow_partial_results(true)
     }
 
@@ -212,6 +262,20 @@ impl FaultyFleet {
         self.coordinator()
             .with_replicas(vec![None, Some(self.steady.clone())])
     }
+}
+
+/// `response` encoded without the transport its dense selection ran over.
+/// A `QueryStream` streams its selection where a unary `Query` on a
+/// coordinator without `--stream-search` does not; each receipt names its
+/// own transport, and everything else must match byte for byte.
+pub(crate) fn encoded_answer(response: &QueryResponse) -> Vec<u8> {
+    use prost::Message;
+    let mut answer = response.clone();
+    if let Some(dense) = answer.dense_execution.as_mut() {
+        dense.shape = 0;
+        dense.unary_reason = 0;
+    }
+    answer.encode_to_vec()
 }
 
 /// The shard timeout of a request a silent shard holds up.
@@ -314,6 +378,7 @@ pub(crate) fn boolean(
             should,
             must_not,
             minimum_should_match,
+            maximum_should_match: 0,
             aggregate,
         })),
     }

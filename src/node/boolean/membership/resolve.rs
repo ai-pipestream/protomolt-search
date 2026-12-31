@@ -12,6 +12,8 @@ pub(super) struct BooleanMembership<'a> {
     pub(in crate::node) guard: &'a ShardState,
     pub(in crate::node) req: &'a crate::pb::BooleanShardRequest,
     pub(in crate::node) n: usize,
+    /// The vector rows of the read: a document may still wait for its own.
+    pub(in crate::node) vectors: usize,
     pub(in crate::node) prune_enabled: bool,
     pub(in crate::node) positive: &'a [bool],
     pub(in crate::node) domains: &'a [Option<crate::boolean_bits::Bits>],
@@ -139,6 +141,11 @@ impl BooleanMembership<'_> {
             },
             VectorIndex::vector_rows,
         );
+        // A vector that came after the read is none of its rows.
+        let ranges: Vec<_> = ranges
+            .into_iter()
+            .map(|(base, rows)| (base, rows.min(self.vectors.saturating_sub(base))))
+            .collect();
         let mut membership = Bits::ranges(self.n, &ranges);
         membership.and_with(self.authority);
         self.leaves[index] = LeafSlot::Done(EvaluatedLeaf {
@@ -322,7 +329,11 @@ impl BooleanMembership<'_> {
             &must,
             &should,
             &must_not,
-            group.minimum_should_match as usize,
+            crate::boolean_bits::ShouldCount {
+                minimum: group.minimum_should_match as usize,
+                maximum: (group.maximum_should_match > 0)
+                    .then_some(group.maximum_should_match as usize),
+            },
             self.live,
         );
         if seeded_live {
@@ -378,11 +389,10 @@ impl BooleanMembership<'_> {
         Ok(())
     }
 
-    /// The evaluation's result once every leaf is resolved.
+    /// The leaves once every one is resolved, and the segments they pruned.
     pub(super) fn finish(
         self,
-        members: crate::boolean_bits::Bits,
-    ) -> Result<EvaluatedBoolean, Status> {
+    ) -> Result<(Vec<EvaluatedLeaf>, crate::segment_prune::PruneStats), Status> {
         let bm25 = self.guard.bm25.as_ref();
         let BooleanMembership {
             mut prune,
@@ -406,10 +416,6 @@ impl BooleanMembership<'_> {
                 segments_skipped: 0,
             });
         }
-        Ok(EvaluatedBoolean {
-            members,
-            leaves,
-            prune,
-        })
+        Ok((leaves, prune))
     }
 }

@@ -8,7 +8,7 @@ use pipestream_search::pb::QueryStatus;
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_lost_shards_floor_costs_a_second_pass_only_when_it_could_cost_a_top_row() {
     let fleet = FaultyFleet::start().await;
-    let coordinator = fleet.coordinator();
+    let coordinator = fleet.coordinator().with_stream_search(false);
     let request = |k| QueryRequest {
         k,
         selection: Some(dense_leaf("vec", &fleet.qvec)),
@@ -203,7 +203,7 @@ async fn a_boost_scores_the_rows_of_the_shards_a_query_still_has() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_that_fails_a_boost_signal_of_a_query_fails_the_query() {
     let fleet = FaultyFleet::start().await;
-    let searched = || fleet.faults.calls("SearchShard");
+    let searched = || fleet.faults.calls("StreamSearch");
     // A query reads each shard's version before it searches, and that is
     // its first statistics call; the lexical boost's own comes next.
     let refused = tonic::Code::ResourceExhausted;
@@ -229,12 +229,13 @@ async fn a_shard_that_fails_a_boost_signal_of_a_query_fails_the_query() {
 async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() {
     let fleet = FaultyFleet::start().await;
     let coordinator = fleet.coordinator();
-    let search = |request: SearchRequest| async {
+    let ask = async |coordinator: &CoordinatorServiceImpl, request: SearchRequest| {
         coordinator
             .search(Request::new(request))
             .await
             .map(|response| response.into_inner())
     };
+    let search = |request: SearchRequest| ask(&coordinator, request);
     let plain = SearchRequest {
         field: "vector".into(),
         embedding_model: pipestream_search::harness::TEST_MODEL.into(),
@@ -274,24 +275,91 @@ async fn a_vector_search_with_no_shard_left_to_answer_fails_as_its_shards_did() 
 
     // Both shards answer every call but the search, so the pass starts
     // with two shards to ask and ends with no answer to keep.
-    fleet.shard_0_calls.refuse("SearchShard", down);
-    fleet.faults.refuse("SearchShard", down);
+    for scan in ["SearchShard", "StreamSearch"] {
+        fleet.shard_0_calls.refuse(scan, down);
+        fleet.faults.refuse(scan, down);
+    }
     let error = search(filtered).await.expect_err("no shard answers");
     fleet.shard_0_calls.heal();
     fleet.faults.heal();
     assert_eq!(error.code(), down, "{error}");
     assert!(error.message().contains(nobody), "{error}");
 
-    // The same in one pass with a floor out: shard 0 fails at once and
-    // shard 1 once it has raised the floor.
+    // The same with one answer per shard, in one pass with a floor out:
+    // shard 0 fails at once and shard 1 once it has raised the floor.
+    let one_answer = coordinator.clone().with_stream_search(false);
     let before = fleet.shard_0_calls.calls("SearchShard");
     fleet.shard_0_calls.refuse("SearchShard", down);
     fleet
         .faults
         .floor_then_refuse(f32::MAX, down, &fleet.shard_0_calls, before + 1);
-    let error = search(plain).await.expect_err("no shard answers");
+    let error = ask(&one_answer, plain).await.expect_err("no shard answers");
     fleet.shard_0_calls.heal();
     fleet.faults.heal();
     assert_eq!(error.code(), down, "{error}");
     assert!(error.message().contains(nobody), "{error}");
+}
+
+/// The rows a lost shard sent before it broke off are in no answer, so the
+/// text search is asked again without it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_text_search_leaves_out_the_rows_a_shard_streamed_before_it_was_lost() {
+    let fleet = FaultyFleet::start().await;
+    let request = || QueryRequest {
+        k: N_DOCS as u32,
+        selection: Some(lexical_leaf("text", "zebra")),
+        ..Default::default()
+    };
+    let coordinator = fleet.coordinator().with_bm25_stream(true);
+    let whole = query(&coordinator, request()).await.unwrap();
+    let (of_shard_0, of_shard_1): (Vec<_>, Vec<_>) = rows(&whole)
+        .into_iter()
+        .partition(|(id, _)| *id < SHARD_DOCS as u64);
+    assert_eq!((of_shard_0.len(), of_shard_1.len()), (2, 2));
+
+    let lost = tonic::Code::Unavailable;
+    fleet.faults.bm25_rows_then_fail(lost);
+    let before = fleet.faults.calls("Bm25QueryStream");
+    let partial = query(&coordinator, request()).await;
+    assert_eq!(fleet.faults.calls("Bm25QueryStream"), before + 1);
+    fleet.faults.heal();
+    let partial = partial.unwrap();
+    assert_eq!(partial.status, QueryStatus::Warn as i32);
+    assert_eq!(partial.coverage, coverage(2, 1, 1));
+    assert_eq!(rows(&partial), of_shard_0);
+}
+
+/// With every shard gone no column is known. The answer says that none
+/// answered, and does not call the caller's column misspelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_projection_with_every_shard_lost_is_no_mistake_of_the_caller() {
+    let fleet = FaultyFleet::start().await;
+    let alone = fleet.coordinator_of(&[&fleet.primary]);
+    let exhaustive = DenseExecutionMode::Exhaustive as i32;
+    let request = QueryRequest {
+        k: 3,
+        selection: Some(common::dense_selection(
+            "vec",
+            fleet.qvec.clone(),
+            exhaustive,
+            0,
+        )),
+        projections: vec![pipestream_search::pb::NamedProjection {
+            name: "year".into(),
+            expression: "year".into(),
+        }],
+        allow_partial_results: Some(true),
+        ..Default::default()
+    };
+    for (streamed, scan) in [(false, "SearchShard"), (true, "StreamSearch")] {
+        let alone = alone.clone().with_stream_search(streamed);
+        let whole = query(&alone, request.clone()).await.unwrap();
+        assert_eq!(whole.hits.len(), 3, "{scan}");
+        fleet.faults.go_down_at(scan, tonic::Code::Unavailable);
+        let lost = query(&alone, request.clone()).await;
+        fleet.faults.heal();
+        let lost = lost.unwrap_err();
+        assert_eq!(lost.code(), tonic::Code::Unavailable, "{scan}: {lost}");
+        assert!(lost.message().contains("none of the 1 shards"), "{lost}");
+    }
 }

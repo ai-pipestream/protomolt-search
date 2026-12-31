@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use tonic::transport::Channel;
+use crate::http2::Channel;
 
 use crate::config::{ShardMap, ShardMapShard};
 use crate::pb::search_service_client::SearchServiceClient;
@@ -33,7 +33,8 @@ pub async fn atomic_live_cutover(
         tonic::transport::Endpoint::from_shared(crate::security::process_secure_url(coordinator))
             .map_err(|error| format!("invalid coordinator address: {error}"))?;
     let endpoint = crate::security::secure_endpoint(endpoint)?;
-    let mut control = SearchServiceClient::new(endpoint.connect_lazy())
+    let limit = crate::http2::Keepalive::default().timeout;
+    let mut control = SearchServiceClient::new(crate::http2::watching(endpoint, limit))
         .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
         .max_encoding_message_size(crate::MAX_MESSAGE_BYTES);
     let frozen = control
@@ -81,7 +82,7 @@ pub async fn atomic_live_cutover(
 /// children would not have it, and nothing would send it later. A round
 /// takes a row that was added, and refuses a source that deleted one.
 pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), String> {
-    let source = health_of(&state.source, "source").await?;
+    let source = health_of(&state.source, "source", Default::default()).await?;
     if state.covers(&source) {
         return Ok(());
     }
@@ -91,6 +92,15 @@ pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), St
              of routed writes, and the children still have it; a live reshard cannot take a \
              delete, so build the children again from a new baseline",
             state.source
+        ));
+    }
+    // On a shard that takes vectors, no reader of the log gets an open row.
+    if source.dim != 0 && source.document_slots > source.num_vectors {
+        return Err(format!(
+            "the source {} holds {} documents and {} vectors: a document waits for its vector, \
+             and the children do not get the row before it has one; send the vector, or call \
+             Flush on the source to seal the document without one, and cut over again",
+            state.source, source.document_slots, source.num_vectors
         ));
     }
     Err(format!(
@@ -147,7 +157,7 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
     let children = state.children.iter().map(|child| ShardMapShard {
         addr: child.addr.clone(),
         replica: child.replica.clone(),
-        slot_offset: child.slot_offset,
+        slot_offset: Some(child.slot_offset),
         slot_limit: None,
         hash_lo: Some(child.hash_lo),
         hash_hi: Some(child.hash_hi),
@@ -156,6 +166,13 @@ pub(super) fn children_map(live: &ShardMap, state: &LiveReshardState) -> Result<
     let mut map = live.clone();
     map.generation = state.new_topology_generation;
     map.shards.splice(index..=index, children);
+    if let Some(shard) = map.shards.iter().find(|shard| shard.slot_offset.is_none()) {
+        return Err(format!(
+            "the live shard map states no slot_offset for the shard at {}; routed writes are \
+             checked against it, so add the node's before the cutover",
+            shard.addr
+        ));
+    }
     crate::coordinator::check_shard_map(&map).map_err(|error| {
         format!("the shard map with the children in it is not one the coordinator serves: {error}")
     })?;
@@ -178,6 +195,7 @@ async fn publish(
             hash_hi: shard.hash_hi.unwrap_or_default(),
             has_placement: shard.placement.is_some(),
             placement: shard.placement.unwrap_or_default(),
+            slot_offset: shard.slot_offset,
         })
         .collect();
     let published = control

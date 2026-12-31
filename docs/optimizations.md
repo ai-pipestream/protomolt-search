@@ -110,10 +110,16 @@ and without a live cluster. Split children reconstruct the parent's top-k
 bitwise (verified by `reshard_verify`).
 
 **One writer per shard.** Nodes refuse a second concurrent ingest stream
-(`FAILED_PRECONDITION`) rather than interleave positional ids from two
-writers. Parallel ingest is expressed by giving each driver a disjoint
+(`ABORTED`: the shard has taken nothing of it) rather than interleave positional ids
+from two writers. Parallel ingest is expressed by giving each driver a disjoint
 shard range over the same node list; block offsets are computed globally,
-so any partition of the ranges reproduces the same cluster.
+so any partition of the ranges reproduces the same cluster. A writer whose connection
+died gets past its own dead call: its next one says that the earlier is over
+(`WriteCall` in the metadata), and the node ends that one first. Our own clients do so
+by themselves. What had arrived of the earlier call is stored, so a writer that sends
+its rows again has to look at the shard's counts first. A call that was given up can
+arrive late. The shard refuses it if the writer has begun another one there since; if not,
+it is stored.
 
 ## Coordination
 
@@ -152,8 +158,9 @@ HTTP/2 channel per node serves every concurrent query (per-query
 connection setup was pure overhead on the fan-out path). The shard
 safety timeout (`shard_timeout_ms`) turns a stalled shard into a named
 `SHARD_TIMEOUT` issue or a failed query, and shards with a configured replica get a hedged second
-search after `hedge_delay_ms` — first success wins, and exactness makes
-the two answers interchangeable, so a hedge can never cost correctness.
+search after `hedge_delay_ms` — first success wins. A replica that
+has caught up answers the same; one that has not lacks the newest rows, and the answer
+says so with `REPLICA_ANSWERED` (`docs/query-status.md`).
 It can cost throughput: a latency-triggered hedge selects for the
 bottleneck shard by construction, so on a healthy bandwidth-bound fleet
 it duplicates work exactly where the query is already waiting (Round 5,

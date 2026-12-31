@@ -73,7 +73,7 @@ async fn node_and_relay() -> [String; 2] {
         .add_documents(tokio_stream::iter(docs))
         .await
         .unwrap();
-    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32);
+    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     client
         .add_vectors(tokio_stream::iter([vectors]))
         .await
@@ -290,4 +290,18 @@ async fn a_sender_that_never_stops_is_reset_and_keeps_its_answer() {
             endless_sender::<Words>(addr),
         );
     }
+}
+
+/// A node opens the response to a lexical scan with the first message of it,
+/// but does not keep a client waiting that sends its start only then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_node_opens_its_response_to_a_client_that_has_not_started() {
+    let [node, _] = node_and_relay().await;
+    let mut client = NodeServiceClient::connect(node).await.unwrap();
+    let start = Words::start(&mut client).await;
+    let (tx, rx) = mpsc::channel(1);
+    let late = async move { tx.send(start).await.unwrap() };
+    let answer = Words::call(client, ReceiverStream::new(rx), late);
+    let answer = tokio::time::timeout(Duration::from_secs(60), answer).await;
+    assert!(answer.expect("the response waits for the start").unwrap());
 }

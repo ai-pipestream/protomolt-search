@@ -1,14 +1,19 @@
 //! The hybrid legs composed over a relay's children.
 
+use std::time::Duration;
+
 use tonic::{Request, Response, Status};
 
+use crate::coordinator::{CoordinatorServiceImpl, RequestFilters};
 use crate::fusion::{LegBudget, LegCut};
 use crate::metrics::Route;
 use crate::pb::{ShardLegsRequest, ShardLegsResponse};
+use crate::placement::ShardMask;
 use crate::stats_identity::StatsClaim;
 
-use super::fanout::{fan_out, shares_only, Opened};
-use super::merge_util::merge_known;
+use super::fanout::{fan_out, Opened};
+use super::merge_util::KnownFlags;
+use super::rows_versions::RowsVersions;
 use super::shard_scan::{add_scan_stats, check_child_part_stats, clear_part_counts};
 use super::{grpc_timeout, RelayService};
 
@@ -34,21 +39,26 @@ impl RelayService {
         crate::metrics::timed(Route::ShardLegs, request, |request| async move {
             let timeout = grpc_timeout(request.metadata());
             let req = request.into_inner();
-            let opened = self.open_children(
+            super::merge_lexical::refuse_as_of("ShardLegs", req.as_of.as_ref())?;
+            let mut opened = self.open_children(
                 "ShardLegs",
                 None,
                 req.expected_stats_epoch,
                 &req.expected_stats_incarnation,
             )?;
+            opened.frozen = opened.frozen.asking_every_shard(req.ask_every_child);
             let read_claims = req
                 .read_context
                 .as_ref()
                 .map(|context| {
                     crate::visibility::VisibilityScope::new(context.visibility.as_ref())?;
                     self.child_claims(
-                        context.expected_stats_epoch,
-                        &context.expected_stats_incarnation,
-                        opened.children.len(),
+                        (
+                            context.expected_stats_epoch,
+                            &context.expected_stats_incarnation,
+                        ),
+                        &opened.children,
+                        &[],
                     )
                 })
                 .transpose()?;
@@ -58,8 +68,19 @@ impl RelayService {
             let child_nonempty: Vec<bool> = (0..opened.children.len())
                 .map(|i| opened.frozen.shard_is_nonempty(i))
                 .collect();
-            let shares = shard_legs_shares(&opened, &req, read_claims.as_deref(), timeout).await?;
-            let (mut merged, receipts, binding) = merge_leg_shares(&req, shares, &child_nonempty)?;
+            let scope = LegScope::new(&opened.frozen, &req);
+            let claims = read_claims.as_deref();
+            let shares = shard_legs_shares(&opened, &req, &scope, claims, timeout);
+            let unasked = self.check_unasked_children(
+                &opened,
+                scope.mask.as_ref(),
+                timeout,
+                req.caller_timeout_ms
+                    .map(|ms| Duration::from_millis(ms.into())),
+            );
+            let (shares, ()) = tokio::try_join!(shares, unasked)?;
+            let (mut merged, receipts, binding) =
+                merge_leg_shares(&req, &scope, shares, &child_nonempty)?;
             let cut = LegCut::raw(req.k as usize, req.tie_complete);
             bound_legs(&mut merged, cut, LegBudget::MESSAGE)?;
             if let Some(context) = &req.read_context {
@@ -80,20 +101,52 @@ impl RelayService {
     }
 }
 
-/// Every child's legs, each request carrying the child's stats claim
-/// and, under a read context, its read claim.
+/// The request's filters, and the children they rule out.
+struct LegScope {
+    filters: RequestFilters,
+    /// The mask a `StreamSearch` of the same request is opened under: the
+    /// two answers' `data_version`s are compared, so they have to ask the
+    /// same children. None under a read context, whose receipt is every
+    /// child's.
+    mask: Option<ShardMask>,
+}
+
+impl LegScope {
+    fn new(coordinator: &CoordinatorServiceImpl, req: &ShardLegsRequest) -> Self {
+        let filters = RequestFilters {
+            geo: req.geo_filters.clone(),
+            tree: req.filter.clone(),
+            ..Default::default()
+        };
+        let mask = match req.read_context {
+            Some(_) => None,
+            None => coordinator.vector_scan_mask(filters.tree.as_ref()),
+        };
+        Self { filters, mask }
+    }
+}
+
+/// The legs of every child `scope` keeps, each with its index, and each
+/// request carrying the child's stats claim and, under a read context, its
+/// read claim.
 async fn shard_legs_shares(
     opened: &Opened,
     req: &ShardLegsRequest,
+    scope: &LegScope,
     read_claims: Option<&[StatsClaim]>,
-    timeout: Option<std::time::Duration>,
-) -> Result<Vec<ShardLegsResponse>, Status> {
+    timeout: Option<Duration>,
+) -> Result<Vec<(usize, ShardLegsResponse)>, Status> {
     let requests = opened
         .claims
         .iter()
         .enumerate()
         .map(|(shard, claim)| {
+            let mask = scope.mask.as_ref();
+            if mask.is_some_and(|mask| mask.skipped[shard]) {
+                return None;
+            }
             let mut child = req.clone();
+            child.filter = CoordinatorServiceImpl::shard_filter_tree(&scope.filters, mask, shard);
             child.expected_stats_epoch = claim.epoch;
             child.expected_stats_incarnation = claim.incarnation();
             if let (Some(context), Some(read)) = (&mut child.read_context, read_claims) {
@@ -103,7 +156,7 @@ async fn shard_legs_shares(
             Some(child)
         })
         .collect();
-    let pairs = fan_out(
+    fan_out(
         &opened.frozen,
         &opened.children,
         requests,
@@ -111,8 +164,7 @@ async fn shard_legs_shares(
         "shard legs",
         |mut link, request| async move { link.shard_legs(request).await },
     )
-    .await?;
-    Ok(shares_only(pairs))
+    .await
 }
 
 /// End each merged leg where a shard would, and refuse an answer of more
@@ -139,7 +191,8 @@ fn bound_legs(merged: &mut ShardLegsResponse, cut: LegCut, max_bytes: usize) -> 
 /// bound to the same vector field; without one, none may.
 fn merge_leg_shares(
     req: &ShardLegsRequest,
-    shares: Vec<ShardLegsResponse>,
+    scope: &LegScope,
+    shares: Vec<(usize, ShardLegsResponse)>,
     child_nonempty: &[bool],
 ) -> Result<
     (
@@ -150,13 +203,13 @@ fn merge_leg_shares(
     Status,
 > {
     let mut merged = ShardLegsResponse::default();
-    let mut geo_known = None;
-    let mut filter_known = None;
+    let mut known = KnownFlags::new(&scope.filters, scope.mask.as_ref());
     let mut receipts = Vec::with_capacity(shares.len());
     let mut binding = None;
     let runs_vector = req.k > 0 && !req.vector.is_empty();
     let mut missing_parts = false;
-    for (shard, share) in shares.into_iter().enumerate() {
+    let mut versions = RowsVersions::default();
+    for (shard, share) in shares {
         match (&req.read_context, share.read_receipt.as_ref()) {
             (Some(_), Some(receipt)) => {
                 let bound = receipt.vector_binding.as_ref();
@@ -170,16 +223,10 @@ fn merge_leg_shares(
                 ))
             }
         }
-        merge_known(
-            "geo-column",
+        known.merge(
             shard,
-            &mut geo_known,
+            scope.mask.as_ref(),
             &share.geo_columns_known,
-        )?;
-        merge_known(
-            "filter-leaf",
-            shard,
-            &mut filter_known,
             &share.filter_columns_known,
         )?;
         if runs_vector {
@@ -189,10 +236,14 @@ fn merge_leg_shares(
                     .vector_scan
                     .as_ref()
                     .is_some_and(|s| s.candidates_collected > 0 || s.chunk_calls > 0);
-            if nonempty && share.vector_scan.as_ref().map_or(0, |s| s.parts_total) == 0 {
+            let scan = share.vector_scan.as_ref();
+            let stated = share.vector_hits.is_empty()
+                && scan.is_some_and(crate::pb::ShardScanStats::states_no_vectors);
+            if nonempty && !stated && scan.map_or(0, |s| s.parts_total) == 0 {
                 missing_parts = true;
             }
         }
+        versions.answer(shard, share.data_version);
         if let Some(scan) = share.vector_scan {
             check_child_part_stats(&scan, shard, false)?;
             add_scan_stats(
@@ -209,8 +260,9 @@ fn merge_leg_shares(
             clear_part_counts(scan);
         }
     }
-    merged.geo_columns_known = geo_known.unwrap_or_default();
-    merged.filter_columns_known = filter_known.unwrap_or_default();
+    merged.geo_columns_known = known.geo;
+    merged.filter_columns_known = known.tree;
+    merged.data_version = versions.combined(&[]);
     Ok((merged, receipts, binding))
 }
 

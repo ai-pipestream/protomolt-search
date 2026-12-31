@@ -1,14 +1,37 @@
 //! Live filter selectivity and fleet-wide vector identity preflights.
 
+use super::provider::is_configured_ann;
 use super::*;
 use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
-use crate::pb::QueryStage;
+use crate::coordinator::written_shards::write_failed;
+use crate::pb::{QueryStage, ShardIdentity};
+use crate::shard_name;
 
 /// A shard's vector backend, with the primary's error when its replica
 /// answered for it.
 type BackendAnswer = (crate::pb::GetVectorBackendResponse, Option<Status>);
 
 type BackendRead = tokio::task::JoinHandle<(Duration, Result<BackendAnswer, Status>)>;
+
+/// What shard `shard` said of its vector backend, and how long that took.
+#[derive(Clone)]
+pub(super) struct ShardRead {
+    pub(super) shard: usize,
+    elapsed: Duration,
+    pub(super) backend: Result<BackendAnswer, Status>,
+}
+
+impl ShardRead {
+    /// Whether the shard's primary answered.
+    pub(super) fn by_primary(&self) -> bool {
+        matches!(self.backend, Ok((_, None)))
+    }
+
+    /// What a relay answered without.
+    pub(super) fn lacks(&self) -> &[crate::pb::QueryIssue] {
+        self.backend.as_ref().map_or(&[], |(at, _)| &at.issues)
+    }
+}
 
 fn backend_read_timed_out() -> Status {
     Status::deadline_exceeded("provider preflight exceeded the shard timeout")
@@ -22,9 +45,9 @@ async fn read_backend(
     (shard, failed): (usize, &FailedCopy),
     mut primary: crate::link::NodeLink,
     replica: Option<crate::link::NodeLink>,
+    request: crate::pb::GetVectorBackendRequest,
 ) -> Result<BackendAnswer, Status> {
-    let request = crate::pb::GetVectorBackendRequest {};
-    let error = match primary.get_vector_backend(request).await {
+    let error = match primary.get_vector_backend(request.clone()).await {
         Ok(backend) => return Ok((backend.into_inner(), None)),
         Err(error) => error,
     };
@@ -41,6 +64,25 @@ async fn read_backend(
             &replica_error,
         )),
     }
+}
+
+/// Read the vector backend of a shard a write goes to, by its name. A node
+/// that is another shard refuses the call, and one that does not confirm the
+/// name is refused here: it would take a write meant for any shard.
+async fn read_written_backend(
+    shard: usize,
+    addr: &str,
+    mut primary: crate::link::NodeLink,
+    meant: &ShardIdentity,
+    request: crate::pb::GetVectorBackendRequest,
+) -> Result<BackendAnswer, Status> {
+    let request = shard_name::meant_for(meant, request);
+    let read = async {
+        let backend = primary.get_vector_backend(request).await?.into_inner();
+        shard_name::confirm(backend.shard.as_ref(), meant).map_err(Status::failed_precondition)?;
+        Ok((backend, None))
+    };
+    read.await.map_err(|error| write_failed(shard, addr, error))
 }
 
 /// The provider state the shards read so far agree on.
@@ -77,6 +119,7 @@ impl FleetAgreement {
                 seen.dimensions
             )));
         }
+        held.walks |= seen.walks;
         held.rows = held
             .rows
             .checked_add(seen.rows)
@@ -121,41 +164,132 @@ impl CoordinatorServiceImpl {
     /// configured. A replica answers for a primary that fails, as it does
     /// in the search's own fan-out, unary or streamed.
     pub(crate) async fn search_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
-        self.fleet_vector_identity(true, true).await
+        self.fleet_vector_identity(None).await
     }
 
-    /// The fleet's vector identity for a routed write, which lands on
-    /// primaries: an unconfigured shard is skipped and no replica is read.
-    pub(crate) async fn ingest_vector_identity(&self) -> Result<FleetVectorIdentity, Status> {
-        self.fleet_vector_identity(false, false).await
+    /// The fleet's vector identity for a routed write to `shards`, one per
+    /// address. It lands on primaries: no replica is read, an unconfigured
+    /// shard is skipped, and every primary must confirm that it is the shard
+    /// named for it.
+    pub(crate) async fn ingest_vector_identity(
+        &self,
+        shards: &[ShardIdentity],
+    ) -> Result<FleetVectorIdentity, Status> {
+        self.fleet_vector_identity(Some(shards)).await
     }
 
     /// Verify uniform vector provider kind, scoring fingerprint, and dimension
-    /// across reachable shards. When `require_configured` is set, unconfigured
-    /// shards also fail preflight; otherwise they are skipped. With
-    /// `replicas`, a replica answers for a primary that fails on its own. A
-    /// request that accepts a partial answer goes on without a shard that
-    /// cannot be read.
+    /// across reachable shards, for a write to `written` or for a search. A
+    /// search fails on an unconfigured shard, takes a replica's answer for a
+    /// primary that fails on its own, and, if it accepts a partial answer,
+    /// goes on without a shard that cannot be read.
     async fn fleet_vector_identity(
         &self,
-        require_configured: bool,
-        replicas: bool,
+        written: Option<&[ShardIdentity]>,
     ) -> Result<FleetVectorIdentity, Status> {
-        let mut agreement = FleetAgreement::default();
-        for (shard, task) in self.spawn_backend_reads(replicas)? {
-            let (elapsed, read) = task
+        let all = 0..self.node_addrs.len();
+        let deadline = self.request_deadline();
+        let reads = self
+            .read_backends_of(all, written, written.is_none(), deadline)
+            .await?;
+        self.agreed_identity(reads, written.is_none())
+    }
+
+    /// What every shard the request still asks says of its vector backend by
+    /// `deadline`. With `replicas`, a replica answers for a primary that
+    /// fails on its own. Records nothing about the shards.
+    pub(super) async fn read_backends(
+        &self,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<ShardRead>, Status> {
+        let all = 0..self.node_addrs.len();
+        self.read_backends_of(all, None, replicas, deadline).await
+    }
+
+    /// As [`Self::read_backends`], of `shards` alone, and with `written` of the
+    /// primaries named there.
+    async fn read_backends_of(
+        &self,
+        shards: impl Iterator<Item = usize>,
+        written: Option<&[ShardIdentity]>,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<ShardRead>, Status> {
+        let mut reads = Vec::new();
+        for (shard, task) in self.spawn_backend_reads(shards, written, replicas, deadline)? {
+            let (elapsed, backend) = task
                 .await
                 .map_err(|error| Status::internal(format!("provider preflight failed: {error}")))?;
-            let backend = match read {
-                Ok((backend, None)) => backend,
-                Ok((backend, Some(primary_error))) => {
-                    self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
-                    backend
-                }
-                Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, elapsed) => {
-                    continue;
-                }
-                Err(error) => return Err(error),
+            if matches!(&backend, Err(error) if self.does_without(shard, error)) {
+                continue;
+            }
+            reads.push(ShardRead {
+                shard,
+                elapsed,
+                backend,
+            });
+        }
+        Ok(reads)
+    }
+
+    /// Whether a scan can tell more of why these reads failed than they do. A
+    /// relay with one node gone refuses the read, and its scan names the node.
+    pub(super) fn scan_may_name_lost_nodes(&self, reads: &[ShardRead]) -> bool {
+        let over_many = |shard: usize| {
+            let addr = std::slice::from_ref(&self.node_addrs[shard]);
+            self.health.leaves(addr).iter().any(|leaves| *leaves > 1)
+        };
+        let explained =
+            |read: &ShardRead| read.by_primary() || read.backend.is_err() && over_many(read.shard);
+        self.query_read_versions.is_some()
+            && !reads.iter().all(ShardRead::by_primary)
+            && reads.iter().all(explained)
+    }
+
+    /// Whether a scan beside `read` went on without every node that the read lacks,
+    /// so that the two are of the same shards.
+    pub(super) fn scanned_without(&self, read: &ShardRead) -> bool {
+        self.shard_lost(read.shard) || self.lost_below(read.shard, read.lacks())
+    }
+
+    /// `reads` with every relay that refused asked again without the nodes a
+    /// scan has lost below it since.
+    pub(super) async fn read_without_lost_nodes(
+        &self,
+        mut reads: Vec<ShardRead>,
+    ) -> Result<Vec<ShardRead>, Status> {
+        let refused = reads.iter().filter(|read| read.backend.is_err());
+        let again: Vec<usize> = refused
+            .map(|read| read.shard)
+            .filter(|shard| !self.known_left_out(*shard).is_empty())
+            .collect();
+        let deadline = self.request_deadline();
+        for fresh in self
+            .read_backends_of(again.into_iter(), None, true, deadline)
+            .await?
+        {
+            let old = reads.iter_mut().find(|read| read.shard == fresh.shard);
+            *old.expect("only shards read before are read again") = fresh;
+        }
+        Ok(reads)
+    }
+
+    /// Verify uniform vector provider kind, scoring fingerprint, and dimension
+    /// across the shards that were read. When `require_configured` is set,
+    /// unconfigured shards also fail preflight; otherwise they are skipped. A
+    /// request that accepts a partial answer goes on without a shard that
+    /// could not be read.
+    pub(super) fn agreed_identity(
+        &self,
+        reads: Vec<ShardRead>,
+        require_configured: bool,
+    ) -> Result<FleetVectorIdentity, Status> {
+        let mut agreement = FleetAgreement::default();
+        for read in reads {
+            let shard = read.shard;
+            let Some(backend) = self.backend_answer(read)? else {
+                continue;
             };
             let addr = &self.node_addrs[shard];
             self.note_leaf_shards(shard, &backend)?;
@@ -168,11 +302,11 @@ impl CoordinatorServiceImpl {
                 }
                 continue;
             };
-            self.shard_vector_rows
-                .lock()
-                .expect("shard vector row cache poisoned")
-                .insert(addr.clone(), backend.num_vectors);
+            self.note_vector_rows(shard, backend.num_vectors);
+            let walks = is_configured_ann(descriptor.quality_contract());
+            self.health.walks_reported(addr, walks);
             let seen = FleetVectorIdentity {
+                walks,
                 provider: descriptor.backend_kind,
                 scoring_fingerprint: descriptor.scoring_fingerprint,
                 dimensions: descriptor.dim,
@@ -183,28 +317,73 @@ impl CoordinatorServiceImpl {
         Ok(agreement.identity.unwrap_or_default())
     }
 
-    /// One backend read per shard the request still asks, each bounded by
-    /// the request's shard timeout. With `replicas`, a replica answers for
-    /// a primary that fails on its own.
-    fn spawn_backend_reads(&self, replicas: bool) -> Result<Vec<(usize, BackendRead)>, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        let deadline = self.request_deadline();
-        for (shard, addr) in self.node_addrs.iter().enumerate() {
-            if self.shard_lost(shard) {
+    /// What a backend read brought, or `None` for a shard the request goes
+    /// on without. A replica that answered is reported.
+    pub(super) fn backend_answer(
+        &self,
+        read: ShardRead,
+    ) -> Result<Option<crate::pb::GetVectorBackendResponse>, Status> {
+        let shard = read.shard;
+        match read.backend {
+            // A scan beside the read lost the whole of it since.
+            Ok((backend, _)) if !backend.issues.is_empty() && self.shard_lost(shard) => Ok(None),
+            Ok((backend, None)) => {
+                self.first_read_told(shard, backend.coverage, backend.issues.clone())?;
+                Ok(Some(backend))
+            }
+            Ok((backend, Some(primary_error))) => {
+                self.shard_failed_over(shard, QueryStage::Admission, &primary_error);
+                Ok(Some(backend))
+            }
+            // A scan beside the read went on without it already.
+            Err(_) if self.shard_lost(shard) => Ok(None),
+            Err(error) if self.lose_shard(shard, QueryStage::Admission, &error, read.elapsed) => {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// One backend read per shard of `shards` the request still asks, each
+    /// bounded by `deadline`: of the primaries named in `written`, or for a
+    /// read where, with `replicas`, a replica answers for a primary that fails
+    /// on its own.
+    fn spawn_backend_reads(
+        &self,
+        shards: impl Iterator<Item = usize>,
+        written: Option<&[ShardIdentity]>,
+        replicas: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<Vec<(usize, BackendRead)>, Status> {
+        let mut tasks = Vec::new();
+        for shard in shards {
+            if self.shard_lost(shard) || self.leaves_alone(shard) {
                 continue;
             }
+            let addr = &self.node_addrs[shard];
             let primary = self.node_client(addr)?;
             let replica = self
                 .replica_addrs
                 .get(shard)
                 .and_then(Option::as_deref)
-                .filter(|_| replicas)
+                .filter(|_| replicas && written.is_none())
                 .map(|replica| self.node_client(replica))
                 .transpose()?;
+            let mut request = self.backend_request_of(shard);
+            request.allow_partial_results = written.is_none() && self.may_read_partly(shard);
+            let meant = written.map(|shards| (addr.clone(), shards[shard].clone()));
+            let deadline = deadline.map(|deadline| self.deadline_of(shard, deadline));
             let task = tokio::spawn(async move {
                 let started = std::time::Instant::now();
                 let failed = FailedCopy::default();
-                let read = read_backend((shard, &failed), primary, replica);
+                let read = async {
+                    match &meant {
+                        Some((addr, meant)) => {
+                            read_written_backend(shard, addr, primary, meant, request).await
+                        }
+                        None => read_backend((shard, &failed), primary, replica, request).await,
+                    }
+                };
                 let late = || failed.timed_out(shard as u32, backend_read_timed_out());
                 let read = match deadline {
                     Some(deadline) => by_deadline(deadline, read, late).await,
@@ -223,21 +402,16 @@ impl CoordinatorServiceImpl {
     pub(in crate::coordinator) async fn product_embedding(
         &self,
     ) -> Result<Option<crate::pb::VectorEmbedding>, Status> {
-        let mut tasks = Vec::with_capacity(self.node_addrs.len());
-        let deadline = self.fanout_deadline();
-        for (shard, addr) in self.node_addrs.iter().enumerate() {
-            let mut client = self.node_client(addr)?;
-            let asked = self.shard_call(shard, deadline);
-            tasks.push(tokio::spawn(async move {
-                let call = client.get_vector_backend(crate::pb::GetVectorBackendRequest {});
-                asked.answer("embedding preflight", call).await
-            }));
-        }
+        let shards = 0..self.node_addrs.len();
+        let ask = |shard, mut client: crate::link::NodeLink| {
+            let request = self.backend_request_of(shard);
+            async move { client.get_vector_backend(request).await }
+        };
+        let backends = self
+            .ask_shards(QueryStage::Dense, "embedding preflight", shards, ask)
+            .await?;
         let mut held = None;
-        for (shard, task) in tasks.into_iter().enumerate() {
-            let backend = task.await.map_err(|error| {
-                Status::internal(format!("embedding preflight failed: {error}"))
-            })??;
+        for (shard, backend) in backends {
             hold_embedding(&mut held, &backend, shard)?;
         }
         Ok(held.flatten())

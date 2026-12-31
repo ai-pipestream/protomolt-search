@@ -6,7 +6,7 @@ use crate::pb::*;
 
 /// Two shards, each holding a public red row with text "alpha" and a private
 /// blue row with text "secret".
-async fn two_audience_shards() -> Vec<Arc<crate::node::NodeServiceImpl>> {
+pub(super) async fn two_audience_shards() -> Vec<Arc<crate::node::NodeServiceImpl>> {
     let mut nodes = Vec::new();
     for shard in 0..2 {
         let node = Arc::new(crate::node::NodeServiceImpl::new(
@@ -47,7 +47,7 @@ async fn two_audience_shards() -> Vec<Arc<crate::node::NodeServiceImpl>> {
 }
 
 /// Public rows only, with `body` and `color` usable.
-fn public_color_access() -> AccessDecision {
+pub(super) fn public_color_access() -> AccessDecision {
     AccessDecision {
         action: AccessAction::Search as i32,
         document_visibility: Some(DocumentVisibility {
@@ -70,9 +70,10 @@ fn public_color_access() -> AccessDecision {
 async fn pin_fresh_read_versions(reader: &mut CoordinatorServiceImpl) {
     reader.query_read_versions = Some(Arc::new(
         reader
-            .read_query_versions(false)
+            .pin_read_versions()
             .await
             .unwrap()
+            .1
             .into_iter()
             .map(|(_, claim)| claim)
             .collect(),
@@ -139,7 +140,9 @@ async fn assert_negative_only_plan_stays_in_universe(
         }),
         ..Default::default()
     };
-    let planned = crate::query::execute(reader, query).await.unwrap();
+    let planned = crate::query::execute(reader, query, reader.query_moment())
+        .await
+        .unwrap();
     assert_eq!(
         planned
             .hits

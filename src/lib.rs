@@ -26,8 +26,10 @@
 // Public server and SDK facades.
 pub mod analyzer;
 pub mod authorization;
+pub mod backend_rows;
 mod best_rows;
 pub mod bm25;
+pub(crate) mod bm25_start;
 pub mod boolean_bits;
 pub mod capacity_tiers;
 pub mod cel;
@@ -54,7 +56,9 @@ pub mod exact_vectors;
 pub mod fail_stop;
 #[cfg(feature = "net")]
 pub mod harness;
+mod heap_size;
 pub mod hnsw;
+pub mod http2;
 pub mod index_contract;
 pub mod link;
 pub mod live_docs;
@@ -95,9 +99,11 @@ pub mod source_authority;
 pub mod synonyms;
 pub mod turbo_bridge;
 pub mod vector;
+pub mod version_check;
 pub mod visibility;
 pub mod vocab;
 pub mod wal;
+mod write_calls;
 
 // Implementation modules exposed for integration tests.
 #[doc(hidden)]
@@ -147,6 +153,8 @@ pub(crate) mod highlight;
 mod integer_map;
 pub(crate) mod interleave;
 mod lineage;
+#[cfg(feature = "net")]
+mod listener;
 pub(crate) mod ltr;
 mod mapped_analysis;
 pub(crate) mod merge;
@@ -164,6 +172,8 @@ pub mod query_status;
 mod rangefacet;
 pub(crate) mod rankdiff;
 mod read_to_end;
+mod rows_coming_back;
+pub(crate) mod shard_name;
 pub(crate) mod source_archive;
 mod source_owner;
 mod stream_signal;

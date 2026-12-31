@@ -28,8 +28,9 @@ impl CoordinatorServiceImpl {
             return Box::pin(snapshot.bm25_search_with_shards(req, grpc_budget)).await;
         }
         let asks = request_policy::RequestAsks::from(&req);
-        self.serve_request(asks, grpc_budget, |scoped| async move {
-            scoped.bm25_search_in_scope(req).await
+        self.serve_search(asks, grpc_budget, |scoped| {
+            let req = req.clone();
+            async move { scoped.bm25_search_in_scope(req).await }
         })
         .await
     }
@@ -55,9 +56,33 @@ impl CoordinatorServiceImpl {
             fields.bm25(&req, user_filter.as_ref(), &projections)?;
         }
         let filter = self.visible_filter(user_filter)?;
-        let (mut response, shards_skipped) = self
-            .execute_bm25_rpc(&req, k, &projections, filter.as_ref())
-            .await?;
+        let (projections, filter) = (&projections, filter.as_ref());
+        // The words that begin with a prefix are read before the statistics, with
+        // the versions. A `Query` has pinned those already.
+        let expands =
+            !req.prefixes.is_empty() || req.fields.iter().any(|field| !field.prefixes.is_empty());
+        let pins = expands && self.query_read_versions.is_none();
+        let req = &req;
+        let once = |reader: Self| async move {
+            let round = reader.execute_bm25_rpc(req, k, projections, filter);
+            round.await
+        };
+        let search = |reader: Self| async move {
+            match pins {
+                false => once(reader).await,
+                true => {
+                    let mask = reader.shard_mask(filter);
+                    let body = ("body", req.analysis.as_ref(), &req.prefixes[..]);
+                    let fields = req.fields.iter().map(|field| {
+                        let spec = field.analysis.as_ref();
+                        (&field.field[..], spec, &field.prefixes[..])
+                    });
+                    let reader = reader.listing(std::iter::once(body).chain(fields));
+                    reader.at_one_version(mask.as_ref(), once).await
+                }
+            }
+        };
+        let (mut response, shards_skipped) = self.knowing_every_column(search).await?;
         response.set_outcome(self.disclosed_outcome()?);
         if let Some(fields) = &self.field_permissions {
             fields.disclose(&mut response)?;
@@ -134,62 +159,16 @@ impl CoordinatorServiceImpl {
             ));
         }
         let query = if req.fields.is_empty() {
-            validate_bm25_phrase_route(req)?;
-            FusedLexicalQuery::body_phrase(req, k, filter)?
+            FusedLexicalQuery::body(req, k, projections, filter)?
         } else {
             validate_bm25_fused_route(req)?;
-            FusedLexicalQuery::new(req, k, filter)?
+            FusedLexicalQuery::new(req, k, projections, filter)?
         };
-        let (((hits, facets, ranges), prune), routing) =
-            self.fanout_bm25_fused_routed(query, expansions).await?;
-        Ok((
-            (hits, facets, ranges, Vec::new(), Vec::new(), prune),
-            routing,
-        ))
+        self.fanout_bm25_fused_routed(query, expansions).await
     }
-}
-
-fn validate_bm25_phrase_route(req: &Bm25SearchRequest) -> Result<(), Status> {
-    if !req.score_stages.is_empty() {
-        return Err(Status::invalid_argument(
-            "score stages are not yet certified with a phrase constraint; drop `phrase` \
-                     or drop `score_stages`",
-        ));
-    }
-    if !req.stats_fields.is_empty() || !req.cardinality_fields.is_empty() {
-        return Err(Status::invalid_argument(
-            "stats/cardinality are not yet certified with a phrase constraint; drop \
-                     `phrase` or drop the aggregations",
-        ));
-    }
-    if !req.projections.is_empty() {
-        return Err(Status::invalid_argument(
-            "projections are not yet certified with a phrase constraint; drop `phrase` \
-                     or drop the projections",
-        ));
-    }
-    Ok(())
 }
 
 fn validate_bm25_fused_route(req: &Bm25SearchRequest) -> Result<(), Status> {
-    if !req.score_stages.is_empty() {
-        return Err(Status::invalid_argument(
-            "score stages are not yet supported on the fused multi-field route; \
-                     drop `fields` to use the flat route, or drop `score_stages`",
-        ));
-    }
-    if !req.stats_fields.is_empty() || !req.cardinality_fields.is_empty() {
-        return Err(Status::invalid_argument(
-            "stats/cardinality are not yet supported on the fused multi-field \
-                     route; drop `fields` to use the flat route, or drop the aggregations",
-        ));
-    }
-    if !req.projections.is_empty() {
-        return Err(Status::invalid_argument(
-            "projections are not yet supported on the fused multi-field route; \
-                     drop `fields` to use the flat route, or drop the projections",
-        ));
-    }
     // Fused fields carry their own analysis, phrase, and prefixes.
     if req.analysis.is_some() {
         return Err(Status::invalid_argument(

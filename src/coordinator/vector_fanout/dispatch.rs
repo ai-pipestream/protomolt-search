@@ -308,6 +308,15 @@ impl CoordinatorServiceImpl {
         }
     }
 
+    /// Refuse a request whose every shard to be `asked` is lost already.
+    fn require_a_shard_of(&self, asked: impl Fn(usize) -> bool) -> Result<(), Status> {
+        let mut shards = 0..self.node_addrs.len();
+        match shards.any(|shard| asked(shard) && !self.shard_lost(shard)) {
+            true => Ok(()),
+            false => self.require_an_answer(),
+        }
+    }
+
     /// Start one `SearchShard` attempt (hedged, deadline-bound) per shard
     /// `mask` keeps.
     async fn dispatch_vector_shards(
@@ -316,23 +325,21 @@ impl CoordinatorServiceImpl {
         mask: Option<&crate::placement::ShardMask>,
         alone: &AskedAlone,
     ) -> Result<ShardDispatch, Status> {
-        let filters = ask.filters;
-        let n_nodes = self.node_addrs.len();
+        let (filters, n_nodes) = (ask.filters, self.node_addrs.len());
         if n_nodes == 0 {
             return Err(Status::failed_precondition("no shard nodes configured"));
         }
 
         self.ensure_shard_vector_rows().await?;
         let asked = |shard: usize| mask.is_none_or(|mask| !mask.skipped[shard]);
-        if !(0..n_nodes).any(|shard| asked(shard) && !self.shard_lost(shard)) {
-            self.require_an_answer()?;
-        }
+        self.require_a_shard_of(asked)?;
         #[cfg(test)]
         open_hooks::record_opened(ask.request_id, (0..n_nodes).map(asked).collect());
         let ctx = ShardQueryCtx {
             vector_field: Arc::from(self.vector_field()?),
             embedding_model: Arc::from(self.embedding_model()?),
-            admission: self.vector_read_barrier()?,
+            admission: self.vector_read_barrier(mask)?,
+            as_of: Arc::new((0..n_nodes).map(|shard| self.pinned_rows(shard)).collect()),
             request_id: Arc::from(ask.request_id),
             vector: Arc::new(ask.vector.to_vec()),
             k: ask.k,
@@ -341,6 +348,8 @@ impl CoordinatorServiceImpl {
             filters: Arc::new(filters.clone()),
             share_floors: ask.stage != QueryStage::DenseSeed,
             shard_filters: Arc::new(self.shard_filter_trees(filters, mask)),
+            left_out: Arc::new(self.left_out_by_shard()),
+            every_child: self.asks_every_shard,
             shard_floor_shares: Arc::new(self.shard_floor_share_ppms(filters, mask)),
             tracker: Arc::new(Mutex::new(FloorTracker::new())),
             gfloor: Arc::new(watch::channel(f32::NEG_INFINITY).0),

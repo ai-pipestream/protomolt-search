@@ -3,7 +3,7 @@
 //!
 //! One bit per local slot, packed 64 to a word. The set algebra a
 //! `BooleanQuery` needs is the word-wise AND, OR, AND NOT, and the
-//! "at least t of these" count for `minimum_should_match`. A dense
+//! "at least t of these" count that bounds the SHOULD clauses. A dense
 //! clause is a bitmap like the others: the rows that hold a vector
 //! ([`Bits::ranges`] over the provider's vector rows), so a document
 //! without a vector and a row without a document take part in MUST,
@@ -349,20 +349,29 @@ impl Bits {
     }
 }
 
+/// How many of a group's SHOULD clauses a member matches.
+#[derive(Debug, Clone, Copy)]
+pub struct ShouldCount {
+    pub minimum: usize,
+    /// `None` is no upper limit.
+    pub maximum: Option<usize>,
+}
+
 /// The Boolean group rule: MUST intersects the required
 /// clauses; with none, the live set is the seed when the SHOULD minimum
 /// is zero and otherwise the SHOULD count decides; on a seeded set the
-/// SHOULD minimum is then enforced; MUST_NOT subtracts. `live` is the
-/// live-slot bitmap. Returns the members and whether the live set was
-/// consulted as the seed (the caller counts its segments the way the
-/// live-document bitmap route did).
+/// SHOULD minimum is then enforced; the slots past the SHOULD maximum and
+/// MUST_NOT subtract. `live` is the live-slot bitmap. Returns the members
+/// and whether the live set was consulted as the seed (the caller counts its
+/// segments the way the live-document bitmap route did).
 pub fn group_members(
     must: &[Bits],
     should: &[Bits],
     must_not: &[Bits],
-    minimum_should_match: usize,
+    matching: ShouldCount,
     live: &Bits,
 ) -> (Bits, bool) {
+    let ShouldCount { minimum, maximum } = matching;
     let len = live.len();
     let should_refs: Vec<&Bits> = should.iter().collect();
     let mut seeded_live = false;
@@ -372,14 +381,17 @@ pub fn group_members(
             out.and_with(m);
         }
         out
-    } else if minimum_should_match == 0 {
+    } else if minimum == 0 {
         seeded_live = true;
         live.clone()
     } else {
-        Bits::at_least(&should_refs, minimum_should_match, len)
+        Bits::at_least(&should_refs, minimum, len)
     };
-    if !must.is_empty() && minimum_should_match > 0 {
-        members.and_with(&Bits::at_least(&should_refs, minimum_should_match, len));
+    if !must.is_empty() && minimum > 0 {
+        members.and_with(&Bits::at_least(&should_refs, minimum, len));
+    }
+    if let Some(maximum) = maximum {
+        members.and_not(&Bits::at_least(&should_refs, maximum + 1, len));
     }
     for m in must_not {
         members.and_not(m);

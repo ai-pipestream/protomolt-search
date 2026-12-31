@@ -37,14 +37,16 @@ impl DecomposedRun<'_> {
         initial_floor: Option<f32>,
     ) -> Result<(), Status> {
         let input = self.round.query().input();
-        let ranges = coordinator.product_label_ranges().await?;
+        let ranges = coordinator
+            .product_label_ranges(self.mask.as_ref(), crate::pb::QueryStage::Hybrid)
+            .await?;
         let mut stream = coordinator
             .open_clustered_stream(
                 input.request_id(),
                 input.vector(),
                 input.filters(),
                 self.mask.as_ref(),
-                initial_floor,
+                (crate::pb::QueryStage::Hybrid, initial_floor),
             )
             .await?;
         let mut labels = std::collections::HashSet::new();
@@ -143,6 +145,11 @@ impl DecomposedRun<'_> {
             }
         }
         self.known.refuse_unknown(input.filters())?;
+        if !coordinator.reads_at_pin {
+            if let Err(error) = self.check_one_version() {
+                return fanout.cancel_with(error).await;
+            }
+        }
         if let Some(limits) = limits {
             self.identity = Some(IdentitySession {
                 fanout,
@@ -151,6 +158,20 @@ impl DecomposedRun<'_> {
             });
         }
         Ok(())
+    }
+
+    /// Refuse a lexical leg and a scan of one shard that read two states of
+    /// it: a row written between them would score as if it held no term.
+    fn check_one_version(&self) -> Result<(), Status> {
+        let moved = self.lexical_versions.iter().find(|(shard, version)| {
+            let scanned = self.summaries[*shard].as_ref();
+            version.is_empty() || scanned.is_none_or(|scan| scan.data_version != *version)
+        });
+        moved.map_or(Ok(()), |(shard, _)| {
+            Err(crate::stats_identity::stale_stats_epoch_status(format!(
+                "shard {shard} was written to between its lexical leg and its vector scan"
+            )))
+        })
     }
 
     pub(super) fn accept_stream_message(

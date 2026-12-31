@@ -1,22 +1,12 @@
-//! Global term statistics, prefix expansion, and synonym expansion.
+//! Global term statistics and synonym expansion.
 
 mod fused;
+mod prefixes;
 
 use super::*;
 use crate::pb::QueryStage;
-
-/// Maximum `TermPrefix` constraints accepted on one lexical field per query.
-pub(crate) const MAX_QUERY_PREFIXES: usize = 32;
-
-fn check_query_prefixes(prefixes: &[crate::pb::TermPrefix]) -> Result<(), Status> {
-    if prefixes.len() > MAX_QUERY_PREFIXES {
-        return Err(Status::invalid_argument(format!(
-            "query takes at most {MAX_QUERY_PREFIXES} term prefixes per field, got {}",
-            prefixes.len()
-        )));
-    }
-    Ok(())
-}
+use prefixes::check_query_prefixes;
+pub(in crate::coordinator) use prefixes::PrefixLookups;
 
 /// Analyze query text for one field, returning an empty analysis when text is
 /// empty and prefix expansions are present, while preserving the analyzer's
@@ -99,114 +89,6 @@ impl CoordinatorServiceImpl {
         .await
     }
 
-    /// Normalize each [`crate::pb::TermPrefix`] under `field`'s char filters,
-    /// union dictionary matches across all shards, and append expansions to
-    /// `terms`, failing with `InvalidArgument` if any shard or the union exceeds `cap`.
-    pub(super) async fn expand_prefixes(
-        &self,
-        field: &str,
-        spec: Option<&crate::pb::AnalysisSpec>,
-        prefixes: &[crate::pb::TermPrefix],
-        terms: &mut Vec<String>,
-    ) -> Result<Vec<crate::pb::PrefixExpansion>, Status> {
-        check_query_prefixes(prefixes)?;
-        let mut out = Vec::with_capacity(prefixes.len());
-        for prefix in prefixes {
-            let cap = prefix_expansion_cap(prefix)?;
-            let normalized = crate::analyzer::normalize_prefix(&prefix.prefix, spec)?;
-            let replies = self.prefix_expansions(field, &normalized, cap).await?;
-            let union = self.union_prefix_terms(replies, field, &normalized, cap)?;
-            let expanded: Vec<String> = union.into_iter().collect();
-            for term in &expanded {
-                if !terms.contains(term) {
-                    terms.push(term.clone());
-                }
-            }
-            out.push(crate::pb::PrefixExpansion {
-                field: field.to_string(),
-                prefix: normalized,
-                terms: expanded,
-            });
-        }
-        Ok(out)
-    }
-
-    /// Each shard's dictionary matches for one normalized prefix.
-    async fn prefix_expansions(
-        &self,
-        field: &str,
-        normalized: &str,
-        cap: usize,
-    ) -> Result<Vec<(usize, crate::pb::ExpandTermPrefixResponse)>, Status> {
-        let request = crate::pb::ExpandTermPrefixRequest {
-            visibility: self.document_visibility.clone(),
-            field: field.to_string(),
-            prefix: normalized.to_string(),
-            cap: cap as u32,
-        };
-        let ask = |_, mut client: crate::link::NodeLink| {
-            let request = request.clone();
-            async move { client.expand_term_prefix(request).await }
-        };
-        let shards = 0..self.node_addrs.len();
-        self.ask_shards(QueryStage::Lexical, "prefix expansion", shards, ask)
-            .await
-    }
-
-    /// The union of the shards' dictionary matches, refusing a prefix that
-    /// exceeds `cap` on one shard or across the fleet, or that no shard
-    /// indexes.
-    fn union_prefix_terms(
-        &self,
-        replies: Vec<(usize, crate::pb::ExpandTermPrefixResponse)>,
-        field: &str,
-        normalized: &str,
-        cap: usize,
-    ) -> Result<std::collections::BTreeSet<String>, Status> {
-        let mut union = std::collections::BTreeSet::new();
-        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
-        let mut visibility_known = vec![false; scope.column_count()];
-        let mut known = false;
-        for (shard, resp) in replies {
-            scope.validate_echo(&resp.visibility_fingerprint, &resp.visibility_columns_known)?;
-            for (known, present) in visibility_known
-                .iter_mut()
-                .zip(&resp.visibility_columns_known)
-            {
-                *known |= present;
-            }
-            if !resp.known {
-                continue;
-            }
-            known = true;
-            if resp.count as usize > cap {
-                return Err(Status::invalid_argument(format!(
-                    "prefix {normalized:?} on field {field:?} expands to {} terms on shard \
-                     {shard}; the cap is {cap} (raise max_expansions up to \
-                     {MAX_PREFIX_EXPANSIONS}, or lengthen the prefix)",
-                    resp.count
-                )));
-            }
-            union.extend(resp.terms);
-        }
-        self.check_visibility_columns(&visibility_known)?;
-        if !known {
-            return Err(Status::invalid_argument(format!(
-                "no shard indexes field {field:?}; prefix {normalized:?} has no dictionary \
-                 to expand in"
-            )));
-        }
-        if union.len() > cap {
-            return Err(Status::invalid_argument(format!(
-                "prefix {normalized:?} on field {field:?} expands to {} terms across the \
-                 fleet; the cap is {cap} (raise max_expansions up to \
-                 {MAX_PREFIX_EXPANSIONS}, or lengthen the prefix)",
-                union.len()
-            )));
-        }
-        Ok(union)
-    }
-
     /// GLOBAL BM25 corpus stats for `terms`, summed over per-node shares
     /// served from the stats cache wherever the cached epoch still
     /// stands; only nodes with a missing or incomplete share are asked.
@@ -231,8 +113,16 @@ impl CoordinatorServiceImpl {
         let mut shares: Vec<Option<crate::stats_cache::BodyShare>> = vec![None; n];
         if !fresh {
             for (i, share) in shares.iter_mut().enumerate() {
-                if !self.shard_lost(i) {
-                    *share = self.stats_cache.lookup_body_scoped(i, terms, &scope);
+                if self.stats_are_shared(i) {
+                    let kept = self
+                        .kept_counts(i)
+                        .and_then(|kept| kept.body(terms, &scope));
+                    let cached =
+                        kept.or_else(|| self.stats_cache.lookup_body_scoped(i, terms, &scope));
+                    *share = cached.and_then(|share| {
+                        let epoch = self.claim_at_pin(i, share.epoch)?;
+                        Some(crate::stats_cache::BodyShare { epoch, ..share })
+                    });
                 }
             }
         }
@@ -242,16 +132,19 @@ impl CoordinatorServiceImpl {
             visibility: self.document_visibility.clone(),
             terms: terms.to_vec(),
             fields: Vec::new(),
+            ..Default::default()
         };
         for (i, resp) in self.read_term_stats(&uncached, request).await? {
             if resp.doc_frequencies.len() != terms.len() {
                 return Err(Status::internal("shard stats df length mismatch"));
             }
-            self.stats_cache
-                .store_scoped(i, terms, &[], &scope, &resp)?;
+            if self.stats_are_shared(i) {
+                self.stats_cache
+                    .store_scoped(i, terms, &[], &scope, &resp)?;
+            }
             shares[i] = Some(crate::stats_cache::BodyShare {
                 visibility_columns_known: resp.visibility_columns_known.clone(),
-                epoch: StatsClaim::required(resp.stats_epoch, &resp.stats_incarnation)?,
+                epoch: StatsClaim::just_read(&resp)?,
                 doc_count: resp.doc_count,
                 total_doc_length: resp.total_doc_length,
                 dfs: resp.doc_frequencies,
@@ -282,21 +175,95 @@ impl CoordinatorServiceImpl {
         Ok((global, epochs))
     }
 
+    /// Whether `shard`'s statistics are the same for every request, so the
+    /// cache may hold them: not when the request goes on without the shard,
+    /// or without a node below it.
+    fn stats_are_shared(&self, shard: usize) -> bool {
+        !self.shard_lost(shard) && self.known_left_out(shard).is_empty()
+    }
+
+    /// The claim of cached statistics as this request may use it: its pinned
+    /// one when they are of that version, and none when they are of another.
+    /// A shard the scoring leaves out has no other check of its share.
+    pub(super) fn claim_at_pin(&self, shard: usize, cached: StatsClaim) -> Option<StatsClaim> {
+        let pinned = self.query_read_versions.as_ref().map(|pins| pins[shard]);
+        match pinned {
+            Some(pinned) => (pinned == cached).then_some(pinned),
+            None => Some(cached),
+        }
+    }
+
+    /// `request` as `shard` is sent it: with the nodes below it this request
+    /// goes on without, and the version held of it when there are any.
+    pub(in crate::coordinator) fn stats_request_of(
+        &self,
+        shard: usize,
+        mut request: TermStatsRequest,
+    ) -> TermStatsRequest {
+        request.left_out = self.known_left_out(shard);
+        request.caller_timeout_ms = Some(self.fanout_timeout_ms());
+        if let Some(claims) = self
+            .query_read_versions
+            .as_ref()
+            .filter(|_| !request.left_out.is_empty())
+        {
+            request.expected_stats_epoch = claims[shard].epoch;
+            request.expected_stats_incarnation = claims[shard].incarnation();
+        }
+        request
+    }
+
     /// Read term statistics from each of `shards` the request still asks,
-    /// in shard order.
+    /// in shard order: of the version it pinned. A shard that answers another
+    /// one refuses the request, and the pinned one is not remembered any more.
     pub(super) async fn read_term_stats(
         &self,
         shards: &[usize],
         request: TermStatsRequest,
     ) -> Result<Vec<(usize, crate::pb::TermStatsResponse)>, Status> {
-        let ask = |_, mut client: crate::link::NodeLink| {
+        let ask = |shard, mut client: crate::link::NodeLink| {
             self.stats_cache.note_fetch();
-            let request = request.clone();
+            let mut request = self.stats_request_of(shard, request.clone());
+            let pinned = self.query_read_versions.as_ref();
+            request.allow_partial_results =
+                self.may_read_partly(shard) && (pinned.is_none() || self.tells_of_losses(shard));
+            if let Some(claims) = pinned.filter(|_| request.allow_partial_results) {
+                // A relay that loses a node keeps the version it is told for it, so
+                // the answer is still of the pinned one.
+                request.expected_stats_epoch = claims[shard].epoch;
+                request.expected_stats_incarnation = claims[shard].incarnation();
+            }
+            if let Some((claim, rows)) = self.pinned_version(shard) {
+                request.expected_stats_epoch = claim.epoch;
+                request.expected_stats_incarnation = claim.incarnation();
+                request.as_of = Some(rows);
+            }
             async move { client.term_stats(request).await }
         };
         let shards = shards.iter().copied();
-        self.ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
-            .await
+        let mut read = self
+            .ask_shards(QueryStage::Lexical, "term statistics", shards, ask)
+            .await?;
+        for (shard, stats) in &mut read {
+            let issues = std::mem::take(&mut stats.issues);
+            self.first_read_told(*shard, stats.coverage.take(), issues)?;
+        }
+        let Some(pinned) = self.query_read_versions.as_ref() else {
+            return Ok(read);
+        };
+        for (shard, stats) in &read {
+            let claim = pinned[*shard];
+            if StatsClaim::just_read(stats)? != claim {
+                // A relay names no rows, so it answers as it stands now. Beside
+                // counts of the pinned version these would be of two states.
+                self.stats_cache.outdated(*shard, claim);
+                return Err(crate::stats_identity::stale_stats_epoch_status(format!(
+                    "shard {shard} answered statistics of another version than the one pinned; \
+                     search again"
+                )));
+            }
+        }
+        Ok(read)
     }
 
     /// The BM25 parameters every lexical leaf scores under.
@@ -331,19 +298,4 @@ impl CoordinatorServiceImpl {
         }
         Ok(terms)
     }
-}
-
-fn prefix_expansion_cap(prefix: &crate::pb::TermPrefix) -> Result<usize, Status> {
-    let cap = match prefix.max_expansions {
-        0 => DEFAULT_PREFIX_EXPANSIONS,
-        n if n as usize > MAX_PREFIX_EXPANSIONS => {
-            return Err(Status::invalid_argument(format!(
-                "prefix {:?}: max_expansions {n} exceeds the maximum \
-                 {MAX_PREFIX_EXPANSIONS}",
-                prefix.prefix
-            )))
-        }
-        n => n as usize,
-    };
-    Ok(cap)
 }

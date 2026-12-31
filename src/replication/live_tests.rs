@@ -36,7 +36,12 @@ async fn round(
     records: Vec<wal_record::Op>,
     rows: u64,
 ) -> Result<LiveReshardState, String> {
-    let mut tail = LiveTail::open(state).await?;
+    let source = ShardIdentity {
+        collection: String::new(),
+        slot_offset: 0,
+    };
+    let embedding = crate::harness::test_embedding(8);
+    let mut tail = LiveTail::open(state, &source, embedding, Default::default()).await?;
     let mut clock = state.source_clock;
     for op in records {
         clock += 1;
@@ -48,12 +53,13 @@ async fn round(
         };
         tail.apply(record).await?;
     }
-    let scoring = health_of(&state.children[0].addr, "child").await?;
+    let scoring = health_of(&state.children[0].addr, "child", Default::default()).await?;
     let prefix = LivePrefix {
         vectors: rows,
         documents: rows,
         scoring: scoring.scoring_fingerprint,
         slot_offset: 0,
+        log_id: state.source_log_id.clone(),
     };
     tail.finish(clock, &prefix).await?;
     Ok(tail.updated)
@@ -114,6 +120,19 @@ async fn a_round_is_recorded_only_where_every_child_has_whole_rows() {
     assert_eq!((rows(&state), state.source_clock), (vec![1, 1], 4));
 }
 
+/// A child that no control plane placed has no turn, and can be closed for clients all
+/// the same. What the split sends it are records of the source's log, and say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_closed_for_clients_takes_the_rows_of_its_source() {
+    let mut child = Shard::start("closed-for-clients").await;
+    child.node.fence_clients("the split goes on".to_string());
+    let state = empty_reshard("unused", &[&child.addr]);
+    let whole = vec![add_document(0), add_vector(0), sealed(1)];
+    let state = round(&state, whole, 1).await.unwrap();
+    assert_eq!(recorded(&state), (1, 1, 3));
+    assert_eq!(child.slot_of_vector(0).await, Some(0));
+}
+
 /// The two parts of a row have one id on the source and one key, so they
 /// have one child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -145,7 +164,9 @@ async fn a_row_whose_parts_have_different_keys_is_refused() {
         refusal.contains("the vector at id 0") && refusal.contains("different stable keys"),
         "{refusal}"
     );
-    let health = health_of(&child.addr, "child").await.unwrap();
+    let health = health_of(&child.addr, "child", Default::default())
+        .await
+        .unwrap();
     assert_eq!((health.num_vectors, health.document_slots), (0, 0));
 }
 
@@ -195,14 +216,17 @@ async fn a_row_of_an_unsealed_source(name: &str) -> (Shard, Shard, LiveReshardSt
     let child = Shard::start(&format!("{name}-child")).await;
     source.add_document(0, "text of row 0".to_string()).await;
     source.add_vector(0).await;
-    let state = empty_reshard(&source.addr, &[&child.addr]);
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
     let row = vec![add_document(0), add_vector(0)];
     let state = round(&state, row, 1).await.unwrap();
     (source, child, state)
 }
 
 async fn end_of_log(shard: &Shard) -> u64 {
-    let health = health_of(&shard.addr, "shard").await.unwrap();
+    let health = health_of(&shard.addr, "shard", Default::default())
+        .await
+        .unwrap();
     health.wal_high_watermark
 }
 
@@ -242,4 +266,25 @@ async fn a_cutover_past_a_delete_asks_for_a_new_baseline() {
     assert!(!refusal.contains("cut over again"), "{refusal}");
     let refusal = catch_up_children_once(&state).await.unwrap_err();
     assert!(refusal.contains("source has deletes"), "{refusal}");
+}
+
+/// A source that restarts goes on under a new log identity with its next
+/// record. The children follow it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn children_follow_a_source_over_a_restart() {
+    let mut source = Shard::start("restart-source").await;
+    let child = Shard::start("restart-child").await;
+    let mut state = empty_reshard(&source.addr, &[&child.addr]);
+    state.source_log_id = source.log_id().await;
+    for row in 0..3 {
+        source.add_document(row, format!("row {row}")).await;
+        source.add_vector(row).await;
+        source.client.flush(FlushRequest {}).await.unwrap();
+        state = catch_up_children_once(&state).await.unwrap();
+        assert_eq!(state.children[0].applied_documents, row + 1);
+        if row == 0 {
+            source.reopen().await;
+            state.source.clone_from(&source.addr);
+        }
+    }
 }

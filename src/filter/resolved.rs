@@ -318,6 +318,9 @@ impl ResolvedFilter {
 pub struct DocFilter<'a> {
     /// Generation tombstones. A set bit is rejected before any column work.
     pub deleted: Option<std::sync::Arc<Vec<u64>>>,
+    /// The first row past the version read, when the shard holds rows past
+    /// it: that row and every later one is rejected.
+    pub end: Option<u32>,
     /// The `geo_filters` field, resolved.
     pub geo: crate::geo::GeoFilters,
     /// The `filter` tree, resolved; `None` when the request sent none.
@@ -344,6 +347,34 @@ pub struct PhraseGate<'a> {
     pub slop: u32,
 }
 
+impl<'a> PhraseGate<'a> {
+    /// The gate of a validated wire leg over the leg's `terms`.
+    pub fn new(
+        index: &'a dyn crate::postings::Bm25Index,
+        terms: &'a [String],
+        leg: &crate::pb::PhraseLeg,
+    ) -> Result<Self, String> {
+        crate::proximity::validate_leg(leg, terms.len())?;
+        let path = |terms: &[u32]| terms.iter().map(|&i| i as usize).collect();
+        Ok(Self {
+            index,
+            terms,
+            sequence: path(&leg.sequence),
+            alternatives: leg.alternatives.iter().map(|p| path(&p.terms)).collect(),
+            slop: leg.slop,
+        })
+    }
+
+    /// Whether the document holds the window of any of the phrase's paths.
+    pub fn passes(&self, doc_id: u32) -> bool {
+        std::iter::once(&self.sequence)
+            .chain(&self.alternatives)
+            .any(|path| {
+                crate::proximity::phrase_matches(self.index, self.terms, path, self.slop, doc_id)
+            })
+    }
+}
+
 impl std::fmt::Debug for PhraseGate<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PhraseGate")
@@ -362,23 +393,17 @@ impl DocFilter<'_> {
     /// predicates have had their chance to reject without a positions
     /// read.
     pub fn passes(&self, doc_id: u32, cols: &dyn NumericRead) -> bool {
-        !self.deleted.as_ref().is_some_and(|words| {
-            words
-                .get(doc_id as usize / 64)
-                .is_some_and(|word| word & (1u64 << (doc_id % 64)) != 0)
-        }) && self.geo.passes(doc_id, cols)
+        self.end.is_none_or(|end| doc_id < end)
+            && !self.deleted.as_ref().is_some_and(|words| {
+                words
+                    .get(doc_id as usize / 64)
+                    .is_some_and(|word| word & (1u64 << (doc_id % 64)) != 0)
+            })
+            && self.geo.passes(doc_id, cols)
             && self
                 .pred
                 .as_ref()
                 .is_none_or(|p| p.eval(doc_id, cols) == Tri::True)
-            && self.phrase.iter().all(|gate| {
-                std::iter::once(&gate.sequence)
-                    .chain(&gate.alternatives)
-                    .any(|sequence| {
-                        crate::proximity::phrase_matches(
-                            gate.index, gate.terms, sequence, gate.slop, doc_id,
-                        )
-                    })
-            })
+            && self.phrase.iter().all(|gate| gate.passes(doc_id))
     }
 }

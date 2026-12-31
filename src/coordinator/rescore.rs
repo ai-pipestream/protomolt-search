@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use super::lexical_leg::LexicalLeg;
 use super::*;
 
 impl CoordinatorServiceImpl {
@@ -23,22 +24,24 @@ impl CoordinatorServiceImpl {
         }
         #[cfg(feature = "net")]
         if let Some(clustered) = &self.clustered_vectors {
-            return clustered_vector_rescore(clustered, vector, by_shard).await;
+            let ids: Vec<u64> = by_shard.values().flatten().copied().collect();
+            return self
+                .clustered_vector_scores(clustered, vector, &ids, "vector rescore")
+                .await;
         }
         if self.query_read_versions.is_none() {
-            let (pinned, reads) = self.pin_read_versions().await?;
-            let result =
-                Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
-            pinned.validate_read_versions(&reads).await?;
-            return result;
+            let (pinned, _) = self.pin_whole_read(self.ruled_out.as_deref()).await?;
+            return Box::pin(pinned.fanout_vector_rescore(vector, by_shard, field, model)).await;
         }
         let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
         let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard;
-        // An empty pool still asks every shard, so each checks the name.
+        let ruled_out = self.ruled_out.as_deref();
+        let skipped = |shard: usize| ruled_out.is_some_and(|mask| mask.skipped[shard]);
+        // An empty pool still asks every shard of the scan, so each checks the name.
         if self.scoped_vector_scan() || by_shard.is_empty() {
             let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-            for shard in asked {
+            for shard in asked.filter(|shard| !skipped(*shard)) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
@@ -46,9 +49,12 @@ impl CoordinatorServiceImpl {
         let mut scores = HashMap::new();
         let mut held_binding = None;
         for (shard, requested, task) in tasks {
-            let response = task
+            let answer = task
                 .await
-                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))??;
+                .map_err(|e| Status::internal(format!("vector rescore task failed: {e}")))?;
+            let Some(response) = self.wanted_answer(shard, answer, &mut None)? else {
+                continue;
+            };
             Self::check_vector_binding(field, response.vector_binding.as_ref(), &mut held_binding)?;
             self.check_read_view(shard, &scope, &response, &mut visibility_known)?;
             for hit in response.hits {
@@ -68,25 +74,16 @@ impl CoordinatorServiceImpl {
 
     /// Candidate-scoped BM25 fan-out (the cascade phase-2 seam),
     /// reduced to doc -> score. Docs absent from the response match no
-    /// query term and score exactly 0.
+    /// query term, or miss the leg's phrase, and score exactly 0.
     pub(super) async fn fanout_bm25_rescore_scores(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
     ) -> Result<HashMap<u64, f32>, Status> {
         let (scores, _) = self
-            .bm25_rescore_round(
-                terms,
-                analysis_fingerprint,
-                global,
-                claims,
-                &by_shard,
-                score_stages,
-            )
+            .bm25_rescore_round(lexical, claims, &by_shard, score_stages)
             .await?;
         Ok(scores
             .into_iter()
@@ -99,9 +96,7 @@ impl CoordinatorServiceImpl {
     /// authority view and the same physical claim as its global statistics.
     pub(super) async fn bm25_rescore_round(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: &HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
@@ -114,31 +109,48 @@ impl CoordinatorServiceImpl {
                 "BM25 rescore needs the complete statistics read set",
             ));
         }
-        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
-        let mut visibility_known = vec![false; scope.column_count()];
         let mut by_shard = by_shard.clone();
-        if self.document_visibility.is_some() || !score_stages.is_empty() {
-            // Empty owners still acknowledge authority and stage columns.
-            let asked = (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard));
-            for shard in asked {
+        let ruled_out = self.ruled_out.as_deref();
+        let all = self.document_visibility.is_some() || !score_stages.is_empty();
+        for shard in (0..self.node_addrs.len()).filter(|shard| !self.shard_lost(*shard)) {
+            // Empty owners still acknowledge authority and stage columns. One
+            // whose rows are not named also tells that it was not written to
+            // since it was counted: its share is in every score.
+            let skipped = ruled_out.is_some_and(|mask| mask.skipped[shard]);
+            if all || (!skipped && claims[shard].as_of().is_none()) {
                 by_shard.entry(shard as u32).or_default();
             }
         }
-        let tasks = self.spawn_bm25_rescores(
-            terms,
-            analysis_fingerprint,
-            global,
-            claims,
-            by_shard,
-            score_stages,
-        )?;
+        let tasks = self.spawn_bm25_rescores(lexical, claims, by_shard, score_stages)?;
+        let scored = self.collect_bm25_rescores(tasks, claims, score_stages);
+        let unasked = self.check_unasked_shards(ruled_out, claims);
+        let ((found, known, away), ()) = tokio::try_join!(scored, unasked)?;
+        self.known_without(known.map(|()| found), away)
+    }
+
+    /// The candidates' scores with each asked shard's time and scored rows, and
+    /// whether the shards know the columns of `score_stages`, beside the error
+    /// of one this request goes on without.
+    async fn collect_bm25_rescores(
+        &self,
+        tasks: Vec<(u32, HashSet<u64>, Bm25RescoreTask)>,
+        claims: &[StatsClaim],
+        score_stages: &[crate::pb::ScoreStage],
+    ) -> Result<(RescoredRows, Result<(), Status>, Option<Status>), Status> {
+        let scope = crate::visibility::VisibilityScope::new(self.document_visibility.as_ref())?;
+        let mut visibility_known = vec![false; scope.column_count()];
         let mut scores = HashMap::new();
         let mut debug = HashMap::new();
         let mut stage_known = vec![false; score_stages.len()];
+        let mut away = None;
         for (shard, requested, task) in tasks {
-            let (rpc_ms, response) = task.await.map_err(|error| {
-                Status::internal(format!("BM25 rescore task failed: {error}"))
-            })??;
+            let answer = task
+                .await
+                .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
+            let answer = self.wanted_answer(shard as usize, answer, &mut away)?;
+            let Some((rpc_ms, response)) = answer else {
+                continue;
+            };
             let claim =
                 self.check_read_view(shard as usize, &scope, &response, &mut visibility_known)?;
             if claim != claims[shard as usize] {
@@ -158,8 +170,8 @@ impl CoordinatorServiceImpl {
             merge_bm25_rescore_hits(&mut scores, &requested, response.hits)?;
         }
         self.check_visibility_columns(&visibility_known)?;
-        refuse_unknown_stage_columns(score_stages, stage_known)?;
-        Ok((scores, debug))
+        let known = refuse_unknown_stage_columns(score_stages, stage_known);
+        Ok(((scores, debug), known, away))
     }
 
     fn spawn_vector_rescores(
@@ -180,13 +192,16 @@ impl CoordinatorServiceImpl {
                 visibility: self.document_visibility.clone(),
                 expected_stats_epoch: claim.epoch,
                 expected_stats_incarnation: claim.incarnation(),
+                as_of: claim.as_of(),
                 vector: vector.to_vec(),
                 candidate_ids: ids,
+                left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(&self.node_addrs[shard as usize])?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
-                shard as usize,
+                shard,
                 requested,
                 tokio::spawn(async move {
                     let call = client.vector_rescore(request);
@@ -199,9 +214,7 @@ impl CoordinatorServiceImpl {
 
     fn spawn_bm25_rescores(
         &self,
-        terms: &[String],
-        analysis_fingerprint: u64,
-        global: &CorpusStats,
+        lexical: &LexicalLeg,
         claims: &[StatsClaim],
         by_shard: HashMap<u32, Vec<u64>>,
         score_stages: &[crate::pb::ScoreStage],
@@ -214,23 +227,28 @@ impl CoordinatorServiceImpl {
             })?;
             let requested: HashSet<u64> = ids.iter().copied().collect();
             let request = Bm25RescoreRequest {
-                analysis_fingerprint,
-                terms: terms.to_vec(),
-                global_doc_count: global.doc_count,
-                global_total_doc_length: global.total_doc_length,
-                global_doc_frequencies: global.dfs.clone(),
+                analysis_fingerprint: lexical.analysis_fingerprint,
+                field: lexical.field.clone(),
+                terms: lexical.terms.clone(),
+                phrase: lexical.phrase.clone(),
+                global_doc_count: lexical.global.doc_count,
+                global_total_doc_length: lexical.global.total_doc_length,
+                global_doc_frequencies: lexical.global.dfs.clone(),
                 candidate_ids: ids,
                 k1: self.bm25_params.k1 as f32,
                 b: self.bm25_params.b as f32,
                 expected_stats_epoch: claims[shard as usize].epoch,
                 expected_stats_incarnation: claims[shard as usize].incarnation(),
+                as_of: claims[shard as usize].as_of(),
                 score_stages: score_stages.to_vec(),
                 visibility: self.document_visibility.clone(),
+                left_out: self.left_out(shard as usize),
             };
             let mut client = self.node_client(node)?;
-            let asked = self.shard_call(shard as usize, deadline);
+            let shard = shard as usize;
+            let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
-                shard,
+                shard as u32,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
@@ -242,57 +260,55 @@ impl CoordinatorServiceImpl {
         }
         Ok(tasks)
     }
+
+    /// Score `ids` on the clustered provider, which owns every vector. A row
+    /// that the provider does not have, or knows under another id, has no
+    /// score. `stage` names the read when it is refused.
+    #[cfg(feature = "net")]
+    pub(super) async fn clustered_vector_scores(
+        &self,
+        clustered: &ClusteredTurboVecBackend,
+        vector: &[f32],
+        ids: &[u64],
+        stage: &str,
+    ) -> Result<HashMap<u64, f32>, Status> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let ids = self.rows_the_backend_has(ids, stage).await?;
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let count = u32::try_from(ids.len()).map_err(|_| {
+            Status::resource_exhausted(format!("the {stage} has more rows than fit in a u32"))
+        })?;
+        let allowed = Some(ClusteredLabelFilter::Labels(ids));
+        let response = clustered
+            .search(vector.to_vec(), count, allowed, None, false)
+            .await?;
+        let [result] = response.results.as_slice() else {
+            return Err(Status::internal(format!(
+                "clustered TurboVec returned {} results for one {stage}",
+                response.results.len()
+            )));
+        };
+        let labelled = result.neighbours.iter().map(|neighbour| {
+            let label = neighbour.label.ok_or_else(|| {
+                Status::failed_precondition(format!(
+                    "clustered TurboVec returned an unlabelled row for a {stage}"
+                ))
+            })?;
+            Ok((label, neighbour.score))
+        });
+        labelled.collect()
+    }
 }
 
 type VectorRescoreTask = tokio::task::JoinHandle<Result<crate::pb::VectorRescoreResponse, Status>>;
+/// The scores of candidates, and each asked shard's time and scored rows.
+type RescoredRows = (HashMap<u64, f64>, HashMap<u32, (f32, u32)>);
 type Bm25RescoreTask =
     tokio::task::JoinHandle<Result<(f32, crate::pb::Bm25RescoreResponse), Status>>;
-
-/// Score the candidates on the clustered provider, which owns every vector.
-#[cfg(feature = "net")]
-async fn clustered_vector_rescore(
-    clustered: &ClusteredTurboVecBackend,
-    vector: &[f32],
-    by_shard: HashMap<u32, Vec<u64>>,
-) -> Result<HashMap<u64, f32>, Status> {
-    let mut ids: Vec<u64> = by_shard.into_values().flatten().collect();
-    ids.sort_unstable();
-    ids.dedup();
-    if ids.is_empty() {
-        return Ok(HashMap::new());
-    }
-    let response = clustered
-        .search(
-            vector.to_vec(),
-            u32::try_from(ids.len()).map_err(|_| {
-                Status::resource_exhausted("clustered vector rescore candidate count exceeds u32")
-            })?,
-            Some(ClusteredLabelFilter::Labels(ids)),
-            None,
-            false,
-        )
-        .await?;
-    if response.results.len() != 1 {
-        return Err(Status::internal(format!(
-            "clustered TurboVec returned {} rescore results for one query",
-            response.results.len()
-        )));
-    }
-    response.results[0]
-        .neighbours
-        .iter()
-        .map(|neighbour| {
-            neighbour
-                .label
-                .map(|label| (label, neighbour.score))
-                .ok_or_else(|| {
-                    Status::failed_precondition(
-                        "clustered TurboVec rescore returned an unlabelled row",
-                    )
-                })
-        })
-        .collect()
-}
 
 fn merge_bm25_rescore_hits(
     scores: &mut HashMap<u64, f64>,

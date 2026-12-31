@@ -54,8 +54,8 @@ child's summary yields `QUERY_STATUS_WARN`; nothing orders it against that
 summary, so a relay that reads it later may still answer
 `QUERY_STATUS_SUCCESS`, as a node may, and the parent discards what follows
 its `Stop`. The relay keeps no heap and raises no floor of its own. It passes
-the parent's `keep_rows` on to every child, so each leaf shard leaves out the
-rows under its own best that many.
+the parent's `keep_rows` or `keep_parents` on to every child, so each leaf
+shard leaves out the rows under its own best that many.
 
 When the parent's Start sets `allow_partial_results`, a child that cannot
 be reached, runs out of capacity or does not finish inside the relay's shard
@@ -150,9 +150,29 @@ same set it is over leaves. A child error, a child closing before
 `Done`, the parent's deadline, or a map move fails the attempt by name.
 As on `StreamSearch`, a parent that sets `allow_partial_results` gets the
 other children's lists with a WARN status, the leaf coverage and one issue
-per child left out. The relay's metadata routes have no such form, so a
-child that is already down when a query starts takes the whole relay out
-at the parent's admission ([query status](query-status.md#relays)).
+per child left out. `BrowseShard` does the same, and so do the reads a request
+begins with, `TermStats` and `GetVectorBackend`, so a child that is down when a
+query starts is missing alone, and the keyword routes. The hybrid legs do not go on
+without a child by themselves ([query status](query-status.md#relays)).
+
+Children left out. Once a scan or a first read of a query went on without a
+child, every later request of that query names the child in `left_out`: the
+Start of a search, `BrowseShard`, `GetVectorBackend`, `TermStats`, the keyword
+routes, `ResolveParents`, `ExpandParents`, `FetchValues` and the three rescore routes.
+The relay asks no child named there and hands the list on, so a relay below
+finds its own children in it. The unary routes keep one version: the request
+carries the token the parent holds, the relay reads the named child's version
+out of it, holds the other children to theirs, and answers with the same token
+while none of them moved. A child lost to the first read has no version there
+but a mark, and a request under such a token that does not name the child is
+refused. A list without a token is taken by the first reads, the scans and the keyword
+routes, and
+refused by every other route, since nothing would stand for the child. Ids are
+then not routed by slot range, because a relay among the children cannot report
+its range without the node it lost: each child asked is sent every id and drops
+those of another shard. `ExpandParents` allows a gap between its children's
+slots in that case, and still refuses an overlap. `GetVectorBackend` sums the
+rows of the children asked and counts the leaf shards of all.
 
 `VectorRescore` and `ExactVectorRescore`. Each candidate id is routed to
 the child whose slot range holds it; an id in no child's range is
@@ -193,7 +213,8 @@ The dictionaries. `ExpandTermPrefix` answers the union of the children's
 terms in byte order and its exact size while every child is within the
 cap; a child past the cap answers a count above it and no terms, and the
 relay then does the same with the largest such count, which is a lower
-bound on the subtree's and enough for the root's refusal. `SuggestTerms`
+bound on the subtree's and enough for the root's refusal. The words asked for
+with a version (`TermStatsRequest.prefixes`) are merged the same way. `SuggestTerms`
 unions the entries with each term's df summed (checked) and the
 tombstone counts added; a child past the scan bound is treated the same
 way. A field no child knows stays unknown for the root's typo rule.
@@ -210,15 +231,21 @@ diagnostics are unserved named in `layout`, which starts with `relay
 over N children`. Knobs, metrics, and the recent-request ring are the
 relay process's own.
 
+The check of a clustered vector backend's record (`CheckBackendRows`). The
+whole record goes to every child, each finds its own shard in it, and the
+answer has the children's interval, with their deleted rows summed. One
+child whose rows the record no longer has refuses the call for the relay's
+whole interval ([why](clustered-turbovec.md#a-backend-that-is-out-of-date)).
+
 The fetches by id (`GetDocuments`, `ResolveParents`, `FetchValues`). Each
 id goes to the child whose slot range holds it (the ranges come from the
 children's health reports, as the rescore routes read them), and the
 answers come back in the caller's order: an id the caller repeats is
 answered once per occurrence, and an id in no child's range is left out,
 which is what a node does with an id outside its own range.
-`ResolveParents` and `FetchValues` ask every child, an empty id list
-included, because the known flags the root's typo rule runs on come from
-every shard and the read receipt needs every child's version;
+`ResolveParents` and `FetchValues` ask every child not left out, an empty
+id list included, because the known flags the root's typo rule runs on come from
+every shard and the read receipt needs each one's version;
 `GetDocuments` carries no receipt and asks only the children with ids.
 `RescoreMatryoshka` routes its ids the same way and carries no receipt;
 the children hold disjoint rows, so their tier scores merge into one list
@@ -358,10 +385,10 @@ folds in the root's shard order and a union of values is not a sum of
 counts; the fold-state approach of `AggregateShard` would serve them and
 has not been applied), bitmap routes over children whose slot ranges are
 not contiguous (the contiguity rule stands), recursive ingest, a
-wider statistics contract past `u32`, and a partial form of the metadata
-routes (vector backend, statistics, health), without which a child that is
-down when a query starts takes its whole relay out of the answer. Each is
-a separate gate with its own equivalence test.
+wider statistics contract past `u32`, and leaving out a child the parent
+did not name on the keyword routes, the hybrid legs, the bitmap routes and
+health, without which a child that is down takes its whole relay out of a
+keyword or hybrid answer. Each is a separate gate with its own equivalence test.
 
 Reference: `tests/relay.rs` (flat, one-level, and two-level execution
 bit for bit, ties across relays, an initial floor, the token and the

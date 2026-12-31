@@ -15,7 +15,6 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::{BufMut, Bytes, BytesMut};
-use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::Stream;
 use tonic::codec::{Codec, Streaming};
 use tonic::{IntoRequest, IntoStreamingRequest, Request, Response, Status};
@@ -26,23 +25,32 @@ use crate::node::NodeServiceImpl;
 use crate::pb::node_service_client::NodeServiceClient;
 use crate::pb::node_service_server::NodeService;
 use crate::pb::*;
+use crate::rows_coming_back::Listener;
 
 /// One node as the coordinator reaches it.
+#[derive(Clone, Debug)]
+pub struct NodeLink {
+    way: NodeWay,
+    /// Who hears that the node answers without rows it is bringing back.
+    listener: Option<Arc<Listener>>,
+}
+
+/// The way to a node.
 #[derive(Clone)]
-pub enum NodeLink {
+pub enum NodeWay {
     /// A node across the network, through tonic's channel.
     #[cfg(feature = "net")]
-    Remote(NodeServiceClient<tonic::transport::Channel>),
+    Remote(NodeServiceClient<crate::http2::Channel>),
     /// A node in this process, called directly.
     Local(Arc<NodeServiceImpl>),
 }
 
-impl std::fmt::Debug for NodeLink {
+impl std::fmt::Debug for NodeWay {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             #[cfg(feature = "net")]
-            NodeLink::Remote(_) => f.write_str("NodeLink::Remote"),
-            NodeLink::Local(_) => f.write_str("NodeLink::Local"),
+            NodeWay::Remote(_) => f.write_str("Remote"),
+            NodeWay::Local(_) => f.write_str("Local"),
         }
     }
 }
@@ -53,7 +61,7 @@ impl std::fmt::Debug for NodeLink {
 pub enum LinkStream<T> {
     #[cfg(feature = "net")]
     Remote(Box<Streaming<T>>),
-    Local(crate::metrics::Timed<ReceiverStream<Result<T, Status>>>),
+    Local(Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>),
 }
 
 impl<T> LinkStream<T> {
@@ -78,7 +86,7 @@ impl<T> Stream for LinkStream<T> {
         match self.get_mut() {
             #[cfg(feature = "net")]
             LinkStream::Remote(stream) => Pin::new(stream.as_mut()).poll_next(cx),
-            LinkStream::Local(stream) => Pin::new(stream).poll_next(cx),
+            LinkStream::Local(stream) => stream.as_mut().poll_next(cx),
         }
     }
 }
@@ -150,13 +158,14 @@ macro_rules! unary {
                 &mut self,
                 request: impl IntoRequest<$req>,
             ) -> Result<Response<$resp>, Status> {
-                match self {
+                let answer = match &mut self.way {
                     #[cfg(feature = "net")]
-                    NodeLink::Remote(client) => client.$name(request).await,
-                    NodeLink::Local(node) => {
+                    NodeWay::Remote(client) => client.$name(request).await,
+                    NodeWay::Local(node) => {
                         NodeService::$name(&**node, request.into_request()).await
                     }
-                }
+                };
+                self.heard(answer)
             }
         )*
     };
@@ -169,13 +178,14 @@ macro_rules! client_streaming {
                 &mut self,
                 request: impl IntoStreamingRequest<Message = $req>,
             ) -> Result<Response<$resp>, Status> {
-                match self {
+                let answer = match &mut self.way {
                     #[cfg(feature = "net")]
-                    NodeLink::Remote(client) => client.$name(request).await,
-                    NodeLink::Local(node) => {
+                    NodeWay::Remote(client) => client.$name(request).await,
+                    NodeWay::Local(node) => {
                         NodeService::$name(&**node, local_stream(request)).await
                     }
-                }
+                };
+                self.heard(answer)
             }
         )*
     };
@@ -188,18 +198,19 @@ macro_rules! server_streaming {
                 &mut self,
                 request: impl IntoRequest<$req>,
             ) -> Result<Response<LinkStream<$resp>>, Status> {
-                match self {
+                let answer = match &mut self.way {
                     #[cfg(feature = "net")]
-                    NodeLink::Remote(client) => {
+                    NodeWay::Remote(client) => {
                         client
                         .$name(request)
                         .await
                         .map(|r| r.map(|stream| LinkStream::Remote(Box::new(stream))))
                     }
-                    NodeLink::Local(node) => NodeService::$name(&**node, request.into_request())
+                    NodeWay::Local(node) => NodeService::$name(&**node, request.into_request())
                         .await
-                        .map(|r| r.map(LinkStream::Local)),
-                }
+                        .map(|r| r.map(|stream| LinkStream::Local(Box::pin(stream)))),
+                };
+                self.heard(answer)
             }
         )*
     };
@@ -212,41 +223,80 @@ macro_rules! bidi_streaming {
                 &mut self,
                 request: impl IntoStreamingRequest<Message = $req>,
             ) -> Result<Response<LinkStream<$resp>>, Status> {
-                match self {
+                let answer = match &mut self.way {
                     #[cfg(feature = "net")]
-                    NodeLink::Remote(client) => {
+                    NodeWay::Remote(client) => {
                         client
                         .$name(request)
                         .await
                         .map(|r| r.map(|stream| LinkStream::Remote(Box::new(stream))))
                     }
-                    NodeLink::Local(node) => NodeService::$name(&**node, local_stream(request))
+                    NodeWay::Local(node) => NodeService::$name(&**node, local_stream(request))
                         .await
-                        .map(|r| r.map(LinkStream::Local)),
-                }
+                        .map(|r| r.map(|stream| LinkStream::Local(Box::pin(stream)))),
+                };
+                self.heard(answer)
             }
         )*
     };
 }
 
+impl From<NodeWay> for NodeLink {
+    fn from(way: NodeWay) -> Self {
+        Self {
+            way,
+            listener: None,
+        }
+    }
+}
+
 impl NodeLink {
     /// A node in this process.
     pub fn local(node: Arc<NodeServiceImpl>) -> Self {
-        NodeLink::Local(node)
+        NodeWay::Local(node).into()
     }
 
     /// A node across the network, with the engine's message size caps.
     #[cfg(feature = "net")]
-    pub fn remote(channel: tonic::transport::Channel) -> Self {
-        NodeLink::Remote(
+    pub fn remote(channel: crate::http2::Channel) -> Self {
+        NodeWay::Remote(
             NodeServiceClient::new(channel)
                 .max_decoding_message_size(crate::MAX_MESSAGE_BYTES)
                 .max_encoding_message_size(crate::MAX_MESSAGE_BYTES),
         )
+        .into()
+    }
+
+    /// This link with `listener` hearing what the node says beside its
+    /// answers.
+    pub(crate) fn with_listener(self, listener: Option<Listener>) -> Self {
+        let listener = listener.map(Arc::new);
+        Self { listener, ..self }
+    }
+
+    pub fn way(&self) -> &NodeWay {
+        &self.way
+    }
+
+    /// Hear what the node said at the end of a stream of rows it lacks.
+    /// Fails when no answer may stand on it.
+    pub(crate) fn hear(&self, told: Option<RowsComingBack>) -> Result<(), Status> {
+        match (&self.listener, told) {
+            (Some(listener), Some(told)) => listener.hear(told),
+            _ => Ok(()),
+        }
+    }
+
+    fn heard<T>(&self, answer: Result<Response<T>, Status>) -> Result<Response<T>, Status> {
+        let answer = answer?;
+        if let Some(listener) = &self.listener {
+            listener.hear_beside(&answer)?;
+        }
+        Ok(answer)
     }
 
     pub fn is_local(&self) -> bool {
-        matches!(self, NodeLink::Local(_))
+        matches!(self.way, NodeWay::Local(_))
     }
 
     unary! {
@@ -273,6 +323,7 @@ impl NodeLink {
         shard_legs: ShardLegsRequest => ShardLegsResponse,
         browse_shard: BrowseShardRequest => BrowseShardResponse,
         resolve_filter_bitmap: FilterBitmapRequest => FilterBitmapResponse,
+        check_backend_rows: CheckBackendRowsRequest => CheckBackendRowsResponse,
         resolve_lexical_bitmap: LexicalBitmapRequest => MembershipBitmapResponse,
         resolve_vector_bitmap: VectorBitmapRequest => MembershipBitmapResponse,
         evaluate_boolean: BooleanShardRequest => BooleanShardResponse,

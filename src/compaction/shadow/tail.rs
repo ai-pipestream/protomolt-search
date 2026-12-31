@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use tonic::Status;
 
-use crate::node::{NodeServiceImpl, ShardState};
+use crate::node::{Bm25Shard, NodeServiceImpl, ShardState};
 use crate::pb::wal::{wal_record, LoggedAddDocuments, LoggedAddVectors};
 use crate::pb::AddDocumentsRequest;
 
-use crate::wal::WalWriter;
+use crate::wal::{ClockedTail, WalWriter};
 
 use super::super::{Analyze, Preflight, Shadow};
 
@@ -22,8 +22,49 @@ type RecordTextsBatch<'a> = (
 );
 
 impl NodeServiceImpl {
-    /// Batch-analyzes documents in `records` and applies the pass to `shadow` in clock order.
-    pub(in crate::compaction) fn apply_pass(
+    /// Apply the log through clock `watermark` to `shadow`, a piece of the log
+    /// at a time. The rows are written out into another output each time they
+    /// take their part of the write memory limit, so a compaction holds no
+    /// more of them than that however long it runs. Returns the number of
+    /// records.
+    pub(in crate::compaction) fn apply_tail(
+        &self,
+        shadow: &mut Shadow,
+        tail: &mut ClockedTail,
+        watermark: u64,
+        analyze: &mut Analyze<'_>,
+    ) -> Result<usize, Status> {
+        let mut count = 0;
+        while tail.applied() < watermark {
+            let records = tail
+                .read_some(watermark, self.replay_bytes())
+                .map_err(|e| Status::failed_precondition(format!("tail the live WAL: {e}")))?;
+            count += records.len();
+            self.apply_pass(shadow, records, analyze)?;
+        }
+        Ok(count)
+    }
+
+    /// Write the shadow's tail into another staged output, unless documents
+    /// in it still wait for their vectors.
+    fn write_out_tail(&self, shadow: &mut Shadow) -> Result<(), Status> {
+        if !self.seal_shadow_tail(&mut shadow.state)? {
+            return Ok(());
+        }
+        let Some(Bm25Shard::Segmented(shard)) = shadow.state.bm25.as_ref() else {
+            return Err(Status::internal("the segmented shadow lost its catalog"));
+        };
+        shadow
+            .staged
+            .clone_from(&shard.snapshot().manifest().segments);
+        Ok(())
+    }
+
+    /// Batch-analyzes documents in `records` and applies the pass to `shadow`
+    /// in clock order. Looks after every record whether the tail is due to be
+    /// written out: with documents and vectors logged in turn, only a few
+    /// places in the log leave one that can be.
+    fn apply_pass(
         &self,
         shadow: &mut Shadow,
         records: Vec<crate::pb::wal::WalRecord>,
@@ -49,6 +90,9 @@ impl NodeServiceImpl {
                 shadow
                     .tailed_retirements
                     .push((source, wal.high_watermark()));
+            }
+            if self.copy_is_due(shadow.state.unsealed_bytes()) {
+                self.write_out_tail(shadow)?;
             }
         }
         if analyzed.next().is_some() {
@@ -306,6 +350,38 @@ impl NodeServiceImpl {
         compacted_wal(&mut guard, pre)?.note_synced(synced);
         Ok(through)
     }
+
+    /// Note in the shadow's log that it holds the rows of the live one up to
+    /// `watermark`, and of the logs that one has passed through. The cutover
+    /// does not happen when that one has gone on since.
+    pub(in crate::compaction) fn note_log_before(
+        &self,
+        pre: &Preflight,
+        shadow: &mut Shadow,
+        watermark: u64,
+    ) -> Result<(), Status> {
+        // Reading what the live log is changes nothing in the shard.
+        let origin = {
+            let guard = crate::node::read_shard(&self.state);
+            let wal = guard.wal.as_ref().ok_or_else(lost_wal)?;
+            still_compacted(wal, pre)?;
+            // The new log has every record of the live one up to `watermark`,
+            // and of each log that one passed through: naming them all keeps
+            // a copy from before an earlier compaction comparable after the
+            // next one, which overwrites `made_from`.
+            let mut took_in = wal.manifest().passed_through();
+            took_in.push(crate::wal::EarlierLog {
+                log_id: wal.log_id().to_string(),
+                end_clock: watermark,
+            });
+            (wal.origin_at(watermark), took_in)
+        };
+        let (origin, took_in) = origin;
+        let wal = shadow.state.wal.as_mut();
+        wal.expect("the shadow keeps its writer")
+            .takes_over_from(origin, took_in)
+            .map_err(|e| Status::internal(format!("name the log before the compaction: {e}")))
+    }
 }
 
 /// The live WAL under the caller's write guard, while it is still the
@@ -315,10 +391,17 @@ pub(in crate::compaction) fn compacted_wal<'a>(
     guard: &'a mut ShardState,
     pre: &Preflight,
 ) -> Result<&'a mut WalWriter, Status> {
-    let wal = guard
-        .wal
-        .as_mut()
-        .ok_or_else(|| Status::failed_precondition("the shard lost its WAL during compaction"))?;
+    let wal = guard.wal.as_mut().ok_or_else(lost_wal)?;
+    still_compacted(wal, pre)?;
+    Ok(wal)
+}
+
+fn lost_wal() -> Status {
+    Status::failed_precondition("the shard lost its WAL during compaction")
+}
+
+/// Whether the live WAL is still the generation this run compacts.
+fn still_compacted(wal: &WalWriter, pre: &Preflight) -> Result<(), Status> {
     if wal.generation() != pre.cutoff_generation {
         return Err(Status::aborted(format!(
             "a snapshot was installed on this shard during compaction (the WAL rotated from \
@@ -327,7 +410,7 @@ pub(in crate::compaction) fn compacted_wal<'a>(
             wal.generation()
         )));
     }
-    Ok(wal)
+    Ok(())
 }
 
 fn map_tailed(id_map: &mut BTreeMap<u64, u64>, old: u64, new: u64) -> Result<(), Status> {

@@ -7,7 +7,7 @@
 //! next one, up to a limit. One [`ScanMemory`] covers every image a process
 //! maps; what does not fit under the limit is arranged again by each scan.
 
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use turbovec::ChunkCache;
 
@@ -100,10 +100,13 @@ impl ScanMemory {
 
 /// Half of the memory this process may use, so that arranged vectors leave
 /// room for postings, the tail, and the page cache; no limit on a host
-/// that does not say how much it has.
+/// that does not say how much it has. Every default is the same one limit,
+/// also for shards that are embedded in one process apart from each other.
 impl Default for ScanMemory {
     fn default() -> Self {
-        Self::with_limit(usable_memory().map_or(u64::MAX, |bytes| bytes / 2))
+        static PROCESS: OnceLock<ScanMemory> = OnceLock::new();
+        let half = || usable_memory().map_or(u64::MAX, |bytes| bytes / 2);
+        PROCESS.get_or_init(|| Self::with_limit(half())).clone()
     }
 }
 

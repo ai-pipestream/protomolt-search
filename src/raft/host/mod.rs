@@ -49,8 +49,8 @@ use tonic::Status;
 
 #[cfg(feature = "tls")]
 use super::transport::{
-    Isolation, ListenerHost, PeerDirectory, PeerRejection, PeerRejections, RaftTransportService,
-    SnapshotRejections, TonicNetworkFactory, TransportLimits,
+    Isolation, ListenerHost, PeerDirectory, PeerRejection, PeerRejections, Pings,
+    RaftTransportService, SnapshotRejections, TonicNetworkFactory, TransportLimits,
 };
 #[cfg(feature = "tls")]
 use crate::security::{ClientTls, ServerTls};
@@ -168,6 +168,8 @@ pub struct RaftHost {
     /// The caller side of a forwarded lease; `None` without a transport.
     #[cfg(feature = "tls")]
     forwarder: Option<super::transport::LeaseForwarder>,
+    #[cfg(any(test, feature = "fault-injection"))]
+    barrier_gate: std::sync::Mutex<Option<Arc<GrantGate>>>,
     #[cfg(any(test, feature = "fault-injection"))]
     grant_gate: std::sync::Mutex<Option<Arc<GrantGate>>>,
     #[cfg(any(test, feature = "fault-injection"))]

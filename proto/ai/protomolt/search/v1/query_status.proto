@@ -22,13 +22,13 @@ enum QueryStatus {
 // Health of a shard target or of the fleet, as GREEN / YELLOW / RED.
 enum HealthStatus {
   HEALTH_STATUS_UNSPECIFIED = 0;
-  // Reachable, and no query issue stands against it.
+  // Answers as its shard, and no query issue stands against it.
   HEALTH_STATUS_OK = 1;
-  // Reachable, but a query timed out on it, found it unavailable or was
+  // Answers, but a query timed out on it, found it unavailable or was
   // served by its replica, and it has not yet answered both a health probe
   // and a query cleanly since.
   HEALTH_STATUS_WARN = 2;
-  // Not reachable.
+  // Not reachable, or answers as another shard or collection.
   HEALTH_STATUS_CRITICAL = 3;
 }
 
@@ -40,7 +40,8 @@ enum QueryIssueReason {
   QUERY_ISSUE_REASON_SHARD_TIMEOUT = 1;
   // A shard could not be reached or refused the call as unavailable.
   QUERY_ISSUE_REASON_SHARD_UNAVAILABLE = 2;
-  // A shard's primary failed and its replica answered. The rows are complete.
+  // A shard's primary failed and its replica answered. The replica can lack
+  // the rows that the primary took since the replica's last catch-up.
   QUERY_ISSUE_REASON_REPLICA_FAILOVER = 3;
   // An optional stage did not finish in time; the stage before it stands.
   QUERY_ISSUE_REASON_STAGE_TIMEOUT = 4;
@@ -62,10 +63,38 @@ enum QueryIssueReason {
   // the other shards held above the floor of the rows it keeps; a request
   // that refuses a partial answer fails instead. And without a loss, when
   // the second copy's graph walk did not find a row the first copy's had,
-  // and so the answer holds fewer than `k` rows above that floor: it is
-  // short, or its last rows are ones a shard sent before the floor reached
-  // it, below rows the floor pruned.
+  // and so the answer holds fewer than `k` rows above that floor. The search
+  // then runs once more, of the copies that answered, and this is reported
+  // only when another copy broke in that run with the same result: the
+  // answer is short, or its last rows are ones a shard sent before the floor
+  // reached it, below rows the floor pruned. A request that refuses a
+  // partial answer fails here too.
   QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
+  // A shard has started again and is still bringing back rows its last stop
+  // kept in the log: it answers without them. One issue for each such shard,
+  // whatever part of the query met it, so its stage is unspecified. A request
+  // that refuses a partial answer fails instead, and so does a route that
+  // needs every shard.
+  QUERY_ISSUE_REASON_ROWS_COMING_BACK = 14;
+  // The clustered vector backend was not built from the rows the shard holds
+  // now: a compaction, a split or a snapshot numbered them anew, or the
+  // backend's settings do not name the shard. The answer leaves the shard's
+  // rows out until the backend is rebuilt from it.
+  QUERY_ISSUE_REASON_BACKEND_OUT_OF_DATE = 15;
+  // A shard's replica answered before its primary did, which had not failed:
+  // the coordinator asks both when the primary is slower than the hedge delay.
+  // The replica can lack the rows that the primary took since the replica's
+  // last catch-up. One issue for each such shard, at the first stage that the
+  // replica answered, and none beside `REPLICA_FAILOVER` of that shard.
+  QUERY_ISSUE_REASON_REPLICA_ANSWERED = 16;
+  // A copy of the shard failed in the middle of the search, and the search ran
+  // a second time with the shard's other copy, once and within the request's
+  // own time limit. One issue for each such shard: `target` is the copy that
+  // failed and `detail` its error. The rows are of the second run alone and
+  // complete, unless another issue names a shard the answer lacks: when the
+  // second run failed too, a request that accepts a partial answer gets the
+  // first one's.
+  QUERY_ISSUE_REASON_STARTED_OVER = 17;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;
@@ -96,6 +125,11 @@ enum QueryStage {
   // A shard lost here leaves the documents incomplete
   // (`QueryGroup.complete` = false).
   QUERY_STAGE_DOCUMENT_EXPANSION = 7;
+  // The listing of documents without a score, by id or in the order of a
+  // column: a query of filters alone, a text query sorted by a column, and
+  // the documents that follow the scored ones when filters stand for the
+  // whole text.
+  QUERY_STAGE_BROWSE = 8;
 }
 
 // One cause of a `QUERY_STATUS_WARN` answer, or the cause of a failed one.
@@ -117,6 +151,20 @@ message QueryIssue {
   uint64 rows_retained = 6;
 }
 
+// What a shard says while it brings back rows that its last stop kept in the
+// log. A node sends it beside every answer that selects or counts rows, in
+// the response metadata `psearch-rows-coming-back-bin`, until it holds all of
+// them; an answer without it lacks none. A relay sends the sum of what its
+// children said during the call. Its `Bm25QueryStream` answers before its
+// children do, so there the sum is in the completion.
+message RowsComingBack {
+  // Rows the shard has to bring back. Some may be there already.
+  uint64 rows = 1;
+  // How many shards the rows are of: 1 from a node, and from a relay the
+  // shards below it that said so.
+  uint32 shards = 2;
+}
+
 // How many shards stand behind an answer. A shard the request's filter ruled
 // out before the search is not planned. A relay counts as the shards its
 // coverage reports. One that sends none, on a route whose answer carries no
@@ -128,7 +176,8 @@ message QueryCoverage {
   uint32 shards_planned = 1;
   // Planned shards that answered every stage in full.
   uint32 shards_complete = 2;
-  // Planned shards whose rows are in the answer but whose scan did not finish.
+  // Planned shards whose rows are in the answer but whose scan did not finish,
+  // or that answered without rows they are still bringing back.
   uint32 shards_partial = 3;
   // Planned shards with no row in the answer.
   uint32 shards_missing = 4;

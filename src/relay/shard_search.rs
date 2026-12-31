@@ -74,9 +74,11 @@ fn child_start(
     let (start, filters) = (&args.start, &args.filters);
     crate::pb::StartShardSearch {
         allow_partial_results: start.allow_partial_results,
+        caller_timeout_ms: Some(args.coordinator.fanout_timeout_ms()),
         vector_field: start.vector_field.clone(),
         embedding_model: start.embedding_model.clone(),
         read_context: None,
+        as_of: None,
         request_id: start.request_id.clone(),
         k: start.k,
         vector: start.vector.clone(),
@@ -98,6 +100,8 @@ fn child_start(
         prune_floor: filters.prune_floor,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
+        left_out: start.left_out.clone(),
+        ask_every_child: start.ask_every_child,
     }
 }
 
@@ -415,15 +419,21 @@ impl RelayService {
         request: Request<Streaming<SearchShardRequest>>,
     ) -> Result<Response<<Self as NodeService>::SearchShardStream>, Status> {
         crate::metrics::timed_stream(Route::SearchShard, request, |request| async move {
-            let deadline =
-                grpc_timeout(request.metadata()).map(|d| tokio::time::Instant::now() + d);
+            let budget = grpc_timeout(request.metadata());
+            let deadline = budget.map(|d| tokio::time::Instant::now() + d);
             let mut inbound = ReadToEnd::new(request);
             let start = read_start(&mut inbound).await?;
             let filters = shard_filters(&start);
             let (tx, rx) = mpsc::channel::<Result<SearchShardResponse, Status>>(64);
             let (pinned, frozen) = self.pin();
             let args = ShardArgs {
-                coordinator: frozen.relaying(start.allow_partial_results),
+                coordinator: frozen
+                    .relaying(
+                        start.allow_partial_results,
+                        super::parent_waits(start.caller_timeout_ms, budget),
+                    )
+                    .leaving_out(&start.left_out)
+                    .asking_every_shard(start.ask_every_child),
                 pinned,
                 map_changes: self.inner.map.changes(),
                 start,

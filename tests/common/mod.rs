@@ -13,8 +13,10 @@ pub mod catalog;
 pub mod fanout;
 pub mod faulty_node;
 pub mod files;
+pub mod held_port;
 pub mod in_process_node;
 pub mod mock;
+pub mod older_node;
 pub mod policy;
 pub mod sealed_bm25;
 pub mod stalled_peer;
@@ -41,6 +43,12 @@ pub use harness::{
     embedded_backend_request, fit_calibration, start_coordinator, start_empty_node, start_node,
     start_opened_node, unit_vectors,
 };
+
+/// The disk a test agent reports: a terabyte with a gigabyte used, the same on
+/// every agent, so what the plane plans never depends on the host's disk.
+pub fn fixed_disk(agent: &pipestream_search::node_agent::NodeAgent) {
+    agent.report_disk(1 << 40, 1 << 30);
+}
 
 pub const DIM: usize = 128;
 pub const BIT_WIDTH: usize = 4;

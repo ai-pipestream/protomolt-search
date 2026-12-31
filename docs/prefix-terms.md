@@ -41,6 +41,13 @@ way. The fleet-wide union of the shards' expansions is the term list —
 exactly the list a monolithic index would expand — so distributed
 scoring equals monolithic scoring bitwise.
 
+A search pins the versions of its shards before anything else, and the words
+stand still at a version. So it names its prefixes in that first call
+(`TermStatsRequest.prefixes`), and each shard lists the words together with the
+version it is at: no prefix, and no number of them, costs a call of its own.
+`ExpandTermPrefix` is asked only of a shard that did not answer that call in
+time.
+
 The cap is the contract: `max_expansions` (default 128, at most 1024). A
 prefix that expands past it on any shard, or in the union, is
 `INVALID_ARGUMENT` naming the count. The engine never truncates a prefix
@@ -49,9 +56,11 @@ one. Wildcard matching remains deliberately absent; fuzzy matching is
 served as did-you-mean over the same bounded scan (`docs/synonyms.md`),
 never as a query term.
 
-Prefixes on a composite strategy, a boolean clause, a boost, or a
-`PhraseSearch` field refuse by name, as does a top-level prefix list on a
-fused request (put it on the `QueryField` it expands in).
+Prefixes are also served on a lexical clause of a `BooleanQuery`, on the
+lexical leaf of a composite strategy, on a boost, and on `HybridSearch`,
+with a text or without one, and `QueryResponse.prefix_expansions` reports
+them. A `PhraseSearch` field refuses them by name, as does a top-level
+prefix list on a fused request (put it on the `QueryField` it expands in).
 
 The same lower bound and bounded scan serve autocomplete:
 `SearchService.Suggest` (`docs/suggest.md`) returns the terms under a
