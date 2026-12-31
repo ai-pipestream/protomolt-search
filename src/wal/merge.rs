@@ -24,22 +24,31 @@ struct Cursor {
     /// checksum.
     held: Option<(WalRecord, u64, u32)>,
     taken: Position,
+    /// Of a damaged log: a record that can't be read ends the file, and this says so.
+    damaged: Option<bool>,
 }
 
 impl Cursor {
-    fn open(path: PathBuf, taken: Position) -> io::Result<Self> {
+    fn open(path: PathBuf, taken: Position, damaged: Option<bool>) -> io::Result<Self> {
         let mut cursor = Self {
             reader: RecordReader::open_at(&path, taken.offset, taken.records + 1)?,
             path,
             held: None,
             taken,
+            damaged,
         };
         cursor.hold_next()?;
         Ok(cursor)
     }
 
     fn hold_next(&mut self) -> io::Result<()> {
-        let next = self.reader.next_record()?;
+        let next = match (self.reader.next_record(), self.damaged.as_mut()) {
+            (Err(_), Some(damaged)) => {
+                *damaged = true;
+                None
+            }
+            (next, _) => next?,
+        };
         self.held = next.map(|record| (record, self.reader.offset(), self.reader.last_crc()));
         Ok(())
     }
@@ -92,19 +101,40 @@ impl Merge {
     ) -> io::Result<Self> {
         let cursors = positions
             .into_iter()
-            .map(|(path, taken)| Cursor::open(path, taken))
+            .map(|(path, taken)| Cursor::open(path, taken, None))
             .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self::over(cursors, after))
+    }
+
+    /// Read a log that may be damaged from its start: each file up to the first record
+    /// that can't be read.
+    pub(super) fn open_damaged(files: Vec<PathBuf>) -> io::Result<Self> {
+        let cursors = files
+            .into_iter()
+            .map(|path| Cursor::open(path, Position::default(), Some(false)))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(Self::over(cursors, 0))
+    }
+
+    /// Whether every record of the files has been read, and none of them is damaged. A
+    /// record that a crash left half written at the end of a file is none.
+    pub(super) fn is_at_the_end(&self) -> bool {
+        let is_damaged = |cursor: &Cursor| cursor.damaged == Some(true);
+        self.order.is_empty() && !self.cursors.iter().any(is_damaged)
+    }
+
+    fn over(cursors: Vec<Cursor>, after: u64) -> Self {
         let order = cursors
             .iter()
             .enumerate()
             .filter_map(|(file, cursor)| Some(Reverse((cursor.held_clock()?, file))))
             .collect();
-        Ok(Self {
+        Self {
             cursors,
             order,
             next_clock: after + 1,
             crc: 0,
-        })
+        }
     }
 
     /// The next record up to clock `last`. `None` past it, and where a

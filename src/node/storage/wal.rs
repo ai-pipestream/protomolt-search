@@ -1,5 +1,6 @@
 //! Write-ahead log manifest validation, opening, and append degradation.
 
+use super::held_rows::HeldInFiles;
 use crate::node::*;
 
 pub(in crate::node) fn wire_backend_config(
@@ -91,6 +92,7 @@ pub(crate) fn wal_manifest(
         earlier: Vec::new(),
         took_in: Vec::new(),
         made_from: None,
+        after_loss: None,
         first_log_id: String::new(),
         bucket_bits: config.wal_buckets.trailing_zeros(),
         bucket_count: config.wal_buckets,
@@ -119,6 +121,21 @@ fn catalog_row_tip(index_path: &Path) -> u64 {
     sealed_row_tip(index_path).unwrap_or_else(|error| panic!("wal reconciliation: {error}"))
 }
 
+/// The manifest of the newest log in `dir`, if there is one. That of a lost log may be
+/// lost with it.
+fn newest_manifest(dir: &Path) -> Result<Option<wal::WalManifest>, String> {
+    let newest = wal::newest_gen(dir).map_err(|e| format!("scan WAL at {}: {e}", dir.display()))?;
+    let Some(newest) = newest else {
+        return Ok(None);
+    };
+    match wal::read_manifest(&newest.dir) {
+        Err(_) if newest.is_lost => Ok(None),
+        held => held
+            .map(Some)
+            .map_err(|e| format!("read WAL manifest at {}: {e}", newest.dir.display())),
+    }
+}
+
 /// The WAL directory at `index_path` when its newest generation's
 /// manifest names no collection: a log from before collections, which the
 /// first named open adopts.
@@ -127,13 +144,9 @@ pub fn unnamed_log(index_path: &std::path::Path) -> Result<Option<std::path::Pat
     if !super::paths::probe_path_exists(&dir, "WAL directory")? {
         return Ok(None);
     }
-    let Some((_, gen_dir)) =
-        wal::latest_gen(&dir).map_err(|e| format!("scan WAL at {}: {e}", dir.display()))?
-    else {
+    let Some(held) = newest_manifest(&dir)? else {
         return Ok(None);
     };
-    let held = wal::read_manifest(&gen_dir)
-        .map_err(|e| format!("read WAL manifest at {}: {e}", gen_dir.display()))?;
     Ok(held.collection.is_empty().then_some(dir))
 }
 
@@ -187,13 +200,9 @@ pub(in crate::node) fn check_wal_tables(
     if !super::paths::probe_path_exists(&dir, "WAL directory")? {
         return Ok(());
     }
-    let Some((_, gen_dir)) =
-        wal::latest_gen(&dir).map_err(|e| format!("scan WAL at {}: {e}", dir.display()))?
-    else {
+    let Some(held) = newest_manifest(&dir)? else {
         return Ok(());
     };
-    let held = wal::read_manifest(&gen_dir)
-        .map_err(|e| format!("read WAL manifest at {}: {e}", gen_dir.display()))?;
     let vector_tip = index.map_or(0, |i| i.len() as u64);
     let fresh = wal_manifest(index, config, 0, (vector_tip, catalog_row_tip(index_path)));
     wal::check_manifest_tables(&held, &fresh).map_err(|e| format!("WAL at {}: {e}", dir.display()))
@@ -202,7 +211,7 @@ pub(in crate::node) fn check_wal_tables(
 /// Open or create the shard's WAL at `<index_path>.wal/`, cutting it back to the
 /// last durable point of the rows the catalog seals (`max(vector_tip, doc_tip)`)
 /// and recording `preexisting_*` counts when initialized over an existing shard.
-/// Concurrent cold-starts are idempotent via [`wal::open_or_create`]. A log
+/// Concurrent cold-starts are idempotent via [`wal::open_over`]. A log
 /// that cannot be opened or does not describe the catalog is the returned
 /// error, a log of another collection among them, found before any cut.
 pub(in crate::node) fn open_wal(
@@ -220,10 +229,11 @@ pub(in crate::node) fn open_wal(
     let doc_tip = catalog_row_tip(index_path);
     let dir = wal::wal_dir(index_path);
     let fresh = wal_manifest(index, config, 0, (vector_tip, doc_tip));
-    let mut writer = wal::open_or_create(&dir, vector_tip.max(doc_tip), fresh.clone())
+    let held = || Box::new(HeldInFiles::open(index_path)) as Box<dyn wal::HeldRows>;
+    let mut writer = wal::open_over(&dir, vector_tip.max(doc_tip), fresh.clone(), held)
         .map_err(|e| format!("open WAL at {}: {e}", dir.display()))?;
     // A manifest from before collections is adopted by this collection;
-    // open_or_create failed a log of another one before it cut anything.
+    // open_over failed a log of another one before it cut anything.
     if writer.manifest().collection.is_empty() && !config.collection.is_empty() {
         writer.update_manifest(|m| m.collection = config.collection.clone());
     }

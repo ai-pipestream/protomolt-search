@@ -43,9 +43,9 @@ struct Fence {
     tombstones: usize,
 }
 
-/// The row a record retires, if it is a delete or a replacement.
-fn retired_row(record: &WalRecord) -> Option<u64> {
-    match record.op.as_ref()? {
+/// The row that `op` retires, if it is a delete or a replacement.
+pub(super) fn retired_by(op: &wal_record::Op) -> Option<u64> {
+    match op {
         wal_record::Op::DeleteDocument(delete) => Some(delete.doc_id),
         wal_record::Op::Replacement(replacement) => Some(replacement.old_doc_id),
         _ => None,
@@ -104,7 +104,7 @@ fn last_durable_point(
     let mut fence = None;
     let mut rows_before = false;
     while let Some(record) = log.next_through(last_seal)? {
-        tombstones.extend(retired_row(&record));
+        tombstones.extend(record.op.as_ref().and_then(retired_by));
         rows_before |= is_row(&record);
         if seals(&record, sealed_rows, rows_before) {
             fence = Some(Fence {

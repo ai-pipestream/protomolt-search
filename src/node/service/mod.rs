@@ -183,6 +183,7 @@ impl NodeServiceImpl {
             config: config.clone(),
             seal_lock: Arc::default(),
             retry: Default::default(),
+            next_log: Default::default(),
         });
         config.write_memory.cover(&sealer);
         Ok(Self {

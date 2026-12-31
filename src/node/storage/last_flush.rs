@@ -95,7 +95,7 @@ impl NodeServiceImpl {
 
     fn flush_last(&self, writes: Option<OwnedRwLockWriteGuard<()>>) -> LastFlush {
         // The last chance of a log that takes no record at the moment.
-        look_after(&self.state);
+        look_after(&self.sealer);
         let flushed = self.flush_index_with(self.mode_of_the_last_flush());
         let mut last = self.keep_the_rest(flushed);
         for _ in 0..TRIES_TO_KEEP {
@@ -103,7 +103,7 @@ impl NodeServiceImpl {
                 break;
             }
             std::thread::sleep(BETWEEN_TRIES);
-            look_after(&self.state);
+            look_after(&self.sealer);
             last = self.keep_the_rest(last.flushed);
         }
         last._writes = writes;

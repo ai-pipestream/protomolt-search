@@ -50,19 +50,78 @@ pub(super) fn parse_bucket_name(name: &str) -> Option<u32> {
         .ok()
 }
 
-/// The newest generation directory in a WAL directory, if any.
-pub fn latest_gen(wal_dir: &Path) -> io::Result<Option<(u64, PathBuf)>> {
-    let mut latest: Option<(u64, PathBuf)> = None;
-    if !wal_dir.exists() {
-        return Ok(None);
-    }
-    for entry in std::fs::read_dir(wal_dir)? {
+/// The number of a generation that an older version gave up (`gen-000042.broken`).
+fn parse_lost_name(name: &str) -> Option<u64> {
+    let (generation, rest) = name.split_once('.')?;
+    rest.starts_with("broken")
+        .then(|| parse_gen_name(generation))
+        .flatten()
+}
+
+/// The generation that a shard's log was in last.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewestGen {
+    pub generation: u64,
+    pub dir: PathBuf,
+    /// Whether the shard gave it up and went on without a log. What it did after that is
+    /// in no log, so neither this one nor an older one describes the shard.
+    pub is_lost: bool,
+}
+
+/// The newest generation in a WAL directory, if any, also when it is lost. A number that
+/// has been used again after a loss is that of the live one.
+pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
+    let entries = match std::fs::read_dir(wal_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut newest: Option<NewestGen> = None;
+    for entry in entries {
         let entry = entry?;
-        if let Some(gen) = parse_gen_name(&entry.file_name().to_string_lossy()) {
-            if latest.as_ref().is_none_or(|(g, _)| gen > *g) {
-                latest = Some((gen, entry.path()));
-            }
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let live = parse_gen_name(&name);
+        let Some(generation) = live.or_else(|| parse_lost_name(&name)) else {
+            continue;
+        };
+        let one = NewestGen {
+            generation,
+            dir: entry.path(),
+            is_lost: live.is_none(),
+        };
+        let rank = |it: &NewestGen| (it.generation, !it.is_lost);
+        if newest.as_ref().is_none_or(|it| rank(it) < rank(&one)) {
+            newest = Some(one);
         }
     }
-    Ok(latest)
+    Ok(newest)
+}
+
+/// The directory of the shard's log, if there is one. A lost log is an error that names it:
+/// an older generation beside it is not the shard's log either.
+pub fn latest_gen(wal_dir: &Path) -> io::Result<Option<(u64, PathBuf)>> {
+    match newest_gen(wal_dir)? {
+        None => Ok(None),
+        Some(newest) if newest.is_lost => Err(is_no_log(&newest.dir)),
+        Some(newest) => Ok(Some((newest.generation, newest.dir))),
+    }
+}
+
+/// Whether `dir` is a generation that its shard gave up.
+pub fn is_lost_gen(dir: &Path) -> bool {
+    let name = dir.file_name().map(|name| name.to_string_lossy());
+    name.is_some_and(|name| parse_lost_name(&name).is_some())
+}
+
+pub fn is_no_log(lost: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "{} is a log that its shard gave up after a failure; the shard went on without it, \
+             so neither it nor an older one has every record. Start the shard's node once: it \
+             begins a new log over the rows that the shard has",
+            lost.display()
+        ),
+    )
 }

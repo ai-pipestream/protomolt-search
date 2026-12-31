@@ -107,6 +107,9 @@ pub struct WalManifest {
     /// log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub made_from: Option<MadeFrom>,
+    /// The log that the shard gave up before this one. `None` in every other log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_loss: Option<super::AfterLoss>,
 }
 
 /// An identity a log wrote under before it was reopened

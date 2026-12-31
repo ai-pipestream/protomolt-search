@@ -52,6 +52,7 @@ fn manifest(bucket_count: u32) -> WalManifest {
         log_id: "test-log".into(),
         earlier: Vec::new(),
         made_from: None,
+        after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
     }
@@ -225,6 +226,7 @@ fn invalid_vector_bindings_leave_no_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+mod after_loss;
 mod clocked;
 mod frames;
 mod identity;

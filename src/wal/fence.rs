@@ -119,6 +119,10 @@ impl FenceLedger {
         self
     }
 
+    pub(super) fn retires(&mut self, rows: Vec<u64>) {
+        self.recovered = rows;
+    }
+
     /// The marker `op` needs ahead of it: a row record about to follow
     /// records that no marker fences yet, with no row among them. Once
     /// the row is in, nothing fences them until it seals.

@@ -147,11 +147,30 @@ A log that holds no marker for the catalog's rows, and did not start
 over exactly those rows, does not describe that catalog; the open
 refuses and cuts nothing. That is what a log left behind looks like: the
 log of a shard reopened with logging switched back on after rows were
-written without it, an older generation found after the current one was
-retired as `.broken`, or the old generation after a snapshot install
+written without it, or the old generation after a snapshot install
 that crashed before it rotated the log. Move the stale log aside to
-start a new one over the rows the shard holds. (Versions before this one
-retired a log as `.broken` when an append failed.)
+start a new one over the rows the shard holds.
+
+**A log that is gone.** Versions before this one gave a log up when an append
+failed: they renamed its folder to `gen-000003.broken` and went on without one.
+When the newest generation is such a folder, the open begins the next one,
+`gen-000004`, over the rows that the catalog has. It never goes on in the lost
+log, nor in an older one, and changes no file of either. `reshard` refuses the
+folder, and its WAL directory until the shard has been opened.
+
+Copies of the shard stand in the lost log still. The new manifest therefore says
+in `took_in` how much of that log the shard has. The open compares the lost log
+with the segments, record by record: a document with the text, lineage, source
+and columns of its row, a vector with the exact values, a delete with a row that
+was shown to be the one that was meant and is deleted in the files too. The claim
+ends before the first record that the files don't show, that can't be read, or
+that is missing. Nothing is claimed of a
+log that began over rows (after a snapshot install, a compaction or an earlier
+loss), and nothing after a compaction that was made without a log, because the
+row numbers can mean other rows then. If the claim covers the whole log, the new
+one also keeps the name of the shard's first log. `after_loss` in the manifest
+names the lost folder, the clock up to which it was shown, and whether that is
+all of it.
 
 **A log that can't be written.** Under the shard's lock, a write goes to the
 log first, all its records at once, and then to the shard. If a record can't
@@ -175,9 +194,15 @@ file by itself, so a sync asks every file, also after one has failed. Neither a
 flush nor a write is confirmed until each file whose sync failed is written anew:
 copied, compared with the number and the length of the records its writer
 wrote and with their checksums, synced, and moved to the place of the old one,
-with the folder synced too. If records can't be read back they are lost;
-`log_trouble` says that, and the shard takes no write until it is started
-again. It then goes on from its last flush.
+with the folder synced too. If records can't be read back they are lost, and
+`log_trouble` says that. The shard still has every row in memory. So it writes
+the next log beside the generations (`next/`), over all its rows and with the
+whole lost log in `took_in`, seals the rows, and moves that log to its place.
+Then it takes writes again, and copies get an image. A stop in between is no
+harm: the next open takes the log in `next/` if the catalog has its rows, and
+goes on from the last flush otherwise. Only a document that waits for its vector
+can't be sealed. The log stays lost then, and a restart goes on from the last
+flush.
 
 An orderly stop on a full disk keeps the rows for the next start: the note
 goes into a file whose room the log took when it was opened.

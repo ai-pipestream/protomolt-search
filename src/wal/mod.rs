@@ -39,6 +39,7 @@
 //! the byte offset — and is scoped to the one bucket file it happened
 //! in.
 
+mod after_loss;
 mod anew;
 mod append;
 mod bucket;
@@ -47,6 +48,7 @@ mod crc;
 pub(crate) mod faults;
 mod fence;
 mod frames;
+mod hand_over;
 mod kept;
 mod layout;
 mod manifest;
@@ -63,15 +65,18 @@ mod writer;
 #[cfg(test)]
 mod tests;
 
+pub use after_loss::{AfterLoss, HeldRows};
 pub(crate) use anew::Anew;
 #[cfg(test)]
 pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};
+pub(crate) use hand_over::NextLog;
 pub(crate) use kept::{note_path, KeptRecords, KeptRows};
 pub use layout::{
-    bucket_path, gen_dir, latest_gen, manifest_path, markers_path, wal_dir, FORMAT_VERSION,
+    bucket_path, gen_dir, is_lost_gen, is_no_log, latest_gen, manifest_path, markers_path,
+    newest_gen, wal_dir, NewestGen, FORMAT_VERSION,
 };
 pub use manifest::{
     check_manifest_tables, new_log_id, read_manifest, write_manifest, ColumnTable, EarlierLog,
@@ -85,4 +90,4 @@ pub(crate) use tail::LARGEST_READ;
 pub use tail::{read_clocked_records, ClockedTail};
 pub(crate) use trouble::try_disk;
 pub use trouble::CannotLog;
-pub use writer::{open_or_create, WalWriter};
+pub use writer::{open_or_create, open_over, WalWriter};

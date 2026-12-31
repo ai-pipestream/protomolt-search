@@ -145,13 +145,13 @@ impl Trial {
             self.check();
             if self.random.below(3) == 0 {
                 faults::clear(shard_dir(&self.config));
-                look_after(&self.node.state);
+                look_after(&self.node.sealer);
                 assert_eq!(trouble(&self.node), None);
                 self.check_log();
             }
         }
         faults::clear(shard_dir(&self.config));
-        look_after(&self.node.state);
+        look_after(&self.node.sealer);
         let waiting = (self.rows.len() - self.vectors) as u64;
         if waiting > 0 {
             let batch = vectors(self.vectors as u64, waiting);

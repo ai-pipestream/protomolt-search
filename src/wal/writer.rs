@@ -6,12 +6,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use super::after_loss::{begin_after, HeldRows, Unknown};
 use super::bucket::BucketWriter;
 use super::fence::FenceLedger;
 use super::frames::scan_records;
+use super::hand_over::{forget_left, take_left, LeftNext};
 use super::kept::{remove_note, reserve_note, KeptRows, Noted};
 use super::layout::{
-    bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
+    bucket_path, gen_dir, markers_path, newest_gen, parse_bucket_name, NewestGen, FORMAT_VERSION,
 };
 use super::manifest::{
     check_manifest_tables, check_version, new_log_id, read_manifest, validate_derived,
@@ -50,11 +52,22 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
     Ok(())
 }
 
+/// [`open_over`] for a caller that has not looked at the shard's rows.
+pub fn open_or_create(
+    wal_dir: &Path,
+    sealed_rows: u64,
+    fresh: WalManifest,
+) -> io::Result<WalWriter> {
+    open_over(wal_dir, sealed_rows, fresh, || Box::new(Unknown))
+}
+
 /// Open a shard's WAL the way a starting node does: resume the newest
 /// generation, cut back to the last durable point of a catalog that
 /// seals `sealed_rows` rows (buffered appends that outlived a crash go,
 /// from every file; what an orderly stop kept stays, see `super::kept`)
-/// or, when no log exists, create generation 0 from `fresh`.
+/// or, when no log exists, create generation 0 from `fresh`. After a lost
+/// log it begins the next one, which names what the lost one has of the
+/// rows that `held` shows (see `super::after_loss`).
 ///
 /// Concurrent first-open is idempotent: twin nodes sharing the shard
 /// files can cold-start together. A peer's create is visible (the
@@ -63,27 +76,64 @@ pub(super) fn check_geometry(manifest: &WalManifest) -> io::Result<()> {
 /// until `PEER_CREATE_TIMEOUT` rather than failing the open, and the
 /// create side is claimed atomically — every opener returns a valid
 /// writer onto the SAME well-formed generation.
-pub fn open_or_create(
+pub fn open_over<'a>(
     wal_dir: &Path,
     sealed_rows: u64,
     fresh: WalManifest,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
 ) -> io::Result<WalWriter> {
     let deadline = Instant::now() + PEER_CREATE_TIMEOUT;
     loop {
-        let attempt = match latest_gen(wal_dir)? {
-            Some((_, gen)) => match read_manifest(&gen) {
-                Ok(m) => resume_at_durable_point(&gen, m, &fresh, sealed_rows),
-                Err(e) => Err(e),
-            },
-            None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()),
+        let attempt = match newest_gen(wal_dir)? {
+            Some(newest) => go_on_in(wal_dir, newest, sealed_rows, &fresh, &held),
+            None => WalWriter::create_or_resume(wal_dir, sealed_rows, fresh.clone()).map(Some),
         };
         match attempt {
+            Ok(Some(log)) => return Ok(log),
+            Ok(None) => {}
             Err(e) if e.kind() == io::ErrorKind::NotFound && Instant::now() < deadline => {
                 std::thread::sleep(PEER_CREATE_POLL);
             }
-            result => return result,
+            Err(e) => return Err(e),
         }
     }
+}
+
+/// Go on in the log that is `newest`, or in the one after it. `None` if there is a newer one
+/// now.
+fn go_on_in<'a>(
+    wal_dir: &Path,
+    mut newest: NewestGen,
+    sealed_rows: u64,
+    fresh: &WalManifest,
+    held: impl Fn() -> Box<dyn HeldRows + 'a>,
+) -> io::Result<Option<WalWriter>> {
+    let left = take_left(wal_dir, &newest, sealed_rows)?;
+    if left == LeftNext::Taken {
+        return Ok(None);
+    }
+    if !newest.is_lost {
+        let manifest = read_manifest(&newest.dir)?;
+        let resumed = resume_at_durable_point(&newest.dir, manifest, fresh, sealed_rows);
+        match resumed {
+            // A stop between two seals of a log that hands over: it has no marker for them.
+            Err(e) if left == LeftNext::Early && e.kind() == io::ErrorKind::InvalidData => {
+                newest.is_lost = true;
+            }
+            resumed => {
+                let log = resumed?;
+                if left != LeftNext::None {
+                    forget_left(wal_dir)?;
+                }
+                return Ok(Some(log));
+            }
+        }
+    }
+    let begun = begin_after(wal_dir, &newest, sealed_rows, fresh, held().as_mut())?;
+    if left != LeftNext::None {
+        forget_left(wal_dir)?;
+    }
+    Ok(begun)
 }
 
 /// Resume `gen` for an opener whose own manifest would be `fresh`. The
@@ -154,6 +204,9 @@ pub struct WalWriter {
     pub(super) owes_cut: bool,
     /// How the vectors of the log are stored, while the manifest can't say it.
     pub(super) owed_state: Option<(u32, VectorBackendConfig)>,
+    /// Whether the log is lost and the one that follows it is written
+    /// ([`Self::begin_next`]).
+    pub(super) hands_over: bool,
     pub(super) trouble: Arc<Trouble>,
 }
 
@@ -176,6 +229,7 @@ impl WalWriter {
         manifest.earlier.clear();
         manifest.took_in.clear();
         manifest.made_from = None;
+        manifest.after_loss = None;
         let dir = gen_dir(wal_dir, manifest.generation);
         std::fs::create_dir_all(&dir)?;
         write_manifest(&dir, &manifest)?;
@@ -199,6 +253,7 @@ impl WalWriter {
             touched: None,
             owes_cut: false,
             owed_state: None,
+            hands_over: false,
             trouble: Arc::default(),
         })
     }
@@ -268,6 +323,7 @@ impl WalWriter {
                         touched: None,
                         owes_cut: false,
                         owed_state: None,
+                        hands_over: false,
                         trouble: Arc::default(),
                     });
                 }
@@ -337,6 +393,7 @@ impl WalWriter {
             touched: None,
             owes_cut: false,
             owed_state: None,
+            hands_over: false,
             trouble: Arc::default(),
         })
     }

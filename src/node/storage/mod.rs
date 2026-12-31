@@ -1,7 +1,9 @@
 //! On-disk shard paths, write-ahead log binding, and segment tail sealing.
 
+mod held_rows;
 mod kept_rows;
 mod last_flush;
+mod log_hand_over;
 mod log_healing;
 mod open_rows;
 mod paths;

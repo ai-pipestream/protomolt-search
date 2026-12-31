@@ -26,6 +26,7 @@ pub fn wal_manifest(dim: u32, bucket_count: u32) -> WalManifest {
         log_id: wal::new_log_id().unwrap(),
         earlier: Vec::new(),
         made_from: None,
+        after_loss: None,
         took_in: Vec::new(),
         first_log_id: String::new(),
     }
