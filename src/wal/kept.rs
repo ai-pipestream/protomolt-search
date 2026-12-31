@@ -85,6 +85,8 @@ fn write_note(gen_dir: &Path, note: &Note) -> io::Result<()> {
     file.set_len(text.len() as u64)?;
     file.sync_all()?;
     std::fs::rename(&next, &path)?;
+    #[cfg(test)]
+    super::faults::before_folder_sync(gen_dir)?;
     crate::postings::fsync_parent(&path)
 }
 

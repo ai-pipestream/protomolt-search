@@ -155,6 +155,36 @@ async fn a_stop_with_a_damaged_log_says_that_it_is_not_sure() {
     remove_shard(&config);
 }
 
+/// The note of a stop has its name, but the folder's sync failed. A power cut can take the
+/// name back, so nobody knows whether the next start has the row.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_whose_note_may_be_gone_says_that_it_is_not_sure() {
+    let (config, node) = wal_shard("stop-note-unsure");
+    flush_rows(&node, "sealed", 1);
+    append_row(&node, "waits".into(), None).unwrap();
+    faults::fail(shard_dir(&config), Step::SyncFolder, 0, usize::MAX);
+    let last = node.flush_before_exit().await;
+    faults::clear(shard_dir(&config));
+    let up_to = LostWrites {
+        is_sure: false,
+        deletes_are_sure: false,
+        ..lost(1, 1)
+    };
+    assert_eq!((last.kept.is_err(), &last.lost), (true, &up_to));
+    // It keeps every write out, the next stop too.
+    drop(last);
+    assert_eq!(node.writes_a_stop_loses(), up_to);
+    // The next note is sure again.
+    let last = node.flush_before_exit().await;
+    last.kept.unwrap();
+    assert_eq!(last.lost, LostWrites::default());
+    assert!(node.writes_a_stop_loses().is_nothing());
+    let node = started_again(&config, node).await;
+    assert_eq!(physical_rows(&read_shard(&node.state)), 2);
+    drop(node);
+    remove_shard(&config);
+}
+
 /// A delete that no flush has seen is lost with the process, and the document is back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_names_the_deletes_that_are_undone() {
