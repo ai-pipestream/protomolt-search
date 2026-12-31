@@ -419,6 +419,8 @@ ranges, or mismatched scoring fingerprints fail loudly.
 
    This emits child images and `live-cutoff.toml`. The source generation must
    have full history, a fully clocked WAL, and one stable key per live row.
+   A row has one key: a vector that names another than its document came with is
+   refused when it is sent.
    The baseline ends at the source's last flush, the point a restart of the
    source would go on from. It does not read the rows written since: they come
    with the live tail, each one whole, so nothing has to be stopped or flushed
