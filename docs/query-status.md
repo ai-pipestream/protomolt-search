@@ -292,11 +292,11 @@ that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
   shard that fails it, and the next one may find another shard's copy dead too. Each
   further run reads the other copy of at least one more shard. When a run fails and
   there is none, the search ends: with the partial answer if it had one, and otherwise
-  with its error, which names the failures. When the second run hears every shard and refuses the request
+  with its error, which names the first failure and the last. When the second run hears every shard and refuses the request
   as invalid, that is the error.
 - It happens only when a copy failed: the errors a replica may answer for,
-  listed above. That includes one that refuses because it is overloaded: the
-  other shards are then asked up to twice. A refused request, a moved version or
+  listed above. A copy that refuses because it is overloaded (`RESOURCE_EXHAUSTED`)
+  starts one more run and no others, whatever that one finds. A refused request, a moved version or
   an error of the coordinator's own ends the search at once.
 - It happens only when another copy may help. A shard that ends the search and
   has no copy left to try ends it at once, whichever other shard has one,
@@ -332,6 +332,10 @@ that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
   primary's part. The other way round the primary's refusal ends the search, as
   everywhere. A search that wants every shard is refused, and so is one
   whose request a copy calls invalid or forbidden.
+- Each run asks every shard again. A search whose shards fail one after the other
+  costs up to one more run for each of them, and up to one shard timeout for each
+  primary that stands still. With 16 shards that was up to 12 times the calls of a search
+  without a failure.
 - The query timeout covers all runs. Each gets what the ones before left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,

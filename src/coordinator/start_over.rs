@@ -16,7 +16,8 @@ impl CoordinatorServiceImpl {
     /// each shard throughout. When a copy fails and the shard has another, the
     /// whole search runs a second time with that one, in what is left of the
     /// request's time. The first run's rows are dropped, never mixed in. As long as it has
-    /// no answer, it goes on with each run that finds another shard's copy dead.
+    /// no answer, it goes on with each run that finds another shard's copy dead. A copy
+    /// that is too busy starts one more run and no others: each asks every shard again.
     ///
     /// A relay that lost a node below it says how many shards it has left. When its
     /// other copy, asked for all of them, lost one too, the search runs once more and
@@ -24,7 +25,8 @@ impl CoordinatorServiceImpl {
     /// before its scan.
     ///
     /// The answer tells of it. When the last run fails too, the caller gets what
-    /// the ones before had: their partial answer, or the first one's error.
+    /// the ones before had: their partial answer, or the first one's error, which
+    /// names the last one's too.
     pub(super) async fn serve_search<T, Fut>(
         &self,
         asks: RequestAsks,
@@ -49,6 +51,7 @@ impl CoordinatorServiceImpl {
         let mut ended_by = answer.as_ref().err().cloned();
         let mut replicas = entered.replica_addrs.clone();
         let mut run = entered;
+        let (mut runs, mut too_busy) = (1, false);
         while let Some((others, next)) = run.with_other_copies(ended_by.as_ref(), &replicas)? {
             // A partial answer in hand has to reach the caller in time.
             let left = until.saturating_duration_since(Instant::now());
@@ -56,6 +59,9 @@ impl CoordinatorServiceImpl {
                 Ok(_) => until - left / 10,
                 Err(_) => until,
             };
+            let busy = |error: &Status| error.code() == tonic::Code::ResourceExhausted;
+            too_busy |= ended_by.as_ref().is_some_and(busy);
+            runs += 1;
             let work = Box::pin(body(next.clone()));
             let ended = next.answer_by(until, work).await;
             ended_by = ended.as_ref().err().cloned();
@@ -68,17 +74,20 @@ impl CoordinatorServiceImpl {
             // A search without an answer goes on as long as each run moves another shard
             // to its other copy: a run ends with the first shard that fails it, and says
             // nothing of the next one.
-            let refused = answer.is_err();
+            let goes_on = answer.is_err() && !too_busy;
             let again = |shard| match others.iter().find(|it| it.shard == shard) {
                 Some(moved) => moved.beside_a_part,
-                None => refused,
+                None => goes_on,
             };
             for (shard, replica) in replicas.iter_mut().enumerate() {
                 replica.take_if(|_| !again(shard));
             }
             run = next;
         }
-        answer
+        match (answer, ended_by) {
+            (Err(first), Some(last)) if runs > 1 => Err(no_run_answered(first, &last, runs)),
+            (answer, _) => answer,
+        }
     }
 
     /// This request on the other copies of the shards that failed it, and those
@@ -135,7 +144,7 @@ impl CoordinatorServiceImpl {
         others: &[OtherCopy],
     ) -> Result<T, Status> {
         match (first, second) {
-            (Err(first), Err(second)) => Err(both_runs_failed(first, &second)),
+            (Err(first), Err(_)) => Err(first),
             (Ok(mut first), second) => match second {
                 Ok(second) if second.shards_complete() > first.shards_complete() => Ok(second),
                 _ => {
@@ -170,12 +179,17 @@ impl CoordinatorServiceImpl {
     }
 }
 
-/// The first run's error, which says too that the search started over.
-fn both_runs_failed(first: Status, second: &Status) -> Status {
+/// The `first` run's error, which says too that the search started over, and how the
+/// `last` of the `runs` ended.
+fn no_run_answered(first: Status, last: &Status, runs: usize) -> Status {
+    let again = match runs {
+        2 => "on the shard's other copy".to_string(),
+        _ => format!("{} times on other copies, the last time", runs - 1),
+    };
     let message = format!(
-        "{}; the search started over on the shard's other copy: {}",
+        "{}; the search started over {again}: {}",
         first.message(),
-        second.message()
+        last.message()
     );
     let details = bytes::Bytes::copy_from_slice(first.details());
     Status::with_details_and_metadata(first.code(), message, details, first.metadata().clone())
