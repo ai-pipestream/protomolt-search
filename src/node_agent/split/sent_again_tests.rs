@@ -14,6 +14,8 @@ use crate::pb::{CompactShardRequest, IngestMappedRequest, WriteCall};
 /// The two calls of a client that brings documents and vectors by themselves.
 #[path = "sent_again_tests/in_two_calls.rs"]
 mod in_two_calls;
+#[path = "sent_again_tests/other_ways.rs"]
+mod other_ways;
 
 /// How many rows the stream has, and how many of them have come when it breaks.
 const ALL: u64 = 5;

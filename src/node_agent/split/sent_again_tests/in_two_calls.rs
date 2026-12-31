@@ -226,6 +226,33 @@ async fn a_call_with_documents_of_others_in_between_gets_no_name() {
     shard.end();
 }
 
+/// Once the shard has vectors, documents of others that wait hold up the rest of a call too,
+/// although it has as many rows of its own there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_rest_of_a_call_waits_for_the_documents_of_others() {
+    let mut shard = Written::new("waits").await;
+    let first = shard.broken_documents(0..BEFORE, None).await;
+    let mut client = client_of(&shard.node.1).await.unwrap();
+    let others = tokio_stream::iter(documents(20..22, None));
+    client.add_documents(others).await.unwrap();
+    let row = health(&shard.node.0).await.waits_for_vector;
+    let own = tokio_stream::iter(vectors(0..BEFORE, row));
+    client.add_vectors(own).await.unwrap();
+
+    let refused = shard.documents(first, 0..ALL, None).await.unwrap_err();
+    assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+    let row = health(&shard.node.0).await.waits_for_vector;
+    let theirs = tokio_stream::iter(vectors(20..22, row));
+    client.add_vectors(theirs).await.unwrap();
+    let answer = shard.documents(first, 0..ALL, None).await.unwrap();
+    assert_eq!(
+        (answer.already_stored, answer.added),
+        (BEFORE, ALL - BEFORE)
+    );
+    assert_eq!(answer.first_row, None);
+    shard.end();
+}
+
 /// The shard stores vectors of its own for documents that were given up. The call that comes
 /// behind them has not brought those.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
