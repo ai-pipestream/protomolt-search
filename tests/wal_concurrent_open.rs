@@ -110,13 +110,15 @@ fn concurrent_open(wal_dir: &Path, openers: usize, manifest: &WalManifest) -> Ve
     writers
 }
 
-/// One fully-formed generation 0 on disk, and nothing half-made.
+/// One fully-formed generation 0 on disk with the note that names it, and nothing half-made.
 fn assert_one_wellformed_generation(wal_dir: &Path, expected: &WalManifest) {
-    let gens: Vec<_> = std::fs::read_dir(wal_dir)
+    let mut entries: Vec<_> = std::fs::read_dir(wal_dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(gens, ["gen-000000"], "entries in {}", wal_dir.display());
+    entries.sort();
+    let expected_entries = ["gen-000000", "newest-log.toml"];
+    assert_eq!(entries, expected_entries, "in {}", wal_dir.display());
     let gen = wal_dir.join("gen-000000");
     let on_disk = wal::read_manifest(&gen).unwrap();
     // The log id is drawn by whichever opener created the generation.
