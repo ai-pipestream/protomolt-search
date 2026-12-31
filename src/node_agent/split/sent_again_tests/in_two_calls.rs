@@ -101,7 +101,9 @@ impl Written {
     }
 
     /// Each document has the vector of the same number.
-    fn assert_paired(&self) {
+    async fn assert_paired(&self) {
+        let mut client = client_of(&self.node.1).await.unwrap();
+        client.flush(FlushRequest::default()).await.unwrap();
         let (_, log) = crate::wal::latest_gen(&crate::wal::wal_dir(&self.dir.join("shard")))
             .unwrap()
             .unwrap();
@@ -173,7 +175,7 @@ async fn both_calls_go_on_and_each_vector_finds_its_document() {
             (BEFORE, ALL - BEFORE)
         );
         assert_eq!(shard.slots().await, (1 + ALL, 1 + ALL));
-        shard.assert_paired();
+        shard.assert_paired().await;
         shard.end();
     }
 }
@@ -194,7 +196,7 @@ async fn a_writer_that_is_some_blocks_ahead_goes_on_too() {
     shard.vectors(0, 10..12, own).await.unwrap();
     shard.vectors(0, 0..ALL, answer.first_row).await.unwrap();
     assert_eq!(shard.slots().await, (3 + ALL, 3 + ALL));
-    shard.assert_paired();
+    shard.assert_paired().await;
     shard.end();
 }
 
@@ -204,12 +206,10 @@ async fn a_writer_that_is_some_blocks_ahead_goes_on_too() {
 async fn a_call_with_documents_of_others_in_between_gets_no_name() {
     let mut shard = Written::new("apart").await;
     let first = shard.broken_documents(0..BEFORE, None).await;
-    assert!(shard
-        .documents(0, 20..22, None)
-        .await
-        .unwrap()
-        .first_row
-        .is_some());
+    let others = tokio_stream::iter(documents(20..22, None));
+    let mut client = client_of(&shard.node.1).await.unwrap();
+    let answer = client.add_documents(others).await.unwrap().into_inner();
+    assert!(answer.first_row.is_some());
     let answer = shard.documents(first, 0..ALL, None).await.unwrap();
     assert_eq!(
         (answer.already_stored, answer.added),

@@ -31,6 +31,15 @@ fn rows(documents: u64, vectors: u64) -> Known {
     })
 }
 
+/// The same, with documents of others between them or behind them.
+fn apart(documents: u64, vectors: u64) -> Known {
+    Known::Stored(CallRows {
+        documents,
+        vectors,
+        are_apart: true,
+    })
+}
+
 struct Log {
     dir: PathBuf,
     writer: WalWriter,
@@ -107,9 +116,9 @@ fn rows_of_other_calls_do_not_count() {
         ..call(5, &[])
     };
     log.store(Some(&other), 1);
-    assert_eq!(log.known(&again(6, &first)), rows(3, 3));
+    assert_eq!(log.known(&again(6, &first)), apart(3, 3));
     log.store(Some(&call(7, &[5, 6])), 2);
-    assert_eq!(log.known(&again(6, &first)), rows(3, 3));
+    assert_eq!(log.known(&again(6, &first)), apart(3, 3));
     // The writer has given call 5 up, so nobody asks for it, and it is forgotten.
     log.store(Some(&call(8, &[])), 1);
     assert_eq!(log.writer.write_calls(), log.writer.write_calls());
@@ -147,11 +156,11 @@ fn a_crash_takes_the_rows_and_their_count() {
     log.store(Some(&gone), 1);
     log.writer.flush().unwrap();
     let mut log = log.reopened(5);
-    assert_eq!(log.known(&again(7, &before)), rows(2, 2));
+    assert_eq!(log.known(&again(7, &before)), apart(2, 2));
     assert_eq!(log.known(&again(7, &cut)), rows(3, 3));
     assert_eq!(log.known(&again(7, &gone)), Known::Unknown);
     log.store(Some(&call(8, &[1, 2, 3, 4])), 1);
-    assert_eq!(log.known(&again(9, &cut)), rows(3, 3));
+    assert_eq!(log.known(&again(9, &cut)), apart(3, 3));
 }
 
 #[test]
@@ -192,7 +201,7 @@ fn a_rewritten_log_knows_the_calls_and_goes_on_with_the_last() {
         new = new.reopened(4);
         new.writer.write_calls().clone()
     }] {
-        assert_eq!(log.known(&again(9, &lost)), rows(4, 4));
+        assert_eq!(log.known(&again(9, &lost)), apart(4, 4));
         assert_eq!(log.known(&again(9, &last)), rows(3, 2));
         let absent = call(3, &[]);
         assert_eq!(log.known(&again(9, &absent)), rows(0, 0));
@@ -202,7 +211,7 @@ fn a_rewritten_log_knows_the_calls_and_goes_on_with_the_last() {
     let mut new = Log::new("calls_rewritten_none");
     new.writer.go_on_with(log.writer.write_calls()).unwrap();
     new.writer.append(doc_op(0)).unwrap();
-    assert_eq!(new.known(&again(9, &last)), rows(2, 2));
+    assert_eq!(new.known(&again(9, &last)), apart(2, 2));
 }
 
 #[test]
@@ -227,5 +236,5 @@ fn the_writer_that_wrote_longest_ago_is_forgotten_first() {
         ..of(writer)
     };
     assert_eq!(log.known(&repeated(1)), Known::Unknown);
-    assert_eq!(log.known(&repeated(2)), rows(1, 1));
+    assert_eq!(log.known(&repeated(2)), apart(1, 1));
 }

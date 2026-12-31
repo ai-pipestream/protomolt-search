@@ -309,11 +309,13 @@ async fn a_stream_that_the_shard_cannot_go_on_with_is_refused() {
     let unknown = send(3, 2, documents(0..2)).await.unwrap_err();
     assert_eq!(unknown.code(), Code::FailedPrecondition, "{unknown}");
     assert!(unknown.message().contains("taken nothing"), "{unknown}");
-    assert_eq!(send(4, 0, documents(0..3)).await.unwrap().added, 3);
+    let first = send(4, 0, documents(0..3)).await.unwrap();
+    assert_eq!(first.added, 3);
     let shorter = send(5, 4, documents(0..2)).await.unwrap_err();
     assert_eq!(shorter.code(), Code::InvalidArgument, "{shorter}");
     let batches = |rows: u64| AddVectorsRequest {
         vectors: unit_vectors(rows as usize, DIM, 1),
+        first_row: first.first_row.clone(),
         ..vector(0)
     };
     for (number, first_try, rows) in [(6, 0, 2), (7, 6, 1), (8, 6, 3)] {
@@ -322,6 +324,11 @@ async fn a_stream_that_the_shard_cannot_go_on_with_is_refused() {
         let answer = client.add_vectors(sent).await;
         assert_eq!(answer.is_ok(), first_try == 0, "{rows}: {answer:?}");
     }
+    let mut third = batches(1);
+    third.first_row.as_mut().unwrap().id += 2;
+    let (open, sent) = named(9, 0, vec![third]);
+    drop(open);
+    client.add_vectors(sent).await.unwrap();
 
     // Nothing of call 10 has come, and the log goes back to before it. That does not hold any
     // more once it has rows from the log of another copy, which can be those of the call.
