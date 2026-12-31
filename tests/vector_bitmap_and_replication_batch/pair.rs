@@ -194,15 +194,17 @@ impl Pair {
 
     /// Flush the primary, catch the replica up from `from`, and hold the
     /// replica's append log to the primary's, record for record and byte
-    /// for byte.
+    /// for byte: all documents in their order, and all vectors in theirs.
     pub(crate) async fn sync(&mut self, from: &ReplicaCursor) -> ReplicaCursor {
         self.source.flush(pb::FlushRequest {}).await.unwrap();
         let advanced = sync_once(from).await.unwrap();
         let logged = appended(&self.cursor.primary).await;
         assert!(!logged.is_empty());
         let replicated = appended(&self.cursor.replica).await;
-        assert_eq!(encoded(&replicated), encoded(&logged));
-        assert_eq!(replicated, logged);
+        for (replicated, logged) in by_part(replicated).into_iter().zip(by_part(logged)) {
+            assert_eq!(encoded(&replicated), encoded(&logged));
+            assert_eq!(replicated, logged);
+        }
         advanced
     }
 
@@ -223,6 +225,14 @@ pub(crate) fn document(i: usize) -> pb::AddDocumentsRequest {
 /// The stable key of row `i`, distinct per row.
 pub(crate) fn key(i: usize) -> Vec<u8> {
     format!("stable-{i}").into_bytes()
+}
+
+/// The records of documents, and those of vectors. A run of documents goes to the
+/// replica before the vectors that came in between.
+fn by_part(ops: Vec<Op>) -> [Vec<Op>; 2] {
+    ops.into_iter()
+        .partition::<Vec<_>, _>(|op| matches!(op, Op::AddDocuments(_)))
+        .into()
 }
 
 /// Each append record's operation as it would be logged, without the
