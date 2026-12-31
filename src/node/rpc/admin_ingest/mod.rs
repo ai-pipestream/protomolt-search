@@ -90,9 +90,10 @@ impl NodeServiceImpl {
             Some(_) => None,
             None => guard.waits_for_vector(self.config.slot_offset)?,
         };
+        let waits_since = waits_for_vector.as_ref().and_then(|_| guard.waits_since());
         Ok(Response::new(HealthResponse {
             waits_for_vector,
-            waits_since_unix_ms: guard.waits_since(),
+            waits_since_unix_ms: waits_since,
             sealed_rows,
             vector_embedding,
             multi_res_vector_version: 1,

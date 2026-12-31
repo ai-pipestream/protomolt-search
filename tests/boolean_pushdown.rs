@@ -324,12 +324,13 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let mut handles = Vec::new();
     // Shard 0: every row is a document, the first SHARD_ROWS - VECTORLESS
     // of them with a vector.
-    let (addr, handle) = start_empty_node(pipestream_search::node::NodeConfig {
+    let shard = pipestream_search::node::NodeConfig {
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         seal_tail_docs: 0,
         ..config(dir.join("shard-0.tv"), 0)
-    })
-    .await;
+    };
+    let node = pipestream_search::node::NodeServiceImpl::new(None, shard);
+    let (addr, handle) = pipestream_search::harness::serve_node(node.clone()).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
         .configure_vector_backend(calibration.clone())
@@ -352,7 +353,8 @@ async fn uneven_fleet(tag: &str) -> Fleet {
                 .await
                 .unwrap();
         }
-        client.flush(FlushRequest {}).await.unwrap();
+        // Documents alone are sealed as earlier versions did it for a client.
+        node.flush_index().unwrap();
     }
     addrs.push(addr);
     handles.push(handle);

@@ -99,7 +99,9 @@ impl NodeServiceImpl {
         // arrival order so ids and WAL order stay deterministic.
         if let Some(mut first) = source.next().await? {
             let own = first.req.open_from.take();
-            if source.brings_new_rows() {
+            // Of the documents that a primary sealed alone, each follows one that waits.
+            let follows_a_log = matches!(self.stream_brings, Brings::Replay(_));
+            if source.brings_new_rows() && !follows_a_log {
                 self.check_documents_go_on(own.as_ref()).await?;
             }
             let session = self
