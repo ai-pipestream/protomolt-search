@@ -91,6 +91,8 @@ use pipestream_search::reshard::{
 #[path = "mapped_ingest/fixtures.rs"]
 mod fixtures;
 pub(crate) use fixtures::*;
+#[path = "mapped_ingest/busy_shard.rs"]
+mod busy_shard;
 #[path = "mapped_ingest/chunked_opinions.rs"]
 mod chunked_opinions;
 #[path = "mapped_ingest/columns_restart_and_timestamps.rs"]

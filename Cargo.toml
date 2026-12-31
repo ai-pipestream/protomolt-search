@@ -60,6 +60,9 @@ hyper-util = { version = "0.1", features = ["tokio"], optional = true }
 # client over hyper-util's connector is the client tonic already links;
 # http-body-util streams the response body to disk. `net` only.
 hyper = { version = "1", features = ["client", "http1"], optional = true }
+# The HTTP/2 under tonic. Only its error says which requests a peer that closes a
+# connection has not taken.
+h2 = { version = "0.4", optional = true }
 http-body-util = { version = "0.1", optional = true }
 # HTTPS for that source over the rustls stack tonic's `tls` feature
 # links (rustls 0.23 with `aws-lc-rs`, the provider `security::tls_provider`
@@ -124,6 +127,7 @@ net = [
     "hyper-util/client-legacy",
     "hyper-util/http1",
     "dep:hyper",
+    "dep:h2",
     "dep:http-body-util",
     "dep:turbovec-grpc",
     "turbo-client/grpc",

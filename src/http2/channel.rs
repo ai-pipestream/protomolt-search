@@ -2,24 +2,30 @@
 
 use std::error::Error;
 use std::future::poll_fn;
-use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
-use http_body::{Body as _, Frame, SizeHint};
+use http_body::Body as _;
 use hyper::rt;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 use tonic::body::Body;
 use tonic::codegen::http::{request::Parts, Request, Response, Uri};
-use tonic::codegen::{BoxFuture, Bytes, Service, StdError};
+use tonic::codegen::{BoxFuture, Service, StdError};
 use tonic::transport::{self, Endpoint};
 use tonic::{ConnectError, Status};
 
 use super::tcp::Within;
+use crate::write_calls::Writer;
 
+mod body;
 mod dials;
+use body::{Back, Tracked, Way};
 use dials::{Dials, Failed, Seat};
+
+/// The header with the time limit of a call.
+const TIME_LIMIT: &str = "grpc-timeout";
 
 /// A channel to one peer, as tonic's own, but a dial that fails ends every call that
 /// waits for it.
@@ -35,12 +41,18 @@ use dials::{Dials, Failed, Seat};
 /// So calls with a short limit reach a peer that is slow to answer. If it fails, nobody can
 /// say that its peer had all of the limit, and a call that has joined it dials once more.
 ///
+/// A peer that closes a connection in good order names the requests that it has not taken.
+/// Those go out once more, on the next connection, and have what is left of their time limit.
+/// Nobody can tell when a peer or a proxy breaks HTTP/2 and names one that it has taken: that
+/// one is done twice.
+///
 /// A call that fails with `UNAVAILABLE` can have arrived, as with any channel: the next dial
 /// can succeed and take the request in the moment in which the call hears of the failure.
 #[derive(Clone)]
 pub struct Channel {
     calls: transport::Channel,
     dials: Arc<Dials>,
+    writer: Arc<Writer>,
 }
 
 impl Channel {
@@ -53,8 +65,13 @@ impl Channel {
         C::Error: Into<StdError>,
     {
         let dials = Arc::new(Dials::new());
+        let writer = Writer::to(endpoint.uri());
         let calls = endpoint.connect_with_connector_lazy(dials.counting(connector));
-        Self { calls, dials }
+        Self {
+            calls,
+            dials,
+            writer,
+        }
     }
 
     /// Is connected when this returns, or an error.
@@ -64,8 +81,13 @@ impl Channel {
     ) -> Result<Self, transport::Error> {
         let dials = Arc::new(Dials::new());
         let connector = dials.counting(connector);
+        let writer = Writer::to(endpoint.uri());
         let calls = endpoint.connect_with_connector(connector).await?;
-        Ok(Self { calls, dials })
+        Ok(Self {
+            calls,
+            dials,
+            writer,
+        })
     }
 }
 
@@ -87,20 +109,38 @@ impl Service<Request<Body>> for Channel {
     }
 
     fn call(&mut self, request: Request<Body>) -> Self::Future {
-        let (head, body) = request.into_parts();
+        let (mut head, body) = request.into_parts();
+        let ends = end_of(&head);
+        let write = self.writer.name(&mut head);
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {
-            let waiting = Waiting::on(dials);
-            let body = match waiting.answer(&mut calls, &head, body).await {
-                Ended::Unsent(_, body) => body,
-                Ended::Done(answer) => return answer,
-            };
-            // No dial that had calls all the time failed. This call gets one of its own.
-            waiting.seat.dials_again();
-            match waiting.answer(&mut calls, &head, body).await {
-                Ended::Unsent(why, _) => Err(why),
-                Ended::Done(answer) => answer,
+            // Until the call ends here, and all its tries have the same name.
+            let _write = write;
+            let mut waiting = Waiting::on(dials);
+            let mut body = body;
+            // The last dial that had begun when the request came back first.
+            let mut first = None;
+            loop {
+                // No connection of an earlier dial gets the request now.
+                let since = waiting.seat.dials.last();
+                let back = match waiting.answer(&mut calls, &head, body).await {
+                    Ended::Unsent(back) => back,
+                    Ended::Done(answer) => return answer,
+                };
+                // Nobody notices at once that a connection is closing, so it can get the request
+                // again. A try that began after a new dial can't have gone to it, and is the last.
+                if first.is_some_and(|first| since > first || !back.is_closing) {
+                    return Err(back.why);
+                }
+                first.get_or_insert_with(|| waiting.seat.dials.last());
+                body = back.body;
+                if let Some(ends) = ends {
+                    // tonic would give the next try the whole time again, and tell the peer so.
+                    leave(&mut head, ends.saturating_duration_since(Instant::now()));
+                }
+                // It waits without a break, so that nobody gives up a dial that is going on.
+                waiting = Waiting::on(Arc::clone(&waiting.seat.dials));
             }
         })
     }
@@ -109,15 +149,15 @@ impl Service<Request<Body>> for Channel {
 /// How a call ended.
 enum Ended {
     Done(Result<Response<Body>, StdError>),
-    /// Its request has not gone out, and its body is back. No dial has failed that this call
-    /// waited for: the connection was closing, or the dial was left before.
-    Unsent(StdError, Body),
+    Unsent(Unsent),
 }
 
-/// A request that no connection has taken, with the dial that failed it.
-struct Back {
-    dial: u64,
+/// The peer has not taken a request. No dial has failed that its call waited for: the connection
+/// was closing or had no room, or the dial was left before.
+struct Unsent {
     body: Body,
+    why: StdError,
+    is_closing: bool,
 }
 
 /// A call that may have to wait for a dial.
@@ -136,18 +176,13 @@ impl Waiting {
 
     /// The request to send, which goes `back` if no connection takes it.
     fn sent(&self, head: &Parts, body: Body, back: oneshot::Sender<Back>) -> Request<Body> {
-        // An empty body stays one. `Body::new` would ask the tracked one for its end.
+        // Without a body, the head is the whole request, and the peer can have it. So it does
+        // not come back.
         let body = if body.is_end_stream() {
             self.seat.leave();
             body
         } else {
-            let seat = Arc::clone(&self.seat);
-            Body::new(Tracked {
-                body,
-                seat,
-                is_new: AtomicBool::new(true),
-                back: Some(back),
-            })
+            Body::new(Tracked::new(body, Arc::clone(&self.seat), back))
         };
         Request::from_parts(head.clone(), body)
     }
@@ -166,11 +201,27 @@ impl Waiting {
             },
             why = self.failed_dial() => return Ended::Done(Err(why.into())),
         };
-        let Ok(Back { dial, body }) = comes_back.try_recv() else {
+        let refusal = Refusal::of(&error);
+        let back = if refusal.is_some() {
+            // The connection may drop the request a moment after it has failed the call.
+            comes_back.await.ok()
+        } else {
+            comes_back.try_recv().ok()
+        };
+        let Some(Back { dial, way, body }) = back else {
             return Ended::Done(Err(error.into()));
         };
-        if dial <= self.past || !comes_from_a_dial(&error) {
-            return Ended::Unsent(error.into(), body);
+        if is_taken(way, refusal.as_ref()) {
+            return Ended::Done(Err(error.into()));
+        }
+        if way != Way::Waiting || dial <= self.past || !comes_from_a_dial(&error) {
+            let is_closing = matches!(refusal, Some(Refusal::Goodbye | Refusal::Dropped));
+            let why = error.into();
+            return Ended::Unsent(Unsent {
+                body,
+                why,
+                is_closing,
+            });
         }
         self.seat.dials.failed.send_if_modified(|last| {
             let is_later = last.dial < dial;
@@ -200,9 +251,65 @@ impl Drop for Waiting {
     }
 }
 
+/// When a call ends by its own time limit.
+fn end_of(head: &Parts) -> Option<Instant> {
+    let limit = head.headers.get(TIME_LIMIT)?.to_str().ok()?;
+    Instant::now().checked_add(crate::relay::parsed_timeout(limit)?)
+}
+
+/// Let `head` say that its call has `left` of its time limit.
+fn leave(head: &mut Parts, left: Duration) {
+    let mut request = tonic::Request::new(());
+    request.set_timeout(left);
+    let mut headers = request.into_parts().0.into_headers();
+    if let Some(left) = headers.remove(TIME_LIMIT) {
+        head.headers.insert(TIME_LIMIT, left);
+    }
+}
+
 /// Whether no connection came up. A connection that takes no more calls fails them too.
 fn comes_from_a_dial(error: &transport::Error) -> bool {
     with_sources(error).any(|error| error.is::<ConnectError>())
+}
+
+/// Whether the peer may have taken a request that came back like this.
+fn is_taken(way: Way, refusal: Option<&Refusal>) -> bool {
+    match (way, refusal) {
+        (Way::Waiting, _) => false,
+        (_, None) | (Way::Out, Some(Refusal::Dropped)) => true,
+        (_, Some(_)) => false,
+    }
+}
+
+/// Why a request was not taken.
+enum Refusal {
+    /// The peer closes the connection in good order and names the last request that it has
+    /// taken. Those end with another error if the connection does.
+    Goodbye,
+    /// The peer takes no more requests at once.
+    NoRoom,
+    /// The connection has dropped the request before its turn came.
+    Dropped,
+}
+
+impl Refusal {
+    fn of(error: &transport::Error) -> Option<Self> {
+        with_sources(error).find_map(|error| {
+            if let Some(error) = error.downcast_ref::<hyper::Error>() {
+                return error.is_canceled().then_some(Self::Dropped);
+            }
+            let error = error.downcast_ref::<h2::Error>()?;
+            match error.reason()? {
+                h2::Reason::NO_ERROR if error.is_remote() && error.is_go_away() => {
+                    Some(Self::Goodbye)
+                }
+                h2::Reason::REFUSED_STREAM if error.is_remote() && error.is_reset() => {
+                    Some(Self::NoRoom)
+                }
+                _ => None,
+            }
+        })
+    }
 }
 
 /// For the calls that get no error with sources.
@@ -216,55 +323,14 @@ fn with_sources(error: &transport::Error) -> impl Iterator<Item = &(dyn Error + 
     std::iter::successors(Some(first), |&error| error.source())
 }
 
-/// The body of a request. A connection looks at it when it takes the request, and nobody
-/// before.
-struct Tracked {
-    body: Body,
-    seat: Arc<Seat>,
-    /// `Body::new` asks for the end once, before anybody has the request.
-    is_new: AtomicBool,
-    back: Option<oneshot::Sender<Back>>,
-}
-
-impl http_body::Body for Tracked {
-    type Data = Bytes;
-    type Error = Status;
-
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Bytes>, Status>>> {
-        self.seat.leave();
-        Pin::new(&mut self.body).poll_frame(cx)
-    }
-
-    fn is_end_stream(&self) -> bool {
-        if !self.is_new.swap(false, SeqCst) {
-            self.seat.leave();
-        }
-        self.body.is_end_stream()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        self.seat.leave();
-        self.body.size_hint()
-    }
-}
-
-impl Drop for Tracked {
-    fn drop(&mut self) {
-        let Some(back) = self.back.take() else { return };
-        // Nobody takes back the request of a call that has ended.
-        if !self.seat.is_left() {
-            // The channel drops the request with the error of its dial, before it begins
-            // another one.
-            let dial = self.seat.dials.last();
-            let body = std::mem::replace(&mut self.body, Body::empty());
-            let _ = back.send(Back { dial, body });
-        }
-    }
-}
-
 #[cfg(test)]
 #[path = "channel_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "channel/refusal_tests.rs"]
+mod refusal_tests;
+
+#[cfg(test)]
+#[path = "channel/closing_tests.rs"]
+mod closing_tests;
