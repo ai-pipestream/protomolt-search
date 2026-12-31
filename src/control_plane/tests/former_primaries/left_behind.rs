@@ -193,21 +193,3 @@ fn a_removal_does_not_count_on_a_copy_that_is_left_behind() {
     report_replica(&plane, &a, a_in("log-new", |_| ()), 3);
     assert!(waits());
 }
-
-/// The node of `a` is lost: whether `b` takes over is told by the rules for that, and the
-/// plan does not speak of an image that nobody can send.
-#[test]
-fn a_copy_that_is_left_behind_is_named_only_while_its_primary_is_there() {
-    let plane = DurableControlPlane::in_memory(policy());
-    let [a, b] = a_and_b(&plane);
-    report_replica(&plane, &a, a_in("log-new", |_| ()), 3);
-    renew(&plane, &b, 9_000);
-    let plan = plane.reconcile(false, BACK).unwrap().0;
-    assert_eq!(primary(&plan).0, "a");
-    let why: Vec<_> = plan.refused_actions.iter().map(|it| &*it.reason).collect();
-    assert!(
-        why.iter().any(|it| it.contains("not comparable")),
-        "{why:?}"
-    );
-    assert!(!why.iter().any(|it| it.contains("can't follow")), "{why:?}");
-}

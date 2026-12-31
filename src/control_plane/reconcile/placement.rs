@@ -116,9 +116,7 @@ impl DurableControlPlane {
             .map(|node| node.state)
             .unwrap_or(StoredNodeState::Expired);
         self.queue_copy(state, &primary, primary_state)?;
-        if primary_state != StoredNodeState::Expired {
-            Self::name_left_behind(state, &primary);
-        }
+        Self::name_left_behind(state, &primary);
         self.queue_rewrite(state, &primary, primary_state)
     }
 
