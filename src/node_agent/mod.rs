@@ -94,6 +94,9 @@ mod moves_plan_tests;
 mod moves_round_tests;
 #[cfg(test)]
 mod moves_tests;
+mod overwrite;
+#[cfg(test)]
+mod overwrite_tests;
 mod placed;
 #[cfg(test)]
 mod placed_tests;

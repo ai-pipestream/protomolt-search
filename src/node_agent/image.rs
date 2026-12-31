@@ -56,6 +56,7 @@ impl NodeAgent {
         node: &NodeServiceImpl,
     ) -> Result<(), String> {
         let shard_id = &action.shard_id;
+        self.lacks_rows_of_source(node, source).await?;
         let image = self.image_for(node, source).await?;
         let is_counted_on = |placed: PlacedShard| {
             let record = self.record_here(shard_id, plan);
@@ -77,6 +78,10 @@ impl NodeAgent {
                 image.discard().await;
                 return Err(refused);
             }
+        }
+        if let Err(refused) = self.lacks_rows_of_image(node, &image, source).await {
+            image.discard().await;
+            return Err(refused);
         }
         // A stop before the end of this can leave either image.
         self.update_placed(shard_id, |placed| placed.installed = false)?;

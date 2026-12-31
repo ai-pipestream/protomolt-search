@@ -66,10 +66,18 @@ impl DurableControlPlane {
             };
         }
         for node_id in own.iter().filter(|id| !kept.contains(*id)) {
+            let copy = state.replicas.get(&replica_key(shard_id, node_id))?;
+            let how = match copy.is_of_an_earlier_primary {
+                true => "was made before the primary took over",
+                false => {
+                    "stands in a log that the primary's does not place behind it, as after \
+                          a restore of the primary from an older image,"
+                }
+            };
             reason += &format!(
-                "; the one on node {node_id:?} was made before the primary took over and can \
-                 have records that the primary lacks, so no image replaces it: if they are not \
-                 needed, move its files away and run give-up-copy for it there"
+                "; the one on node {node_id:?} {how} and can have records that the primary \
+                 lacks, so no image replaces it: if they are not needed, move its files away and \
+                 run give-up-copy for it there"
             );
         }
         Some(StoredRefusal {

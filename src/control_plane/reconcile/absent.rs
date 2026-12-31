@@ -123,9 +123,7 @@ pub(super) fn has_all_of(
     target: &StoredLogPosition,
 ) -> bool {
     match (&one.log_position, &other.log_position) {
-        (Some(one), Some(other)) => {
-            (one.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
-        }
+        (Some(one), Some(other)) => one.has_all_of_in_log(other, target),
         _ => false,
     }
 }

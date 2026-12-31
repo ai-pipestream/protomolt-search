@@ -1,0 +1,90 @@
+//! Copies that no image may go over: those that can have records the primary lacks.
+//! The node of such a copy checks the same before an image goes over it
+//! ([`crate::control_plane::has_all_of_in_log`]), with what both sides hold then.
+
+use std::collections::BTreeSet;
+
+use super::absent::has_all_of;
+use crate::control_plane::state::{StoredLogPosition, StoredReplica, StoredState};
+use crate::control_plane::DurableControlPlane;
+use crate::pb::PlacementActionKind;
+
+/// The primary's last report, when it says something of now: a position stated
+/// before a node was lost or signed on again does not.
+fn confirmed_position(copy: &StoredReplica) -> Option<&StoredLogPosition> {
+    copy.log_position.as_ref().filter(|_| copy.confirmed)
+}
+
+/// Whether `copy` and `primary` are both confirmed in logs that neither places
+/// behind the other, as a copy is after its primary was restored from an older
+/// image: the copy can have records that the primary lacks, and follows it no more.
+pub(super) fn stands_apart(copy: &StoredReplica, primary: &StoredReplica) -> bool {
+    let target = confirmed_position(primary);
+    target.is_some_and(|target| {
+        confirmed_position(copy).is_some()
+            && !has_all_of(primary, copy, target)
+            && !has_all_of(copy, primary, target)
+    })
+}
+
+impl DurableControlPlane {
+    /// How many copies of the shard are on their way to nodes that have none of
+    /// `copies`: each one fills a place that is short, so no second is planned for it.
+    pub(super) fn copies_under_way(
+        state: &StoredState,
+        primary: &StoredReplica,
+        copies: &[String],
+    ) -> usize {
+        let actions = state.actions.iter();
+        let mut targets: BTreeSet<&str> = actions
+            .filter(|action| {
+                action.shard_id == primary.shard_id
+                    && action.kind == PlacementActionKind::CopyReplica as i32
+                    && Self::is_under_way(state, action)
+            })
+            .map(|action| action.target_node_id.as_str())
+            .collect();
+        targets.retain(|id| !copies.iter().any(|it| it == id));
+        targets.len()
+    }
+
+    /// The active nodes whose copy of the shard can have records that `primary`
+    /// lacks. One made before `primary` took over can, unless confirmed positions on
+    /// both sides show that `primary` has every record of it (a copy that led states
+    /// none until it has an image); so can one in a log that [`stands_apart`] from
+    /// the primary's.
+    pub(super) fn with_records_of_its_own(
+        state: &StoredState,
+        primary: &StoredReplica,
+    ) -> BTreeSet<String> {
+        let target = confirmed_position(primary);
+        let has_all = |copy: &StoredReplica| {
+            copy.is_sure() && target.is_some_and(|target| has_all_of(primary, copy, target))
+        };
+        let can_have_more = |copy: &StoredReplica| {
+            copy.is_of_an_earlier_primary && !has_all(copy) || stands_apart(copy, primary)
+        };
+        let copies = state.replicas.values();
+        copies
+            .filter(|copy| copy.shard_id == primary.shard_id && copy.node_id != primary.node_id)
+            .filter(|copy| !copy.removed && can_have_more(copy))
+            .filter(|copy| Self::active_node(state, &copy.node_id))
+            .map(|copy| copy.node_id.clone())
+            .collect()
+    }
+
+    /// Call off the copies of `primary`'s shard planned onto `nodes`: their nodes would
+    /// turn the image down, and while one is listed it takes the place of a copy that
+    /// another node could make.
+    pub(super) fn call_off_copies_to(
+        state: &mut StoredState,
+        primary: &StoredReplica,
+        nodes: &BTreeSet<String>,
+    ) {
+        state.actions.retain(|action| {
+            action.kind != PlacementActionKind::CopyReplica as i32
+                || action.shard_id != primary.shard_id
+                || !nodes.contains(&action.target_node_id)
+        });
+    }
+}

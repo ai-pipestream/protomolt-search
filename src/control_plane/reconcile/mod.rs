@@ -2,6 +2,7 @@
 
 mod absent;
 mod given_up;
+mod old_copies;
 mod placement;
 mod rebalance;
 mod refusals;

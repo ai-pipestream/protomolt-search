@@ -13,6 +13,20 @@ pub(crate) fn has_all_of(position: &LogPosition, other: &LogPosition) -> bool {
     StoredLogPosition::from(position.clone()).has_all_of(&other.clone().into())
 }
 
+/// Whether a copy at `one` has every record that one at `other` has, both read with the
+/// earlier identities of `target`, the log of the primary: the comparison the plane makes
+/// before it plans an image over a copy, and the node of that copy before the image goes
+/// over it.
+#[cfg(feature = "net")]
+pub(crate) fn has_all_of_in_log(
+    one: &LogPosition,
+    other: &LogPosition,
+    target: &LogPosition,
+) -> bool {
+    let [one, other, target] = [one, other, target].map(|it| StoredLogPosition::from(it.clone()));
+    one.has_all_of_in_log(&other, &target)
+}
+
 /// Whether the rows of the two positions are of one shard: their logs are one, also over a
 /// restart up to where the identity before it ended, a compaction made one from the
 /// other, both are from a third, or one has every record of the other (as a log that
@@ -178,6 +192,12 @@ impl StoredLogPosition {
             },
             ..self.clone()
         }
+    }
+
+    /// [`Self::has_all_of`] with the earlier identities of `target` on both sides: a copy
+    /// in the log of `target` stands in that log's earlier identities too.
+    pub(super) fn has_all_of_in_log(&self, other: &Self, target: &Self) -> bool {
+        (self.with_lineage_of(target)).has_all_of(&other.with_lineage_of(target))
     }
 
     /// Whether a copy here has every record that one at `other` has. Two logs
