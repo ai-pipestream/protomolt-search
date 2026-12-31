@@ -272,6 +272,8 @@ async fn a_copy_that_failed_does_not_ask_again_at_once() {
         let waits = it.c.run_once().await.unwrap_err();
         assert!(waits.contains("It asks again in"), "{waits}");
     }
+    // Its node removes it once nobody holds it.
+    drop(old);
     it.c.asks_of("s0", |asks| asks.not_before = None);
     it.c.set_before_complete(None);
     it.done().await;

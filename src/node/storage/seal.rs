@@ -145,7 +145,7 @@ fn rows_to_freeze(
 /// What writing a shard's tail out takes, without the services around it,
 /// so that a node at its write memory limit can seal any shard's tail.
 pub(crate) struct TailSealer {
-    pub(in crate::node) state: Arc<RwLock<ShardState>>,
+    pub(in crate::node) state: Arc<SharedShard>,
     pub(in crate::node) config: NodeConfig,
     /// Serializes tail seals on this shard while a frozen part is in flight.
     pub(crate) seal_lock: Arc<std::sync::Mutex<()>>,
@@ -159,7 +159,7 @@ impl NodeServiceImpl {
         if sealable_rows(shadow).is_none_or(|rows| rows == 0) {
             return Ok(false);
         }
-        let state = Arc::new(RwLock::new(std::mem::take(shadow)));
+        let state = Arc::new(SharedShard::new(std::mem::take(shadow)));
         let sealer = TailSealer {
             state: Arc::clone(&state),
             config: self.config.clone(),
@@ -169,8 +169,7 @@ impl NodeServiceImpl {
         drop(sealer);
         *shadow = Arc::into_inner(state)
             .expect("the seal kept no handle on the shadow")
-            .into_inner()
-            .expect("the seal did not panic under the lock");
+            .into_state();
         if sealed? {
             seal_flush::adopt_sealed_exact_vectors(shadow)?;
             return Ok(true);
