@@ -146,7 +146,7 @@ impl VectorProvider for HnswIndex {
         self.write_image(path)
     }
 
-    /// Top `k` per query at the beam of [`HnswIndex::query_beam`] for the
+    /// Top `k` per query at the beam of `HnswIndex::query_beam` for the
     /// larger of `k` and `candidate_depth`.
     /// Disallowed rows route but are never returned; `minimum_score` and
     /// `prune_floor` filter the results, and only `prune_floor` may prune; short results are padded with `-1` and

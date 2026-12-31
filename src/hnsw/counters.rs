@@ -1,6 +1,6 @@
 //! Per-thread event counts of a graph walk, for measuring where a walk's
 //! time goes. Counting is compiled in only with the `walk-counters`
-//! feature; without it [`count`] is empty and [`take`] returns zeros.
+//! feature; without it `count` is empty and [`take`] returns zeros.
 
 /// The events counted, in the order [`take`] returns them.
 pub const NAMES: [&str; 20] = [

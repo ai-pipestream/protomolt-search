@@ -315,7 +315,11 @@ async fn on_child(
         }
         // A child that paused has given an answer, which stands when it
         // cannot go on from there.
-        Inbound::Closed(shard) | Inbound::Failed(shard, _) if state.together.is_paused(shard) => {
+        Inbound::Closed(shard) if state.together.is_paused(shard) => {
+            stand(args, state, fanout, vec![shard]).map(|()| Step::Continue)
+        }
+        Inbound::Failed(shard, error) if state.together.is_paused(shard) => {
+            fanout.did_without(shard, &error);
             stand(args, state, fanout, vec![shard]).map(|()| Step::Continue)
         }
         // A child that certified its scan and is asked nothing more has

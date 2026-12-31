@@ -197,6 +197,33 @@ async fn the_answer_of_a_paused_shard_that_fails_stands_and_is_reported() {
     }
 }
 
+/// A paused shard whose stream fails gave an answer that stands, so its
+/// failure ended nothing: a search that takes no partial answer does not
+/// count the shard among those that failed it, though its health is marked.
+#[tokio::test(start_paused = true)]
+async fn a_paused_shard_that_fails_does_not_fail_a_whole_answer() {
+    let filters = RequestFilters::default();
+    let coordinator = scoped(false);
+    let (mut run, mut shards) = two_shard_run(query(&filters));
+    in_the_request(&mut run, &coordinator);
+    send(&shards, A, from_a()).await;
+    send(&shards, B, from_b()).await;
+    take(&mut run, &coordinator).await.unwrap();
+    assert_eq!(bars(&mut shards.requests[0]).len(), 1);
+    let gone = Status::unavailable("shard A went away");
+    shards.replies.send((A, Err(gone))).await.unwrap();
+    send(&shards, B, vec![settled(1, &[0.8, 0.4], 1)]).await;
+    run.collect(&coordinator).await.unwrap();
+    let result = run.finish(&coordinator).await.unwrap();
+    assert_eq!(ids(&result), [1, 11]);
+    assert_eq!(
+        coordinator.children_that_failed_a_whole_answer(),
+        [0usize; 0]
+    );
+    let outcome = coordinator.request_outcome().unwrap();
+    assert_eq!(outcome.status, QueryStatus::Success);
+}
+
 /// A shard told the bar that stops while it goes on sends an `Abandoned`
 /// summary: its answer up to the pause stands, with the late rows it sent,
 /// and it is counted as a widening skipped.
