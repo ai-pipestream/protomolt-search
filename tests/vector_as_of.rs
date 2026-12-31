@@ -42,6 +42,8 @@ mod start_over_ruled_out;
 mod two_dead_primaries;
 #[path = "vector_as_of/word_beginnings.rs"]
 mod word_beginnings;
+#[path = "vector_as_of/written_meanwhile.rs"]
+mod written_meanwhile;
 
 use std::sync::Arc;
 
@@ -241,11 +243,14 @@ fn queries() -> Vec<(&'static str, QueryRequest)> {
     ]
 }
 
+/// An answer's rows with their scores, and its cursor, which names the versions read.
+type Answer = (Vec<(u64, u32)>, String);
+
 async fn ask(
     coordinator: &CoordinatorServiceImpl,
     query: QueryRequest,
     streamed: bool,
-) -> Result<Vec<(u64, u32)>, Status> {
+) -> Result<Answer, Status> {
     let response = if streamed {
         let request = QueryStreamRequest {
             query: Some(query),
@@ -265,45 +270,8 @@ async fn ask(
         coordinator.query(Request::new(query)).await?.into_inner()
     };
     let hits = response.hits.iter();
-    Ok(hits.map(|hit| (hit.doc_id, hit.score.to_bits())).collect())
-}
-
-/// Each query is asked once more for every call it makes after its first, with
-/// one shard written to right before that call.
-#[tokio::test(flavor = "multi_thread")]
-async fn writes_do_not_refuse_or_change_a_vector_query() {
-    let fleet = fleet().await;
-    for (what, query) in queries() {
-        for streamed in [false, true] {
-            let before = [
-                "SearchShard",
-                "StreamSearch",
-                "ExactVectorRescore",
-                "FetchValues",
-            ]
-            .map(|rpc| (rpc, fleet.faults[0].calls(rpc)));
-            let coordinator = &fleet.coordinator;
-            ask(coordinator, query.clone(), streamed).await.unwrap();
-            let made = before
-                .into_iter()
-                .filter(|(rpc, calls)| fleet.faults[0].calls(rpc) > *calls);
-            let made: Vec<_> = made.map(|(rpc, _)| rpc).collect();
-            assert!(made.contains(&"FetchValues") && made.len() >= 2, "{made:?}");
-            for rpc in made {
-                let case = format!("{what}, streamed {streamed}, a write before {rpc}");
-                let expected = ask(coordinator, query.clone(), streamed).await.unwrap();
-                assert_eq!(expected.len(), K as usize, "{case}");
-                let gone = expected.iter().find(|(row, _)| *row < 1000);
-                let write = overtake(fleet.nodes[0].clone(), gone.expect("a row of shard 0").0);
-                fleet.faults[0].change_after(rpc, 0, write);
-                let answer = ask(coordinator, query.clone(), streamed).await;
-                assert!(fleet.faults[0].changed(), "{case}");
-                assert_eq!(answer.expect(&case), expected, "{case}");
-                let now = ask(coordinator, query.clone(), streamed).await.unwrap();
-                assert_ne!(now, expected, "{case}: the write is seen afterwards");
-            }
-        }
-    }
+    let rows = hits.map(|hit| (hit.doc_id, hit.score.to_bits())).collect();
+    Ok((rows, response.next_cursor))
 }
 
 type Rows = Vec<(u64, u32, u64)>;
