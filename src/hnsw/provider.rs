@@ -12,7 +12,8 @@ use crate::vector::{
 
 use super::answer::Floors;
 use super::graph::{self, with_scratch};
-use super::{Backing, HnswIndex, CONFIG_FORMAT, EF_FLOOR, HNSW};
+use super::plan::Plan;
+use super::{Backing, HnswIndex, CONFIG_FORMAT, HNSW};
 
 const BACKEND_VERSION: &str = "1.0.0";
 
@@ -145,7 +146,8 @@ impl VectorProvider for HnswIndex {
         self.write_image(path)
     }
 
-    /// Top `k` per query at a beam of `max(k, candidate_depth, EF_FLOOR)`.
+    /// Top `k` per query at the beam of [`HnswIndex::query_beam`] for the
+    /// larger of `k` and `candidate_depth`.
     /// Disallowed rows route but are never returned; `minimum_score` and
     /// `prune_floor` filter the results, and only `prune_floor` may prune; short results are padded with `-1` and
     /// negative infinity.
@@ -156,7 +158,7 @@ impl VectorProvider for HnswIndex {
         options: VectorSearchOptions<'_>,
     ) -> Result<VectorSearchResults, VectorError> {
         let query_count = self.check_queries(queries)?;
-        let ef = k.max(EF_FLOOR).max(options.candidate_depth.unwrap_or(0));
+        let ef = self.search_beam(k, &options);
         let node_bits = self.node_allow_bits(options.allow)?;
         let effective_options = match &node_bits {
             Some(bits) => VectorSearchOptions {
@@ -165,7 +167,10 @@ impl VectorProvider for HnswIndex {
             },
             None => options,
         };
-        let plan = self.plan(ef, &effective_options)?;
+        let plan = Plan {
+            settle: Self::settle_unless_named(k, &options),
+            ..self.plan(ef, &effective_options)?
+        };
         let floors = Floors::of(&effective_options);
         let mut scores = Vec::with_capacity(query_count * k);
         let mut slots = Vec::with_capacity(query_count * k);
@@ -173,7 +178,10 @@ impl VectorProvider for HnswIndex {
         let mut tail_enumerated_rows = 0u64;
         let mut patience_stopped = 0u32;
         let mut floor_pruned = 0u32;
+        let mut graph_rows_scored = 0u64;
         let mut enumerated_part = false;
+        let mut doublings = 0;
+        let mut restarts = 0u32;
         let mut opportunistic = Vec::with_capacity(query_count);
         with_scratch(|scratch| {
             for query in queries.chunks_exact(self.dim) {
@@ -187,30 +195,28 @@ impl VectorProvider for HnswIndex {
                         .collect(),
                 );
                 enumerated_part |= answer.enumerated_part;
+                doublings = doublings.max(answer.stats.doublings);
+                restarts = restarts.saturating_add(answer.stats.restarts);
                 tail_enumerated_rows =
                     tail_enumerated_rows.saturating_add(answer.tail_enumerated_rows);
-                if answer.patience_stopped {
-                    patience_stopped = patience_stopped.saturating_add(1);
-                }
-                if answer.floor_pruned {
-                    floor_pruned = floor_pruned.saturating_add(1);
-                }
+                patience_stopped += u32::from(answer.patience_stopped);
+                floor_pruned += u32::from(answer.floor_pruned);
+                graph_rows_scored = graph_rows_scored.saturating_add(answer.stats.scored);
                 if answer.budget_handoff {
                     regimes.count_budget_handoff();
                 } else if let Some(regime) = answer.regime {
                     regimes.count(regime);
                 }
-                for (node, score) in &hits {
-                    scores.push(*score);
-                    slots.push(i64::from(*node));
-                }
-                for _ in hits.len()..k {
-                    scores.push(f32::NEG_INFINITY);
-                    slots.push(-1);
+                let nothing = std::iter::repeat((-1, f32::NEG_INFINITY));
+                let rows = hits.iter().map(|&(node, score)| (i64::from(node), score));
+                for (slot, score) in rows.chain(nothing).take(k.max(hits.len())) {
+                    scores.push(score);
+                    slots.push(slot);
                 }
             }
         });
-        let parts = self.part_summary(query_count, true, &plan, enumerated_part);
+        let walked = (&plan, ef, doublings, restarts);
+        let parts = self.part_summary(query_count, true, walked, enumerated_part);
         Ok(VectorSearchResults {
             scores,
             slots,
@@ -221,6 +227,7 @@ impl VectorProvider for HnswIndex {
             tail_enumerated_rows,
             patience_stopped,
             floor_pruned,
+            graph_rows_scored,
             opportunistic,
         })
     }
@@ -269,5 +276,25 @@ impl VectorProvider for HnswIndex {
             sink(row, &out);
         }
         Ok(())
+    }
+}
+
+impl HnswIndex {
+    /// The rows a one-reply walk is judged settled by; none when the request
+    /// names its beam, which is then the one it gets.
+    fn settle_unless_named(k: usize, options: &VectorSearchOptions<'_>) -> Option<graph::Settle> {
+        let depth = k.max(options.candidate_depth.unwrap_or(0));
+        let rows = Self::settle_rows(depth);
+        options.beam.is_none().then(|| graph::Settle::widen(rows))
+    }
+
+    /// The beam of a one-reply search: the request's named beam, else the
+    /// larger of `k` and its candidate depth, plus the graph's spare.
+    fn search_beam(&self, k: usize, options: &VectorSearchOptions<'_>) -> usize {
+        self.query_beam(
+            options
+                .beam
+                .unwrap_or_else(|| k.max(options.candidate_depth.unwrap_or(0))),
+        )
     }
 }

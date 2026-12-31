@@ -56,8 +56,9 @@ enum QueryIssueReason {
   // answered instead: the answer keeps the second copy's rows only, since
   // the two number their rows each on their own, but the first copy's rows
   // had already raised the floor that pruned the other shards. A cap set by
-  // a seed pass is no such floor: when another copy answers than the one it
-  // was measured on, the search runs again without it. Reported in two cases.
+  // a seed pass is no such floor: when the rows of the answer do not prove
+  // it, the search runs again under a lower one or without one. Reported in
+  // two cases.
   // Beside the loss of the shard, when the second copy failed too after
   // part of its scan: the answer may hold fewer than `k` rows, or miss rows
   // the other shards held above the floor of the rows it keeps; a request
@@ -70,6 +71,14 @@ enum QueryIssueReason {
   // reached it, below rows the floor pruned. A request that refuses a
   // partial answer fails here too.
   QUERY_ISSUE_REASON_PRUNED_BY_DROPPED_ROWS = 12;
+  // A shard asked for a beam narrower than k (`SearchRequest.shard_beam_multiple`)
+  // returned a full beam, and its lowest row still made the answer: the
+  // shard may hold more of the best k than one reply of that beam carries,
+  // as when the closest rows sit together on one shard. No such issue is no
+  // proof that nothing was lost: a shard whose walk ended before its beam
+  // filled, or whose reply ends below the answer's last row because the
+  // walk missed rows inside its beam, is not named.
+  QUERY_ISSUE_REASON_SHARD_BEAM_FULL = 13;
   // A shard has started again and is still bringing back rows its last stop
   // kept in the log: it answers without them. One issue for each such shard,
   // whatever part of the query met it, so its stage is unspecified. A request

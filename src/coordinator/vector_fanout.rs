@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicU32;
 
 use super::*;
 pub(super) use dispatch::{CopiesAsked, ShardDispatch, ShardDone, VectorAsk};
-pub(super) use seeded::Seed;
+pub(super) use seeded::{Seed, PASSES_UNDER_A_CAP};
 
 /// Which of a shard's two copies an attempt asks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -154,6 +154,8 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
             floor_greediness_ppm: ctx.filters.floor_greediness_ppm,
             floor_clamp_min: ctx.filters.floor_clamp_min,
             prune_floor: ctx.filters.prune_floor,
+            rows_since: ctx.filters.rows_since_of(shard as usize),
+            max_opportunistic_hops: ctx.filters.max_opportunistic_hops,
             include_rerank_candidate: ctx.filters.include_rerank_candidate,
             allow_partial_results: ctx.terms.allows_partial(),
             caller_timeout_ms: Some(match ctx.until {
@@ -161,9 +163,31 @@ fn start_shard_search(shard: u32, ctx: &ShardQueryCtx) -> Result<SearchShardRequ
                 None => ctx.terms.wait_ms(),
             }),
             exact_fp32_scan: ctx.filters.exact_fp32_scan,
+            shard_beam: shard_beam(shard, ctx),
             ask_every_child: ctx.every_child,
         })),
     })
+}
+
+/// The beam `SearchRequest.shard_beam_multiple` gives `shard`: the multiple
+/// times `k` times the shard's share of the rows, at least 1; `None` when
+/// the request names no multiple or the shard has no share.
+fn shard_beam(shard: u32, ctx: &ShardQueryCtx) -> Option<u32> {
+    let multiple = f64::from(ctx.filters.shard_beam_multiple?);
+    let share_ppm = ctx
+        .shard_floor_shares
+        .get(shard as usize)
+        .copied()
+        .flatten()?;
+    let beam = (multiple * f64::from(ctx.k) * f64::from(share_ppm) / 1_000_000.0).ceil();
+    Some((beam as u32).max(1))
+}
+
+/// [`shard_beam`] for each of `shards`.
+fn shard_beams(ctx: &ShardQueryCtx, shards: usize) -> Vec<Option<u32>> {
+    (0..shards as u32)
+        .map(|shard| shard_beam(shard, ctx))
+        .collect()
 }
 
 /// Merge one shard's published floor into the global one.
@@ -391,7 +415,7 @@ impl CoordinatorServiceImpl {
             stage: crate::pb::QueryStage::Dense,
             copies: CopiesAsked::Both,
         };
-        if filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
+        if filters.measures_cap() {
             return self.seeded_cap_search(&ask).await;
         }
         let (scan, replies) = self.standing_vector_pass(&ask).await?;
@@ -408,7 +432,12 @@ pub(super) fn best_rows(
 ) -> Result<FanoutResult, Status> {
     let mut identities = HashMap::new();
     let mut rerank_candidates: HashMap<u64, crate::pb::RerankCandidatePayload> = HashMap::new();
-    for (shard, wall_ms, done) in replies {
+    let mut opportunistic = Vec::new();
+    for (shard, wall_ms, mut done) in replies {
+        if filters.max_opportunistic_hops.is_none() && !done.opportunistic_hits.is_empty() {
+            return Err(opportunistic::unasked(shard));
+        }
+        opportunistic.append(&mut done.opportunistic_hits);
         for hit in &done.hits {
             if let Some(identity) = hit.identity.as_ref() {
                 identities.insert((shard, hit.vector_id), identity.clone());
@@ -432,7 +461,7 @@ pub(super) fn best_rows(
 
     scan.known.refuse_unknown(filters)?;
 
-    let hits = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
+    let hits: Vec<ScoredHit> = merge_topk(scan.shard_hits.iter().cloned(), k as usize)
         .into_iter()
         .map(|h| ScoredHit {
             identity: identities.get(&(h.shard, h.vector_id)).cloned(),
@@ -440,9 +469,11 @@ pub(super) fn best_rows(
             score: h.score,
             parent_id: 0,
             rerank_candidate: rerank_candidates.get(&h.vector_id).cloned(),
+            ..Default::default()
         })
         .collect();
     Ok(FanoutResult {
+        opportunistic: opportunistic::beside(&hits, k, opportunistic),
         hits,
         shard_stats: scan.shard_stats,
         shard_hits: scan.shard_hits,
@@ -456,5 +487,6 @@ pub(super) fn best_rows(
         parents_colocated: false,
         seeded_cap: None,
         seeded_cap_dropped: false,
+        seeded_cap_lowered: false,
     })
 }
