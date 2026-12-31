@@ -87,7 +87,7 @@ impl RelayService {
             }
             Err(status) => {
                 legs.stop().await;
-                return Err(status);
+                return Err(super::shards_left::after_a_scan(&args.relaying, status).await);
             }
         };
         drop(legs);
@@ -163,7 +163,7 @@ impl Bm25Args {
 
     /// Say in `completion` which shards stand behind it.
     fn tell(&self, completion: &mut Bm25StreamCompletion) -> Result<(), Status> {
-        self.relaying.every_child_answered();
+        self.relaying.children_answered(None);
         let allow_partial = self.start.query().allow_partial_results;
         tell_parent(&self.relaying, completion, allow_partial)
     }

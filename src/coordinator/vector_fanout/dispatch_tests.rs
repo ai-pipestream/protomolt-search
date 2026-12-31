@@ -252,10 +252,14 @@ async fn dropped_beside_a_lost_shard(other: f32) -> bool {
     let raised = [Raised::default(), Raised::default(), Raised::default()];
     raised[1].note(Leg::Primary, other);
     raised[2].note(Leg::Primary, 0.85);
+    let away = hedge::ShardFailed {
+        error: Status::unavailable("away"),
+        by_replica: false,
+    };
     let replies = vec![
         (first, elapsed, Ok(by_primary)),
         (shard, elapsed, Ok(by_replica)),
-        (2, elapsed, Err(Status::unavailable("away"))),
+        (2, elapsed, Err(away)),
     ];
     let mut alone = AskedAlone::default();
     let mut pass = pass(replies, raised);

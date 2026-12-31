@@ -27,7 +27,7 @@ pub(super) enum Search {
 pub(super) struct Found {
     pub(super) rows: String,
     pub(super) issues: Vec<QueryIssue>,
-    coverage: QueryCoverage,
+    pub(super) coverage: QueryCoverage,
 }
 
 impl Found {

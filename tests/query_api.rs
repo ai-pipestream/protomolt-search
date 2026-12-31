@@ -54,6 +54,8 @@ mod clustered_generation;
 mod clustered_leg_ties;
 #[path = "query_api/clustered_loss.rs"]
 mod clustered_loss;
+#[path = "query_api/clustered_over_a_relay.rs"]
+mod clustered_over_a_relay;
 #[path = "query_api/clustered_routes.rs"]
 mod clustered_routes;
 #[path = "query_api/clustered_second_run.rs"]
@@ -100,6 +102,8 @@ mod leaves_and_dense_modes;
 mod listing_loss;
 #[path = "query_api/multi_key_sorting.rs"]
 mod multi_key_sorting;
+#[path = "query_api/older_relays.rs"]
+mod older_relays;
 #[path = "query_api/query_streaming.rs"]
 mod query_streaming;
 #[path = "query_api/replica_failover.rs"]
