@@ -1263,7 +1263,10 @@ one with no removal queued, then the higher generation, then the lower node id.
 So a copy with more acknowledged records or rows takes over even when its
 removal is queued, and the removal waits. One on a node that is being emptied
 takes over too when it has more than each of them, and the emptying then moves
-the shard on. When two qualifying copies stand in logs of which
+the shard on. A copy on a node that is lost with the primary, or that signed on
+again without a report since, holds the takeover back when its last report had
+more records, or as many and more whole rows past them: `refused_actions` names
+it and how much more it had, and it takes over once it is back. When two qualifying copies stand in logs of which
 neither has all the other has, the plane chooses neither: the shard waits
 and `refused_actions` names both, until a report settles it or an operator
 forces one.

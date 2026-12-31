@@ -18,20 +18,20 @@ fn can_hold_back(copy: &StoredReplica, shard_id: &str) -> bool {
 }
 
 /// `chosen` unless a ready copy that the plane could not choose reported every
-/// record of the primary's last report and more than `chosen` has: its node
-/// expired, signed on again without a report since, or is being emptied. Such
-/// a copy can hold records that the primary confirmed and `chosen` lacks.
+/// record of the primary's last report and more than `chosen` has: more records, or as
+/// many and more whole rows past them. Its node expired, signed on again without a
+/// report since, or is being emptied. Such a copy can hold records or rows that the
+/// primary confirmed and `chosen` lacks.
 ///
-/// When each of them is on a node being emptied that has reported it since it
-/// signed on, and one of them has all that the others have, that one takes
-/// over: it is there, and the emptying moves the shard on afterwards.
+/// When one of them has all that the others have, and is on a node being emptied that
+/// has reported it since it signed on, that one takes over: it is there, and the
+/// emptying moves the shard on afterwards.
 /// Otherwise the plane promotes none, and the refusal names each copy, the
-/// records at stake as far as the plane knows, and why it cannot be chosen
-/// now. Once its node reports it as a candidate, the furthest copy takes over
+/// records and rows at stake as far as the plane knows, and why it cannot be
+/// chosen now. Once its node reports it as a candidate, the furthest copy takes over
 /// without an operator. A copy in a log that the primary's report does not
 /// place through it never holds the shard back, nor does one that only has as
-/// much as `chosen`. But of two that have as much, the one with more whole rows past
-/// that takes over, also from a node being emptied ([`fuller_when_emptied`]).
+/// much as `chosen`.
 pub(super) fn unless_held_back<'a>(
     state: &'a StoredState,
     primary: Option<&StoredReplica>,
@@ -43,7 +43,12 @@ pub(super) fn unless_held_back<'a>(
         return Ok(chosen);
     };
     let shard = &chosen.shard_id;
-    let all_of = |one: &StoredReplica, other: &StoredReplica| has_all_of(one, other, target);
+    // Rows past a place compare only between copies at the same place.
+    let all_of = |one: &StoredReplica, other: &StoredReplica| {
+        let same_place = || has_all_of(other, one, target);
+        has_all_of(one, other, target)
+            && (one.rows_past_position >= other.rows_past_position || !same_place())
+    };
     let further = |copy: &&StoredReplica| {
         copy.log_position.as_ref().is_some_and(|position| {
             position.with_lineage_of(target).has_all_of(target)
@@ -58,18 +63,19 @@ pub(super) fn unless_held_back<'a>(
     let copies = copies.filter(|it| can_hold_back(it, shard));
     let held: Vec<&'a StoredReplica> = copies.filter(further).collect();
     if held.is_empty() {
-        return Ok(fuller_when_emptied(state, target, chosen).unwrap_or(chosen));
+        return Ok(chosen);
     }
     let can_take_over = |copy: &&&'a StoredReplica| {
         let has_rows = copy.log_position.as_ref().is_some_and(|position| {
             copy.rows >= primary.rows || position.can_have_fewer_rows(target)
         });
-        copy.is_sure() && has_rows && held.iter().all(|other| all_of(copy, other))
+        is_emptied(state, copy)
+            && copy.is_sure()
+            && has_rows
+            && held.iter().all(|other| all_of(copy, other))
     };
-    if held.iter().all(|copy| is_emptied(state, copy)) {
-        if let Some(copy) = held.iter().find(can_take_over) {
-            return Ok(fuller_when_emptied(state, target, copy).unwrap_or(copy));
-        }
+    if let Some(copy) = held.iter().find(can_take_over) {
+        return Ok(copy);
     }
     let described: Vec<String> = held
         .iter()
@@ -78,30 +84,11 @@ pub(super) fn unless_held_back<'a>(
     Err(format!(
         "shard {shard:?} has no primary: the copy on node {:?} has every record the primary on \
          node {:?} last reported, but {}; the plane waits for a report that makes the further \
-         copy a candidate, or force one with ForcePromoteReplica, which gives up those records",
+         copy a candidate, or force one with ForcePromoteReplica, which gives up what it has more",
         chosen.node_id,
         primary.node_id,
         described.join("; ")
     ))
-}
-
-/// The copy on a node being emptied that has the records of `chosen`, no more and no
-/// less, and the most whole rows past them, if that is more than `chosen` has. The
-/// primary confirmed those rows, so they go before the emptying, which moves the shard on
-/// afterwards.
-fn fuller_when_emptied<'a>(
-    state: &'a StoredState,
-    target: &StoredLogPosition,
-    chosen: &StoredReplica,
-) -> Option<&'a StoredReplica> {
-    let all_of = |one: &StoredReplica, other: &StoredReplica| has_all_of(one, other, target);
-    let copies = state.replicas.values();
-    copies
-        .filter(|copy| can_hold_back(copy, &chosen.shard_id) && copy.is_sure())
-        .filter(|copy| is_emptied(state, copy))
-        .filter(|copy| all_of(copy, chosen) && all_of(chosen, copy))
-        .filter(|copy| copy.rows_past_position > chosen.rows_past_position)
-        .max_by_key(|copy| copy.rows_past_position)
 }
 
 /// Whether the node of `copy` is being emptied.
@@ -120,7 +107,15 @@ fn describe(state: &StoredState, copy: &StoredReplica, chosen: &StoredReplica) -
         Some((StoredNodeState::Active, _)) => "not a candidate now".to_string(),
         None => "on a node the plane no longer has".to_string(),
     };
+    let rows_past = (copy.rows_past_position).saturating_sub(chosen.rows_past_position);
     let records = match (&copy.log_position, &chosen.log_position) {
+        (Some(one), Some(other)) if one.same_clocks(other) && one.clock == other.clock => {
+            return format!(
+                "the copy on node {:?}, {why}, reported as many records and {rows_past} more \
+                 whole rows past them",
+                copy.node_id
+            );
+        }
         (Some(one), Some(other)) if one.same_clocks(other) => {
             format!("{} records", one.clock.saturating_sub(other.clock))
         }
