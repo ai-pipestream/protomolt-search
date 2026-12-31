@@ -18,6 +18,8 @@ use pausing::Pausing;
 pub(crate) use pausing::{PausedQuery, Resumed};
 use share_first::{share_first_ef, share_first_margin};
 
+mod cap_margin;
+pub(super) use cap_margin::CapClamp;
 mod pausing;
 mod share_first;
 
@@ -477,8 +479,12 @@ impl HnswIndex {
                 // narrower than the walk (one shard, or a small k), the walk
                 // keeps its whole beam and the live floor does not cut.
                 let clamp = share_first.map(|ef1| LiveClamp::new(ef1, ef, margin));
-                let mut hook = match clamp {
+                let hook = match clamp {
                     Some(clamp) => hook.with_live_clamp(clamp),
+                    None => hook,
+                };
+                let mut hook = match cap_margin::cap_clamp(&effective_options, ef) {
+                    Some(clamp) => hook.with_cap_clamp(clamp),
                     None => hook,
                 };
                 hook.share_first_ef = share_first;

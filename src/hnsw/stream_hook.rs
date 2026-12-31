@@ -4,6 +4,7 @@ use crate::vector::{VectorStreamBatch, VectorStreamControl};
 
 use super::counters;
 use super::graph::{Hook, Key, Scored};
+use super::stream::CapClamp;
 
 /// Rows buffered before the sink is first called. Every batch sent doubles
 /// the number, up to [`STREAM_BATCH_MOST_ROWS`]: the first ones tell the
@@ -273,6 +274,11 @@ pub(super) struct StreamHook<'a> {
     /// live floor may prune it: never past the walk's own share beam.
     /// `None` keeps the live floor out of the walk.
     pub(super) live_clamp: Option<LiveClamp>,
+    /// The walk's own margin under a fixed prune floor: the floor prunes
+    /// the walk only below the `r`-th best score it has seen, `r` being the
+    /// rows it found at or above the prune floor plus room for the graph to
+    /// route through.
+    cap_clamp: Option<CapClamp>,
     /// Trial: walk this narrower beam first, publish, then widen.
     pub(super) share_first_ef: Option<usize>,
 }
@@ -324,6 +330,7 @@ impl<'a> StreamHook<'a> {
             emitted: 0,
             opportunistic: false,
             live_clamp: None,
+            cap_clamp: None,
             share_first_ef: None,
         };
         hook.floors_changed();
@@ -335,6 +342,26 @@ impl<'a> StreamHook<'a> {
     pub(super) fn with_live_clamp(mut self, clamp: LiveClamp) -> Self {
         self.live_clamp = Some(clamp);
         self
+    }
+
+    /// Keep a routing margin under the prune floor. The clamp counts rows
+    /// against the prune floor, which never moves, so the rows the walk
+    /// reaches still never depend on when a live floor arrived.
+    pub(super) fn with_cap_clamp(mut self, clamp: CapClamp) -> Self {
+        self.cap_clamp = Some(clamp);
+        self
+    }
+
+    /// The prune floor as the walk reads it: under a cap clamp, the lower
+    /// of the prune floor and the clamp's bound, and no floor at all until
+    /// the clamp has a bound.
+    fn walk_prune(&self) -> f32 {
+        match &self.cap_clamp {
+            Some(clamp) => clamp
+                .bound()
+                .map_or(f32::NEG_INFINITY, |bound| self.prune.min(bound)),
+            None => self.prune,
+        }
     }
 
     /// Tell the clamp the shared floor now in force.
@@ -476,6 +503,9 @@ impl Hook for StreamHook<'_> {
         if let Some(clamp) = self.live_clamp.as_mut() {
             clamp.offer(traversal_score);
         }
+        if let Some(clamp) = self.cap_clamp.as_mut() {
+            clamp.offer(traversal_score);
+        }
         if self.stopped || self.proven_useless(traversal_score) {
             return;
         }
@@ -527,9 +557,10 @@ impl Hook for StreamHook<'_> {
     fn current_floor(&self) -> f32 {
         // The clamp's bound lags its true k-th from below, so the floor
         // only ever errs toward keeping more of the walk.
+        let prune = self.walk_prune();
         match self.live_clamp.as_ref().and_then(LiveClamp::bound) {
-            Some(clamp) => self.prune.max(self.floor.min(clamp)),
-            None => self.prune,
+            Some(clamp) => prune.max(self.floor.min(clamp)),
+            None => prune,
         }
     }
 
@@ -538,7 +569,7 @@ impl Hook for StreamHook<'_> {
     /// the rows past the deterministic end.
     #[inline]
     fn candidate_floor(&self) -> f32 {
-        self.prune.min(*self.floor)
+        self.walk_prune().min(*self.floor)
     }
 
     /// Send the deterministic rows held so far, then tag every later batch.
