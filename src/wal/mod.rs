@@ -26,7 +26,7 @@
 //!
 //! Frames keep the `[u32 len LE][u32 crc32 IEEE of payload LE][prost
 //! bytes]` format; `seq` is 1-based and gapless PER FILE. Durability:
-//! a node's write reaches its files before it is applied ([`WalWriter::stage`]), without
+//! a node's write reaches its files before it is applied (`WalWriter::stage`), without
 //! an fsync (the WAL is on the add/flush/snapshot path, never the search path);
 //! [`WalWriter::flush`] fsyncs every open file. A flush marker names the rows the catalog
 //! seals at each durable point, and a reopening node cuts every file

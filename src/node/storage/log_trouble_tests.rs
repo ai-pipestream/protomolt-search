@@ -8,6 +8,8 @@ use crate::pb::wal::wal_record::Op;
 use crate::pb::{AddVectorsRequest, LogState, LogTrouble};
 use crate::wal::faults::{self, Step};
 
+#[path = "log_healing_tests.rs"]
+mod healing;
 #[path = "log_trouble_random_tests.rs"]
 mod random;
 

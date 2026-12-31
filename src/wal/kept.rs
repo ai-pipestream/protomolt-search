@@ -265,6 +265,7 @@ impl WalWriter {
             return Ok(());
         }
         self.flush()?;
+        self.check_takes_records()?;
         let note = Note {
             clock: self.high_watermark(),
             crc32: self.last_crc,

@@ -4,7 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use prost::Message;
 
@@ -63,6 +63,7 @@ impl ToSync {
     pub(super) fn sync(&self, trouble: &Trouble) -> io::Result<()> {
         let mut has_failed = self.syncs.has_failed.lock().expect("sync lock");
         if *has_failed {
+            trouble.distrust();
             return Err(io::Error::other(
                 "an earlier sync of the file failed, and it is not written anew yet",
             ));
@@ -80,8 +81,14 @@ impl ToSync {
 }
 
 impl Syncs {
+    /// Whether one has failed. One that is still running says it itself if it does, so
+    /// nobody waits for the disk here.
     pub(super) fn have_failed(&self) -> bool {
-        *self.has_failed.lock().expect("sync lock")
+        match self.has_failed.try_lock() {
+            Ok(has_failed) => *has_failed,
+            Err(TryLockError::WouldBlock) => false,
+            Err(TryLockError::Poisoned(_)) => true,
+        }
     }
 
     pub(super) fn distrust(&self) {

@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[cfg(test)]
+#[path = "append_tests.rs"]
+mod tests;
+
 /// The end of a store, to go back to it when a batch could be stored here and not in the
 /// provider.
 pub struct End {

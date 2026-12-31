@@ -132,6 +132,12 @@ impl WalWriter {
         self.trouble.now()
     }
 
+    /// The shard has a row that the log could not take, so the log is given up.
+    pub(crate) fn lacks_a_row(&self, why: &str) {
+        self.trouble.distrust();
+        self.trouble.is_lost(&self.dir, &io::Error::other(why));
+    }
+
     pub(super) fn check_takes_records(&self) -> io::Result<()> {
         if !self.trouble.has_distrusted() {
             return Ok(());

@@ -78,6 +78,19 @@ impl NodeServiceImpl {
         last
     }
 
+    /// The rows that no segment holds. A shard that lives in memory alone has no next start.
+    fn rows_to_lose(&self, guard: &ShardState) -> u64 {
+        match self.config.index_path {
+            Some(_) => unsealed_rows(guard),
+            None => 0,
+        }
+    }
+
+    /// The rows that a stop without a last flush loses.
+    pub fn rows_no_flush_has_sealed(&self) -> u64 {
+        self.rows_to_lose(&read_shard(&self.state))
+    }
+
     fn cannot_log(&self) -> bool {
         let guard = read_shard(&self.state);
         guard
@@ -88,11 +101,7 @@ impl NodeServiceImpl {
 
     fn keep_the_rest(&self, flushed: Result<FlushResponse, Status>) -> LastFlush {
         let mut guard = write_shard(&self.state);
-        // A shard that lives in memory alone has no next start.
-        let unsealed = match self.config.index_path {
-            Some(_) => unsealed_rows(&guard),
-            None => 0,
-        };
+        let unsealed = self.rows_to_lose(&guard);
         let kept = match &flushed {
             Ok(_) if unsealed == 0 => Ok(()),
             _ => self.keep_in_the_log(&mut guard),

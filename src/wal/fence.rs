@@ -20,6 +20,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::bucket::ToSync;
+#[cfg(test)]
+use super::faults::{self, Step};
 use super::trouble::Trouble;
 use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, FlushMarker};
@@ -194,11 +196,19 @@ impl LogSync {
     }
 
     pub(super) fn sync(&self) -> io::Result<()> {
+        // The kernel says of each file by itself that it could not write it, and once. So
+        // every file is asked, and all that can't be trusted are written anew together.
+        let mut synced = Ok(());
         for file in &self.files {
-            file.sync(&self.trouble)?;
+            synced = synced.and(file.sync(&self.trouble));
         }
+        synced?;
         let dir = File::open(&self.dir)?;
-        dir.sync_all().inspect_err(|_| {
+        #[cfg(test)]
+        let synced = faults::before(Step::Sync, &dir).and_then(|()| dir.sync_all());
+        #[cfg(not(test))]
+        let synced = dir.sync_all();
+        synced.inspect_err(|_| {
             // The names of new files may be gone, and nobody hears of it again.
             self.files.iter().for_each(|file| file.syncs.distrust());
             self.trouble.distrust();

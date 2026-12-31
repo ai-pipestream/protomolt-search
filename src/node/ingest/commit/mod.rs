@@ -108,7 +108,9 @@ impl Row {
             settle(&mut guard.wal, staged, false);
             if has_landed {
                 // The document is there without its vector, so the log says that.
-                let alone = stage(&mut guard.wal, [self.document_record()])?;
+                let alone = [self.document_record()];
+                let alone = stage(&mut guard.wal, alone)
+                    .map_err(|refusal| lacks_the_document(guard, &refusal))?;
                 settle(&mut guard.wal, alone, true);
             }
             return stored;
@@ -125,6 +127,19 @@ impl Row {
             }
         }
     }
+}
+
+/// Neither the vector nor a record of the document could be stored. The log lacks a row of
+/// the shard then, so it takes nothing that would follow it.
+fn lacks_the_document(guard: &ShardState, refusal: &Status) -> Status {
+    if let Some(wal) = guard.wal.as_ref() {
+        wal.lacks_a_row(refusal.message());
+    }
+    Status::internal(format!(
+        "the document is in the shard without its vector, and not in the log, so it is gone \
+         after a restart: {}",
+        refusal.message()
+    ))
 }
 
 impl NodeServiceImpl {

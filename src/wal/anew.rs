@@ -10,6 +10,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::bucket::{BucketWriter, Syncs};
 use super::frames::scan_records;
 use super::layout::{bucket_path, markers_path};
 use super::sources;
@@ -146,6 +147,16 @@ impl WalWriter {
         }))
     }
 
+    /// Whether a file can't be trusted, one that failed while others were written anew
+    /// among them.
+    fn have_failed_syncs(&self) -> bool {
+        let sources = self.sources.as_ref().map(|it| it.syncs());
+        let files = std::iter::once(&self.markers).chain(self.buckets.values());
+        (sources.into_iter())
+            .chain(files.map(BucketWriter::syncs))
+            .any(Syncs::have_failed)
+    }
+
     /// The disk takes files again: take records, in the files written `anew` where there
     /// had to be some.
     pub(crate) fn go_on(&mut self, anew: Option<WrittenAnew>) -> io::Result<()> {
@@ -175,7 +186,11 @@ impl WalWriter {
                 }
             }
         }
+        // In this order: a sync that fails from here on says so after this.
         self.trouble.trust();
+        if self.have_failed_syncs() {
+            self.trouble.distrust();
+        }
         self.trouble.is_over(&self.dir);
         Ok(())
     }

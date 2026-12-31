@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -15,6 +16,12 @@ pub(crate) enum Step {
     Sync,
 }
 
+thread_local! {
+    /// Whether the provider takes no vector on this thread.
+    pub(crate) static PROVIDER_REFUSES: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
 struct Fault {
     below: PathBuf,
     step: Step,
@@ -24,6 +31,9 @@ struct Fault {
 }
 
 static FAULTS: Mutex<Vec<Fault>> = Mutex::new(Vec::new());
+
+/// Files by their folder and number whose next sync fails.
+static UNSYNCABLE: Mutex<Vec<(PathBuf, u64)>> = Mutex::new(Vec::new());
 
 /// Let `times` steps in files below `dir` fail, the ones after the next `after`.
 pub(crate) fn fail(dir: &Path, step: Step, after: usize, times: usize) {
@@ -35,6 +45,35 @@ pub(crate) fn fail(dir: &Path, step: Step, after: usize, times: usize) {
         times,
     };
     FAULTS.lock().unwrap().push(fault);
+}
+
+/// Let the next sync of each of the log's files in `dir` fail once, as after a moment in
+/// which the disk took nothing. Returns how many files there are.
+pub(crate) fn fail_every_file(dir: &Path) -> usize {
+    let files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.path().extension().is_some_and(|it| it == "wal"))
+        .map(|entry| entry.metadata().unwrap().ino())
+        .collect();
+    let count = files.len();
+    let dir = dir.canonicalize().expect("the folder is there");
+    UNSYNCABLE
+        .lock()
+        .unwrap()
+        .extend(files.into_iter().map(|file| (dir.clone(), file)));
+    count
+}
+
+fn is_unsyncable(file: &File) -> bool {
+    let mut left = UNSYNCABLE.lock().unwrap();
+    if left.is_empty() {
+        return false;
+    }
+    let (path, number) = (path_of(file), file.metadata().unwrap().ino());
+    let before = left.len();
+    left.retain(|(dir, it)| *it != number || !path.starts_with(dir));
+    left.len() < before
 }
 
 /// Let every step below `dir` go through again. Returns whether one had still to fail.
@@ -72,6 +111,9 @@ fn injected(step: Step) -> io::Error {
 }
 
 pub(super) fn before(step: Step, file: &File) -> io::Result<()> {
+    if step == Step::Sync && is_unsyncable(file) {
+        return Err(injected(step));
+    }
     if FAULTS.lock().unwrap().is_empty() || !fails(step, &path_of(file)) {
         return Ok(());
     }

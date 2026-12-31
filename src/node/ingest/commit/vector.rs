@@ -196,6 +196,10 @@ impl PreparedVector {
     /// Commit to the provider, once the exact store and the document's row are in.
     pub(super) fn commit(self, guard: &mut ShardState) -> Result<(), Status> {
         let index = guard.index.as_mut().expect("ensured during validation");
+        #[cfg(test)]
+        if crate::wal::faults::PROVIDER_REFUSES.get() {
+            return Err(Status::internal("injected: the provider refuses"));
+        }
         index.add(&self.values, self.dim).map_err(|e| {
             Status::internal(format!(
                 "the document is stored, and its vector is not: {e}; the shard takes no mapped \

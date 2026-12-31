@@ -98,11 +98,11 @@ pub(crate) async fn run(cfg: Config) -> Result<(), Box<dyn std::error::Error>> {
 /// more, and the end of the process.
 async fn end_process(cfg: &Config, mut nodes: Vec<NodeServiceImpl>, agents: &[NodeAgent]) -> ! {
     nodes.extend(agents.iter().flat_map(NodeAgent::placed_nodes));
-    flush_on_shutdown(cfg, &nodes).await;
+    let is_kept = flush_on_shutdown(cfg, &nodes).await;
     // The last flush holds every write off for good. A compaction that is
     // still running would wait at its cutover, and the runtime for it. The
     // next start finds it as after a crash.
-    std::process::exit(0)
+    std::process::exit(i32::from(!is_kept))
 }
 
 /// The phrase vocabulary of `--phrase-glossary`, announced on stderr.
@@ -205,15 +205,19 @@ async fn demo_query(cfg: &Config) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Flush every shard when `--save-on-shutdown` is set, then seal the
-/// vocabulary windows.
-async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
-    if cfg.save_on_shutdown {
-        for node in node_services {
+/// vocabulary windows. False if the next start lacks rows that the shards
+/// have now, which the process says with its exit code too.
+async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> bool {
+    let mut is_kept = true;
+    for node in node_services {
+        if cfg.save_on_shutdown {
             let flush = node.flush_before_exit().await;
-            report_last_flush(node, &flush);
+            is_kept &= report_last_flush(node, &flush);
             // Dropped, it lets writes in again, and a connection to a placed
             // shard can outlive this function by a moment.
             std::mem::forget(flush);
+        } else {
+            is_kept &= report_unsaved(node);
         }
     }
     // Vocabulary windows seal on shutdown too, independent of the index
@@ -221,9 +225,25 @@ async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) {
     for node in node_services {
         node.snapshot_vocab_on_shutdown();
     }
+    is_kept
 }
 
-fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) {
+/// Without a last flush the rows since the one before are lost. True if there are none.
+fn report_unsaved(node: &NodeServiceImpl) -> bool {
+    let rows = node.rows_no_flush_has_sealed();
+    if rows > 0 {
+        let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
+        eprintln!(
+            "shutdown: ROWS LOST: {rows} rows of {} were written since the last flush, and \
+             save_on_shutdown is off. Send them again after the start",
+            path.display()
+        );
+    }
+    rows == 0
+}
+
+/// True if the next start has every row.
+fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) -> bool {
     let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
     let (path, rows) = (path.display(), last.unsealed);
     match &last.flushed {
@@ -248,8 +268,9 @@ fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) {
              of them has a document and no vector yet"
         ),
         Err(why) => eprintln!(
-            "shutdown: what was written to {path} since the flush before is lost, {rows} rows \
-             among it: {why}. Send it again after the start"
+            "shutdown: ROWS LOST: what was written to {path} since the flush before is lost, \
+             {rows} rows among it: {why}. Send it again after the start"
         ),
     }
+    last.kept.is_ok()
 }

@@ -109,7 +109,7 @@ impl WalWriter {
     }
 
     /// Append one record, for a log that nobody else writes or reads yet. A node logs the
-    /// writes of its clients with [`Self::stage`]. Vector/document records route to their
+    /// writes of its clients with `stage`. Vector/document records route to their
     /// id's bucket file; markers go to `markers.wal`. Buffered only — no fsync.
     ///
     /// NOTE a `LoggedAddVectors` batch must not straddle buckets: the

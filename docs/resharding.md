@@ -170,8 +170,9 @@ takes no write. Once a second the node tries whether the disk takes a file
 again; a write that goes through ends the trouble as well.
 
 After a sync that failed the kernel may have dropped what it could not write,
-and it can call the next sync of the same file a success. So neither a flush
-nor a write is confirmed until each file whose sync failed is written anew:
+and it can call the next sync of the same file a success. It says so for each
+file by itself, so a sync asks every file, also after one has failed. Neither a
+flush nor a write is confirmed until each file whose sync failed is written anew:
 copied, compared with the number and the length of the records its writer
 wrote and with their checksums, synced, and moved to the place of the old one,
 with the folder synced too. If records can't be read back they are lost;
