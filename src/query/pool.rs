@@ -19,6 +19,9 @@ pub(super) enum Answer {
     /// A single-leaf collapse found too few groups: the request must be
     /// re-run with a pool this deep.
     Deepen(u32),
+    /// Rows before the cursor left the page short: the request must be
+    /// re-run from this rank of its boundary.
+    Deeper(u32),
 }
 
 /// What a route produced for the entry point.
@@ -27,6 +30,9 @@ pub(super) enum Routed {
     Done(Box<QueryResponse>),
     /// The pool depth the entry point re-runs the request at.
     Deepen(u32),
+    /// The rank of the cursor's boundary the entry point re-runs the
+    /// request from.
+    Deeper(u32),
     /// A shard was lost after rows of it were selected: the entry point runs
     /// the request again without it.
     Again,
@@ -60,12 +66,14 @@ pub(super) async fn answer_pool(
         cursor: run.cursor.as_ref(),
         pool_depth: run.depths.fetch_k,
         may_deepen: run.depths.collapse_may_deepen,
+        page_may_deepen: run.depths.page_may_deepen,
     };
-    let (mut hits, mut groups, next, executed) =
-        match page_or_collapse(&step, hits, executed, &mut run.prof).await? {
-            Paged::Deepen(depth) => return Ok(Answer::Deepen(depth)),
-            Paged::Done(hits, groups, next, executed) => (hits, groups, next, executed),
-        };
+    let page = match page_or_collapse(&step, hits, executed, &mut run.prof).await? {
+        Paged::Deepen(depth) => return Ok(Answer::Deepen(depth)),
+        Paged::Deeper(boundary) => return Ok(Answer::Deeper(boundary)),
+        Paged::Done(page) => page,
+    };
+    let (mut hits, mut groups, next, executed) = (page.hits, page.groups, page.next, page.executed);
     if let Some(document) = &run.document {
         expand_groups(coordinator, document, &mut hits, &mut groups).await?;
     }
@@ -79,6 +87,7 @@ pub(super) async fn answer_pool(
         finish_prof(run.prof.take(), base.t_total),
     );
     response.groups = groups;
+    response.rows_before_cursor = page.before_cursor;
     response.prefix_expansions = boosted.prefixes;
     response.synonym_expansions = boosted.synonyms;
     response.aggregate =

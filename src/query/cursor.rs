@@ -103,14 +103,54 @@ fn resume_index(hits: &[QueryHit], cursor: &Cursor) -> Result<usize, Status> {
     Ok(i + 1)
 }
 
+/// A page cut out of a fetched list.
+pub(super) struct Cut {
+    pub(super) hits: Vec<QueryHit>,
+    /// The next page's cursor; empty at the end of the list.
+    pub(super) next: String,
+    /// How many rows of the fetched list stand at or before the cursor's
+    /// boundary: the boundary's rank in this fetch. Zero without a cursor.
+    pub(super) boundary: u32,
+}
+
+impl Cut {
+    /// How many more rows this fetch holds before the boundary than the
+    /// fetch that minted `cursor` did: rows a deeper search found late. No
+    /// page holds them.
+    pub(super) fn found_before(&self, cursor: Option<&Cursor>) -> u32 {
+        cursor.map_or(0, |c| self.boundary.saturating_sub(c.rank))
+    }
+
+    /// The depth whose fetch holds this page whole, when the page is short
+    /// of `k` only because rows stand before the boundary: the fetch of
+    /// `fetched` rows came back full (`more_may_follow`), so it proves no
+    /// end, and the page reaches past it.
+    pub(super) fn depth_of_whole_page(
+        &self,
+        k: u32,
+        fetched: u32,
+        more_may_follow: bool,
+    ) -> Option<u32> {
+        let short = (self.hits.len() as u64) < u64::from(k);
+        let depth = self.boundary.checked_add(k)?;
+        (short && more_may_follow && depth > fetched).then_some(depth)
+    }
+}
+
 /// Cut the k-page after the cursor out of the full fetched list, with
-/// absolute ranks, and mint the next cursor (empty when the page came
-/// up short — nothing provably follows at the served depth).
+/// absolute ranks, and mint the next cursor. A full page has one. A page
+/// that came up short has one only when `more_may_follow`: the search
+/// returned as many rows as it was asked for, so it proves no end, and
+/// the page is short because rows came to stand before the boundary. A
+/// page left empty that way moves its boundary's rank to where it stands
+/// now, so that the next page searches deeper. Otherwise nothing follows
+/// at the served depth, and the list ends.
 pub(super) fn page(
     mut hits: Vec<QueryHit>,
     k: u32,
     cursor: Option<&Cursor>,
-) -> Result<(Vec<QueryHit>, String), Status> {
+    more_may_follow: bool,
+) -> Result<Cut, Status> {
     for (i, hit) in hits.iter_mut().enumerate() {
         hit.rank = (i + 1) as u32;
     }
@@ -120,20 +160,31 @@ pub(super) fn page(
     };
     let end = hits.len().min(start + k as usize);
     let page: Vec<QueryHit> = hits.drain(..end).skip(start).collect();
-    let next = if page.len() == k as usize {
-        page.last()
-            .map(|h| {
-                Cursor {
-                    rank: h.rank,
-                    score_bits: h.score.to_bits(),
-                    keys: None,
-                    doc_id: h.doc_id,
-                }
-                .encode()
-            })
-            .unwrap_or_default()
-    } else {
-        String::new()
+    let after = |rank: u32, score: f32, doc_id: u64| {
+        Cursor {
+            rank,
+            score_bits: score.to_bits(),
+            keys: None,
+            doc_id,
+        }
+        .encode()
     };
-    Ok((page, next))
+    let next = match (page.last(), cursor) {
+        (Some(last), _) if page.len() == k as usize || more_may_follow => {
+            after(last.rank, last.score, last.doc_id)
+        }
+        (None, Some(c)) if more_may_follow && k > 0 => {
+            after(start as u32, f32::from_bits(c.score_bits), c.doc_id)
+        }
+        _ => String::new(),
+    };
+    Ok(Cut {
+        hits: page,
+        next,
+        boundary: start as u32,
+    })
 }
+
+#[cfg(test)]
+#[path = "cursor_tests.rs"]
+mod tests;

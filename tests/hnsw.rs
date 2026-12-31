@@ -51,6 +51,8 @@ mod hybrid_pruning;
 mod multi_shard_floor_pruning;
 #[path = "hnsw/opportunistic_cost.rs"]
 mod opportunistic_cost;
+#[path = "hnsw/pages.rs"]
+mod pages;
 #[path = "hnsw/paused_shard_stands.rs"]
 mod paused_shard_stands;
 #[path = "hnsw/primary_down.rs"]

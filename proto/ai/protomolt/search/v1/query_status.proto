@@ -115,6 +115,16 @@ enum QueryIssueReason {
   // a request that refuses a partial answer is served too. The shards are
   // counted in `widenings_skipped`.
   QUERY_ISSUE_REASON_WIDENING_SKIPPED = 18;
+  // A page asked for with a cursor searched deeper than the page before it
+  // did, and found rows that rank before the cursor's boundary and that the
+  // earlier search had missed. Only a search that is not exact does that: a
+  // graph walk, or a staged scan. Those rows are on no page of the list,
+  // since a page holds what comes after its cursor; `rows_before_cursor`
+  // counts them. The page itself is whole: its rows are the next ones after
+  // the boundary, none comes twice, and its cursor goes on. One issue for
+  // the page, with no shard. No shard is lost, and a request that refuses a
+  // partial answer is served too.
+  QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR = 19;
   // The four reasons below never produce `QUERY_STATUS_WARN`: a query that
   // meets one of them fails as a whole.
   QUERY_ISSUE_REASON_CANCELLED = 8;

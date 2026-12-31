@@ -992,18 +992,54 @@ monotonic revision history; sharing a key does not waive context validation.
 The command-line server currently uses ephemeral keys. See
 [security](security.md#query-cursor-context).
 
-Depth: a single-leaf query pages by fetching deeper (its order is
-depth-independent by the exact top-k prefix property), capped by
-`max_k`. A composite — and any query carrying the composite scorer,
+Depth: a single-leaf query pages by fetching deeper, capped by
+`max_k`. An exact leaf's order is depth-independent by the exact top-k
+prefix property; a leaf that is not exact is covered
+[below](#rows-found-before-the-cursor). A composite — and any query carrying the composite scorer,
 whose normalization statistics move with the pool — pages within its
 fixed `selection_k` pool: the fusion strategies' orders are
 depth-dependent (RRF ranks, blend normalization, the cascade gate), so
 the pool is never silently deepened; exhaustion refuses and names
-`selection_k`. A full page of a `QUERY_STATUS_SUCCESS` answer
-always mints `next_cursor`; a short page provably has nothing after it
-at the served depth and mints none. A page that is not SUCCESS mints none
+`selection_k`. A full page of a complete answer always mints
+`next_cursor`. A short page mints none when the search behind it came
+back with fewer rows than it was asked for: it provably has nothing
+after it at the served depth. A page that is not complete mints none
 either, and a cursor does not continue onto one
 ([query status](query-status.md#cursors)).
+
+### Rows found before the cursor
+
+A graph (HNSW) walk, and a staged scan, find more of the best rows the
+deeper they are asked to go. The page after a cursor at rank `r` asks
+for `r + k` rows, so its search can find a row that ranks before the
+cursor's boundary and that the search of the earlier page had missed.
+On a healthy, idle fleet of three shards of 3,000 rows that happens in
+4 of 15 lists of four pages of 20 (`tests/hnsw/pages.rs`).
+
+Such a row is on no page: a page holds the rows after its cursor, and
+the coordinator keeps no list of what it gave. The answer says so.
+`QueryResponse.rows_before_cursor` is how many more rows the page's
+search holds before the boundary than the search that minted the cursor
+did, and with a count above zero the answer is `QUERY_STATUS_WARN` with
+one `QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR` that names no shard. No
+shard is lost and nothing is refused; the page keeps its cursor. A new
+first page that asks for more rows is a new search that may hold them.
+
+The rows found late take places of the fetched list, which would leave
+the page short. The coordinator then runs the request again from the
+rank the boundary has now, so that the page holds its `k` rows. It does
+that at most three times for one request (`DEEPER_RUNS`), each time
+deeper than before and only within `max_k`. A page still short after
+that, or one whose deeper search `max_k` does not allow, is served as it
+is: fewer than `k` rows, possibly none, with a `next_cursor`, since the
+search came back as full as asked and proves no end. The next page goes
+on from there, deeper. An empty `next_cursor` alone ends a list.
+
+Under a collapse the count is of groups, and a page of groups that is
+short for it keeps its cursor in the same way; it is not searched again
+for it. A fixed pool (`selection_k`, a policy depth) is searched at one
+depth on every page, so nothing is found late there while the fleet is
+idle.
 
 A sorted query's sealed boundary carries typed keys and resumes strictly
 after them; a collapsed query's token is its last representative

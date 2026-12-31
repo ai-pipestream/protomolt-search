@@ -62,6 +62,7 @@ pub(super) async fn execute_dense(
     }
     let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
+        Answer::Deeper(boundary) => return Ok(Routed::Deeper(boundary)),
         Answer::Paged(response) => *response,
     };
     report_dense(run, &mut answer);

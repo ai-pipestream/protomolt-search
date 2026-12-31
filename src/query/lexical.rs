@@ -55,6 +55,7 @@ pub(super) async fn execute_lexical(
     let request_id = base.req.request_id.clone();
     let mut answer = match answer_pool(&mut run, hits, &route, request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
+        Answer::Deeper(boundary) => return Ok(Routed::Deeper(boundary)),
         Answer::Paged(response) => *response,
     };
     answer.field_details_redacted = response.field_details_redacted;

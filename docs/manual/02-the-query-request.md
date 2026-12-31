@@ -105,14 +105,24 @@ start again from the first page. Documents ingested after a page that would rank
 before the boundary are skipped, which is what search-after paging means.
 
 How depth grows differs by shape. A single leaf pages by fetching deeper, capped
-by `max_k`, because its order does not depend on depth. A composite, or any
+by `max_k`. An exact leaf's order does not depend on depth. A graph (HNSW) leaf's
+does: the deeper search of a later page can find a row that ranks before the
+cursor and that the earlier page missed. That row is on no page, since a page
+holds what comes after its cursor. The page tells you: `rows_before_cursor`
+counts such rows, and the answer is a WARN with `ROWS_BEFORE_CURSOR`. The page is
+whole all the same and its cursor goes on. To see those rows, start again from a
+first page that asks for more rows. A composite, or any
 query with a scorer, pages inside its fixed `selection_k` pool, because RRF
 ranks, blend normalization, and the cascade gate all move with the pool. An
 exhausted pool gives an error naming `selection_k` as the knob to raise.
 
-A full page always returns a `next_cursor`. A short page returns none, because
-no hit can follow it at the served depth. A token issued by one shape is
-rejected on another.
+A full page always returns a `next_cursor`. An empty `next_cursor` ends the
+list: the search came back with fewer rows than it was asked for, so no hit can
+follow at the served depth. Go by the cursor and not by the page's length. A
+page that rows before its cursor would leave short is searched again deeper, up
+to three times, so it is full as a rule; if it is still short after that, it has
+a cursor and the list goes on. A token issued by one shape is rejected on
+another.
 
 ## The streaming query
 
@@ -163,7 +173,8 @@ cause. Four request fields control this:
   otherwise.
 - `include_shard_stats`: return one entry per shard and stage.
 
-`next_cursor` is minted only on a SUCCESS answer.
+`next_cursor` is minted on a SUCCESS answer, and on a WARN answer whose
+warnings all leave the page complete (`docs/query-status.md`, "Cursors").
 
 Reference: `docs/query-status.md`.
 

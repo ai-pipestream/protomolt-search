@@ -118,6 +118,7 @@ pub(super) async fn execute_composite(mut run: Run<'_>, legs: Legs<'_>) -> Resul
     }
     let mut answer = match answer_pool(&mut run, hits, route, response.request_id).await? {
         Answer::Deepen(depth) => return Ok(Routed::Deepen(depth)),
+        Answer::Deeper(boundary) => return Ok(Routed::Deeper(boundary)),
         Answer::Paged(response) => *response,
     };
     answer.dense_execution = if leg_opts.vector_weight == Some(0.0) {

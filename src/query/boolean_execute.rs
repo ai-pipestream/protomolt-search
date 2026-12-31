@@ -61,7 +61,9 @@ pub(super) async fn execute_recursive_boolean(
         let scorer_name: Option<String> = scorer.as_ref().map(|s| s.executed_suffix());
         crate::explain::finish(&mut hits, &window_boosts(&boosts), scorer_name.as_deref())?;
     }
-    let (mut hits, next_cursor) = page(hits, k, cursor.as_ref())?;
+    // The match set is exact: a short page is its end.
+    let cut = page(hits, k, cursor.as_ref(), false)?;
+    let (mut hits, next_cursor) = (cut.hits, cut.next);
     let compiled_projections = crate::coordinator::compile_projections(&req.projections)?;
     fill_projected(coordinator, &compiled_projections, &mut hits, &mut profile).await?;
     let mut response = done(

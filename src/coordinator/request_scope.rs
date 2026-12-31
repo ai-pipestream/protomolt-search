@@ -573,6 +573,7 @@ impl RequestScope {
 
 mod ahead;
 mod awaited;
+mod before_cursor;
 mod coming_back;
 mod copy_issues;
 #[cfg(test)]

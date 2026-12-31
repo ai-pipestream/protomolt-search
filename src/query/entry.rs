@@ -11,7 +11,7 @@ use super::lexical::execute_lexical;
 use super::pool::Routed;
 use super::prepare::prepare;
 use super::refuse;
-use super::run::{Base, Run};
+use super::run::{Base, Deeper, Run};
 use super::selection::{parse_selection, Shape};
 use crate::coordinator::{CompiledAggregate, CoordinatorServiceImpl};
 use crate::pb::{
@@ -24,20 +24,29 @@ use crate::turbo_bridge::query_reader::QueryMoment;
 /// asked at `moment`.
 ///
 /// A single-leaf collapse that finds too few groups asks for a deeper
-/// pool, and a route that lost a shard whose rows it had already selected
-/// asks to run without it. The request is then run again from here, so each
-/// run's futures are dropped before the next begins. A lost shard is not
-/// asked again, so losses run a request again at most once per shard.
+/// pool, a page that rows before its cursor left short asks to be searched
+/// that much deeper, and a route that lost a shard whose rows it had
+/// already selected asks to run without it. The request is then run again
+/// from here, so each run's futures are dropped before the next begins. A
+/// lost shard is not asked again, so losses run a request again at most
+/// once per shard; a page is searched deeper at most
+/// [`super::run::DEEPER_RUNS`] times.
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
     moment: Option<QueryMoment>,
 ) -> Result<QueryResponse, Status> {
     let mut deepened_to: Option<u32> = None;
+    let mut deeper = Deeper::default();
     loop {
-        let depth = match execute_once(coordinator, &req, moment).await? {
+        let depth = match execute_once(coordinator, &req, moment, deeper).await? {
             Routed::Done(response) => return Ok(*response),
             Routed::Deepen(depth) => depth,
+            Routed::Deeper(boundary) => {
+                deeper = deeper.run_from(boundary)?;
+                coordinator.forget_dropped_run();
+                continue;
+            }
             Routed::Again => {
                 coordinator.forget_dropped_run();
                 continue;
@@ -60,6 +69,7 @@ async fn execute_once(
     coordinator: &CoordinatorServiceImpl,
     req: &QueryRequest,
     moment: Option<QueryMoment>,
+    deeper: Deeper,
 ) -> Result<Routed, Status> {
     let t_total = std::time::Instant::now();
     let selection = req
@@ -84,6 +94,7 @@ async fn execute_once(
         plan: &plan,
         moment,
         t_total,
+        deeper,
     };
     let run = prepare(base, pool_aggregate).await?;
     dispatch(run).await
