@@ -16,6 +16,7 @@ use crate::reshard::ChildImage;
 
 use super::super::files::{create_dir, create_dir_durably, move_to, remove_dir};
 use super::super::host::node_health;
+use super::super::leaving::Goes;
 use super::super::state::SHARDS_DIR;
 use super::super::{NodeAgent, PlacedShard, ServedShard, SplitChild};
 use super::Split;
@@ -58,19 +59,26 @@ impl NodeAgent {
             }
         }
         remove_dir(work)?;
-        let replaced = work.join("replaced");
-        create_dir(&replaced)?;
+        create_dir(work)?;
         for shard_id in earlier {
             let served = self.shards().remove(shard_id);
-            if let Some(shard) = served {
-                shard.stop().await;
+            let is_gone = match served {
+                Some(shard) => self.let_go(shard, Goes::SplitChild).await?,
+                None if self.is_leaving(shard_id) => false,
+                None => {
+                    remove_dir(&self.move_away(shard_id)?)?;
+                    self.forget_closed(shard_id);
+                    true
+                }
+            };
+            if !is_gone {
+                return Err(format!(
+                    "something still works on the files of {shard_id:?}, which an earlier \
+                     attempt of the split has made; the split goes on after it"
+                ));
             }
-            // Out of its place in one step: a delete that stops half way
-            // would leave a directory without the record that names it.
-            move_to(&self.shard_dir(shard_id)?, &replaced.join(shard_id))?;
-            self.forget_closed(shard_id);
         }
-        remove_dir(&replaced)
+        Ok(())
     }
 
     /// Whether an earlier attempt of this split placed the child `record`

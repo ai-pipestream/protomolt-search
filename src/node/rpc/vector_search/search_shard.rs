@@ -9,7 +9,7 @@ use super::{
 };
 
 pub(super) struct SearchShardExec {
-    pub(super) state: Arc<RwLock<ShardState>>,
+    pub(super) state: Arc<SharedShard>,
     pub(super) start: StartShardSearch,
     pub(super) geo_regions: Vec<crate::geo::GeoRegion>,
     pub(super) ready_tx: mpsc::Sender<Result<SearchShardResponse, Status>>,
@@ -339,7 +339,7 @@ async fn send_done_or_err(
 }
 
 struct ShardDriver {
-    state: Arc<RwLock<ShardState>>,
+    state: Arc<SharedShard>,
     config: NodeConfig,
     knobs: Arc<crate::diagnostics::Knobs>,
     scan_queue: Option<mpsc::Sender<ScanJob>>,
