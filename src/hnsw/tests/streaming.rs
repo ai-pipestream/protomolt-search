@@ -309,3 +309,26 @@ fn a_walk_flushes_early_runs_to_its_own_end_and_drops_rows_on_a_stop() {
     a_hard_stop_drops_buffered_rows(&fx);
     a_small_filtered_subset_is_enumerated_to_its_end(&fx);
 }
+
+#[test]
+fn batches_grow_from_small_to_large() {
+    let vectors = corpus(6_000, 8, 0x5650);
+    let mut tail = HnswIndex::new(8, config(BuildMode::FixedOrder)).unwrap();
+    tail.add(&vectors, 8).unwrap();
+    let mut sizes = Vec::new();
+    tail.search_streaming_controlled(
+        &vectors[..8],
+        VectorSearchOptions::new().with_candidate_depth(16),
+        &mut |batch| {
+            sizes.push(batch.slots.len());
+            VectorStreamControl::Continue
+        },
+        &mut || VectorStreamControl::Continue,
+    )
+    .unwrap();
+    assert_eq!(sizes.iter().sum::<usize>(), 6_000);
+    // The first one leaves early; the last one holds what is left.
+    let full = &sizes[1..sizes.len() - 1];
+    assert_eq!(full[..4], [128, 256, 512, 1024]);
+    assert!(full[4..].iter().all(|size| *size == 1024), "{sizes:?}");
+}

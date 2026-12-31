@@ -56,19 +56,27 @@ impl Answered {
 }
 
 impl HnswIndex {
-    /// Rescore the walk's results with the scalar scorer, drop those below
-    /// the floor, map internal nodes back to external row IDs when a seal-time
-    /// node map is present, and order them score descending then row ascending.
-    /// This is the only path a unary result takes out of the provider.
+    /// Rescore `hits` with the scalar scorer and report them ([`Self::ranked`]).
     pub(super) fn report(
-        hits: Vec<Scored>,
+        hits: &[Scored],
         query: &[f32],
         rows: &dyn RowSource,
         floor: f32,
         k: usize,
         node_to_row: Option<&[u32]>,
-    ) -> Vec<(u32, f32)> {
-        let mut exact: Vec<(u32, f32)> = hits
+    ) -> Rows {
+        Self::ranked(Self::rescored(hits, query, rows, node_to_row), floor, k)
+    }
+
+    /// The scalar scores of `hits`, in their order, with internal nodes
+    /// mapped back to external row IDs when a seal-time node map is present.
+    fn rescored(
+        hits: &[Scored],
+        query: &[f32],
+        rows: &dyn RowSource,
+        node_to_row: Option<&[u32]>,
+    ) -> Rows {
+        let mut exact: Rows = hits
             .iter()
             .map(|h| (node_to_row.map_or(h.node, |m| m[h.node as usize]), 0.0))
             .collect();
@@ -77,10 +85,37 @@ impl HnswIndex {
             batches.push(at, rows.row(h.node), |at, score| exact[at].1 = score);
         }
         batches.finish(|at, score| exact[at].1 = score);
+        exact
+    }
+
+    /// The best `k` of `exact` at or above the floor, score descending then
+    /// row ascending. This is the only path a unary result takes out of the
+    /// provider.
+    fn ranked(mut exact: Rows, floor: f32, k: usize) -> Rows {
         exact.retain(|(_, score)| *score >= floor);
         exact.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         exact.truncate(k);
         exact
+    }
+
+    /// Drop from `spare`, the results of a walk past the `k` whose scalar
+    /// scores are `best`, every row that provably scores below all of those:
+    /// it is not among the top `k`. A beam is wider than `k`, and after a
+    /// widening many times as wide, so these are often most of its rows.
+    pub(super) fn keep_contenders(
+        &self,
+        query: &[f32],
+        best: &[(u32, f32)],
+        spare: &mut Vec<Scored>,
+    ) {
+        let least = best.iter().map(|hit| hit.1).fold(f32::INFINITY, f32::min);
+        let slack_per_norm = self.slack_per_norm(query);
+        with_view!(self, |view| spare.retain(|row| !view.below_floor(
+            row.node,
+            row.score,
+            least,
+            slack_per_norm
+        )));
     }
 
     pub(super) fn check_queries(&self, queries: &[f32]) -> Result<usize, VectorError> {
@@ -145,7 +180,8 @@ impl HnswIndex {
             ..SearchStats::default()
         };
         let n2r = self.node_to_row_slice();
-        let hits = self.with_row_source(|rows| Self::report(survivors, query, rows, floor, k, n2r));
+        let hits =
+            self.with_row_source(|rows| Self::report(&survivors, query, rows, floor, k, n2r));
         (hits, stats)
     }
 
@@ -169,8 +205,88 @@ impl HnswIndex {
             filter: plan.filter(),
             patience,
             floor_prune,
+            settle: plan.settle.filter(|_| !patience.enabled()),
         };
         with_view!(self, |view| view.walk(query, ef, steering, scratch, hook))
+    }
+
+    /// Widen the unfiltered walk of `query` that just stopped at `from` on
+    /// `scratch` to a beam of `ef`, reporting to `hook`.
+    pub(super) fn widen_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        from: graph::Frontier<'_>,
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+    ) -> (Vec<Scored>, Walk) {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+            settle: None,
+        };
+        with_view!(self, |view| view
+            .widen_walk(query, ef, steering, from, scratch, hook))
+    }
+
+    /// Take up the opportunistic phase of a walk of `query` under `plan`
+    /// that suspended it, reporting to `hook`: the phase's work.
+    pub(super) fn resume_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        suspended: graph::Suspended,
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+    ) -> SearchStats {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+            settle: None,
+        };
+        let (stats, _) = with_view!(self, |view| view
+            .resume_walk(query, ef, steering, suspended, scratch, hook));
+        stats
+    }
+
+    /// Go on with a paused walk, reporting to `hook`.
+    pub(super) fn go_on_plan<H: Hook>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        plan: &Plan<'_>,
+        paused: graph::PausedWalk,
+        scratch: &mut graph::Scratch,
+        hook: &mut H,
+    ) -> SearchStats {
+        let floor_prune = plan.floor_prune(if plan.floor_prune_gate.is_some() {
+            self.slack_per_norm(query)
+        } else {
+            0.0
+        });
+        let steering = graph::Steering {
+            filter: plan.filter(),
+            patience: plan.patience(ef),
+            floor_prune,
+            settle: plan.settle,
+        };
+        let (stats, _) = with_view!(self, |view| view
+            .go_on_walk(query, steering, paused, scratch, hook));
+        stats
     }
 
     /// One query under a plan: up to `k` `(row, score)` best first, the
@@ -249,12 +365,12 @@ impl HnswIndex {
         }
     }
 
-    /// Report a walk's top `k` results and, apart from them, every allowed
+    /// Report the top `k` of a walk's `results`, best first, and, apart from them, every allowed
     /// row it scored past its deterministic end (none of them among its
     /// results), at the same floor.
     fn report_walk(
         &self,
-        results: Vec<Scored>,
+        mut results: Vec<Scored>,
         query: &[f32],
         floor: f32,
         k: usize,
@@ -262,10 +378,16 @@ impl HnswIndex {
     ) -> (Rows, Rows) {
         let n2r = self.node_to_row_slice();
         let late = scratch.late.as_deref().unwrap_or_default();
+        let mut spare = results.split_off(k.min(results.len()));
         self.with_row_source(|rows| {
+            let mut exact = Self::rescored(&results, query, rows, n2r);
+            if !spare.is_empty() {
+                self.keep_contenders(query, &exact, &mut spare);
+                exact.extend(Self::rescored(&spare, query, rows, n2r));
+            }
             (
-                Self::report(results, query, rows, floor, k, n2r),
-                Self::report(late.to_vec(), query, rows, floor, late.len(), n2r),
+                Self::ranked(exact, floor, k),
+                Self::report(late, query, rows, floor, late.len(), n2r),
             )
         })
     }

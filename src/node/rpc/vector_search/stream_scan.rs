@@ -3,16 +3,20 @@
 use crate::node::*;
 use crate::pb::StartStreamSearch;
 
-use super::own_top::OwnTop;
+use super::own_top::{emit_own_top, own_top, OwnTop};
+use super::scan_stamps::{stamp_rows, FloorTimes};
+use super::stream_widen::{first_pass, widening, Left, PausedWalks, Waiting};
 use super::{collect_rerank_candidates, validate_query_dim};
 
-pub(super) type StreamScanResult = Result<
-    (
-        StreamSearchSummary,
-        Option<crate::query_identity::ScanIdentities>,
-    ),
-    Status,
->;
+pub(super) type StreamScanResult = Result<StreamScanned, Status>;
+
+/// What a scan came to.
+pub(super) struct StreamScanned {
+    pub(super) summary: StreamSearchSummary,
+    pub(super) identities: Option<crate::query_identity::ScanIdentities>,
+    /// The walks of the scan that paused; the summary ends where they did.
+    pub(super) waiting: Option<Waiting>,
+}
 
 pub(super) struct StreamScanCtx {
     pub state: Arc<SharedShard>,
@@ -25,9 +29,22 @@ pub(super) struct StreamScanCtx {
     pub share_floors: bool,
     pub stream_poll_delay: Option<std::time::Duration>,
     pub identity_enabled: bool,
+    /// What the node's paused walks may hold.
+    pub paused_walks: Arc<PausedWalks>,
+    /// When the request reached the shard, for the floor timings.
+    pub received: std::time::Instant,
 }
 
 impl StreamScanCtx {
+    /// The floor the caller has shared by now.
+    pub(super) fn live_floor(&self) -> f32 {
+        if self.share_floors {
+            f32::from_bits(self.scan_signals.floor.load(AtomicOrdering::Acquire))
+        } else {
+            f32::NEG_INFINITY
+        }
+    }
+
     /// Send a scoped scan's read receipt, when it has one, ahead of its rows.
     pub(super) fn send_read_receipt(
         &self,
@@ -56,6 +73,9 @@ fn build_stream_options<'a>(
     }
     if let Some(depth) = start.candidate_depth {
         options = options.with_candidate_depth(depth as usize);
+    }
+    if let Some(rows) = start.keep_rows {
+        options = options.with_top_rows(rows as usize);
     }
     check_enumerate_threshold(index, start.enumerate_max_rows)?;
     if let Some(rows) = start.enumerate_max_rows {
@@ -94,9 +114,15 @@ fn build_stream_options<'a>(
     )? {
         options = options.with_floor_prune(floor_prune);
     }
+    if let Some(share_first) =
+        check_share_first(start, options.floor_prune.is_some_and(|f| f.enabled))?
+    {
+        options = options.with_share_first(share_first);
+    }
     if let Some(floor) = start.prune_floor {
         options = options.with_prune_floor(floor);
     }
+    options.opportunistic_hops = start.max_opportunistic_hops.map(|hops| hops as usize);
     let mut floor_now = f32::NEG_INFINITY;
     if share_floors {
         if let Some(f) = start.initial_floor {
@@ -192,7 +218,11 @@ fn pack_stream_batch(
             identities.push(snapshot.identity(slot as u32).unwrap_or_default());
         }
     }
-    StreamSearchBatch { hits, identities }
+    StreamSearchBatch {
+        hits,
+        identities,
+        opportunistic: batch.opportunistic,
+    }
 }
 
 pub(super) fn poll_stream_control(
@@ -279,7 +309,7 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         ctx.segment_pruning,
     )?;
     ctx.send_read_receipt(receipt)?;
-    execute_stream_scan(
+    let (summary, identities, left) = execute_stream_scan(
         &ctx,
         &guard,
         index,
@@ -287,15 +317,20 @@ pub(super) fn run_stream_scan_blocking(ctx: StreamScanCtx) -> StreamScanResult {
         allow,
         prune,
         scoring_fingerprint,
-    )
+    )?;
+    drop(guard);
+    Ok(StreamScanned {
+        summary,
+        identities,
+        waiting: left.map(|left| Waiting { ctx, left }),
+    })
 }
 
 fn build_stream_summary(
     summary: crate::vector::VectorStreamSummary,
     cancelled: bool,
     raises: u64,
-    geo_columns_known: Vec<bool>,
-    filter_columns_known: Vec<bool>,
+    (geo_columns_known, filter_columns_known): (Vec<bool>, Vec<bool>),
     scoring_fingerprint: String,
     prune: crate::segment_prune::PruneStats,
 ) -> StreamSearchSummary {
@@ -321,6 +356,9 @@ fn build_stream_summary(
         filter_regimes: summary.regimes.to_proto(),
         tail_enumerated_rows: summary.tail_enumerated_rows,
         patience_stopped: summary.patience_stopped,
+        widest_beam: summary.parts.widest_beam,
+        beam_doublings: summary.parts.beam_doublings,
+        entry_restarts: summary.parts.entry_restarts,
         end_reason,
         floor_pruned: summary.floor_pruned,
         parts_total: summary.parts.total,
@@ -335,6 +373,13 @@ fn build_stream_summary(
         fp32_tasks: 0,
         parents_colocated: false,
         rows_version: Vec::new(),
+        rows_retired: None,
+        first_floor_micros: 0,
+        first_floor: 0.0,
+        last_floor_micros: 0,
+        scan_end_micros: 0,
+        widening: None,
+        best_scores: Vec::new(),
         data_version: Vec::new(),
         without_vectors: false,
     }
@@ -346,41 +391,32 @@ pub(super) fn emit_stream_batch(
     packing: &BatchPacking<'_>,
     emitted: &mut EmittedRows,
 ) -> VectorStreamControl {
-    let batch = pack_stream_batch(batch, packing, emitted);
-    let sent = ctx.scan_tx.send(StreamSearchResponse {
-        payload: Some(stream_search_response::Payload::Batch(batch)),
-    });
-    if sent.is_err() {
+    let batch = batch_response(batch, packing, emitted);
+    if ctx.scan_tx.send(batch).is_err() {
         VectorStreamControl::Stop
     } else {
         VectorStreamControl::Continue
     }
 }
 
-/// Send the rows of a batch that may be in an answer, and raise the scan's
-/// floor to the shard's own.
-fn emit_own_top(
+pub(super) fn batch_response(
     batch: &crate::vector::VectorStreamBatch<'_>,
-    own: Option<&mut OwnTop>,
-    ctx: &StreamScanCtx,
     packing: &BatchPacking<'_>,
     emitted: &mut EmittedRows,
-) -> VectorStreamControl {
-    let Some(own) = own else {
-        return emit_stream_batch(batch, ctx, packing, emitted);
-    };
-    let kept = own.cut(batch);
-    if !kept.slots.is_empty()
-        && emit_stream_batch(&kept, ctx, packing, emitted) == VectorStreamControl::Stop
-    {
-        return VectorStreamControl::Stop;
+) -> StreamSearchResponse {
+    let batch = pack_stream_batch(batch, packing, emitted);
+    StreamSearchResponse {
+        payload: Some(stream_search_response::Payload::Batch(batch)),
     }
-    own.trim(&ctx.scan_tx, packing.stride());
-    own.floor().map_or(
-        VectorStreamControl::Continue,
-        VectorStreamControl::RaiseFloor,
-    )
 }
+
+/// A scan's summary, the identities it answers from, and what it left to go
+/// on with.
+type Executed = (
+    StreamSearchSummary,
+    Option<crate::query_identity::ScanIdentities>,
+    Option<Left>,
+);
 
 /// The time a scan spends in its kernels: all of it but what the rows they
 /// emit take.
@@ -436,15 +472,12 @@ fn execute_stream_scan(
     allow: Option<crate::boolean_bits::Bits>,
     prune: crate::segment_prune::PruneStats,
     scoring_fingerprint: String,
-) -> StreamScanResult {
-    let (geo_columns_known, filter_columns_known) = filter_known_flags(
-        guard.bm25.as_ref(),
-        &ctx.start.geo_filters,
-        ctx.start.filter.as_ref(),
-    );
+) -> Result<Executed, Status> {
+    let filter = ctx.start.filter.as_ref();
+    let known = filter_known_flags(guard.bm25.as_ref(), &ctx.start.geo_filters, filter);
     let (options, mut floor_now) =
         build_stream_options(index, &ctx.start, allow.as_ref(), ctx.share_floors)?;
-    let mut raises = 0u64;
+    let mut times = FloorTimes::default();
     let mut emitted = EmittedRows::default();
     let inline_identities = ctx
         .start
@@ -452,28 +485,17 @@ fn execute_stream_scan(
         .then(|| scan_identity_snapshot(guard))
         .transpose()?;
     let packing = BatchPacking::of(ctx, parents, inline_identities.as_ref());
-    // A walk has rules of its own for the rows it finds and when it ends.
-    let exhaustive =
-        index.descriptor().quality_contract == crate::vector::QualityContract::ExhaustiveQuantized;
-    let mut own = OwnTop::of(&ctx.start, parents).filter(|_| exhaustive);
+    let mut own = own_top(index, &ctx.start, parents);
     let mut clock = KernelClock::start();
-    let summary = index
-        .try_search_streaming_controlled(
-            &ctx.start.vector,
-            options,
-            |batch| clock.pause(|| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted)),
-            || {
-                poll_stream_control(
-                    &ctx.scan_signals,
-                    ctx.stream_poll_delay,
-                    ctx.share_floors,
-                    &mut floor_now,
-                    &mut raises,
-                )
-            },
-        )
-        .map_err(|e| Status::invalid_argument(e.to_string()))?;
-    observe_stream(index, &summary, raises, clock.nanos());
+    let (pass, held) = first_pass(
+        index,
+        ctx,
+        options,
+        &mut |batch| clock.pause(|| emit_own_top(batch, own.as_mut(), ctx, &packing, &mut emitted)),
+        &mut || times.poll(ctx, &mut floor_now),
+    )
+    .map_err(|e| Status::invalid_argument(e.to_string()))?;
+    observe_stream(index, &pass.summary, times.raises(), clock.nanos());
     emitted.settle(own.as_ref());
     let identities = ctx
         .identity_enabled
@@ -488,23 +510,64 @@ fn execute_stream_scan(
             )
         })
         .transpose()?;
-    let cancelled = ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
     let mut terminal = build_stream_summary(
-        summary,
-        cancelled,
-        raises,
-        geo_columns_known,
-        filter_columns_known,
+        pass.summary,
+        ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire),
+        times.raises(),
+        known,
         scoring_fingerprint,
         prune,
     );
     if let Some(own) = &own {
         terminal.emitted = own.kept();
     }
-    // Only a collapse scan answers, and from the guard it scanned under.
-    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
-    terminal.without_vectors = guard.holds_no_vectors();
-    terminal.rows_version = guard.rows_version()?;
-    terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
-    Ok((terminal, identities))
+    times.stamp(&mut terminal);
+    terminal.scan_end_micros = ctx.received.elapsed().as_micros() as u64;
+    stamp_rows(&mut terminal, guard, &ctx.start)?;
+    let paused = pass.paused.zip(held).filter(|_| terminal.certified());
+    if ctx.start.widen_together.is_some() {
+        terminal.widening = Some(widening(paused.is_some(), pass.at_once));
+        terminal.best_scores = pass.best;
+    }
+    let Some((scan, held)) = paused else {
+        return Ok((terminal, identities, None));
+    };
+    let left = Left {
+        scan,
+        options: build_stream_options(index, &ctx.start, None, ctx.share_floors)?.0,
+        identities: inline_identities,
+        floor_now,
+        times,
+        held,
+    };
+    Ok((terminal, identities, Some(left)))
+}
+
+/// The share-first walk the request asks for: both numbers or neither,
+/// finite and not negative, and only on a pruning walk, since the share
+/// it sizes its first beam by is the floor-prune share.
+fn check_share_first(
+    start: &StartStreamSearch,
+    floor_prune: bool,
+) -> Result<Option<crate::vector::ShareFirst>, Status> {
+    let (lambda, spare) = match (start.share_first_lambda, start.share_first_spare) {
+        (None, None) => return Ok(None),
+        (Some(lambda), Some(spare)) => (lambda, spare),
+        _ => {
+            return Err(Status::invalid_argument(
+                "share_first_lambda and share_first_spare are set together",
+            ));
+        }
+    };
+    if !(lambda.is_finite() && lambda >= 0.0 && spare.is_finite() && spare >= 0.0) {
+        return Err(Status::invalid_argument(
+            "share_first_lambda and share_first_spare must be finite and not negative",
+        ));
+    }
+    if !floor_prune {
+        return Err(Status::invalid_argument(
+            "share_first_lambda and share_first_spare require floor_prune = true",
+        ));
+    }
+    Ok(Some(crate::vector::ShareFirst { lambda, spare }))
 }

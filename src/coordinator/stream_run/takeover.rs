@@ -23,11 +23,11 @@ impl CoordinatorServiceImpl {
     pub(super) async fn pass<'q>(
         &self,
         mut run: StreamRun<'q>,
-        usable: impl Fn(&StreamRun<'q>) -> bool,
+        usable: impl FnOnce(&mut StreamRun<'q>) -> Result<bool, Status>,
     ) -> Result<Pass, Status> {
-        let resolved = match run.collect(self).await {
-            Ok(()) if !usable(&run) => return Ok(Pass::Dropped(run.drop_answer(self))),
-            Ok(()) => run.resolve(self).await,
+        let resolved = match run.collect(self).await.and_then(|()| usable(&mut run)) {
+            Ok(false) => return Ok(Pass::Dropped(run.drop_answer(self))),
+            Ok(true) => run.resolve(self).await,
             Err(status) => Err(status),
         };
         match resolved {
