@@ -35,6 +35,23 @@ async fn a_shard_that_dies_late_is_left_out_of_another_run() {
     assert!(answer.coverage.unwrap().timed_out);
 }
 
+/// A shard broke off after an answer that stands, and another one dies late. Only that
+/// one is left out.
+#[tokio::test]
+async fn a_shard_whose_answer_stands_stays_when_another_dies_late() {
+    let stands: Run = |run| {
+        let scope = run.entered().unwrap();
+        scope.did_without(1, "http://b", &Status::unavailable("broke off"));
+        last_dies(run)
+    };
+    let (answer, runs) = serve(&fleet(), partial(), &[stands, whole]).await;
+    let answer = answer.unwrap();
+    assert_eq!((answer.shards_complete(), runs.len()), (2, 2));
+    assert_eq!(reasons(&answer), [(Some(2), ShardUnavailable)]);
+    let next = runs[1].entered().unwrap();
+    assert_eq!([0, 1, 2].map(|it| next.is_lost(it)), [false, false, true]);
+}
+
 /// Whoever wants every shard is refused, and so is a route that needs them all. An
 /// error of the request's own takes no shard out either.
 #[tokio::test]
@@ -103,6 +120,12 @@ async fn shards_that_are_too_busy_late_start_two_runs_at_most() {
     assert_eq!(reasons(&answer), [(Some(0), ResourceExhausted)]);
     let (answer, runs) = serve(&alone(), partial(), &[first, second, whole]).await;
     assert_eq!((answer.is_ok(), runs.len()), (true, 3));
+    let four = ["a", "b", "c", "d"].map(|it| format!("http://{it}"));
+    let four = CoordinatorServiceImpl::new(four.to_vec());
+    let third: Run = |run| lose_late(run, 2, Status::resource_exhausted("busy"));
+    let (answer, runs) = serve(&four, partial(), &[first, second, third, whole]).await;
+    let code = answer.unwrap_err().code();
+    assert_eq!((code, runs.len()), (tonic::Code::ResourceExhausted, 3));
 }
 
 /// A relay that has shards left is asked again, and gives its part when it is asked first.
