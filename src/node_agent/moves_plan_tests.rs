@@ -200,24 +200,26 @@ async fn a_shard_is_closed_for_the_newest_move() {
 }
 
 /// The shard takes no writes from when the new copy asks until that has all. So one
-/// that lacks much waits until a catch-up takes less than a round, or lacks nothing.
+/// that lacks much waits for as long as each catch-up takes less than the last.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_copy_that_is_far_behind_does_not_ask_for_the_last_rows() {
+async fn a_copy_that_still_comes_closer_does_not_ask_for_the_last_rows() {
     let it = Move::begun("far-behind", Writes::ToTheOldNode).await;
     let plan = it.plan().await;
     let (action, source) = (&plan.actions[0], &plan.replicas[0]);
-    let round = it.c.round();
-    let within = round - Duration::from_millis(1);
-    for (clocks, since, asks) in [(1, round, false), (1, within, true), (0, round, true)] {
+    for comes_closer in [true, false] {
         let behind = Behind {
-            clocks,
-            since,
+            clocks: 1,
+            comes_closer,
             turn: 0,
         };
         let why = it.c.why_it_does_not_ask(action, source, &behind).await;
         let why = why.unwrap().unwrap_or_default();
-        let is_far = why.contains("gets more writes than the copy here can follow");
-        assert_eq!((is_far, why.is_empty()), (!asks, asks), "{why}");
+        let is_far = why.contains("still comes closer");
+        assert_eq!(
+            (is_far, why.is_empty()),
+            (comes_closer, !comes_closer),
+            "{why}"
+        );
     }
     it.ended();
 }

@@ -480,9 +480,15 @@ async fn alike(stream: bool, (how, fails): Fails, search: Search) {
 }
 
 /// Its rows are the best ones, and the others were held back by them.
-const LATE: Fails = ("lost after its rows", |faults| {
-    faults.bm25_rows_then_fail(Code::Unavailable)
-});
+const LATE: [Fails; 2] = [
+    ("lost after its rows", |faults| {
+        faults.bm25_rows_then_fail(Code::Unavailable);
+    }),
+    // The others still answer the pass then. What they held back is asked for again.
+    ("out of time after its rows", |faults| {
+        faults.bm25_rows_then_fail(Code::DeadlineExceeded);
+    }),
+];
 
 /// The second step of a cascade, whose rows the first step has found by then.
 const SCORING: [Fails; 2] = [
@@ -495,7 +501,9 @@ const SCORING: [Fails; 2] = [
 #[test]
 fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {
     let late = SEARCHES.into_iter().filter(|search| search.streams_words());
-    let mut cells: Vec<_> = late.map(|search| (true, LATE, search)).collect();
+    let mut cells: Vec<_> = late
+        .flat_map(|search| LATE.map(|fails| (true, fails, search)))
+        .collect();
     for fails in SCORING {
         for search in [Search::Cascade, Search::CascadeQuery] {
             cells.extend([true, false].map(|stream| (stream, fails, search)));

@@ -85,9 +85,10 @@ fn hashed_bucket(op: &wal_record::Op, bucket_count: u32) -> Option<u32> {
         wal_record::Op::AddDocuments(a) => a.first_id,
         wal_record::Op::DeleteDocument(d) => d.doc_id,
         wal_record::Op::Replacement(r) => r.old_doc_id,
-        wal_record::Op::Flush(_) | wal_record::Op::Snapshot(_) | wal_record::Op::Bind(_) => {
-            return None
-        }
+        wal_record::Op::Flush(_)
+        | wal_record::Op::Snapshot(_)
+        | wal_record::Op::Bind(_)
+        | wal_record::Op::WriteCall(_) => return None,
     };
     Some(bucket_of(id, bucket_count as usize) as u32)
 }
@@ -177,6 +178,13 @@ impl WalWriter {
         if let Some(marker) = self.fence.marker_ahead_of(&op, self.high_watermark()) {
             self.write(wal_record::Op::Flush(marker), None)?;
         }
+        let is_row = matches!(
+            op,
+            wal_record::Op::AddVectors(_) | wal_record::Op::AddDocuments(_)
+        );
+        if let Some(call) = self.next_call.take_if(|_| is_row) {
+            self.write(wal_record::Op::WriteCall(call), None)?;
+        }
         self.write(op, forced)
     }
 
@@ -201,6 +209,7 @@ impl WalWriter {
         };
         self.last_crc = result?;
         self.fence.record(clock, &op);
+        self.calls.follow(&op);
         if !matches!(op, wal_record::Op::Flush(_)) {
             self.last_change = clock;
         }

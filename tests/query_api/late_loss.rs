@@ -94,25 +94,32 @@ async fn a_hybrid_boost_scores_the_rows_left_by_a_shard_lost_in_the_hybrid_call(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_that_fails_a_boost_call_once_its_rows_are_merged_fails_the_query() {
+async fn a_shard_that_fails_a_boost_call_once_its_rows_are_merged_is_left_out_of_another_run() {
     let fleet = FaultyFleet::start().await;
-    let request = boosted_hybrid(&fleet);
     // Each query runs on a coordinator of its own, whose statistics cache
     // is empty: every one makes the same calls.
-    let ask = || async {
-        fleet
-            .coordinator()
-            .hybrid_search(Request::new(request.clone()))
-            .await
-            .map(|response| response.into_inner())
+    let ask = |allow_partial_results| {
+        let request = HybridSearchRequest {
+            allow_partial_results,
+            ..boosted_hybrid(&fleet)
+        };
+        let coordinator = fleet.coordinator();
+        async move {
+            let answer = coordinator.hybrid_search(Request::new(request)).await;
+            answer.map(|response| response.into_inner())
+        }
     };
     let calls = |rpc: &str| fleet.faults.calls(rpc);
     let statistics_before = calls("TermStats");
-    let whole = ask().await.unwrap();
+    let whole = ask(None).await.unwrap();
     assert_eq!(whole.status, QueryStatus::Success as i32);
     assert!(whole.hits.iter().any(|hit| hit.shard == 1));
     let statistics = calls("TermStats") - statistics_before;
     assert!(statistics >= 2, "the query's statistics, then the boost's");
+
+    fleet.faults.take_down(tonic::Code::Unavailable);
+    let never_there = ask(None).await.unwrap();
+    fleet.faults.heal();
 
     // The boost reads its own terms' statistics last, then scores its
     // window on the shards that own the rows.
@@ -120,9 +127,7 @@ async fn a_shard_that_fails_a_boost_call_once_its_rows_are_merged_fails_the_quer
     for (rpc, answered) in [("TermStats", statistics - 1), ("Bm25Rescore", 0)] {
         let legs_before = calls("ShardLegs");
         fleet.faults.refuse_after(rpc, answered, refused);
-        let error = ask()
-            .await
-            .expect_err("the answer already holds the shard's rows");
+        let error = ask(Some(false)).await.expect_err("it wants every shard");
         fleet.faults.heal();
         assert_eq!(
             calls("ShardLegs"),
@@ -132,6 +137,15 @@ async fn a_shard_that_fails_a_boost_call_once_its_rows_are_merged_fails_the_quer
         assert_eq!(error.code(), refused, "{rpc}: {error}");
         let detail = format!("{rpc} refused by the test");
         assert!(error.message().contains(&detail), "{rpc}: {error}");
+
+        fleet.faults.refuse_after(rpc, answered, refused);
+        let partial = ask(None).await.unwrap();
+        fleet.faults.heal();
+        let legs = calls("ShardLegs") - legs_before;
+        assert_eq!(legs, 2, "{rpc}: the next run does not ask the shard");
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{rpc}");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "{rpc}");
+        assert_eq!(partial.hits, never_there.hits, "{rpc}");
     }
 }
 
@@ -201,7 +215,7 @@ async fn a_boost_scores_the_rows_of_the_shards_a_query_still_has() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_shard_that_fails_a_boost_signal_of_a_query_fails_the_query() {
+async fn a_shard_that_fails_a_boost_signal_of_a_query_is_left_out_of_another_run() {
     let fleet = FaultyFleet::start().await;
     let searched = || fleet.faults.calls("StreamSearch");
     // A query reads each shard's version before it searches, and that is
@@ -214,14 +228,29 @@ async fn a_shard_that_fails_a_boost_signal_of_a_query_fails_the_query() {
     ] {
         let before = searched();
         fleet.faults.refuse_after(rpc, answered, refused);
-        let error = query(&fleet.coordinator(), boosted(&fleet, boost))
+        let whole = QueryRequest {
+            allow_partial_results: Some(false),
+            ..boosted(&fleet, boost.clone())
+        };
+        let error = query(&fleet.coordinator(), whole)
             .await
-            .expect_err("the answer already holds the shard's rows");
+            .expect_err("it wants every shard");
         fleet.faults.heal();
         assert!(searched() > before, "{rpc}: the shard answered the search");
         assert_eq!(error.code(), refused, "{rpc}: {error}");
         let detail = format!("{rpc} refused by the test");
         assert!(error.message().contains(&detail), "{rpc}: {error}");
+
+        fleet.faults.refuse_after(rpc, answered, refused);
+        let partial = query(&fleet.coordinator(), boosted(&fleet, boost.clone())).await;
+        fleet.faults.heal();
+        fleet.faults.take_down(tonic::Code::Unavailable);
+        let never_there = query(&fleet.coordinator(), boosted(&fleet, boost)).await;
+        fleet.faults.heal();
+        let (partial, never_there) = (partial.unwrap(), never_there.unwrap());
+        assert_eq!(partial.status, QueryStatus::Warn as i32, "{rpc}");
+        assert_eq!(partial.coverage, coverage(2, 1, 1), "{rpc}");
+        assert_eq!(rows(&partial), rows(&never_there), "{rpc}");
     }
 }
 

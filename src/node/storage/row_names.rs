@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use crate::node::vectors::check_sealed_rows_have_vectors;
 use crate::node::*;
 use crate::pb::RowRef;
-use crate::wal::WalManifest;
+use crate::wal::{CallRows, WalManifest};
 
 /// What ends the wait of rows whose client does not come back.
 const IF_GONE: &str = "If their client is gone, send those vectors with AddVectors: Health names \
@@ -83,12 +83,19 @@ impl ShardState {
 }
 
 impl NodeServiceImpl {
-    /// The first of the `added` rows that the shard's last documents are.
-    pub(crate) fn first_of_the_last(
+    /// The first document of a call that has just `added` some behind the ones that its
+    /// earlier tries had `stored`. `None` if others came between: one stream of vectors
+    /// does not reach all of its rows then.
+    pub(crate) fn first_of_the_call(
         &self,
         guard: &ShardState,
+        stored: CallRows,
         added: u64,
     ) -> Result<Option<RowRef>, Status> {
+        if stored.are_apart {
+            return Ok(None);
+        }
+        let added = stored.documents + added;
         let documents = guard.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
         match u64::from(documents).checked_sub(added) {
             Some(first) if added > 0 => guard.name_of(self.config.slot_offset + first).map(Some),
@@ -169,10 +176,12 @@ impl NodeServiceImpl {
 
     /// Refuse new documents while others wait for their vectors, on a shard that
     /// holds vectors. Theirs could not be stored before those. A writer whose own
-    /// documents wait names the first of them as `own`.
+    /// documents wait names the first of them as `own`, or sends their call again, of
+    /// which `stored` are here.
     pub(in crate::node) async fn check_documents_go_on(
         &self,
         own: Option<&RowRef>,
+        stored: CallRows,
     ) -> Result<(), Status> {
         let _mutation = self.mutation_gate.read().await;
         let mut guard = self.write_in_stream()?;
@@ -189,7 +198,8 @@ impl NodeServiceImpl {
         if check_sealed_rows_have_vectors(&guard).is_err() {
             return Ok(());
         }
-        if own.and_then(|row| guard.id_now(row, offset)) == Some(offset + first) {
+        let is_own = !stored.are_apart && u64::from(next) - first <= stored.documents;
+        if is_own || own.and_then(|row| guard.id_now(row, offset)) == Some(offset + first) {
             return Ok(());
         }
         let rows = waiting_rows(&guard, offset);

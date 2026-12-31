@@ -123,6 +123,7 @@ message WalRecord {
     LoggedBinding bind = 8;
     LoggedDeleteDocument delete_document = 9;
     LoggedReplacement replacement = 10;
+    LoggedWriteCall write_call = 11;
   }
   // Reserved for a future multi-writer recovery-point marker. The current
   // node has one writer, so `clock` is sufficient.
@@ -136,6 +137,23 @@ message LoggedDeleteDocument {
 message LoggedReplacement {
   uint64 old_doc_id = 1;
   uint64 new_doc_id = 2;
+}
+
+// The rows up to the next record of this kind are of one write call. It goes to markers.wal
+// right before the first of them, and once for each call that a rewritten log takes over.
+message LoggedWriteCall {
+  // The call, with `writer`, `number`, `still_open` and `first_try`. Without it, nobody can
+  // repeat the call that the rows are of.
+  ai.protomolt.search.v1.WriteCall call = 1;
+  // The rows come from the log of another copy. This log knows no call from before.
+  bool starts_over = 2;
+  // Rows that the call had stored before this record.
+  uint64 documents = 3;
+  uint64 vectors = 4;
+  // In a rewritten log: the first call of this writer in the log before it. 0 elsewhere.
+  uint64 since = 5;
+  // Documents of others are between those of the call, or behind them.
+  bool documents_are_apart = 6;
 }
 
 // The mapped-plan binding as logged (see WalRecord.bind).

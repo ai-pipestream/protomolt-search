@@ -111,7 +111,10 @@ impl Service<Request<Body>> for Channel {
     fn call(&mut self, request: Request<Body>) -> Self::Future {
         let (mut head, body) = request.into_parts();
         let ends = end_of(&head);
-        let write = self.writer.name(&mut head);
+        let write = match self.writer.name(&mut head) {
+            Ok(write) => write,
+            Err(refused) => return Box::pin(std::future::ready(Err(refused.into()))),
+        };
         let mut calls = self.calls.clone();
         let dials = Arc::clone(&self.dials);
         Box::pin(async move {

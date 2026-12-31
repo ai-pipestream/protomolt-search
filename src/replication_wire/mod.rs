@@ -13,6 +13,5 @@ pub use self::keyed::{encode_stable_keys, plan_keyed_streams, MAX_STREAM_KEY_BYT
 #[cfg(feature = "net")]
 pub use self::receiver::encode_replay_first_id;
 pub use self::receiver::{
-    decode_replay_first_id, FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA, VECTORS_FOLLOW_METADATA,
-    WAL_REPLAY_METADATA,
+    decode_replay_first_id, FOLLOW_TURN_METADATA, REPLICA_WRITE_METADATA, WAL_REPLAY_METADATA,
 };

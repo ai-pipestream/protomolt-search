@@ -169,9 +169,9 @@ impl CoordinatorServiceImpl {
             }
             let addr = self.node_addrs[shard].clone();
             let mut client = self.node_client(&addr)?;
-            let batch = crate::shard_name::meant_for(&shards[shard], tokio_stream::iter(batch));
+            let name = shards[shard].clone();
             parts.push((shard, addr));
-            calls.push(async move { client.ingest_mapped(batch).await });
+            calls.push(async move { super::sent_again::ingest(&mut client, &name, batch).await });
         }
         let mut tasks = tokio::task::JoinSet::new();
         for (part, call) in calls.into_iter().enumerate() {
@@ -180,7 +180,7 @@ impl CoordinatorServiceImpl {
         let mut answers: Vec<_> = parts.iter().map(|_| None).collect();
         while let Some(ended) = tasks.join_next().await {
             if let Ok((part, answer)) = ended {
-                answers[part] = Some(answer.map(tonic::Response::into_inner));
+                answers[part] = Some(answer);
             }
         }
         let answered = |((shard, addr), answer): (_, Option<_>)| Part {
@@ -193,6 +193,7 @@ impl CoordinatorServiceImpl {
             added: shards.iter().map(|shard| shard.added).sum(),
             parents: shards.iter().map(|shard| shard.parents).sum(),
             served_topology_generation: self.topology_generation,
+            already_stored: shards.iter().map(|shard| shard.already_stored).sum(),
             shards,
         })
     }

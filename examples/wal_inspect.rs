@@ -83,6 +83,13 @@ fn inspect_file(path: &Path, records: bool) -> Result<(u64, u64), String> {
             Some(wal_record::Op::Snapshot(s)) => {
                 format!("snapshot source_generation={}", s.source_generation)
             }
+            Some(wal_record::Op::WriteCall(call)) => match &call.call {
+                Some(name) => format!(
+                    "write_call number={} stored_documents={} stored_vectors={}",
+                    name.number, call.documents, call.vectors
+                ),
+                None => "write_call without a name".to_string(),
+            },
             None => "EMPTY OP".to_string(),
         };
         if records {
