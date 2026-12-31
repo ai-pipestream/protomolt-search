@@ -104,19 +104,20 @@ const LOST: [[&[usize]; 2]; 6] = [
     [&[2], &[3]],
 ];
 
-/// The relay over the first two shards, the one over the others, and its copy, over other
-/// copies of the same shards.
-const RELAYS: [&str; 3] = [
+/// The relay over the first two shards and the one over the others, and then a copy of
+/// each, over other copies of the same shards.
+const RELAYS: [&str; 4] = [
     "in-process://first",
     "in-process://last",
-    "in-process://copy",
+    "in-process://first-copy",
+    "in-process://last-copy",
 ];
 
 /// Five shards and their relays, in this process: a test may run them on a paused clock.
 struct Fleet {
     vectors: Vec<f32>,
     copies: [[Faults; SHARDS]; 2],
-    relays: [NodeLink; 3],
+    relays: [NodeLink; 4],
     limits: FanoutLimits,
 }
 
@@ -145,7 +146,13 @@ fn fleet(limits: FanoutLimits) -> Fleet {
         let relay = RelayService::new(std::sync::Arc::new(below));
         serve_in_process(relay.into_server(pipestream_search::MAX_MESSAGE_BYTES)).0
     };
-    let relays = [relay(0, 0..2), relay(0, 2..SHARDS), relay(1, 2..SHARDS)];
+    let (first, last) = (0..2, 2..SHARDS);
+    let relays = [
+        relay(0, first.clone()),
+        relay(0, last.clone()),
+        relay(1, first),
+        relay(1, last),
+    ];
     Fleet {
         vectors,
         copies,
@@ -155,6 +162,20 @@ fn fleet(limits: FanoutLimits) -> Fleet {
 }
 
 impl Fleet {
+    /// A coordinator that knows the copy of the last relay and, if `both`, of the first.
+    fn over(&self, stream: bool, both: bool) -> CoordinatorServiceImpl {
+        let [first, last, first_copy, last_copy] = RELAYS.map(String::from);
+        let over = over(vec![first, last], stream)
+            .with_limits(self.limits)
+            .with_allow_partial_results(true)
+            .with_bm25_stream(stream)
+            .with_replicas(vec![both.then_some(first_copy), Some(last_copy)]);
+        let links = RELAYS.iter().zip(&self.relays);
+        links.fold(over, |over, (name, link)| {
+            over.with_link(name, link.clone())
+        })
+    }
+
     /// What is wrong with the answer when `spoil` was done to the shards `one` of the
     /// relay and `other` of its copy.
     async fn wrong(
@@ -165,16 +186,7 @@ impl Fleet {
         spoil: fn(&Faults),
     ) -> Option<String> {
         let case = format!("{by:?}, stream {stream}, heard {heard}, {one:?} and {other:?}");
-        let [first, last, copy] = RELAYS.map(String::from);
-        let over = over(vec![first, last], stream)
-            .with_limits(self.limits)
-            .with_allow_partial_results(true)
-            .with_bm25_stream(stream)
-            .with_replicas(vec![None, Some(copy)]);
-        let links = RELAYS.iter().zip(&self.relays);
-        let over = links.fold(over, |over, (name, link)| {
-            over.with_link(name, link.clone())
-        });
+        let over = self.over(stream, false);
         if heard {
             let whole = by.ask(&over, &self.vectors).await.expect(&case);
             assert_eq!(whole, ((0..20).collect(), (5, 0)), "{case}");
@@ -237,5 +249,46 @@ fn of_two_relays_with_silent_children_the_one_with_more_left_is_in_the_answer() 
         let fleet = fleet(limits);
         let wrong = fleet.wrong(by, way, lost, Faults::freeze).await;
         assert!(wrong.is_none(), "{wrong:?}");
+    });
+}
+
+/// Shard 1 is silent in both copies of its relay, and shard 2 only at the relay that is
+/// asked first. The other copies are asked for what they have, not for a whole answer
+/// first, so there is one wait at each copy and no more. Some searches ask the relay for
+/// its state and then scan it, and wait for shard 2 both times in their first run.
+#[test]
+fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|by| ways.map(|way| (by, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(by, (stream, heard))| async move {
+        let case = format!("{by:?}, stream {stream}, heard {heard}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, true);
+        if heard {
+            by.ask(&over, &fleet.vectors).await.expect(&case);
+        }
+        for silent in [
+            &fleet.copies[0][1],
+            &fleet.copies[1][1],
+            &fleet.copies[0][2],
+        ] {
+            silent.freeze();
+        }
+        let began = tokio::time::Instant::now();
+        let answer = by.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_it = (0..4).chain(8..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_it, (4, 1)), "{case}");
+        let asks_first = match by {
+            By::Vector | By::Both => !heard,
+            By::Words => stream && heard,
+            By::Cascade | By::Listing => false,
+        };
+        let waits = if asks_first { 12 } else { 9 };
+        assert!(waited < shard_timeout * waits / 4, "{case}: {waited:?}");
     });
 }

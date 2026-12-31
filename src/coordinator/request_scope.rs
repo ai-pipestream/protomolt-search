@@ -396,7 +396,12 @@ impl RequestScope {
         let by_primary = self.primaries[answer.shard] == answer.target;
         if let Some(lost) = state.loss_below(answer.shard) {
             let left = state.below[answer.shard].map_or(0, |below| below.shards_complete);
-            let error = lacks_a_child_status(Status::unavailable(&lost.detail), left);
+            // It waited for a silent one: the other copy has no time to do so too.
+            let error = match lost.reason() {
+                QueryIssueReason::ShardTimeout => Status::deadline_exceeded(&lost.detail),
+                _ => Status::unavailable(&lost.detail),
+            };
+            let error = lacks_a_child_status(error, left);
             state.copies.gave_a_part(answer.shard, answer.target, error);
         }
         if state.shards[answer.shard] == Coverage::Unplanned {

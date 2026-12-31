@@ -29,12 +29,13 @@ struct FailedCopy {
     part: Part,
 }
 
-/// Whether an answer has the shards that a relay has left.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Whether an answer has the shards that a relay has left. Of two relays with as many
+/// left, the later one here is taken.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Part {
     InNone,
-    OfThisRun,
     OfAnEarlierRun,
+    OfThisRun,
 }
 
 impl CopiesRead {
@@ -109,24 +110,20 @@ impl CopiesRead {
     }
 
     /// The copy of `shard` that can answer for more of the shards below it than the other,
-    /// of those that failed because they lack some, and whether it gave that part already.
+    /// of those that failed because they lack some, and which answer has that part.
     fn with_shards_left<'a>(
         &'a self,
         shard: usize,
         [primary, replica]: [&'a String; 2],
-    ) -> Option<(&'a String, bool)> {
+    ) -> Option<(&'a String, Part)> {
         let of_shard = self.failed.iter().filter(|copy| copy.shard == shard);
         let left = of_shard.filter_map(|copy| match copy_with_shards_left(&copy.error) {
-            Some((ShardCopy::Primary, left)) => Some((left, primary, false)),
-            Some((ShardCopy::Replica, left)) => Some((left, replica, false)),
-            None => Some((
-                shards_left(&copy.error),
-                &copy.address,
-                copy.part != Part::InNone,
-            ))
-            .filter(|(left, ..)| *left > 0),
+            Some((ShardCopy::Primary, left)) => Some((left, primary, Part::InNone)),
+            Some((ShardCopy::Replica, left)) => Some((left, replica, Part::InNone)),
+            None => Some((shards_left(&copy.error), &copy.address, copy.part))
+                .filter(|(left, ..)| *left > 0),
         });
-        // Of equals one that gave its part, or the first that failed.
+        // Of equals with the same part the first that failed.
         left.reduce(|best, other| {
             if (other.0, other.2) > (best.0, best.2) {
                 other
@@ -134,7 +131,7 @@ impl CopiesRead {
                 best
             }
         })
-        .map(|(_, address, gave_it)| (address, gave_it))
+        .map(|(_, address, part)| (address, part))
     }
 
     fn has_failed(&self, shard: usize, address: &str) -> bool {
@@ -159,8 +156,8 @@ pub(in crate::coordinator) struct OtherCopy {
     pub(in crate::coordinator) whole: bool,
     /// The copy that failed could give a part, for a run after this one.
     pub(in crate::coordinator) beside_a_part: bool,
-    /// An earlier run had all that this copy can give.
-    given: bool,
+    /// Which answer has all that this copy can give.
+    part: Part,
     failed: String,
     error: Status,
 }
@@ -255,7 +252,7 @@ impl RequestScope {
             let primary = &self.primaries[shard];
             let mut both = [replica, primary].into_iter();
             let untried = both.find(|copy| !copies.has_failed(shard, copy));
-            let untried = untried.map(|copy| (copy, false));
+            let untried = untried.map(|copy| (copy, Part::InNone));
             // When no copy is left, a relay that could give a part is asked for that.
             let may = self.policy.allow_partial;
             let beside_a_part = untried.is_some() && may && shards_left(&failed.error) > 0;
@@ -263,13 +260,13 @@ impl RequestScope {
             // A relay that waited for a silent node has left no time to wait for it at
             // the other copy too, and then to ask for a part.
             let in_time = failed.error.code() != Code::DeadlineExceeded;
-            if let Some((address, given)) = untried.or_else(|| short().filter(|_| may)) {
+            if let Some((address, part)) = untried.or_else(|| short().filter(|_| may)) {
                 others.push(OtherCopy {
                     shard,
                     address: address.clone(),
                     whole: beside_a_part && in_time,
                     beside_a_part,
-                    given,
+                    part,
                     failed: failed.address.clone(),
                     error: failed.error.clone(),
                 });
@@ -278,7 +275,7 @@ impl RequestScope {
         // The better copy of one shard alone is in the answer already. The better ones
         // of several may be in no answer together.
         match &others[..] {
-            [only] if only.given => Vec::new(),
+            [only] if only.part != Part::InNone => Vec::new(),
             _ => others,
         }
     }
@@ -287,8 +284,8 @@ impl RequestScope {
     /// shard it went on without or, when a copy's error `ended` it, every shard whose
     /// failure did. One of those is enough where a partial answer will do, since the
     /// second run may go on without the rest. A relay that answered without a node
-    /// below it lacks something too. A replica that answered already in this
-    /// run adds nothing.
+    /// below it lacks something too. A copy that answered already in this run adds
+    /// nothing.
     fn gains_from(&self, state: &ScopeState, others: &[OtherCopy], ended: bool) -> bool {
         let is_lost =
             |shard: usize| matches!(state.shards[shard], Coverage::Partial | Coverage::Missing);
@@ -298,9 +295,10 @@ impl RequestScope {
         match ended && needed.peek().is_some() {
             true if self.policy.allow_partial => needed.any(has_other),
             true => needed.all(has_other),
-            false => others
-                .iter()
-                .any(|other| is_lost(other.shard) || state.loss_below(other.shard).is_some()),
+            false => others.iter().any(|other| {
+                let short = is_lost(other.shard) || state.loss_below(other.shard).is_some();
+                short && other.part != Part::OfThisRun
+            }),
         }
     }
 
