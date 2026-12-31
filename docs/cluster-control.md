@@ -717,8 +717,10 @@ the primary and takes writes until the copy has caught up:
 
 1. The target installs the image, unless it has it, and catches up. Once it lacks
    no more than what came in less than one reconcile interval, it reports the
-   action's id as `asks_to_close_for`. It does not become the primary with that,
-   and it is not ready before it lacks nothing.
+   action's id as `asks_to_close_for`. It does so too once a catch-up takes no less
+   time than the one before it: on a slow disk, or under more writes than it can
+   copy, another one would bring it no closer. It does not become the primary with
+   that, and it is not ready before it lacks nothing.
 2. The old node sees this in the plan and stops the writes of clients. Each row
    is in the shard before that, or its write fails, naming the move. The node
    then reports the action's id as `closed_for`.

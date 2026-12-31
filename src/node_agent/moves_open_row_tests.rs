@@ -332,6 +332,37 @@ async fn write(client: Arc<Steady>) -> Vec<String> {
     texts
 }
 
+/// `it` moves while a client that never pauses writes to it, in at most 60 rounds. It
+/// brings `batch` documents and then their vectors, again and again.
+async fn moves_under_a_steady_client(it: Arc<Move>, batch: usize) {
+    it.c.set_before_complete(None);
+    let client = Arc::new(Steady {
+        it: it.clone(),
+        batch,
+        calls: AtomicU64::new(0),
+        is_done: AtomicBool::new(false),
+    });
+    let texts = tokio::spawn(write(client.clone()));
+    for _ in 0..60 {
+        let _ = it.c.run_once().await;
+        let _ = it.a.run_once().await;
+        if it.a.shard_ids().is_empty() {
+            break;
+        }
+        let ended = client.calls.load(Ordering::Relaxed);
+        while client.calls.load(Ordering::Relaxed) < ended + 2 && !texts.is_finished() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+    client.is_done.store(true, Ordering::Relaxed);
+    let texts = texts.await.unwrap();
+    assert!(it.a.shard_ids().is_empty(), "{:?}", it.plan().await);
+    assert!(!texts.is_empty());
+    *it.tried.lock().unwrap() = texts.len() as u64;
+    assert_eq!(it.moved().await, texts);
+    it.ended();
+}
+
 /// The client brings rows one by one, or many documents and then their vectors. There
 /// is hardly a moment in which every row is whole and the copy lacks none. The shard
 /// moves all the same, and each document that it took gets its vector. A round takes
@@ -340,31 +371,16 @@ async fn write(client: Arc<Steady>) -> Vec<String> {
 async fn a_shard_moves_while_a_client_never_pauses() {
     for batch in [1, 40] {
         let it = Move::begun(&format!("steady-{batch}"), Writes::ToTheOldNode).await;
-        it.c.set_before_complete(None);
-        let client = Arc::new(Steady {
-            it: it.clone(),
-            batch,
-            calls: AtomicU64::new(0),
-            is_done: AtomicBool::new(false),
-        });
-        let texts = tokio::spawn(write(client.clone()));
-        for _ in 0..60 {
-            let _ = it.c.run_once().await;
-            let _ = it.a.run_once().await;
-            if it.a.shard_ids().is_empty() {
-                break;
-            }
-            let ended = client.calls.load(Ordering::Relaxed);
-            while client.calls.load(Ordering::Relaxed) < ended + 2 && !texts.is_finished() {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        }
-        client.is_done.store(true, Ordering::Relaxed);
-        let texts = texts.await.unwrap();
-        assert!(it.a.shard_ids().is_empty(), "{:?}", it.plan().await);
-        assert!(!texts.is_empty());
-        *it.tried.lock().unwrap() = texts.len() as u64;
-        assert_eq!(it.moved().await, texts);
-        it.ended();
+        moves_under_a_steady_client(it, batch).await;
+    }
+}
+
+/// On a slow disk every catch-up takes longer than a tick, however few rows are left.
+/// Here the tick is shorter than any catch-up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_moves_when_no_catch_up_is_shorter_than_a_tick() {
+    for batch in [1, 40] {
+        let it = Move::with_ticks_of(&format!("slow-{batch}"), 1).await;
+        moves_under_a_steady_client(it, batch).await;
     }
 }

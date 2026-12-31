@@ -3,7 +3,6 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
 
 use tonic::{Code, Request};
 
@@ -66,7 +65,7 @@ impl NodeAgent {
     ) -> Result<(), String> {
         let node = self.install_copy(action, source, plan).await?;
         let asks = action.hands_over && source.closed_for != action.action_id;
-        let soon = if asks { self.round() } else { Duration::ZERO };
+        let soon = asks.then(|| self.round());
         let behind = self
             .catch_up(&action.shard_id, source, CATCH_UP_ROUNDS, soon)
             .await?;
@@ -237,9 +236,7 @@ impl NodeAgent {
         node: &NodeServiceImpl,
         source: &ShardReplicaState,
     ) -> Result<Completion, String> {
-        let behind = self
-            .catch_up(&action.shard_id, source, 1, Duration::ZERO)
-            .await?;
+        let behind = self.catch_up(&action.shard_id, source, 1, None).await?;
         let local = NodeService::health(node, Request::new(HealthRequest {}))
             .await
             .map_err(|e| format!("local health: {e}"))?
