@@ -23,6 +23,8 @@ enum By {
     Both,
     Cascade,
     Listing,
+    /// Not in `SEARCHES`: it needs every shard.
+    Boolean,
 }
 
 const SEARCHES: [By; 5] = [By::Vector, By::Words, By::Both, By::Cascade, By::Listing];
@@ -77,10 +79,15 @@ impl By {
                 let scored = it.cascade_hits.iter().map(|hit| hit.doc_id);
                 (rows.chain(scored).collect(), shards(it.coverage))
             }
-            Self::Listing => {
+            Self::Listing | Self::Boolean => {
+                let years = common::cel_selection("years", "year >= 2000");
+                let selection = match self {
+                    Self::Boolean => boolean(vec![years], vec![], vec![]),
+                    _ => years,
+                };
                 let request = QueryRequest {
                     k,
-                    selection: Some(common::cel_selection("years", "year >= 2000")),
+                    selection: Some(selection),
                     ..Default::default()
                 };
                 let it = over.query(Request::new(request)).await?.into_inner();
@@ -291,4 +298,39 @@ fn a_shard_silent_in_both_copies_is_waited_for_once_at_each_beside_another_relay
         };
         assert!(waited < shard_timeout * waits / 4, "{case}: {waited:?}");
     });
+}
+
+/// A Boolean query takes no part of the shards. It asks each copy of a relay once, and
+/// is refused when both lack one. The child of the first copy is lost to each of its
+/// calls in turn, and the one of the other says nothing.
+#[test]
+fn a_boolean_query_waits_once_for_each_copy_of_a_relay() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = ways.map(|way| [0, 1, 2, 3].map(|answered| (way, answered)));
+    each_by_its_own_clock(
+        cells.as_flattened(),
+        |((stream, heard), answered)| async move {
+            let case = format!("stream {stream}, heard {heard}, after {answered} calls");
+            let shard_timeout = std::time::Duration::from_secs(2);
+            let fleet = fleet(FanoutLimits {
+                shard_timeout,
+                ..Default::default()
+            });
+            let over = fleet.over(stream, false);
+            if heard {
+                let whole = By::Boolean.ask(&over, &fleet.vectors).await;
+                assert_eq!(whole.expect(&case), ((0..20).collect(), (5, 0)), "{case}");
+            }
+            let late = Code::DeadlineExceeded;
+            fleet.copies[0][2].refuse_after("TermStats", answered, late);
+            fleet.copies[1][3].freeze();
+            let began = tokio::time::Instant::now();
+            let answer = By::Boolean.ask(&over, &fleet.vectors).await;
+            let waited = began.elapsed();
+            assert!(
+                answer.is_ok() || waited < shard_timeout,
+                "{case}: {waited:?}"
+            );
+        },
+    );
 }

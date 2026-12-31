@@ -7,8 +7,8 @@ use super::{Coverage, RequestScope, ScopeState};
 use crate::coordinator::is_stale_stats;
 use crate::pb::{QueryIssue, QueryIssueReason, QueryStage};
 use crate::query_status::{
-    copy_with_shards_left, is_of_both_copies, is_shard_loss, replica_may_answer, shard_reason,
-    shards_left, ShardCopy,
+    copy_with_shards_left, is_of_both_copies, is_shard_loss, lacks_a_child_status,
+    replica_may_answer, shard_reason, shards_left, ShardCopy,
 };
 
 /// The copies of the shards that failed a run of the request.
@@ -150,6 +150,24 @@ impl CopiesRead {
     }
 }
 
+impl ScopeState {
+    /// The copy of `shard` at `address` answered. When that was without shards below it,
+    /// the other copy may have them.
+    pub(super) fn note_a_part(&mut self, shard: usize, address: &str) {
+        let Some(lost) = self.loss_below(shard) else {
+            return;
+        };
+        let left = self.below[shard].map_or(0, |below| below.shards_complete);
+        // It waited for a silent one: the other copy has no time to do so too.
+        let error = match lost.reason() {
+            QueryIssueReason::ShardTimeout => Status::deadline_exceeded(&lost.detail),
+            _ => Status::unavailable(&lost.detail),
+        };
+        let error = lacks_a_child_status(error, left);
+        self.copies.gave_a_part(shard, address, error);
+    }
+}
+
 /// Whether a copy refused with `error` because of the state it is in, not of the request
 /// or of a version that has moved on.
 fn is_in_another_state(error: &Status) -> bool {
@@ -191,6 +209,14 @@ impl RequestScope {
     /// the request then does about it.
     pub(in crate::coordinator) fn copy_failed(&self, shard: usize, address: &str, error: &Status) {
         self.state().copies.failed(shard, address, error);
+    }
+
+    /// Note each copy that answered without shards below it, of those asked at `asked`.
+    pub(in crate::coordinator) fn gave_parts(&self, asked: &[String]) {
+        let mut state = self.state();
+        for (shard, address) in asked.iter().enumerate() {
+            state.note_a_part(shard, address);
+        }
     }
 
     /// Whether the request waited for the copy of `shard` at `address` in vain, and not
@@ -279,7 +305,8 @@ impl RequestScope {
             let untried = both.find(|copy| !copies.has_failed(shard, copy));
             let untried = untried.map(|copy| (copy, Part::InNone));
             // When no copy is left, a relay that could give a part is asked for that.
-            let may = self.policy.allow_partial;
+            // A route that needs every row has no use for one.
+            let may = self.policy.allow_partial && !state.every_row_needed;
             let beside_a_part = untried.is_some() && may && shards_left(&failed.error) > 0;
             let short = || copies.with_shards_left(shard, [primary, replica]);
             // A relay that waited for a silent node has left no time to wait for it at
