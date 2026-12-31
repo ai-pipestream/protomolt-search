@@ -43,10 +43,9 @@ async fn cluster() -> (CoordinatorServiceImpl, Node) {
         stated_embedding(MODEL, DIM),
     )
     .await;
-    let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     let batch = AddVectorsRequest::vectors_only(corpus, DIM as u32, MODEL);
-    client
-        .add_vectors(tokio_stream::iter([batch]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([batch]))
         .await
         .unwrap();
     let coordinator =

@@ -33,7 +33,7 @@ async fn a_copy_follows_its_primary_over_a_restart() {
     c.kill_a().await;
     let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
-    ingest_documents(&addr, DOCS..DOCS + 10).await;
+    ingest_rows(&addr, DOCS..DOCS + 10).await;
     flush(&addr).await;
     a.report_all().await.unwrap();
     b.run_once().await.unwrap();
@@ -59,7 +59,7 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
     c.copies(&b, 1).await;
     let backup = c.dir.join("backup");
     copy_folder(&c.dir.join("a0"), &backup);
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
     b.run_once().await.unwrap();
     b.report_all().await.unwrap();
@@ -69,7 +69,7 @@ async fn a_copy_of_the_log_before_a_restored_backup_is_not_promoted() {
 
     let (a, server, beat_a) = reopened_a(&c, &backup).await;
     let addr = c.addrs_a[0].clone();
-    ingest_documents(&addr, DOCS + 20..DOCS + 30).await;
+    ingest_rows(&addr, DOCS + 20..DOCS + 30).await;
     flush(&addr).await;
     let after = health(&addr).await;
     assert_eq!(after.wal_high_watermark, before.wal_high_watermark);
@@ -103,7 +103,7 @@ async fn a_copy_behind_at_a_restart_catches_up_across_it() {
     let beat = Heartbeat::start(&c.a);
     let b = c.placed_agent("b", 60_000).await;
     c.copies(&b, 1).await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
     let before = health(&c.addrs_a[0]).await;
     beat.stop().await;
@@ -111,7 +111,7 @@ async fn a_copy_behind_at_a_restart_catches_up_across_it() {
     let (a, server, beat_a) = reopened_a(&c, &c.dir.join("a0")).await;
     let addr = c.addrs_a[0].clone();
     assert_eq!(health(&addr).await.wal_log_id, before.wal_log_id);
-    ingest_documents(&addr, DOCS + 10..DOCS + 20).await;
+    ingest_rows(&addr, DOCS + 10..DOCS + 20).await;
     flush(&addr).await;
     assert_ne!(health(&addr).await.wal_log_id, before.wal_log_id);
     a.report_all().await.unwrap();
@@ -145,7 +145,7 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
     let mut docs = DOCS;
     let (mut a, mut server, mut beat_a) = reopened_a(&c, &folder).await;
     for round in 0..2 {
-        ingest_documents(&addr, docs..docs + 5).await;
+        ingest_rows(&addr, docs..docs + 5).await;
         docs += 5;
         flush(&addr).await;
         ids.push(health(&addr).await.wal_log_id);
@@ -165,7 +165,7 @@ async fn a_copy_follows_its_primary_over_restarts_in_a_row() {
             (a, server, beat_a) = reopened_a(&c, &folder).await;
         }
     }
-    ingest_documents(&addr, docs..docs + 5).await;
+    ingest_rows(&addr, docs..docs + 5).await;
     docs += 5;
     flush(&addr).await;
     ids.push(health(&addr).await.wal_log_id);
@@ -229,7 +229,7 @@ async fn a_renamed_log_carries_no_note_until_its_source_states_one() {
     a.report_disk(DISK.0, DISK.1);
     a.register().await.unwrap();
     let beat_a = Heartbeat::start(&a);
-    ingest_documents(&addr, DOCS..DOCS + 5).await;
+    ingest_rows(&addr, DOCS..DOCS + 5).await;
     flush(&addr).await;
     let renamed = health(&addr).await.wal_log_id;
     assert_ne!(renamed, before.log_id);

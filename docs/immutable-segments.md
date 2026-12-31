@@ -154,7 +154,8 @@ finished by the next attempt. The WAL is untouched by a seal: it changes the
 on-disk layout, not the log's history, so reshard, replication catch-up, and
 compaction read the same full-history generation they always did.
 
-A `Flush` call seals whatever the tail has. The flushes that nobody asks
+A `Flush` call of a client seals the tail, or refuses while documents of a shard
+with vectors wait for theirs. The flushes that nobody asks
 for leave or refuse a document that still waits for its vector
 ([docs/mutations.md](mutations.md) lists them). `--seal-tail-docs` (default 500,000)
 bounds a segment: the ingest loop checks the tail between documents and

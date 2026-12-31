@@ -83,7 +83,7 @@ use stopped_agent::stop_agent;
 
 #[path = "replica_bootstrap/shard.rs"]
 mod shard;
-use shard::{client, counts, flush, health, ingest_documents, ingest_range, signature};
+use shard::{client, counts, flush, health, ingest_range, signature};
 
 #[path = "replica_bootstrap/lagging_replica.rs"]
 mod lagging_replica;

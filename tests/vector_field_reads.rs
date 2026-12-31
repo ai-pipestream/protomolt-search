@@ -64,14 +64,16 @@ async fn load_shard(
     }
     // The last vector has no document metadata; a restricted view cannot
     // acquire it even though the provider owns its slot.
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors.to_vec(),
             16,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     client
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: vec![102],

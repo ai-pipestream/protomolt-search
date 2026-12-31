@@ -369,14 +369,16 @@ async fn seed_two_row_segments(
         .unwrap();
     for (i, rows) in ROWS.chunks(2).enumerate() {
         ingest_rows(&addr, rows).await;
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vectors[i * 2 * dim..(i + 1) * 2 * dim].to_vec(),
                 dim as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
     (addr, handle, client)

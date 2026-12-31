@@ -200,11 +200,14 @@ impl Fp32Shard {
         ))
         .await
         .unwrap();
-        node.add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            corpus.clone(),
-            DIM as u32,
-            TEST_MODEL,
-        )]))
+        pipestream_search::harness::add_vectors(
+            &node,
+            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
+                corpus.clone(),
+                DIM as u32,
+                TEST_MODEL,
+            )]),
+        )
         .await
         .unwrap();
         node.flush(FlushRequest {}).await.unwrap();

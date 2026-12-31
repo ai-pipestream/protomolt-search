@@ -6,7 +6,7 @@
 
 mod common;
 
-use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::harness::{add_vectors, TEST_MODEL};
 use std::path::PathBuf;
 
 use common::{fit_calibration, start_empty_node, unit_vectors};
@@ -21,8 +21,6 @@ use pipestream_search::pb::{
     PercentileSpec, QueryHit, QueryRequest, QueryResponse, SearchQuery, SelectionOperator,
     SelectionQuery,
 };
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
 
 #[path = "common/dir.rs"]
@@ -123,16 +121,14 @@ async fn load_shard(addr: &str, shard: usize) {
             })
             .collect();
         ingest(addr, docs).await.unwrap();
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(
+        let batch = AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
             TEST_MODEL,
-        ))
-        .await
-        .unwrap();
-        drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        );
+        add_vectors(&client, tokio_stream::iter([batch]))
+            .await
+            .unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }
@@ -322,12 +318,13 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let mut handles = Vec::new();
     // Shard 0: every row is a document, the first SHARD_ROWS - VECTORLESS
     // of them with a vector.
-    let (addr, handle) = start_empty_node(pipestream_search::node::NodeConfig {
+    let shard = pipestream_search::node::NodeConfig {
         vector_embedding: pipestream_search::harness::test_embedding(DIM),
         seal_tail_docs: 0,
         ..config(dir.join("shard-0.tv"), 0)
-    })
-    .await;
+    };
+    let node = pipestream_search::node::NodeServiceImpl::new(None, shard);
+    let (addr, handle) = pipestream_search::harness::serve_node(node.clone()).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client
         .configure_vector_backend(calibration.clone())
@@ -337,18 +334,17 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     for rows in [0..with_vectors, with_vectors..SHARD_ROWS] {
         ingest(&addr, documents(rows.clone())).await.unwrap();
         if rows.start == 0 {
-            let (tx, rx) = mpsc::channel(2);
-            tx.send(AddVectorsRequest::vectors_only(
+            let batch = AddVectorsRequest::vectors_only(
                 vectors[..with_vectors * DIM].to_vec(),
                 DIM as u32,
                 TEST_MODEL,
-            ))
-            .await
-            .unwrap();
-            drop(tx);
-            client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+            );
+            add_vectors(&client, tokio_stream::iter([batch]))
+                .await
+                .unwrap();
         }
-        client.flush(FlushRequest {}).await.unwrap();
+        // Documents alone are sealed as earlier versions did it for a client.
+        node.flush_index().unwrap();
     }
     addrs.push(addr);
     handles.push(handle);
@@ -356,16 +352,14 @@ async fn uneven_fleet(tag: &str) -> Fleet {
     let (addr, handle) = start_empty_node(config(dir.join("shard-1.tv"), SHARD_ROWS as u64)).await;
     let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
     client.configure_vector_backend(calibration).await.unwrap();
-    let (tx, rx) = mpsc::channel(2);
-    tx.send(AddVectorsRequest::vectors_only(
+    let batch = AddVectorsRequest::vectors_only(
         vectors[SHARD_ROWS * DIM..(SHARD_ROWS + VECTOR_ONLY) * DIM].to_vec(),
         DIM as u32,
         TEST_MODEL,
-    ))
-    .await
-    .unwrap();
-    drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    );
+    add_vectors(&client, tokio_stream::iter([batch]))
+        .await
+        .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     addrs.push(addr);
     handles.push(handle);

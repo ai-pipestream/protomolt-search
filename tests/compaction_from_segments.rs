@@ -230,10 +230,10 @@ async fn seed(addr: &str, rows: usize) {
         }
         drop(tx);
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(spans::vector_batch(start..end)).await.unwrap();
-        drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        let vectors = spans::vector_batch(start..end);
+        let vectors = tokio_stream::iter([vectors]);
+        let added = pipestream_search::harness::add_vectors(&client, vectors);
+        added.await.unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
 }
@@ -591,16 +591,14 @@ async fn reference_shard(
         for &i in block {
             vectors.extend_from_slice(&row(i).vector);
         }
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(
+        let vectors = AddVectorsRequest::vectors_only(
             vectors,
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
-        ))
-        .await
-        .unwrap();
-        drop(tx);
-        client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+        );
+        let vectors = tokio_stream::iter([vectors]);
+        let added = pipestream_search::harness::add_vectors(&client, vectors);
+        added.await.unwrap();
     }
     client.flush(FlushRequest {}).await.unwrap();
     (addr, handle)

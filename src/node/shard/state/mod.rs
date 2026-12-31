@@ -81,6 +81,9 @@ pub(crate) struct ShardState {
     /// What the rows outside every segment count for under the node's
     /// write memory.
     pub(crate) unsealed: UnsealedRows,
+    pub(crate) waiting: crate::node::WaitingRows,
+    /// How the last compaction numbered the rows that waited for their vectors.
+    pub(crate) renumbered: Option<crate::node::Renumbered>,
 }
 
 /// What an answer says of the rows it was read from: as

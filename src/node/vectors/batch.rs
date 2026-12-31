@@ -85,6 +85,7 @@ fn log_vectors(
                     dim: dim as u32,
                     source_spans: spans.get(i).cloned().into_iter().collect(),
                     embedding_model: String::new(),
+                    first_row: None,
                 }),
                 stable_routing_keys: stable_routing_key.clone().into_iter().collect(),
             }),
@@ -138,6 +139,15 @@ impl NodeServiceImpl {
     fn matryoshka_enabled(&self) -> bool {
         !self.config.matryoshka_prefix_dims.is_empty()
             || self.config.matryoshka_active_dim.is_some()
+    }
+
+    /// The width of the vectors in `batch`, which this shard can take.
+    pub(in crate::node) fn width_of(
+        &self,
+        guard: &ShardState,
+        batch: &AddVectorsRequest,
+    ) -> Result<usize, Status> {
+        Ok(self.batch_shape(guard, batch, false)?.raw_dim)
     }
 
     fn batch_shape(
@@ -299,8 +309,9 @@ impl NodeServiceImpl {
         Ok(first_id)
     }
 
-    /// [`Self::apply_batch`] against a caller-held [`ShardState`] (shared by
-    /// live ingest under the write lock and compaction shadow tailing).
+    /// Apply one batch to a caller-held [`ShardState`] (shared by live ingest under
+    /// the write lock and compaction shadow tailing). Returns `(added, global id of the
+    /// batch's first vector)`.
     pub(crate) fn apply_batch_locked(
         &self,
         guard: &mut ShardState,
@@ -308,6 +319,7 @@ impl NodeServiceImpl {
         stable_routing_key: Option<Vec<u8>>,
     ) -> Result<(u64, u64), Status> {
         let outcome = self.commit_batch(guard, batch, stable_routing_key);
+        guard.note_waiting_rows();
         guard.count_unsealed(&self.config.write_memory);
         outcome
     }

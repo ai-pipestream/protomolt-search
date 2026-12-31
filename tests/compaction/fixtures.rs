@@ -2,6 +2,7 @@
 
 use super::*;
 use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::pb::RowRef;
 
 /// Rows ingested before the first compaction.
 pub(crate) const N: usize = 1_200;
@@ -73,7 +74,7 @@ pub(crate) async fn calibrate(addr: &str, shift: &[f32], scale: &[f32]) {
 /// applied the document at the shadow's tip, where the vector landed).
 pub(crate) async fn append(client: &mut NodeServiceClient<Channel>, row: &Row) -> (u64, u64) {
     let documents = add_document(client, row).await;
-    let vectors = add_vector(client, row).await;
+    let vectors = add_vector(client, row, documents.first_row).await;
     if documents.wal_generation == vectors.wal_generation {
         assert_eq!(
             documents.first_id, vectors.first_id,
@@ -145,12 +146,10 @@ pub(crate) fn stable_metadata(
 pub(crate) async fn add_vector(
     client: &mut NodeServiceClient<Channel>,
     row: &Row,
+    first_row: Option<RowRef>,
 ) -> AddVectorsResponse {
-    let mut request = Request::new(tokio_stream::iter([AddVectorsRequest::vectors_only(
-        row.vector.clone(),
-        DIM as u32,
-        TEST_MODEL,
-    )]));
+    let vectors = AddVectorsRequest::vectors_only(row.vector.clone(), DIM as u32, TEST_MODEL);
+    let mut request = Request::new(tokio_stream::iter([vectors.beside(first_row)]));
     request.metadata_mut().insert_bin(
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(row.key.as_bytes()),

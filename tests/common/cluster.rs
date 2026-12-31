@@ -74,13 +74,15 @@ pub async fn load_linked_shard(mut client: NodeLink, spec: ShardSpec) {
         .await
         .unwrap();
     if !spec.vectors.is_empty() {
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 spec.vectors,
                 spec.dim,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
     }
 }

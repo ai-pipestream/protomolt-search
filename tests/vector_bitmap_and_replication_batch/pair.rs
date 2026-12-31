@@ -189,7 +189,9 @@ impl Pair {
                 ),
             );
         }
-        self.source.add_vectors(request).await.unwrap();
+        pipestream_search::harness::add_vectors(&self.source, request)
+            .await
+            .unwrap();
     }
 
     /// Flush the primary, catch the replica up from `from`, and hold the

@@ -114,8 +114,7 @@ async fn seeded_node(dir: &Path) -> (NodeServiceImpl, String, Vec<f32>) {
             ))
             .await;
     });
-    let added = c
-        .add_vectors(ReceiverStream::new(rx))
+    let added = pipestream_search::harness::add_vectors(&c, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()

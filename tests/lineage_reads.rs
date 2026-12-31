@@ -49,14 +49,16 @@ async fn seed(client: &mut NodeServiceClient<Channel>) {
             }]))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 vector.to_vec(),
                 16,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
     }
 }
 fn scoped() -> ResolveParentsRequest {
@@ -239,12 +241,12 @@ async fn vector_only_and_empty_shards_cannot_satisfy_a_document_view() {
                 ))
                 .await
                 .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-                    vectors, 16, TEST_MODEL,
-                )]))
-                .await
-                .unwrap();
+            pipestream_search::harness::add_vectors(
+                &client,
+                tokio_stream::iter([AddVectorsRequest::vectors_only(vectors, 16, TEST_MODEL)]),
+            )
+            .await
+            .unwrap();
         }
         let reply = client
             .resolve_parents(ResolveParentsRequest {

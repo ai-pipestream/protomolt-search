@@ -180,7 +180,9 @@ async fn a_child_bringing_back_rows_resolves_the_rows_it_holds() {
     let near = fleet_corpus()[..DIM].to_vec();
     let model = pipestream_search::harness::TEST_MODEL;
     let near = AddVectorsRequest::vectors_only(near, DIM as u32, model);
-    link.add_vectors(tokio_stream::iter([near])).await.unwrap();
+    pipestream_search::harness::add_vectors(&link, tokio_stream::iter([near]))
+        .await
+        .unwrap();
     let last = node.flush_before_exit().await;
     last.flushed.unwrap();
     last.kept.unwrap();

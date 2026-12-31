@@ -270,7 +270,7 @@ impl NodeServiceImpl {
     /// Return once the shard holds the rows that the last stop kept in the
     /// log. The first caller brings them back, and the others wait for it.
     /// After a failure the next one goes on where it stopped.
-    pub(in crate::node) async fn rows_restored(&self) -> Result<(), Status> {
+    pub(crate) async fn rows_restored(&self) -> Result<(), Status> {
         if read_shard(&self.state).rows_in_the_log().is_none() {
             return Ok(());
         }
