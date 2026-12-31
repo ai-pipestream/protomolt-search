@@ -34,6 +34,7 @@ fn shard_node_config(startup: &Startup<'_>, shard: &ShardConfig) -> NodeConfig {
         vector_mmap: cfg.vector_mmap,
         scan_memory: startup.scan_memory.clone(),
         write_memory: startup.write_memory.clone(),
+        keepalive: cfg.keepalive,
         seal_tail_docs: cfg.seal_tail_docs,
         vector_backend: shard.vector_backend.clone(),
         vector_field: shard.vector_field.clone(),

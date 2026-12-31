@@ -119,7 +119,7 @@ pub(super) fn build_search_shard_done(
 }
 
 fn run_vector_rescore(
-    state: &Arc<RwLock<ShardState>>,
+    state: &Arc<SharedShard>,
     offset: u64,
     req: VectorRescoreRequest,
 ) -> Result<VectorRescoreResponse, Status> {
@@ -186,7 +186,7 @@ fn run_vector_rescore(
 }
 
 fn run_exact_vector_rescore(
-    state: &Arc<RwLock<ShardState>>,
+    state: &Arc<SharedShard>,
     offset: u64,
     lane: &HeldLane,
     req: ExactVectorRescoreRequest,

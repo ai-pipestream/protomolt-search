@@ -40,6 +40,8 @@ pub struct NodeConfig {
     /// Admission cap for `ScoreSplade.k` (--max-k). Other node RPCs keep
     /// their existing limits; coordinator max_k remains a live knob.
     pub max_k: u32,
+    /// The keepalive of the listeners that serve this node.
+    pub keepalive: crate::http2::Keepalive,
     /// Vector backend used for new and loaded generations. File extensions
     /// never select a backend.
     pub vector_backend: String,
@@ -311,6 +313,7 @@ impl Default for NodeConfig {
             udp_hmac_key: None,
             vector_mmap: true,
             scan_memory: crate::vector::ScanMemory::default(),
+            keepalive: Default::default(),
             write_memory: WriteMemory::default(),
             seal_tail_docs: 500_000,
             bigram_fields: Vec::new(),
