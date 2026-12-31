@@ -180,6 +180,12 @@ impl OtherCopy {
 }
 
 impl RequestScope {
+    /// The copy of `shard` at `address`, which was asked, failed with `error`, whatever
+    /// the request then does about it.
+    pub(in crate::coordinator) fn copy_failed(&self, shard: usize, address: &str, error: &Status) {
+        self.state().copies.failed(shard, address, error);
+    }
+
     /// Mark the health of a shard whose failure at `address` fails the request. Nothing
     /// of the request changes: no answer goes on without the shard. A request with no
     /// limit but its caller's deadline says nothing about a shard when that ends it.

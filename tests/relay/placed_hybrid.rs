@@ -28,6 +28,17 @@ pub(super) fn shard(
     columns: &[&str],
     vectors: &[f32],
 ) -> NodeServiceImpl {
+    shard_with_lanes(0, first, years, columns, vectors)
+}
+
+/// The same with `lanes` for exact scores, shared by the shards that have as many.
+pub(super) fn shard_with_lanes(
+    lanes: usize,
+    first: usize,
+    years: &[i64],
+    columns: &[&str],
+    vectors: &[f32],
+) -> NodeServiceImpl {
     let mut store = Bm25Store::new().with_columns(ColumnKind::Integer, columns);
     for (row, year) in years.iter().enumerate() {
         let words = vec![("word".into(), 1 + row as u32 % 2, vec![(0, 4)])];
@@ -42,6 +53,7 @@ pub(super) fn shard(
     index.add(&vectors[rows], DIM).unwrap();
     let config = NodeConfig {
         slot_offset: first as u64,
+        rerank_parallel: lanes,
         integer_fields: columns.iter().map(|column| column.to_string()).collect(),
         vector_embedding: test_embedding(DIM),
         ..Default::default()

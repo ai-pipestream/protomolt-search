@@ -73,6 +73,7 @@ async fn read_version_hedged(
         Ok(Err(error)) => return replica_read(pair, asked_last(replica, request), error).await,
         Err(_) => {}
     }
+    failed.both_awaited();
     let mut replica = Box::pin(asked_last(replica, request));
     tokio::select! {
         result = &mut primary => match result {

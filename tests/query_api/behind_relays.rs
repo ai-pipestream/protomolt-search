@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
-use common::in_process_node::serve_in_process;
+use common::in_process_node::{each_by_its_own_clock, serve_in_process};
 use pipestream_search::pb::{QueryCoverage, QueryIssue, QueryIssueReason, QueryStatus};
 use pipestream_search::relay::RelayService;
 use tonic::{Code, Status};
@@ -493,33 +493,6 @@ const SCORING: [Fails; 2] = [
     }),
     ("scoring hangs", |faults| faults.hang("Bm25Rescore")),
 ];
-
-/// Run `cell` over each of `cells`, four at a time. Each has a clock of its own, which
-/// runs only while nothing else is left to do: so a silent shard costs no time, and a
-/// busy machine makes no answer late.
-pub(super) fn each_by_its_own_clock<C, F>(cells: &[C], cell: impl Fn(C) -> F + Sync)
-where
-    C: Copy + Sync,
-    F: Future<Output = ()> + Send + 'static,
-{
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let in_turn = || {
-        let mut failed = Vec::new();
-        while let Some(it) = cells.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let mut clock = tokio::runtime::Builder::new_current_thread();
-            let clock = clock.enable_all().start_paused(true).build().unwrap();
-            let ran = clock.block_on(async { tokio::spawn(cell(*it)).await });
-            failed.extend(ran.err().map(|error| error.to_string()));
-        }
-        failed
-    };
-    let failed: Vec<String> = std::thread::scope(|scope| {
-        let threads: Vec<_> = (0..4).map(|_| scope.spawn(in_turn)).collect();
-        let done = threads.into_iter().map(|thread| thread.join().unwrap());
-        done.flatten().collect()
-    });
-    assert!(failed.is_empty(), "{} cells: {failed:#?}", failed.len());
-}
 
 #[test]
 fn a_lost_shard_behind_a_relay_costs_the_answer_that_shard_alone() {

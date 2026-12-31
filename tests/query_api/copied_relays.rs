@@ -1,9 +1,9 @@
 //! A relay loses a child while another relay stands ready with copies of all its
 //! shards: the answer is whole.
 
-use super::behind_relays::{each_by_its_own_clock, limited, Search, SEARCHES, TIMEOUT};
+use super::behind_relays::{limited, Search, SEARCHES, TIMEOUT};
 use super::*;
-use common::in_process_node::serve_in_process;
+use common::in_process_node::{each_by_its_own_clock, serve_in_process};
 use pipestream_search::relay::RelayService;
 use tonic::Code;
 
