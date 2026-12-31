@@ -1,4 +1,6 @@
 use super::*;
+use crate::source_authority::{AdmissionLease, LeaseClock, SourceAdmission};
+use std::time::Duration;
 
 #[test]
 fn activation_exit_worker() {
@@ -125,6 +127,29 @@ fn abrupt_activation_exit_recovers_format_nine_or_the_activated_source() {
     }
 }
 
+/// Accepts `request`, and calls `meanwhile` while the write stands just before its commit.
+fn accept_while(
+    active: &ActiveManagedCatalog,
+    admission: &SourceAdmission<'_>,
+    request: &AcceptDocumentRequest,
+    meanwhile: impl FnOnce(),
+) -> Result<Acceptance, tonic::Status> {
+    let gate = active.arm_precommit_gate();
+    std::thread::scope(|scope| {
+        let write = scope.spawn(|| active.accept(admission, request));
+        let reached = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert!(
+            reached.block_on(gate.reached()),
+            "the write ended before its commit"
+        );
+        meanwhile();
+        gate.release();
+        write.join().unwrap()
+    })
+}
+
 /// A write admitted under a lease and paused inside its source transaction
 /// past the lease is refused at its final check, before the commit: no
 /// durable change and no retry record.
@@ -145,15 +170,13 @@ fn a_write_paused_before_commit_past_its_lease_leaves_no_durable_change() {
         let admission = fixture.authority.admission("alice").unwrap();
         managed.activate(&admission).unwrap()
     };
-    let lease = crate::source_authority::AdmissionLease::anchored(
-        std::time::Instant::now(),
-        std::time::SystemTime::now(),
-        std::time::Duration::from_millis(40),
-    );
+    let ttl = Duration::from_millis(40);
+    let clock = Arc::new(LeaseClock::frozen());
+    let lease = AdmissionLease::on_clock(Arc::clone(&clock), ttl);
     let admission = fixture.authority.leased_admission("alice", lease).unwrap();
-    // Entry admits; the write then waits past the lease before its commit.
-    active.arm_precommit_pause(std::time::Duration::from_millis(80));
-    let error = active.accept(&admission, &second_write()).unwrap_err();
+    // Entry admits; the lease ends while the write waits before its commit.
+    let late = accept_while(&active, &admission, &second_write(), || clock.advance(ttl));
+    let error = late.unwrap_err();
     assert_eq!(error.code(), Code::FailedPrecondition, "{error}");
     assert!(error.message().contains("lease expired"), "{error}");
     drop(admission);
@@ -168,19 +191,14 @@ fn a_write_paused_before_commit_past_its_lease_leaves_no_durable_change() {
     assert_eq!(receipt.accepted_sequence, 2);
     // A pause that ends within the lease commits; the final check is where
     // the interval is measured.
-    let lease = crate::source_authority::AdmissionLease::anchored(
-        std::time::Instant::now(),
-        std::time::SystemTime::now(),
-        std::time::Duration::from_millis(500),
-    );
+    let lease = AdmissionLease::on_clock(Arc::clone(&clock), ttl);
     let leased = fixture.authority.leased_admission("alice", lease).unwrap();
-    active.arm_precommit_pause(std::time::Duration::from_millis(20));
+    let almost = ttl - Duration::from_millis(1);
     let mut third = second_write();
     third.document_key = b"document-three".to_vec();
     third.operation_id = b"accept-three".to_vec();
     assert_eq!(
-        active
-            .accept(&leased, &third)
+        accept_while(&active, &leased, &third, || clock.advance(almost))
             .unwrap()
             .into_receipt()
             .accepted_sequence,

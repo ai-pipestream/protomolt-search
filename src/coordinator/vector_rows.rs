@@ -274,13 +274,18 @@ impl CoordinatorServiceImpl {
         probe: &ShardVectorRowProbe,
         waited: std::time::Duration,
     ) -> Result<(), Status> {
+        let mut failed = None;
         for (addr, error) in &probe.silent {
             let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {
                 continue;
             };
+            // Each is noted, or a complete answer would wait once for every one of them.
             if !self.lose_shard(shard, crate::pb::QueryStage::Dense, error, waited) {
-                return Err(error.clone());
+                failed.get_or_insert(error);
             }
+        }
+        if let Some(error) = failed {
+            return Err(error.clone());
         }
         for (addr, backend) in &probe.short {
             let Some(shard) = self.node_addrs.iter().position(|node| node == addr) else {

@@ -282,3 +282,19 @@ async fn a_primary_that_failed_in_the_race_is_not_asked_again() {
     assert_eq!(status, QueryStatus::Warn as i32);
     assert_eq!(covered, coverage(2, 1, 1), "shard 1 missing");
 }
+
+/// The hedge's replica answers first and then stops in the middle of its rows. It is the
+/// replica that failed, so the search starts over on the primary, which was only slow.
+#[tokio::test(start_paused = true)]
+async fn a_replica_that_won_the_race_and_stops_sends_the_search_to_the_primary() {
+    let fleet = FaultyFleet::start().await;
+    let whole = streamed(&hedged(&fleet, None), &fleet, 1_000).await;
+    let coordinator = hedged(&fleet, Some(HEDGE));
+    let slow = Duration::from_millis(300);
+    fleet.faults.slow_start("StreamSearch", slow);
+    fleet.steady_calls.stall_after_rows();
+    let (_, rows, coverage, reasons) = streamed(&coordinator, &fleet, 1_000).await;
+    assert_eq!(rows, whole.1);
+    assert_eq!(coverage, whole.2);
+    assert!(!reasons.is_empty(), "the answer tells that it started over");
+}

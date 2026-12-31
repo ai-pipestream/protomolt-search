@@ -1,7 +1,8 @@
 //! Fresh physical read versions and their admission around one query.
 
 use super::*;
-use crate::coordinator::shard_asks::{by_deadline, FailedCopy};
+use crate::coordinator::request_scope::awaited_until;
+use crate::coordinator::shard_asks::FailedCopy;
 use crate::pb::QueryStage;
 use crate::query_status::{both_failed, may_degrade, replica_may_answer, shard_reason};
 use crate::stats_identity::stale_stats_epoch_status;
@@ -94,13 +95,13 @@ async fn read_version_hedged(
 }
 
 /// What the shards told of the versions they are at.
-struct VersionsRead {
+pub(super) struct VersionsRead {
     /// The copy that answered for each shard, and its version.
-    versions: Vec<(String, StatsClaim)>,
+    pub(super) versions: Vec<(String, StatsClaim)>,
     /// The shards taken at a remembered version, because they said nothing.
-    unheard: Vec<bool>,
+    pub(super) unheard: Vec<bool>,
     /// What each shard found for the prefixes asked with its version.
-    prefixes: Vec<Option<Vec<crate::pb::TermPrefixMatches>>>,
+    pub(super) prefixes: Vec<Option<Vec<crate::pb::TermPrefixMatches>>>,
 }
 
 type VersionTask = (usize, Duration, Result<HedgedRead, Status>);
@@ -143,13 +144,19 @@ impl CoordinatorServiceImpl {
                 pinning && claim.is_none() && self.may_read_partly(shard);
             let hedge_delay = self.knobs.hedge_delay();
             let started = std::time::Instant::now();
+            // One that the search has a version of is not needed.
+            let scope = self.request_scope.clone().filter(|_| claim.is_none());
+            let address = node.clone();
             let read = async move {
                 // The shard's two copies have this one clock.
-                let failed = FailedCopy::until(Some(deadline));
-                let pair = (shard, &failed);
+                let failed = Arc::new(FailedCopy::until(Some(deadline)));
+                let pair = (shard, &*failed);
                 let attempt = read_version_hedged(pair, primary, replica, request, hedge_delay);
-                let late = || failed.timed_out(shard as u32, version_read_timed_out());
-                by_deadline(deadline, attempt, late).await
+                let clock = Arc::clone(&failed);
+                let late = move || clock.timed_out(shard as u32, version_read_timed_out());
+                let awaited =
+                    scope.map(|scope| scope.awaits((shard, &address), deadline, late.clone()));
+                awaited_until((deadline, awaited), attempt, late).await
             };
             let Some(claim) = claim else {
                 tasks.spawn(async move {
@@ -391,22 +398,6 @@ impl CoordinatorServiceImpl {
         let remembered = self.remembered_versions(ruled_out.as_deref());
         let read = self.read_versions_or(true, &remembered).await?;
         Ok(self.pinned_at(read))
-    }
-
-    fn pinned_at(&self, read: VersionsRead) -> (Self, Vec<(String, StatsClaim)>) {
-        let mut reads = read.versions;
-        let mut pinned = self.clone();
-        let silent = reads.iter_mut().zip(read.unheard).enumerate();
-        let kept = silent.map(|(shard, ((_, claim), unheard))| {
-            unheard.then(|| self.remembered_counts(shard, claim))
-        });
-        pinned.unheard = Some(Arc::new(kept.collect()));
-        pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
-        pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
-        pinned.replica_addrs.clear();
-        pinned.query_read_versions =
-            Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
-        (pinned, reads)
     }
 
     /// This request with every shard read at the rows its claim in `claims`

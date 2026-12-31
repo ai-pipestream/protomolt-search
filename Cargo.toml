@@ -13,12 +13,12 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", default-features = false }
-turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9", default-features = false }
+turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9" }
 # Names the device of an in-process session. In the tree through turbo-client.
-turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", optional = true }
-turbo-query = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
+turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9", optional = true }
+turbo-query = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9" }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.
@@ -194,12 +194,12 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", default-features = false }
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9", default-features = false }
 # tests/panic_policy_contained.rs gives the one-pass query analyzer a
 # gazetteer that panics on one name, the only seam where a test's own code
 # runs inside a real query annotator. Already in the tree through
 # turbo-client; TEST-ONLY.
-turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
+turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "7cf6adaf3f6460867414fdcbc0fddec8cffae6e9" }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.

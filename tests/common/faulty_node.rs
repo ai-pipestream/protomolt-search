@@ -293,13 +293,13 @@ impl Faults {
         self.plan().by_rpc.insert(rpc, Fault::FailAtEnd(code));
     }
 
-    /// Pass every `StreamSearch` call to the node and send nothing after the
-    /// first batch of rows it answers, until [`Faults::heal`]: a node that
-    /// stops in the middle of its scan with the call still open.
+    /// Pass every vector scan to the node and send nothing after its first batch of rows,
+    /// or before its one list, until [`Faults::heal`]: a node that stops in the middle of
+    /// its scan with the call still open.
     pub fn stall_after_rows(&self) {
-        self.plan()
-            .by_rpc
-            .insert("StreamSearch", Fault::StallAfterRows);
+        for rpc in ["StreamSearch", "SearchShard"] {
+            self.plan().by_rpc.insert(rpc, Fault::StallAfterRows);
+        }
     }
 
     /// Pass every `StreamSearch` call to the node and fail it with `code`
@@ -526,7 +526,7 @@ where
             }
             Some(Fault::StallAfterRows) => {
                 let answer = self.clone().pass(request);
-                Box::pin(async move { Ok(stalled_after_rows(answer.await?)) })
+                Box::pin(async move { Ok(stalled_after_rows(&rpc, answer.await?)) })
             }
             Some(Fault::FailAfterRows(code)) => {
                 let answer = self.clone().pass(request);
