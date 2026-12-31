@@ -226,7 +226,9 @@ async fn reads(node: &Arc<NodeServiceImpl>, named: &TermStatsResponse) -> Result
 }
 
 async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
+    let mut link = NodeLink::local(node.clone());
     let row = AddDocumentsRequest {
+        open_from: link.health_now().await.waits_for_vector,
         text: text.into(),
         analysis: Some(body_spec()),
         integers: vec![IntegerValue {
@@ -235,7 +237,6 @@ async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
         }],
         ..Default::default()
     };
-    let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter([row])).await.unwrap();
 }
 

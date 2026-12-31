@@ -45,7 +45,8 @@ use common::faulty_node::{serve_faulty_in_process, Faults};
 use pipestream_search::analyzer::{body_spec, NATIVE_ANALYSIS_BACKEND};
 use pipestream_search::coordinator::CoordinatorServiceImpl;
 use pipestream_search::harness::{
-    embedded_backend_request, fit_calibration, stated_embedding, unit_vectors, TEST_MODEL,
+    embedded_backend_request, fit_calibration, stated_embedding, unit_vectors, StatesHealth,
+    TEST_MODEL,
 };
 use pipestream_search::link::NodeLink;
 use pipestream_search::node::{NodeConfig, NodeServiceImpl};
@@ -103,8 +104,11 @@ async fn add(node: &Arc<NodeServiceImpl>, vectors: Vec<f32>, key: u64) {
 }
 
 async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>, key: u64) {
+    let mut link = NodeLink::local(node.clone());
+    let open_from = link.health_now().await.waits_for_vector;
     let rows: Vec<_> = rows
         .map(|row| AddDocumentsRequest {
+            open_from: open_from.clone(),
             text: format!("row {row}"),
             analysis: Some(body_spec()),
             facets: vec![FacetValue {
@@ -122,7 +126,6 @@ async fn add_documents(node: &Arc<NodeServiceImpl>, rows: std::ops::Range<usize>
             ..Default::default()
         })
         .collect();
-    let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter(rows)).await.unwrap();
 }
 

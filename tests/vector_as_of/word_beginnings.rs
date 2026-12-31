@@ -97,12 +97,13 @@ async fn a_word_added_beside_a_search_for_beginnings_is_in_all_of_it_or_none() {
 }
 
 pub(super) async fn document(node: &Arc<NodeServiceImpl>, text: &str) {
+    let mut link = NodeLink::local(node.clone());
     let row = AddDocumentsRequest {
+        open_from: link.health_now().await.waits_for_vector,
         text: text.into(),
         analysis: Some(body_spec()),
         ..Default::default()
     };
-    let mut link = NodeLink::local(node.clone());
     link.add_documents(tokio_stream::iter([row])).await.unwrap();
 }
 

@@ -229,11 +229,11 @@ async fn a_copy_gives_up_a_read_that_a_stuck_primary_does_not_answer() {
         .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 1_000))
         .await;
     c.copies(&b, 1).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 5).await;
+    flush(&c.addrs_a[0]).await;
     c.stop_server(0).await;
     let stuck = ("/Health", Duration::from_secs(60));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], stuck).await;
-    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 5).await;
-    flush(&c.addrs_a[0]).await;
     let began = Instant::now();
     let error = b.run_once().await.unwrap_err();
     assert!(error.contains("no answer within 1000 ms"), "{error}");
