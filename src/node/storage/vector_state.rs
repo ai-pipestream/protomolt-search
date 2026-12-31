@@ -1,7 +1,6 @@
 //! How a shard's vectors are stored, on disk: the empty image at the index
 //! path while no sealed segment has a vector, and the manifest of the log.
 
-use super::wal::retire_log;
 use crate::node::*;
 
 #[cfg(test)]
@@ -112,24 +111,4 @@ pub(super) fn complete_log(wal: &mut WalWriter, index: Option<&VectorIndex>) -> 
             Err(format!("write {}: {e}", manifest.display()))
         }
     }
-}
-
-/// Have the log say how vectors of `dim` under `config` are stored, before
-/// the first of them is logged. A log that cannot say it is retired like
-/// one that cannot be appended to: no replay could build its vectors.
-pub(in crate::node) fn settle_log_or_degrade(
-    wal_slot: &mut Option<WalWriter>,
-    dim: usize,
-    config: &VectorBackendConfig,
-) {
-    let Some(wal) = wal_slot.as_mut() else { return };
-    let failed = match wal.settle_vector_state(dim as u32, config) {
-        // Vectors stand under a state of the same dimension: a replay
-        // builds these beside them from their values, under that state.
-        Ok(settled) if settled || wal.manifest().dim == dim as u32 => return,
-        Ok(_) => format!("it holds vectors of dimension {}", wal.manifest().dim),
-        Err(e) => e.to_string(),
-    };
-    let what = format!("saying how vectors of dimension {dim} are stored in");
-    retire_log(wal_slot, &what, &failed);
 }

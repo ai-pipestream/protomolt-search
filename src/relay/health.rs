@@ -117,6 +117,9 @@ pub fn merge_health(
         exact_vectors_mmap: true,
         ..Default::default()
     };
+    merged.log_trouble = order
+        .iter()
+        .find_map(|&child| reports[child].log_trouble.clone());
     for (shard, report) in reports.iter().enumerate() {
         same_score_space(&merged, report, shard, order[0])?;
         if report.dim != 0 && merged.dim != 0 && report.dim != merged.dim {

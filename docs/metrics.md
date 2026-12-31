@@ -279,6 +279,12 @@ Labeled by `slot_offset` (the shard's name in the global id space):
     turbovec_shard_documents{slot_offset="..."}
     turbovec_shard_stats_epoch{slot_offset="..."}
     turbovec_shard_held_up_seconds{slot_offset="..."}
+    turbovec_shard_cannot_log_seconds{slot_offset="..."}
+
+`turbovec_shard_cannot_log_seconds` is 0 while the shard takes writes. Otherwise it is the seconds
+since its log stopped taking records, because of a full disk for example;
+`HealthResponse.log_trouble` has the cause. Every write is refused until it is
+0 again, so alert on it.
 
 A process serving several shards (one `[[shards]]` entry each) exports
 one labeled sample per shard on one page.

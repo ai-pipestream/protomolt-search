@@ -186,6 +186,14 @@ fn tail_is_clear(guard: &ShardState) -> bool {
             .is_some_and(|provider| !provider.tail().is_empty() || provider.frozen().is_some())
 }
 
+/// Where a flush began: what it acknowledges.
+struct Began {
+    /// The log's generation, its watermark, and the rows that the shard had.
+    generation: Option<u64>,
+    acknowledged: u64,
+    rows: u64,
+}
+
 impl NodeServiceImpl {
     /// The `Flush` call: persist the index to its configured path, if any.
     /// Its caller says that every row is as it is meant to be, so documents
@@ -217,16 +225,20 @@ impl NodeServiceImpl {
         let Some(config_path) = self.config.index_path.clone() else {
             return self.flush_unpersisted();
         };
-        let (generation, acknowledged) = self.sync_wal_before_images()?;
+        let Began {
+            generation,
+            acknowledged,
+            rows,
+        } = self.sync_wal_before_images()?;
         #[cfg(test)]
         segment_staging_hook::run_in_call(Point::FlushSynced, self, &config_path)?;
         // The seal writes its segment with the lock free (see `seal_tail_with`);
         // the sidecar writes below hold it.
         let mut sealed = self.seal_tail_with(mode)?;
         // A part a failed seal left frozen went first, under a marker older
-        // than this flush; the rows behind it seal now, so no delete this
-        // flush acknowledges stays past the durable point.
-        if sealed && self.strands_a_tombstone_through(acknowledged) {
+        // than this flush; the rows behind it seal now, so that no row and no
+        // delete this flush acknowledges stays past the durable point.
+        if sealed && self.misses(rows, acknowledged) {
             sealed |= self.seal_tail_with(mode)?;
         }
         #[cfg(test)]
@@ -291,24 +303,34 @@ impl NodeServiceImpl {
     /// written, so a crash between the two leaves the log a superset
     /// of the on-disk indexes — never the reverse. An index image
     /// whose records the log lost would silently drop those records
-    /// from every future replay (reshard, recovery). Returns the log's
-    /// generation and its watermark: what this flush acknowledges.
-    fn sync_wal_before_images(&self) -> Result<(Option<u64>, u64), Status> {
+    /// from every future replay (reshard, recovery).
+    fn sync_wal_before_images(&self) -> Result<Began, Status> {
         let mut guard = write_shard(&self.state);
         guard.check_catalog_publication()?;
         // A shard built with `NodeServiceImpl::new` has no catalog until its
         // first document; a flush opens it so vectors seal into segments.
         self.ensure_bm25_builder(&mut guard)?;
+        let rows = physical_rows(&guard);
         let Some(wal) = guard.wal.as_mut() else {
-            return Ok((None, 0));
+            return Ok(Began {
+                generation: None,
+                acknowledged: 0,
+                rows,
+            });
         };
-        wal.flush()
-            .map_err(|e| Status::internal(format!("wal fsync {}: {e}", wal.dir().display())))?;
-        Ok((Some(wal.generation()), wal.high_watermark()))
+        super::seal_fence::sync_log(wal)?;
+        Ok(Began {
+            generation: Some(wal.generation()),
+            acknowledged: wal.high_watermark(),
+            rows,
+        })
     }
 
-    fn strands_a_tombstone_through(&self, clock: u64) -> bool {
-        super::seal_fence::strands_a_tombstone_through(&read_shard(&self.state), clock)
+    /// Whether the catalog lacks one of the first `rows` rows, or a delete logged up to
+    /// `clock` is not durable.
+    fn misses(&self, rows: u64, clock: u64) -> bool {
+        let guard = read_shard(&self.state);
+        sealed_rows(&guard) < rows || super::seal_fence::strands_a_tombstone_through(&guard, clock)
     }
 
     /// Complete a pending compaction cutover and record whether the files

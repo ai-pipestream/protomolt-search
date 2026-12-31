@@ -4,6 +4,8 @@ use super::wal_clock::delete_row;
 use super::wal_fence::next_segment_dir;
 use super::*;
 use crate::compaction::segment_staging_hook::{self, Point};
+use crate::node::LostRows;
+use crate::wal::faults::{self, Step};
 
 /// Start the shard again and wait for the rows of its log.
 async fn started_again(config: &NodeConfig, node: NodeServiceImpl) -> NodeServiceImpl {
@@ -75,6 +77,74 @@ async fn no_write_gets_in_behind_the_last_flush() {
     assert!(node.mutation_gate.try_read().is_err());
     drop(last);
     assert!(node.mutation_gate.try_read().is_ok());
+    drop(node);
+    remove_shard(&config);
+}
+
+/// What a stop has kept in the log stands until the rows are sealed. A later stop that can't
+/// write loses only the rows behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_stop_names_only_the_rows_that_no_log_holds() {
+    let (config, node) = wal_shard_at("stop-twice", 100);
+    flush_rows(&node, "sealed", 1);
+    append_row(&node, "waits".into(), None).unwrap();
+    assert_eq!(node.rows_a_stop_loses(), lost(1, 101));
+    let last = node.flush_before_exit().await;
+    assert_eq!((last.unsealed, last.kept), (1, Ok(())));
+    assert_eq!(last.lost, LostRows::default());
+    drop(node);
+
+    let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+    assert_eq!(node.rows_a_stop_loses().rows, 0, "on their way back");
+    node.rows_restored().await.unwrap();
+    assert_eq!(node.rows_a_stop_loses().rows, 0, "back");
+    append_row(&node, "new".into(), None).unwrap();
+    append_row(&node, "last".into(), None).unwrap();
+    assert_eq!(node.rows_a_stop_loses(), lost(2, 102));
+    faults::fail(shard_dir(&config), Step::Sync, 0, usize::MAX);
+    let last = node.flush_before_exit().await;
+    faults::clear(shard_dir(&config));
+    last.kept.unwrap_err();
+    assert_eq!((last.unsealed, last.lost), (3, lost(2, 102)));
+
+    let node = started_again(&config, node).await;
+    assert_eq!(physical_rows(&read_shard(&node.state)), 2);
+    assert_eq!(node.rows_a_stop_loses().rows, 0);
+    drop(node);
+    remove_shard(&config);
+}
+
+fn lost(rows: u64, first_id: u64) -> LostRows {
+    LostRows {
+        rows,
+        first_id,
+        is_sure: true,
+    }
+}
+
+/// Nobody knows what the next start reads in a log whose records are gone, also of the rows
+/// that an earlier stop has kept there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_with_a_damaged_log_says_that_it_is_not_sure() {
+    let (config, node) = wal_shard("stop-not-sure");
+    flush_rows(&node, "sealed", 1);
+    append_row(&node, "waits".into(), None).unwrap();
+    drop(node.flush_before_exit().await);
+    let node = started_again(&config, node).await;
+    append_row(&node, "new".into(), None).unwrap();
+    let log_lacks = |guard: &ShardState| guard.wal.as_ref().unwrap().lacks_a_row("a test");
+    log_lacks(&read_shard(&node.state));
+    let last = node.flush_before_exit().await;
+    last.kept.unwrap_err();
+    let up_to = LostRows {
+        is_sure: false,
+        ..lost(2, 1)
+    };
+    assert_eq!(last.lost, up_to);
+    assert_eq!(up_to.to_string(), "up to 2 rows, from id 1 on");
+    assert!(up_to.advice().contains("look there before"));
+    assert_eq!(lost(2, 1).to_string(), "2 rows, from id 1 on");
+    assert!(lost(2, 1).advice().starts_with("Send them again"));
     drop(node);
     remove_shard(&config);
 }

@@ -46,6 +46,28 @@ impl NodeServiceImpl {
         stored.checked_sub(rows).ok_or_else(another_stream)
     }
 
+    /// Store `batch` of a stream once there is room for it, as its first one or not. Returns
+    /// how many rows it has added and the id of the first.
+    async fn store_streamed_batch(
+        &self,
+        batch: AddVectorsRequest,
+        key: Option<Vec<u8>>,
+        begins: bool,
+    ) -> Result<(u64, u64), Status> {
+        let service = self.clone();
+        let _in_flight = self.vector_room(&batch).await?;
+        let mutation = self.mutation_gate.clone().read_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _mutation = mutation;
+            let applied = service.apply_streamed_batch(batch, key, begins)?;
+            let memory = &service.config.write_memory;
+            memory.vectors_landed(&service.sealer);
+            Ok(applied)
+        })
+        .await
+        .map_err(|e| Status::internal(format!("add task failed: {e}")))?
+    }
+
     /// Wait for room for `batch` and count it until the returned value
     /// drops. Vectors for documents the tail already holds always get in:
     /// until they arrive those documents cannot be written out.
@@ -138,6 +160,7 @@ impl NodeServiceImpl {
             live_docs: physical_docs - deleted_docs,
             deleted_docs,
             live_revision: guard.live_docs.revision(),
+            log_trouble: wal.and_then(WalWriter::cannot_log).map(Into::into),
             wal_generation: wal.map_or(0, |wal| wal.generation()),
             wal_high_watermark: wal.map_or(0, |wal| wal.high_watermark()),
             wal_clocked: wal.is_some(),
@@ -268,47 +291,45 @@ impl NodeServiceImpl {
             let mut added = 0u64;
             let mut first_id = 0u64;
             let follows_a_log = matches!(self.stream_brings, Brings::Replay(_));
-            while let Some(mut batch) = inbound.message().await? {
-                let key = keys.next_row("vector")?;
-                if stored > 0 {
-                    // The rest of the vectors belongs as far behind the row that the first
-                    // one names.
-                    let named = batch.first_row.take().map(|row| RowRef {
-                        id: row.id + already_stored,
-                        ..row
-                    });
-                    behind_stored = behind_stored.or(named);
-                    stored = self.after_stored_batch(stored, &batch)?;
-                    continue;
+            let written: Result<(), Status> = async {
+                while let Some(mut batch) = inbound.message().await? {
+                    let key = keys.next_row("vector")?;
+                    if stored > 0 {
+                        // The rest of the vectors belongs as far behind the row that the first
+                        // one names.
+                        let named = batch.first_row.take().map(|row| RowRef {
+                            id: row.id + already_stored,
+                            ..row
+                        });
+                        behind_stored = behind_stored.or(named);
+                        stored = self.after_stored_batch(stored, &batch)?;
+                        continue;
+                    }
+                    if !batch.vectors.is_empty() {
+                        read_shard(&self.state).check_write_model(&batch.embedding_model)?;
+                    }
+                    batch.embedding_model.clear();
+                    // Nobody else adds rows while this stream has the shard, so its
+                    // first vector says where all of them belong.
+                    let begins = added == 0 && !batch.vectors.is_empty() && !follows_a_log;
+                    if begins && already_stored > 0 {
+                        batch.first_row = behind_stored.take();
+                    }
+                    let (batch_added, batch_first_id) =
+                        self.store_streamed_batch(batch, key, begins).await?;
+                    if added == 0 && batch_added > 0 {
+                        first_id = batch_first_id;
+                    }
+                    added += batch_added;
+                    self.seal_if_due().await?;
                 }
-                if !batch.vectors.is_empty() {
-                    read_shard(&self.state).check_write_model(&batch.embedding_model)?;
-                }
-                batch.embedding_model.clear();
-                let service = self.clone();
-                // Nobody else adds rows while this stream has the shard, so its
-                // first vector says where all of them belong.
-                let begins = added == 0 && !batch.vectors.is_empty() && !follows_a_log;
-                if begins && already_stored > 0 {
-                    batch.first_row = behind_stored.take();
-                }
-                let _in_flight = self.vector_room(&batch).await?;
-                let mutation = self.mutation_gate.clone().read_owned().await;
-                let (batch_added, batch_first_id) = tokio::task::spawn_blocking(move || {
-                    let _mutation = mutation;
-                    let applied = service.apply_streamed_batch(batch, key, begins)?;
-                    let memory = &service.config.write_memory;
-                    memory.vectors_landed(&service.sealer);
-                    Ok::<_, Status>(applied)
-                })
-                .await
-                .map_err(|e| Status::internal(format!("add task failed: {e}")))??;
-                if added == 0 && batch_added > 0 {
-                    first_id = batch_first_id;
-                }
-                added += batch_added;
-                self.seal_if_due().await?;
+                Ok(())
             }
+            .await;
+            written.map_err(|error| match follows_a_log {
+                true => error,
+                false => stored_a_part(error, already_stored, added, first_id),
+            })?;
             keys.finish("vector")?;
             if stored > 0 {
                 return Err(another_stream());

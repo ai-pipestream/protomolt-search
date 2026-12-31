@@ -217,6 +217,7 @@ async fn revocation_while_collecting_metrics_suppresses_the_snapshot() {
             documents: 42,
             stats_epoch: 3,
             held_up_seconds: 0,
+            cannot_log_seconds: 0,
         }
     })]);
     let error = service

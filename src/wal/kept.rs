@@ -24,7 +24,7 @@ use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
 
 /// The last record that a stop kept.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Note {
     clock: u64,
@@ -55,13 +55,35 @@ fn read_note(gen_dir: &Path) -> io::Result<Option<Note>> {
     }
 }
 
+/// What a note takes on the disk at most.
+const NOTE_ROOM: usize = 4 << 10;
+
+fn next_note_path(gen_dir: &Path) -> PathBuf {
+    note_path(gen_dir).with_extension("toml.room")
+}
+
+/// Take the room of a note now: a shard on a full disk can be stopped as well, and its rows
+/// are gone without the note. Without room now, the stop has to find some.
+pub(super) fn reserve_note(gen_dir: &Path) {
+    let next = next_note_path(gen_dir);
+    if std::fs::write(&next, [b'\n'; NOTE_ROOM]).is_err() {
+        let _ = std::fs::remove_file(&next);
+    }
+}
+
 /// Durable when this returns, and never half of a note.
 fn write_note(gen_dir: &Path, note: &Note) -> io::Result<()> {
     let path = note_path(gen_dir);
-    let next = path.with_extension("toml.tmp");
+    let next = next_note_path(gen_dir);
     let text = toml::to_string(note).map_err(io::Error::other)?;
-    let mut file = std::fs::File::create(&next)?;
+    // Over the bytes that are there, which need no new room.
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&next)?;
     file.write_all(text.as_bytes())?;
+    file.set_len(text.len() as u64)?;
     file.sync_all()?;
     std::fs::rename(&next, &path)?;
     crate::postings::fsync_parent(&path)
@@ -217,6 +239,16 @@ impl KeptRows {
     }
 }
 
+/// How far the note of a stop goes that stands beside a log. The next start brings the rows
+/// back that it covers, also those that the shard has applied again since.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Noted {
+    /// The rows of the shard up to the last one that it covers.
+    rows: u64,
+    /// A later note may be there too: the folder's sync failed behind it.
+    maybe_more: bool,
+}
+
 /// The kept records in the order they were logged.
 pub(crate) struct KeptRecords {
     merge: Merge,
@@ -247,17 +279,39 @@ impl WalWriter {
         self.kept.is_some()
     }
 
-    /// Keep every record of this log over the end of the process.
-    pub(crate) fn keep_for_the_next_start(&mut self) -> io::Result<()> {
+    /// Keep every record of this log over the end of the process. The shard has `rows` rows.
+    pub(crate) fn keep_for_the_next_start(&mut self, rows: u64) -> io::Result<()> {
         if self.leave_rows_for_the_next_start() {
             return Ok(());
         }
         self.flush()?;
+        self.check_takes_records()?;
         let note = Note {
             clock: self.high_watermark(),
             crc32: self.last_crc,
         };
-        write_note(&self.dir, &note)
+        if let Err(error) = write_note(&self.dir, &note) {
+            self.trouble.began(&self.dir, "leave a note in", &error);
+            let stands = read_note(&self.dir);
+            self.noted.maybe_more = !stands.is_ok_and(|it| it.is_none_or(|it| it != note));
+            return Err(error);
+        }
+        self.noted = Noted {
+            rows,
+            maybe_more: false,
+        };
+        Ok(())
+    }
+
+    /// Up to which of its rows the shard has them in the note that stands, whatever it seals.
+    pub(crate) fn noted_rows(&self) -> u64 {
+        self.noted.rows
+    }
+
+    /// Whether the next start can say what of this log it has: not if records of it are gone,
+    /// and not if a note may stand or not.
+    pub(crate) fn is_sure_of_its_rows(&self) -> bool {
+        !self.noted.maybe_more && !self.cannot_log().is_some_and(|it| it.is_lost)
     }
 
     /// The rows of the last stop that the shard has not applied again yet.
@@ -277,6 +331,7 @@ impl WalWriter {
     pub(super) fn hold_kept(&mut self, kept: Option<KeptRows>) {
         if let Some(kept) = &kept {
             self.last_crc = kept.crc32;
+            self.noted.rows = kept.sealed_rows + kept.rows();
         }
         self.kept = kept;
     }
