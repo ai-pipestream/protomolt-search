@@ -18,9 +18,10 @@ pub(super) fn scan_vector_leg(
 ) -> Result<(Vec<crate::chunked::ChunkHit>, crate::chunked::ScanStats), Status> {
     let scan = |query| {
         let (external, publish) = (&mut |_| None, &mut |_, _| false);
-        crate::chunked::chunked_topk_batch(index, &[query], chunk_blocks, external, publish)
-            .pop()
-            .expect("one query in, one result out")
+        let mut answers =
+            crate::chunked::chunked_topk_batch(index, &[query], chunk_blocks, external, publish);
+        let answer = answers.pop().expect("one query in, one result out");
+        (answer.hits, answer.stats)
     };
     let exact = index
         .descriptor()
@@ -232,6 +233,7 @@ mod tests {
                 patience: None,
                 floor_prune: None,
                 prune_floor: None,
+                opportunistic_hops: None,
             };
             scan_vector_leg(&index, query, max_ties, chunk_blocks)
                 .map(|(hits, _)| hits.iter().map(|hit| hit.slot).collect::<Vec<_>>())
