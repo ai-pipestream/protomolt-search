@@ -228,3 +228,77 @@ async fn lost_after_each_call(search: Search, stream: bool) {
         }
     }
 }
+
+/// A shard below a relay fails one call, and the relay's copy has them all. An answer that
+/// says every shard is complete has the scores that every shard gives.
+#[test]
+fn an_answer_that_calls_every_shard_complete_has_the_scores_of_them_all() {
+    let searches = || SEARCHES.into_iter();
+    let cells = [false, true].map(|stream| searches().map(move |search| (search, stream)));
+    let cells: Vec<_> = cells.into_iter().flatten().collect();
+    each_by_its_own_clock(&cells, |(search, stream)| one_call_fails(search, stream));
+}
+
+async fn one_call_fails(search: Search, stream: bool) {
+    let fleet = FaultyFleet::start().await;
+    // A row of the shard in trouble is the nearest.
+    let vector = &fleet_corpus()[5 * DIM..6 * DIM];
+    let whole = over_relays_in_a_row(&fleet, 1, stream);
+    let whole = search.ask(&whole, vector, true).await.unwrap();
+    let mut wrong = Vec::new();
+    for relays in [1, 2] {
+        for calls in 0.. {
+            let over = over_relays_in_a_row(&fleet, relays, stream);
+            let silence = async { tokio::time::sleep(3 * TIMEOUT).await };
+            fleet.faults.change_after_any(calls, silence);
+            let answer = search.ask(&over, vector, true).await;
+            let was_silent = fleet.faults.changed();
+            fleet.faults.heal();
+            let answer = answer.unwrap();
+            if answer.shards == (2, 0) && answer.rows != whole.rows {
+                wrong.push(format!(
+                    "{relays} relays, after {calls} calls: {:?}",
+                    answer.rows
+                ));
+            }
+            if !was_silent {
+                break;
+            }
+        }
+    }
+    let case = format!("{search:?}, stream {stream}");
+    assert!(wrong.is_empty(), "{case}, not {:?}: {wrong:#?}", whole.rows);
+}
+
+/// A coordinator over `relays` relays, one above the other, whose lowest has both shards. A
+/// copy of them stands beside, with the steady address of the second shard.
+fn over_relays_in_a_row(
+    fleet: &FaultyFleet,
+    relays: usize,
+    stream: bool,
+) -> CoordinatorServiceImpl {
+    let streamed = |over: CoordinatorServiceImpl| {
+        limited(over)
+            .with_stream_search(stream)
+            .with_bm25_stream(stream)
+    };
+    let links = [("one", &fleet.primary), ("other", &fleet.steady)].map(|(name, second)| {
+        let mut below = streamed(fleet.coordinator_of(&[&fleet.shard_0, second]));
+        for level in 0.. {
+            let relay = RelayService::new(std::sync::Arc::new(below));
+            let relay = relay.into_server(pipestream_search::MAX_MESSAGE_BYTES);
+            let link = serve_in_process(relay).0;
+            let address = format!("in-process://{name}-{level}");
+            if level + 1 == relays {
+                return (address, link);
+            }
+            below = streamed(fleet.coordinator_of(&[&address])).with_link(&address, link);
+        }
+        unreachable!("the last level returns")
+    });
+    let [(one, to_one), (other, to_other)] = links;
+    streamed(fleet.coordinator_of(&[&one]))
+        .with_link(&one, to_one)
+        .with_link(&other, to_other)
+        .with_replicas(vec![Some(other)])
+}

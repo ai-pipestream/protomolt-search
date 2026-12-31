@@ -352,3 +352,48 @@ async fn a_rescore_through_a_relay_routes_each_id_to_its_child() {
         .into_inner();
     assert!(foreign.hits.is_empty());
 }
+
+/// A relay scores for a caller that leaves one of its shards out and takes no partial
+/// answer. It says how many shards are missing, also one relay further up: the caller may
+/// hold rows of that shard, which get no score.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rescore_that_leaves_a_child_out_counts_it_as_missing() {
+    let leaves = lexical_leaves(&[true; LEX_LEAVES]).await;
+    let l = &leaves.addrs;
+    let below = relay_over(&[&l[0], &l[1]]).await;
+    let above = relay_over(&[&below]).await;
+    for relay in [below, above] {
+        let mut relay = NodeServiceClient::connect(relay).await.unwrap();
+        for left_out in [vec![], vec![l[1].clone()]] {
+            let missing = left_out.len() as u32;
+            let request = TermStatsRequest {
+                terms: vec!["court".into()],
+                left_out: left_out.clone(),
+                ..Default::default()
+            };
+            let stats = relay.term_stats(request).await.unwrap().into_inner();
+            let request = pipestream_search::pb::Bm25RescoreRequest {
+                terms: vec!["court".into()],
+                global_doc_count: stats.doc_count,
+                global_total_doc_length: stats.total_doc_length,
+                global_doc_frequencies: stats.doc_frequencies,
+                candidate_ids: vec![0, LEX_ROWS as u64],
+                k1: 1.2,
+                b: 0.75,
+                expected_stats_epoch: stats.stats_epoch,
+                expected_stats_incarnation: stats.stats_incarnation,
+                left_out,
+                ..Default::default()
+            };
+            let scored = relay.bm25_rescore(request).await.unwrap().into_inner();
+            let coverage = scored.coverage.expect("a relay says what it stands for");
+            let shards = (coverage.shards_complete, coverage.shards_missing);
+            assert_eq!(shards, (2 - missing, missing));
+            assert!(scored
+                .hits
+                .iter()
+                .all(|hit| missing == 0 || hit.doc_id == 0));
+            assert!(scored.issues.is_empty(), "{:?}", scored.issues);
+        }
+    }
+}

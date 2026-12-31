@@ -170,7 +170,15 @@ impl CoordinatorServiceImpl {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
-            let mut response = match self.wanted_answer(shard as usize, answer, &mut away) {
+            let answer = self
+                .wanted_answer(shard as usize, answer, &mut away)
+                .and_then(|answer| {
+                    if let Some(scored) = &answer {
+                        self.scored_every_node(shard as usize, scored)?;
+                    }
+                    Ok(answer)
+                });
+            let mut response = match answer {
                 Ok(Some(response)) => response,
                 Ok(None) => continue,
                 Err(error)

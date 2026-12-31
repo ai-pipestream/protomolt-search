@@ -101,6 +101,19 @@ async fn a_query_searches_before_the_versions_are_told_once_they_held_still() {
     }
 }
 
+/// A search ahead that counts costs nothing, so there is always one more.
+#[tokio::test(start_paused = true)]
+async fn queries_search_ahead_for_as_long_as_nothing_is_written() {
+    let fleet = FaultyFleet::start().await;
+    let [_, (_, request), _] = shapes(&fleet);
+    let (coordinator, _) = warmed(fleet.coordinator(), &request).await;
+    for _ in 0..20 {
+        query(&coordinator, request.clone()).await.unwrap();
+    }
+    let (ahead, _) = scans_before_the_version(&fleet, &coordinator, &request).await;
+    assert!(ahead > 0, "the searches before it are paid back");
+}
+
 /// A relay names no rows, so nothing can be read at the version it told.
 #[tokio::test(start_paused = true)]
 async fn beside_a_relay_a_query_waits_for_the_versions() {
