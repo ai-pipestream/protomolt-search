@@ -22,7 +22,23 @@ const CASES: [(&str, [usize; 2]); 5] = [
 ];
 
 /// A shard with one row a year. Only the old rows have an `era`.
-fn shard(first: usize, years: &[i64], columns: &[&str], vectors: &[f32]) -> NodeServiceImpl {
+pub(super) fn shard(
+    first: usize,
+    years: &[i64],
+    columns: &[&str],
+    vectors: &[f32],
+) -> NodeServiceImpl {
+    shard_with_lanes(0, first, years, columns, vectors)
+}
+
+/// The same with `lanes` for exact scores, shared by the shards that have as many.
+pub(super) fn shard_with_lanes(
+    lanes: usize,
+    first: usize,
+    years: &[i64],
+    columns: &[&str],
+    vectors: &[f32],
+) -> NodeServiceImpl {
     let mut store = Bm25Store::new().with_columns(ColumnKind::Integer, columns);
     for (row, year) in years.iter().enumerate() {
         let words = vec![("word".into(), 1 + row as u32 % 2, vec![(0, 4)])];
@@ -37,6 +53,7 @@ fn shard(first: usize, years: &[i64], columns: &[&str], vectors: &[f32]) -> Node
     index.add(&vectors[rows], DIM).unwrap();
     let config = NodeConfig {
         slot_offset: first as u64,
+        rerank_parallel: lanes,
         integer_fields: columns.iter().map(|column| column.to_string()).collect(),
         vector_embedding: test_embedding(DIM),
         ..Default::default()
@@ -45,7 +62,7 @@ fn shard(first: usize, years: &[i64], columns: &[&str], vectors: &[f32]) -> Node
 }
 
 /// Shard 0 of `coordinator` holds the rows before 2000, shard 1 the rest.
-fn placed(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+pub(super) fn placed(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
     let leaf = |name: &str, cel: Option<&str>| PlacementNodeConfig {
         name: name.into(),
         cel: cel.map(str::to_string),
@@ -66,7 +83,7 @@ fn placed(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
         .unwrap()
 }
 
-fn over(addrs: Vec<String>, stream: bool) -> CoordinatorServiceImpl {
+pub(super) fn over(addrs: Vec<String>, stream: bool) -> CoordinatorServiceImpl {
     CoordinatorServiceImpl::new(addrs)
         .with_bm25(Some(NATIVE_ANALYSIS_BACKEND.into()), Default::default())
         .with_vector_field("vector", TEST_MODEL)
@@ -74,7 +91,7 @@ fn over(addrs: Vec<String>, stream: bool) -> CoordinatorServiceImpl {
 }
 
 /// The rows with `word`, and those near the first of `vectors`.
-fn asking(vectors: &[f32], filter: &str, mode: FusionMode) -> HybridSearchRequest {
+pub(super) fn asking(vectors: &[f32], filter: &str, mode: FusionMode) -> HybridSearchRequest {
     HybridSearchRequest {
         field: "vector".into(),
         embedding_model: TEST_MODEL.into(),

@@ -183,7 +183,7 @@ impl NodeServiceImpl {
                         floor_clamp_min: req.floor_clamp_min,
                     },
                 })?;
-                Ok(legs_response(legs))
+                Ok(legs_response(!req.left_out.is_empty(), legs))
             })
             .await
             .map_err(|e| Status::internal(format!("shard legs task failed: {e}")))?
@@ -208,9 +208,12 @@ impl NodeServiceImpl {
 }
 
 /// The two ranked legs as they go out, each row with its rerank candidate
-/// when the request asked for them.
-fn legs_response(mut legs: LegResults) -> ShardLegsResponse {
+/// when the request asked for them. `named_any` as in [`heeding`].
+fn legs_response(named_any: bool, mut legs: LegResults) -> ShardLegsResponse {
     ShardLegsResponse {
+        left_out_heeded: named_any,
+        coverage: None,
+        issues: Vec::new(),
         vector_hits: legs
             .vector
             .into_iter()

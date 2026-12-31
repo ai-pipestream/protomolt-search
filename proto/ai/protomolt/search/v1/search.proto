@@ -5949,6 +5949,10 @@ message ShardLegsRequest {
   optional uint32 caller_timeout_ms = 32;
   // As `StartShardSearch.ask_every_child`.
   bool ask_every_child = 33;
+  // As `Bm25QueryRequest.left_out`, for both legs.
+  repeated string left_out = 34;
+  // As `Bm25QueryRequest.allow_partial_results`.
+  bool allow_partial_results = 35;
 }
 
 // One raw leg hit.
@@ -5983,11 +5987,17 @@ message ShardLegsResponse {
   // Names the shard copy that answered and the state of its data, read under
   // the same lock as the legs. Two answers with equal, nonempty values came
   // from one copy in one lifetime, and nothing was written to it in between,
-  // appended rows included. Opaque. A relay combines its children's, and
-  // leaves it empty when any child it asked gave none or was left out. Empty
+  // appended rows included. Opaque. A relay combines those of the children that
+  // answered with which ones they are, so equal values of a relay also came from
+  // the same children, and leaves it empty when any of them gave none. Empty
   // proves nothing. A coordinator that asks a shard for its two legs in two
   // calls fuses them only when their versions are equal.
   bytes data_version = 7;
+  // As `Bm25QueryResponse.coverage` and `issues`.
+  QueryCoverage coverage = 8;
+  repeated QueryIssue issues = 9;
+  // As `Bm25QueryResponse.left_out_heeded`.
+  bool left_out_heeded = 10;
 }
 
 message BroadcastVectorBackendRequest {
@@ -6061,6 +6071,14 @@ message Bm25RescoreRequest {
   // deleted since. The global statistics and the claim must be of the same
   // version; it is what the answer states. A relay refuses it.
   RowsAsOf as_of = 16;
+  // As `Bm25QueryRequest.allow_partial_results`.
+  bool allow_partial_results = 17;
+  // As `Bm25QueryRequest.caller_timeout_ms`.
+  optional uint32 caller_timeout_ms = 18;
+  // The filter the candidates were found under. A relay asks a node that it
+  // rules out only for its version, and does without one that is down. A node
+  // does not read it.
+  FilterExpr filter = 19;
 }
 
 // BM25 scores for the requested candidates, doc id ascending.
@@ -6075,6 +6093,9 @@ message Bm25RescoreResponse {
   bytes stats_incarnation = 4;
   bytes visibility_fingerprint = 5;
   repeated bool visibility_columns_known = 6;
+  // As `Bm25QueryResponse.coverage` and `issues`.
+  QueryCoverage coverage = 7;
+  repeated QueryIssue issues = 8;
 }
 
 // Candidate-scoped value evaluation (see NodeService.FetchValues).

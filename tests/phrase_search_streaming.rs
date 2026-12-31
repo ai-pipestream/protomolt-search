@@ -153,6 +153,34 @@ async fn a_streamed_phrase_search_answers_what_the_unary_one_does() {
     }
 }
 
+/// A relay that has lost a shard stands beside one that has them all, or that lacks the
+/// same shard.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phrase_search_uses_the_second_copy_of_a_relay() {
+    let ((first, _first), (second, _second)) = (shard(0).await, shard(1).await);
+    // Nothing listens there.
+    let gone = "http://127.0.0.1:1".to_string();
+    let (short, _, _short) = start_relay(vec![first.clone(), gone.clone()]).await;
+    let (as_short, _, _as_short) = start_relay(vec![first.clone(), gone]).await;
+    let (well, _, _well) = start_relay(vec![first.clone(), second.clone()]).await;
+    for stream in [false, true] {
+        for (copy, shards, below) in [
+            (&well, (2, 0), vec![first.clone(), second.clone()]),
+            (&as_short, (1, 1), vec![first.clone()]),
+        ] {
+            let over = coordinator(vec![short.clone()], stream)
+                .with_replicas(vec![Some(copy.clone())])
+                .with_allow_partial_results(true);
+            let got = search(&over, "hot dog", 10).await;
+            let coverage = got.coverage.unwrap();
+            let told = (coverage.shards_complete, coverage.shards_missing);
+            assert_eq!(told, shards, "stream {stream}: {:?}", got.issues);
+            let want = search(&coordinator(below, stream), "hot dog", 10).await;
+            assert_eq!(got.hits, want.hits, "stream {stream}, {shards:?}");
+        }
+    }
+}
+
 /// A phrase query for "New York City" as a coordinator would send it.
 async fn phrase_query(client: &mut Client, weights: Vec<f32>) -> Bm25PhraseQueryRequest {
     let index = phrase_index();

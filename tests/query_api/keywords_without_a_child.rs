@@ -184,3 +184,35 @@ fn a_relay_says_that_the_names_were_heeded_when_every_child_did() {
         assert_eq!(merged.left_out_heeded, first && second);
     }
 }
+
+/// The same of the call for the legs of a hybrid search.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn legs_of_a_relay_that_reads_past_the_names_are_not_used() {
+    let fleet = FaultyFleet::start().await;
+    let relay = serve_older_relay(relay_over(&fleet), Lacks::HybridNames).await;
+    let request = || {
+        Request::new(HybridSearchRequest {
+            text: "document".into(),
+            vector: fleet.qvec.clone(),
+            k: 8,
+            field: "vector".into(),
+            embedding_model: pipestream_search::harness::TEST_MODEL.into(),
+            legs: Some(HybridLegOptions {
+                fusion_mode: FusionMode::GlobalRank as i32,
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    let over = limited(fleet.coordinator_of(&[&relay])).with_stream_search(true);
+    let whole = over.hybrid_search(request()).await.unwrap().into_inner();
+    assert_eq!(whole.hits.len(), 8, "a relay that is well serves as before");
+    // The child is lost to the vector scan, and is back when the search runs again.
+    fleet
+        .faults
+        .refuse_next("StreamSearch", 1, Code::Unavailable);
+    let refused = over.hybrid_search(request()).await.unwrap_err();
+    fleet.faults.heal();
+    assert_eq!(refused.code(), Code::Unavailable, "{refused}");
+    assert!(refused.message().contains("leaves out"), "{refused}");
+}

@@ -250,7 +250,7 @@ impl CoordinatorServiceImpl {
             request.expected_stats_epoch = round.claims[shard].epoch;
             request.expected_stats_incarnation = round.claims[shard].incarnation();
             request.as_of = round.claims[shard].as_of();
-            request.left_out = self.known_left_out(shard);
+            request.left_out = self.scan_left_out(shard);
             request.allow_partial_results = self.may_read_partly(shard);
             request.caller_timeout_ms = Some(self.fanout_timeout_ms());
             let start = match round.phrase {
@@ -391,7 +391,7 @@ fn incomplete(shard: usize) -> Status {
 
 /// A relay of a version that takes no names for this call answered for nodes that
 /// the request goes on without.
-fn ignored_left_out(shard: u32) -> Status {
+pub(super) fn ignored_left_out(shard: u32) -> Status {
     Status::unavailable(format!(
         "shard {shard}: the relay did not say that it leaves out the nodes this request goes \
          on without"
