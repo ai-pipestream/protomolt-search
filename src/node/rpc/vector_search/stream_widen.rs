@@ -7,23 +7,20 @@
 //! it changes nothing for the rows that are already out: the whole answer is
 //! of the moment the scan read the shard.
 
-use std::sync::atomic::AtomicUsize;
-use std::sync::Weak;
+use tokio::sync::oneshot;
 
-use tokio::sync::{oneshot, watch};
-
+use super::paused_walks::Held;
 use super::scan_stamps::FloorTimes;
 use super::stream_scan::{batch_response, BatchPacking, EmittedRows, StreamScanCtx};
 use crate::hnsw::Resumed;
 use crate::node::*;
 use crate::pb::{StartStreamSearch, StreamUnsettled, StreamWidenBar, StreamWidening};
 use crate::segmented_vectors::{FirstPass, PausedScan};
-use crate::segments::OpenedSegmentSet;
 use crate::vector::{QualityContract, VectorError, VectorStreamBatch};
 
 #[cfg(test)]
-#[path = "stream_widen_budget_tests.rs"]
-mod budget_tests;
+#[path = "stream_widen_count_tests.rs"]
+mod count_tests;
 
 /// Refuse an offer to widen together that this stream cannot serve.
 pub(crate) fn check_widen_offer(start: &StartStreamSearch) -> Result<(), Status> {
@@ -96,128 +93,6 @@ impl BarSlot {
             let _ = scan.send(bar);
         }
         Ok(())
-    }
-}
-
-/// The memory paused walks may hold together, and what they hold now.
-pub(in crate::node) struct WalkBytes {
-    most: usize,
-    held: AtomicUsize,
-}
-
-impl WalkBytes {
-    pub(in crate::node) fn new(most: usize) -> Arc<Self> {
-        Arc::new(Self {
-            most,
-            held: AtomicUsize::new(0),
-        })
-    }
-
-    /// The [`PAUSED_WALK_BYTES`] every shard service of this process shares.
-    pub(in crate::node) fn of_process() -> Arc<Self> {
-        static PROCESS: std::sync::OnceLock<Arc<WalkBytes>> = std::sync::OnceLock::new();
-        Arc::clone(PROCESS.get_or_init(|| WalkBytes::new(PAUSED_WALK_BYTES)))
-    }
-
-    /// Count `bytes` in if they fit in what is left.
-    // fetch_update is deprecated in favor of try_update from Rust 1.99, but the
-    // Pi binaries are built on 1.97, which lacks try_update.
-    #[allow(deprecated)]
-    fn take(&self, bytes: usize) -> bool {
-        let fits = |held: usize| held.checked_add(bytes).filter(|&sum| sum <= self.most);
-        let taken = self
-            .held
-            .fetch_update(AtomicOrdering::AcqRel, AtomicOrdering::Acquire, fits);
-        taken.is_ok()
-    }
-}
-
-/// A shard service's paused walks: the memory they count against, which
-/// the shards of a process share, and the sets of segments they paused on,
-/// which are the shard's own.
-pub(in crate::node) struct PausedWalks {
-    bytes: Arc<WalkBytes>,
-    /// The set of segments the last walk paused on, and how many sets walks
-    /// have paused on so far.
-    last: watch::Sender<(Weak<OpenedSegmentSet>, u64)>,
-}
-
-impl PausedWalks {
-    pub(in crate::node) fn new(bytes: Arc<WalkBytes>) -> Self {
-        Self {
-            bytes,
-            last: watch::Sender::new((Weak::new(), 0)),
-        }
-    }
-
-    /// Count `bytes` of walks over `set` in until what comes back is
-    /// dropped, if they fit in what is left. Walks that do not fit are not
-    /// counted, so they take no room from others.
-    pub(super) fn hold(
-        self: &Arc<Self>,
-        bytes: usize,
-        set: &Arc<OpenedSegmentSet>,
-    ) -> Option<Held> {
-        if !self.bytes.take(bytes) {
-            return None;
-        }
-        Some(Held {
-            walks: Arc::clone(self),
-            bytes,
-            segments: self.note(set),
-        })
-    }
-
-    /// A walk paused on `set`.
-    fn note(&self, set: &Arc<OpenedSegmentSet>) -> Segments {
-        self.last.send_if_modified(|(last, sets)| {
-            // The weak reference keeps the address from being used again.
-            let new = last.as_ptr() != Arc::as_ptr(set);
-            if new {
-                *last = Arc::downgrade(set);
-                *sets += 1;
-            }
-            new
-        });
-        Segments {
-            number: self.last.borrow().1,
-            last: self.last.subscribe(),
-        }
-    }
-}
-
-/// The share of [`PausedWalks`] one stream holds.
-pub(super) struct Held {
-    walks: Arc<PausedWalks>,
-    bytes: usize,
-    segments: Segments,
-}
-
-/// The set of segments a walk paused on.
-#[derive(Clone)]
-struct Segments {
-    number: u64,
-    last: watch::Receiver<(Weak<OpenedSegmentSet>, u64)>,
-}
-
-impl Segments {
-    /// Returns when walks have paused on two sets newer than this one. A
-    /// walk keeps the images it goes on over when a flush or a compaction
-    /// has replaced them. None waits longer than this, so together they keep
-    /// the images of two sets at most, however many wait and however often
-    /// the shard compacts.
-    async fn outdated(mut self) {
-        let until = self.number + 2;
-        let _ = self.last.wait_for(|(_, sets)| *sets >= until).await;
-    }
-}
-
-impl Drop for Held {
-    fn drop(&mut self) {
-        self.walks
-            .bytes
-            .held
-            .fetch_sub(self.bytes, AtomicOrdering::AcqRel);
     }
 }
 
@@ -295,9 +170,10 @@ impl Waiting {
         (self.ctx.received + std::time::Duration::from_millis(wait)).into()
     }
 
-    /// Go on with the walks that found a row late at or above `bar`, sending
-    /// what they find, and count it into `summary`.
-    fn go_on(self, bar: StreamWidenBar, summary: &mut StreamSearchSummary) -> Result<(), Status> {
+    /// Go on as `how` says: with the walks that found a row late at or above
+    /// the caller's bar, or with all of them. Sends what they find and counts
+    /// it into `summary`.
+    fn go_on(self, how: GoOn, summary: &mut StreamSearchSummary) -> Result<(), Status> {
         let Self { ctx, left } = self;
         let Left {
             scan,
@@ -323,12 +199,12 @@ impl Waiting {
             .go_on(
                 &ctx.start.vector,
                 &options,
-                bar.score.unwrap_or(f32::NEG_INFINITY),
+                how.bar(),
                 &mut send,
                 &mut || times.poll(&ctx, &mut floor_now),
             )
             .map_err(|e| Status::internal(e.to_string()))?;
-        count_resumed(summary, went);
+        count_resumed(summary, went, how);
         summary.floor_raises_applied = times.raises();
         times.stamp(summary);
         summary.scan_end_micros = ctx.received.elapsed().as_micros() as u64;
@@ -358,14 +234,37 @@ fn abandon(summary: &mut StreamSearchSummary) {
     summary.end_reason = crate::pb::StreamEndReason::Abandoned as i32;
 }
 
-fn count_resumed(summary: &mut StreamSearchSummary, went: Resumed) {
+/// How a paused scan goes on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GoOn {
+    /// The caller told the bar.
+    Told(StreamWidenBar),
+    /// Nobody told one and the walks cannot be kept any longer: every walk
+    /// goes on, as one the node had no room for does at once.
+    Alone,
+}
+
+impl GoOn {
+    /// What a row found late has to score for its walk to go on.
+    fn bar(self) -> f32 {
+        match self {
+            Self::Told(bar) => bar.score.unwrap_or(f32::NEG_INFINITY),
+            Self::Alone => f32::NEG_INFINITY,
+        }
+    }
+}
+
+fn count_resumed(summary: &mut StreamSearchSummary, went: Resumed, how: GoOn) {
     summary.emitted += went.emitted as u64;
     summary.blocks_scanned += went.scored as u64;
     summary.widest_beam = (summary.widest_beam).max(u32::try_from(went.beam).unwrap_or(u32::MAX));
     summary.beam_doublings = summary.beam_doublings.max(went.doublings);
     summary.entry_restarts = summary.entry_restarts.saturating_add(went.restarts);
     if let Some(widening) = &mut summary.widening {
-        widening.went_on = u32::from(went.doublings > 0);
+        match how {
+            GoOn::Told(_) => widening.went_on = u32::from(went.doublings > 0),
+            GoOn::Alone => widening.at_once = 1,
+        }
     }
 }
 
@@ -379,9 +278,12 @@ pub(super) fn widening(paused: bool, at_once: bool) -> StreamWidening {
 }
 
 /// Tell the caller the scan has not settled, wait for its bar, and bring
-/// `summary` to the end of the scan. When the wait ends without a bar (its
-/// time is up, the caller sends nothing more, or walks have paused
-/// on two newer sets of segments since) the summary stands as it
+/// `summary` to the end of the scan. When walks have paused on two newer
+/// sets of segments since, the scan cannot be kept: it goes on at once with
+/// every walk, as one the node had no room for does, if the caller takes
+/// rows before it has told a bar (`StreamWidenOffer.rows_before_bar`). When
+/// the wait ends otherwise without a bar (its time is up, the caller sends
+/// nothing more, or that caller takes no rows yet) the summary stands as it
 /// is; when nobody reads the stream any more the walks end with it.
 pub(super) async fn widen_together(
     tx: &BacklogTx<StreamSearchResponse>,
@@ -391,8 +293,10 @@ pub(super) async fn widen_together(
 ) -> Result<StreamSearchSummary, Status> {
     let closed = || Status::cancelled("response stream closed");
     let until = waiting.until();
-    let segments = waiting.left.held.segments.clone();
+    let outdated = waiting.left.held.outdated();
     let signals = Arc::clone(&waiting.ctx.scan_signals);
+    let offer = waiting.ctx.start.widen_together.as_ref();
+    let alone = offer.is_some_and(|offer| offer.rows_before_bar);
     let paused = StreamUnsettled {
         scan: Some(summary.clone()),
     };
@@ -401,57 +305,24 @@ pub(super) async fn widen_together(
         tx.send(StreamSearchResponse { payload }).ok()?;
         bar.await.ok()
     };
-    let bar = tokio::select! {
+    let how = tokio::select! {
         biased;
         _ = tx.closed() => return Err(closed()),
-        bar = asked => bar,
+        bar = asked => bar.map(GoOn::Told),
         _ = tokio::time::sleep_until(until) => None,
-        () = segments.outdated() => None,
+        () = outdated => alone.then_some(GoOn::Alone),
     };
     if signals.cancelled.load(AtomicOrdering::Acquire) {
         abandon(&mut summary);
         return Ok(summary);
     }
-    let Some(bar) = bar else {
+    let Some(how) = how else {
         if let Some(widening) = &mut summary.widening {
             widening.skipped_wait_ended = 1;
         }
         return Ok(summary);
     };
-    tokio::task::spawn_blocking(move || waiting.go_on(bar, &mut summary).map(|()| summary))
+    tokio::task::spawn_blocking(move || waiting.go_on(how, &mut summary).map(|()| summary))
         .await
         .map_err(|e| Status::internal(format!("widening the scan panicked: {e}")))?
-}
-
-#[cfg(test)]
-mod count_tests {
-    use super::*;
-
-    /// A walk that went on adds what it did to what its scan said at the
-    /// pause: its rows, its work, its widest beam, its doublings and the
-    /// times it set out again from the entry.
-    #[test]
-    fn a_walk_that_went_on_adds_its_restarts_and_its_work() {
-        let mut summary = StreamSearchSummary {
-            emitted: 5,
-            blocks_scanned: 100,
-            widest_beam: 71,
-            entry_restarts: 1,
-            widening: Some(widening(true, false)),
-            ..Default::default()
-        };
-        let went = Resumed {
-            emitted: 3,
-            scored: 40,
-            doublings: 1,
-            beam: 142,
-            restarts: 2,
-            stopped: false,
-        };
-        count_resumed(&mut summary, went);
-        let s = &summary;
-        let counts = (s.emitted, s.blocks_scanned, s.widest_beam, s.beam_doublings);
-        assert_eq!((counts, s.entry_restarts), ((8, 140, 142, 1), 3));
-        assert_eq!(summary.widening.unwrap().went_on, 1);
-    }
 }

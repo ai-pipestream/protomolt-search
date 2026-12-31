@@ -61,6 +61,7 @@ BM25 rounds fail.
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
 | `ROWS_COMING_BACK` | yes | A shard has started again and does not hold all its rows yet ([below](#rows-that-are-coming-back)). |
+| `WIDENING_SKIPPED` | yes | On the streamed route a shard's graph walk had not settled, the shard waited for the other shards before going on with a wider one, and could not go on: its wait ended, or it failed after it had paused (`docs/hnsw.md`, "Widening together"). Its first walk is whole and in the answer, so the shard counts as complete and no row of it is missing that the first walk found. The answer may hold fewer of the best rows than the same search does when every shard goes on. For a relay the issue stands for the shards below it; `SearchResponse.widenings_skipped` counts them. |
 | `CANCELLED` | no | The caller went away. |
 | `INVALID_REQUEST` | no | A shard or stage refused the request itself, for example a filter that does not compile. |
 | `UNAUTHORIZED` | no | A shard or stage refused the caller. |
@@ -269,9 +270,12 @@ reranker that did not run does to the query:
 - `true`: the rows of the shards that did answer come back with WARN.
 - `false`: the query fails with the error of the shard or stage.
 
-Three reasons give WARN even to a request that refuses a partial answer,
-because every row is still in the answer: `REPLICA_FAILOVER`, `STARTED_OVER`
-and `MISSING_CANDIDATE`. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
+Four reasons give WARN even to a request that refuses a partial answer.
+With three of them every row is still in the answer: `REPLICA_FAILOVER`,
+`STARTED_OVER` and `MISSING_CANDIDATE`. With `WIDENING_SKIPPED` every shard
+answered with a whole graph walk, and the answer says that a wider one may
+have found better rows: a graph walk promises no more than that, so the
+request is served and told. `PRUNED_BY_DROPPED_ROWS` is no such reason: a row may be
 missing, so the query fails with the error of the copy that broke.
 
 A request that carries a cursor always refuses a partial answer, whatever it
@@ -365,10 +369,13 @@ timeout well below the query timeout to give it more.
 
 ## Cursors
 
-`next_cursor` is minted only on a SUCCESS answer, and a resumed page that is
-not SUCCESS is refused with `FAILED_PRECONDITION` ("a cursor continues only a
+`next_cursor` is minted only on a complete answer, and a resumed page that is
+not one is refused with `FAILED_PRECONDITION` ("a cursor continues only a
 complete answer, and this page is not one; restart from the first page"). A
-page drawn from part of the fleet has no well-defined next page.
+page drawn from part of the fleet has no well-defined next page. A SUCCESS
+answer is complete, and so is a WARN answer whose only issues are
+`REPLICA_ANSWERED` ([above](#answers-of-a-replica)) or `WIDENING_SKIPPED`:
+every shard answered that page.
 
 This includes `REPLICA_FAILOVER`: while a shard's primary is down and its
 replica answers, queries return complete rows under WARN and paging is not
@@ -977,6 +984,12 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   kind of browse.
 - `tests/clustered_turbovec.rs`: the clustered backend and the shard
   fan-out report the same coverage.
+- `tests/hnsw/widen_skipped.rs`: a shard that fails after it paused its graph
+  walk gives WARN with `WIDENING_SKIPPED` and complete coverage, directly and
+  behind a relay, also to a search that refuses a partial answer.
+  `tests/hnsw/widen_outdated.rs`: a paused shard the node can keep no longer
+  goes on alone, through a relay too, and the search is a SUCCESS that counts
+  it in `widenings_at_once`.
 - `tests/query_api/shard_faults.rs`: a shard lost in the BM25 scoring round
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query
