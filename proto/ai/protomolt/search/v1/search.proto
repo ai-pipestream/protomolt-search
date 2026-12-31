@@ -2582,7 +2582,7 @@ message WriteCall {
   uint64 number = 2;
   // The earlier calls whose answers the writer still waits for. All the others up to
   // `number` are over. Metadata has little room, so a writer with very many of them sends
-  // no WriteCall.
+  // no WriteCall with a new stream, and then never sends that stream again.
   repeated uint64 still_open = 3;
   // This call is the same stream again, from its first row on, because the writer has lost
   // the answer to an earlier try. The number of the first try; 0 in the first try itself. The

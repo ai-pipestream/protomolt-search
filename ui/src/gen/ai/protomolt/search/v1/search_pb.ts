@@ -5149,7 +5149,7 @@ export type WriteCall = Message<"ai.protomolt.search.v1.WriteCall"> & {
   /**
    * The earlier calls whose answers the writer still waits for. All the others up to
    * `number` are over. Metadata has little room, so a writer with very many of them sends
-   * no WriteCall.
+   * no WriteCall with a new stream, and then never sends that stream again.
    *
    * @generated from field: repeated uint64 still_open = 3;
    */

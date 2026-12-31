@@ -57,9 +57,16 @@ impl tower::Service<http::Request<Body>> for LosesAnswers {
 
 /// Serve `node` behind [`LosesAnswers`]. Also counts the mapped writes that reach it.
 async fn loses_answers(node: &str, lost: u64) -> (String, Arc<AtomicU64>) {
+    let (addr, writes, _) = behind_a_line(node, lost).await;
+    (addr, writes)
+}
+
+/// [`loses_answers`], and what takes new connections until it is aborted.
+async fn behind_a_line(node: &str, lost: u64) -> (String, Arc<AtomicU64>, Line) {
     let node = Channel::from_shared(node.to_string()).unwrap();
     let writes = Arc::new(AtomicU64::new(0));
     let line = watch::Sender::new(());
+    let ends_it = line.clone();
     let behind = LosesAnswers {
         node: node.connect().await.unwrap(),
         lost,
@@ -75,7 +82,7 @@ async fn loses_answers(node: &str, lost: u64) -> (String, Arc<AtomicU64>) {
     );
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", listener.local_addr().unwrap());
-    tokio::spawn(async move {
+    let takes = tokio::spawn(async move {
         loop {
             let (mut near, _) = listener.accept().await.unwrap();
             let mut ends = line.subscribe();
@@ -88,7 +95,22 @@ async fn loses_answers(node: &str, lost: u64) -> (String, Arc<AtomicU64>) {
             });
         }
     });
-    (addr, writes)
+    let line = Line { takes, ends_it };
+    (addr, writes, line)
+}
+
+struct Line {
+    takes: tokio::task::JoinHandle<()>,
+    ends_it: watch::Sender<()>,
+}
+
+impl Line {
+    /// Nobody can connect any more, and the connections that are there end.
+    async fn cut(self) {
+        self.takes.abort();
+        assert!(self.takes.await.unwrap_err().is_cancelled());
+        self.ends_it.send_replace(());
+    }
 }
 
 /// Two empty nodes with a log, and the analysis service that they use.
@@ -165,6 +187,26 @@ async fn a_routed_write_that_loses_its_answer_twice_fails() {
     assert_ne!(refused.code(), tonic::Code::Aborted, "{refused}");
     assert!(refused.message().contains("sent again"), "{refused}");
     assert_eq!(first_writes.load(SeqCst) + second_writes.load(SeqCst), 2);
+    let stored = documents_of(&nodes[0]).await + documents_of(&nodes[1]).await;
+    assert_eq!(stored, 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// No node has a row of it, so there is nothing to repeat, and its client can send it again.
+#[tokio::test]
+async fn a_routed_write_to_a_shard_that_nobody_reaches_goes_out_once() {
+    let dir = directory("unreached");
+    let (nodes, analysis) = logging_nodes(&dir).await;
+    let (first, _, first_line) = behind_a_line(&nodes[0], 0).await;
+    let (second, _, second_line) = behind_a_line(&nodes[1], 0).await;
+    let mut pair = RoutedPair::over(vec![first, second], analysis).await;
+    let write = || tokio_stream::iter(three_documents().into_iter().take(2));
+    pair.client.routed_ingest_mapped(write()).await.unwrap();
+    first_line.cut().await;
+    second_line.cut().await;
+    let refused = pair.client.routed_ingest_mapped(write()).await.unwrap_err();
+    assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
+    assert!(!refused.message().contains("sent again"), "{refused}");
     let stored = documents_of(&nodes[0]).await + documents_of(&nodes[1]).await;
     assert_eq!(stored, 1);
     std::fs::remove_dir_all(&dir).unwrap();
