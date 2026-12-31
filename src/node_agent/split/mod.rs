@@ -96,12 +96,17 @@ impl NodeAgent {
         // 2. Tail the source into the children until within the lag bound.
         self.tail_children(&mut split).await?;
         // 3. Fence the source and drain the last records.
-        let source = self.fence_and_drain(&mut split).await?;
-        let outputs = self.split_outputs(&split, &source).await?;
+        let drained = self.fence_and_drain(&mut split).await?;
+        let outputs = self.split_outputs(&split, &drained).await?;
         // 4. Complete with the children as primaries.
         self.complete_split(&split, outputs).await?;
         // 5. Retire the source.
-        self.retire_split_source(&mut split.state).await
+        let Split {
+            source, mut state, ..
+        } = split;
+        // Its place is cleared once nobody holds it any more.
+        drop(source);
+        self.retire_split_source(&mut state).await
     }
 
     /// The source: this node's primary copy at the planned generation,
