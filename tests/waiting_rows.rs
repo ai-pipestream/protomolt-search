@@ -33,15 +33,18 @@ struct Shard {
 }
 
 impl Shard {
-    async fn new(dir: &Path, wal: bool) -> Self {
-        let config = NodeConfig {
+    fn config(dir: &Path, wal: bool) -> NodeConfig {
+        NodeConfig {
             index_path: Some(dir.join("shard.tv")),
             analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.into()),
             slot_offset: OFFSET,
             wal,
             ..stated_embedding(TEST_MODEL, DIM)
-        };
-        let mut shard = Self::open(config);
+        }
+    }
+
+    async fn new(dir: &Path, wal: bool) -> Self {
+        let mut shard = Self::open(Self::config(dir, wal));
         let (shift, scale) = fit_calibration(DIM, 4, &unit_vectors(64, DIM, 3));
         let backend = embedded_backend_request(DIM, 4, &shift, &scale);
         shard.link.configure_vector_backend(backend).await.unwrap();
@@ -290,6 +293,10 @@ async fn a_name_holds_as_long_as_its_row_is_there() {
             continue;
         }
         assert_eq!(shard.slots().await, (3, 3));
+        // Right after the start, and once others have written.
+        let refused = shard.vectors(3..5, left.clone()).await.unwrap_err();
+        assert_refused(refused, Code::FailedPrecondition, &["does not have"]);
+        assert_eq!(shard.slots().await, (3, 3));
         let other = shard.documents(5..7, None).await.unwrap();
         assert_eq!(other.first_id, left.as_ref().unwrap().id);
         let refused = shard.vectors(3..5, left).await.unwrap_err();
@@ -356,6 +363,62 @@ async fn the_first_vectors_get_past_documents_that_were_given_up() {
     assert_eq!(added.first_id, OFFSET + 2);
     shard.flush().await.unwrap();
     assert_eq!(shard.slots().await, (4, 4));
+    shard.assert_paired(&[2, 3]).await;
+}
+
+/// After a restart the shard no longer knows where the documents of the second client
+/// begin, but that client does.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_rows_of_one_client_can_be_given_up_after_a_restart() {
+    let dir = tempdir("first-restarted");
+    let mut shard = Shard::new(&dir, true).await;
+    shard.documents(0..2, None).await.unwrap();
+    let second = shard.documents(2..4, None).await.unwrap().first_row;
+    let mut shard = shard.restarted(true).await;
+    shard.delete(&[OFFSET]).await;
+    let early = shard.vectors(2..4, second.clone()).await.unwrap_err();
+    assert_refused(early, Code::Unavailable, &["send it again"]);
+    shard.delete(&[OFFSET + 1]).await;
+    let added = shard.vectors(2..4, second).await.unwrap();
+    assert_eq!(added.first_id, OFFSET + 2);
+    assert_eq!(shard.slots().await, (4, 4));
+    shard.assert_paired(&[2, 3]).await;
+}
+
+/// Each tier is cut out of the vector as it comes, so the one that the shard makes has to be
+/// as wide as the widest.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_can_be_given_up_on_a_shard_that_keeps_several_widths() {
+    let dir = tempdir("tiers-deleted");
+    let mut shard = Shard::open(NodeConfig {
+        matryoshka_prefix_dims: vec![8, DIM as u32],
+        matryoshka_active_dim: Some(8),
+        ..Shard::config(&dir, true)
+    });
+    shard.save(0..3).await.unwrap();
+    shard.documents(3..5, None).await.unwrap();
+    shard.delete(&[OFFSET + 3, OFFSET + 4]).await;
+    assert_eq!(shard.slots().await, (5, 5));
+    shard.save(5..7).await.unwrap();
+    shard.flush().await.unwrap();
+}
+
+/// Nothing says how wide the vectors of the shard are before the first ones come. The
+/// ones that it refuses do not decide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn rows_can_be_given_up_before_the_width_of_the_vectors_is_known() {
+    let dir = tempdir("first-width");
+    let mut shard = Shard::open(Shard::config(&dir, true));
+    shard.documents(0..2, None).await.unwrap();
+    let second = shard.documents(2..4, None).await.unwrap().first_row;
+    shard.delete(&[OFFSET, OFFSET + 1]).await;
+    let bad = AddVectorsRequest::vectors_only(vec![0.5; DIM + 3], DIM as u32 + 8, TEST_MODEL);
+    let bad = tokio_stream::iter([bad.beside(second.clone())]);
+    let refused = shard.link.add_vectors(bad).await.unwrap_err();
+    assert_eq!(refused.code(), Code::InvalidArgument, "{refused}");
+    assert_eq!(shard.slots().await, (4, 0));
+    let added = shard.vectors(2..4, second).await.unwrap();
+    assert_eq!(added.first_id, OFFSET + 2);
     shard.assert_paired(&[2, 3]).await;
 }
 

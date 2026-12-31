@@ -71,19 +71,24 @@ impl ShardState {
         u64::try_from(since.as_millis()).ok()
     }
 
-    /// The slots of the first waiting documents, up to `end`, whose calls have nothing
-    /// left: every document of theirs is deleted. While one of a call is live, its
-    /// client can still bring all the vectors.
-    fn deleted_calls_that_wait(&self, end: u64) -> Range<u64> {
+    /// The slots of the first waiting documents whose calls have nothing left: every
+    /// document of theirs is deleted. While one of a call is live, its client can still
+    /// bring all the vectors. `end` is where the documents end or where a client says
+    /// that its own begin. After a restart nothing else tells the calls apart.
+    pub(super) fn deleted_calls_that_wait(&self, end: u64) -> Range<u64> {
         let Some(first) = self.waits_from() else {
             return 0..0;
         };
         let documents = self.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
-        let ends = self.waiting.calls.range(first + 1..).copied();
+        let end = end.min(u64::from(documents));
+        if end <= first {
+            return 0..0;
+        }
+        let ends = self.waiting.calls.range(first + 1..end).copied();
         let mut deleted = first..first;
-        for call_end in ends.chain([u64::from(documents)]) {
+        for call_end in ends.chain([end]) {
             let mut call = deleted.end..call_end;
-            if call_end > end || !call.all(|slot| self.live_docs.is_deleted(slot as usize)) {
+            if !call.all(|slot| self.live_docs.is_deleted(slot as usize)) {
                 break;
             }
             deleted.end = call_end;
@@ -94,18 +99,20 @@ impl ShardState {
 
 impl NodeServiceImpl {
     /// End the wait of the documents before the slot `end` whose clients are gone and
-    /// that somebody deleted. The caller holds the shard's one place for streams: a
-    /// stream of vectors that is under way would lose its place.
+    /// that somebody deleted. Their vectors get `width` if the shard has none yet. The
+    /// caller holds the shard's one place for streams: a stream of vectors that is under
+    /// way would lose its place.
     pub(in crate::node) fn close_deleted_rows(
         &self,
         guard: &mut ShardState,
         end: u64,
+        width: Option<usize>,
     ) -> Result<(), Status> {
         let slots = guard.deleted_calls_that_wait(end);
         if slots.is_empty() || check_sealed_rows_have_vectors(guard).is_err() {
             return Ok(());
         }
-        let stand_in = self.stand_in_vector(guard)?;
+        let stand_in = self.stand_in_vector(guard, width)?;
         for _ in slots {
             self.apply_batch_locked(guard, stand_in.clone(), None)?;
         }
@@ -123,12 +130,17 @@ impl NodeServiceImpl {
         if guard.holds_no_vectors() {
             return Ok(());
         }
-        self.close_deleted_rows(&mut guard, u64::MAX)
+        self.close_deleted_rows(&mut guard, u64::MAX, None)
     }
 
-    /// A vector of the width that the shard's own come in.
-    fn stand_in_vector(&self, guard: &ShardState) -> Result<AddVectorsRequest, Status> {
+    /// A vector of the width that the shard's own come in, or of `width` before the first.
+    fn stand_in_vector(
+        &self,
+        guard: &ShardState,
+        width: Option<usize>,
+    ) -> Result<AddVectorsRequest, Status> {
         let stored = guard.index.as_ref().and_then(VectorIndex::dim_opt);
+        let stored = stored.or(width);
         let stored =
             stored.ok_or_else(|| Status::internal("a shard that takes vectors has no width"))?;
         let tiers = self.config.matryoshka_prefix_dims.iter();
