@@ -1,8 +1,6 @@
 //! A shard is away or stands still behind a relay, or behind two: the answer is
 //! the one its coordinator would give without them, which lacks that shard alone.
 
-use std::future::Future;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::*;
