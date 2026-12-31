@@ -29,6 +29,8 @@ pub(super) struct Tally {
     /// Reports and completions that came after the plane had heard more of their
     /// node.
     pub(super) overtaken: u64,
+    /// Rows that only one copy had when an image went over it: none may be.
+    pub(super) replaced_only_here: u64,
 }
 
 impl Tally {
@@ -47,6 +49,7 @@ impl Tally {
         self.began_anew += one.began_anew;
         self.led += one.led;
         self.overtaken += one.overtaken;
+        self.replaced_only_here += one.replaced_only_here;
     }
 
     /// Whether each way that a copy goes, or stays after all, came up.

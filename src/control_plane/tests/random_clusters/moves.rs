@@ -312,6 +312,9 @@ impl Cluster {
         // A copy made again from an image follows another log.
         self.named += 1;
         let fresh = self.named;
+        if !self.writes_of(at, shard_id).goes_on_from(from, source.log) {
+            self.assert_no_image_replaces_the_only_copy(at, shard_id, &source);
+        }
         let node = &mut self.nodes[at];
         node.removed.remove(shard_id);
         node.disk.insert(shard_id.clone(), copied.clone());
@@ -431,6 +434,35 @@ impl Cluster {
                 plan.refused_actions
             );
         }
+    }
+
+    /// The writes of `shard_id` that the node at `at` has, as a copy that has none yet.
+    fn writes_of(&self, at: usize, shard_id: &str) -> Writes {
+        let writes = self.nodes[at].writes.get(shard_id);
+        writes.cloned().unwrap_or_default()
+    }
+
+    /// An image of `source` goes over the copy at `at`: no row that it has goes with
+    /// the image unless the source or another node has it too.
+    fn assert_no_image_replaces_the_only_copy(
+        &mut self,
+        at: usize,
+        shard_id: &str,
+        source: &Writes,
+    ) {
+        let node_id = self.nodes[at].lease.node_id.clone();
+        let mut only_here = self.writes_on(&node_id, shard_id);
+        only_here.retain(|row| !source.all.contains(row));
+        for other in self.nodes.iter().filter(|one| one.lease.node_id != node_id) {
+            let others = self.writes_on(&other.lease.node_id, shard_id);
+            only_here.retain(|row| !others.contains(row));
+        }
+        self.tally.replaced_only_here += only_here.len() as u64;
+        assert!(
+            only_here.is_empty(),
+            "an image of {shard_id} went over rows {only_here:?} that only {node_id} had\n{}",
+            self.told
+        );
     }
 
     /// The writes of `shard_id` on the node now.

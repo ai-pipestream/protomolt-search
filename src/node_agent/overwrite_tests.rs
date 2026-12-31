@@ -9,7 +9,8 @@ use super::lead_tests::two_copies;
 use super::moves_tests::Move;
 use super::split::retry_tests::add_rows;
 use super::takeover_tests::texts_at;
-use crate::pb::{PlacementAction, ShardReplicaState};
+use crate::pb::node_service_client::NodeServiceClient;
+use crate::pb::{CompactShardRequest, PlacementAction, ShardReplicaState};
 
 /// A copy of `s0` from `a` to `c`, ordered on the plane.
 fn copy_from_a(it: &Move) -> PlacementAction {
@@ -22,8 +23,8 @@ async fn source_a(it: &Move) -> ShardReplicaState {
     source.unwrap().clone()
 }
 
-/// `c` followed another node, in a log that `a` does not place behind its own, as a
-/// copy does that was made before `a` took over: `c` keeps its rows, and the error
+/// `c` followed another node, or its record names none, in a log that `a` does not
+/// place behind its own, as a copy does that was made before `a` took over: `c` keeps its rows, and the error
 /// names the way out. So it does at the start of such a log, with rows in its files
 /// (of an older version, or with a lost state file). Then the same copy as a copy of
 /// `a` takes the image.
@@ -39,7 +40,13 @@ async fn a_copy_in_a_log_the_source_does_not_place_keeps_its_rows() {
             placed.cursor_log = "a log that the source does not place".into();
             placed.cursor_log_made_from = None;
             placed.cursor_log_earlier.clear();
-            placed.image_of = "b".into();
+            // One that followed another node, or names none (a record of a version
+            // before it was kept, or a lost one).
+            placed.image_of = if at_the_start {
+                String::new()
+            } else {
+                "b".into()
+            };
             if at_the_start {
                 placed.cursor_clock = 0;
             }
@@ -135,37 +142,59 @@ async fn the_check_of_an_image_asks_for_an_answer_in_its_log() {
 
 /// `c` follows `a`, at a record of the identity that `a`'s log wrote under before a
 /// restart, past where that identity ended, as when `a` went on from an older image:
-/// `c` keeps its rows, though it follows `a`.
+/// `c` keeps its rows, though it follows `a`. Compactions of `a` since keep the name
+/// of that identity (each new log names those the one before passed through), so the
+/// evidence is still there after several.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_copy_past_where_its_source_went_on_keeps_its_rows() {
-    let it = two_copies("overwrite-went-on").await;
-    let a = super::lead_tests::started_again(&it, &it.a).await;
-    a.register().await.unwrap();
-    a.lead_once().await.unwrap();
-    a.report_all().await.unwrap();
-    let addr = a.shard_addr("s0").unwrap();
-    let live = super::host::node_health(&addr, Default::default())
-        .await
+    for compactions in [0, 3] {
+        let it = two_copies(&format!("overwrite-went-on-{compactions}")).await;
+        let a = super::lead_tests::started_again(&it, &it.a).await;
+        a.register().await.unwrap();
+        a.lead_once().await.unwrap();
+        let addr = a.shard_addr("s0").unwrap();
+        let before_the_restart = super::host::node_health(&addr, Default::default())
+            .await
+            .unwrap()
+            .wal_earlier_logs;
+        let Some(before) = before_the_restart.first().cloned() else {
+            panic!("no identity before the restart");
+        };
+        for _ in 0..compactions {
+            add_rows(&addr, &["one more".into()]).await.unwrap();
+            let mut client = NodeServiceClient::connect(addr.clone()).await.unwrap();
+            client
+                .compact_shard(CompactShardRequest::default())
+                .await
+                .unwrap();
+        }
+        a.report_all().await.unwrap();
+        let live = super::host::node_health(&addr, Default::default())
+            .await
+            .unwrap();
+        if compactions > 0 {
+            assert!(live.wal_earlier_logs.is_empty(), "no compaction: {live:?}");
+        }
+        it.c.update_placed("s0", |placed| {
+            placed.cursor_log = before.log_id.clone();
+            placed.cursor_clock = before.end_clock + 1;
+            placed.cursor_log_made_from = None;
+            placed.cursor_log_earlier.clear();
+        })
         .unwrap();
-    let Some(before) = live.wal_earlier_logs.first().cloned() else {
-        panic!("no identity before the restart: {live:?}");
-    };
-    it.c.update_placed("s0", |placed| {
-        placed.cursor_log = before.log_id.clone();
-        placed.cursor_clock = before.end_clock + 1;
-        placed.cursor_log_made_from = None;
-        placed.cursor_log_earlier.clear();
-    })
-    .unwrap();
-    assert!(it.c.placed("s0").unwrap().goes_on_from("a"));
-    let source = source_a(&it).await;
-    let node = it.c.served("s0").unwrap().node;
-    let checked = it.c.lacks_rows_of_source(&node, &source).await;
-    let refused = checked
-        .err()
-        .expect("the image of a would go over the copy");
-    assert!(refused.contains("went on from it"), "{refused}");
-    assert!(refused.contains("give-up-copy --data-dir="), "{refused}");
-    a.stop();
-    it.ended();
+        assert!(it.c.placed("s0").unwrap().goes_on_from("a"));
+        let source = source_a(&it).await;
+        let node = it.c.served("s0").unwrap().node;
+        let checked = it.c.lacks_rows_of_source(&node, &source).await;
+        let refused = checked
+            .err()
+            .expect("the image of a would go over the copy");
+        assert!(
+            refused.contains("went on from it"),
+            "{compactions}: {refused}"
+        );
+        assert!(refused.contains("give-up-copy --data-dir="), "{refused}");
+        a.stop();
+        it.ended();
+    }
 }
