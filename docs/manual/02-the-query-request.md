@@ -109,7 +109,9 @@ by `max_k`. An exact leaf's order does not depend on depth. A graph (HNSW) leaf'
 does: the deeper search of a later page can find a row that ranks before the
 cursor and that the earlier page missed. That row is as a rule on no page, since
 a page holds what comes after its cursor. The page tells you: `rows_before_cursor`
-counts such rows, and the answer is a WARN with `ROWS_BEFORE_CURSOR`. The page is
+counts such rows, and the answer is a WARN with `ROWS_BEFORE_CURSOR`. A count of
+zero is no proof that nothing was passed over: a deeper search that loses one row
+and finds another shows no difference. The page is
 whole all the same and its cursor goes on. A page can come back with fewer than
 `k` rows and a cursor: go on with that cursor. Only an empty cursor ends a list.
 Rows found late also use up depth, so such a list reaches `max_k` a few rows

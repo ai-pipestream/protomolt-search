@@ -105,10 +105,15 @@ fn place_of(hits: &[QueryHit], cursor: &Cursor) -> Option<usize> {
     (falling && alone).then_some(at)
 }
 
-/// Where the page after `cursor` starts in the full fetched list. The
-/// boundary hit must still be there with the score the cursor recorded,
-/// unless it `MayBeMissed` and has a certain place.
-fn resume_index(hits: &[QueryHit], cursor: &Cursor, boundary: Boundary) -> Result<usize, Status> {
+/// Where the page after `cursor` starts in the full fetched list, and
+/// whether the list lacks the boundary's row. The row must be there with
+/// the score the cursor recorded, unless it `MayBeMissed` and has a
+/// certain place.
+fn resume_index(
+    hits: &[QueryHit],
+    cursor: &Cursor,
+    boundary: Boundary,
+) -> Result<(usize, bool), Status> {
     if cursor.keys.is_some() {
         return Err(refuse(
             "this cursor came from a sorted query; the rest of the request must \
@@ -117,7 +122,7 @@ fn resume_index(hits: &[QueryHit], cursor: &Cursor, boundary: Boundary) -> Resul
     }
     let Some(i) = hits.iter().position(|h| h.doc_id == cursor.doc_id) else {
         let placed = (boundary == Boundary::MayBeMissed).then(|| place_of(hits, cursor));
-        return placed.flatten().ok_or_else(|| {
+        return placed.flatten().map(|at| (at, true)).ok_or_else(|| {
             Status::failed_precondition(format!(
                 "cursor boundary doc {} is no longer in the result set; the corpus changed under the cursor — restart from the first page",
                 cursor.doc_id
@@ -130,7 +135,7 @@ fn resume_index(hits: &[QueryHit], cursor: &Cursor, boundary: Boundary) -> Resul
             cursor.doc_id
         )));
     }
-    Ok(i + 1)
+    Ok((i + 1, false))
 }
 
 /// A page cut out of a fetched list.
@@ -139,8 +144,9 @@ pub(super) struct Cut {
     pub(super) hits: Vec<QueryHit>,
     /// The next page's cursor; empty at the end of the list.
     pub(super) next: String,
-    /// How many rows of the fetched list stand at or before the cursor's
-    /// boundary: the boundary's rank in this fetch. Zero without a cursor.
+    /// The boundary's rank in this fetch: how many rows of the fetched list
+    /// stand before the page, and the boundary's own row where the fetch
+    /// missed it. Zero without a cursor.
     pub(super) boundary: u32,
 }
 
@@ -176,7 +182,9 @@ impl Cut {
 /// page left empty that way moves its boundary's rank to where it stands
 /// now, so that the next page searches deeper. Otherwise nothing follows
 /// at the served depth, and the list ends. `boundary` says what a cursor
-/// whose row the list lacks means.
+/// whose row the list lacks means. A row the fetch missed keeps its
+/// rank: an earlier page gave it, so the rows after it stand one lower
+/// than the list has them.
 pub(super) fn page(
     mut hits: Vec<QueryHit>,
     k: u32,
@@ -184,13 +192,14 @@ pub(super) fn page(
     boundary: Boundary,
     more_may_follow: bool,
 ) -> Result<Cut, Status> {
-    for (i, hit) in hits.iter_mut().enumerate() {
-        hit.rank = (i + 1) as u32;
-    }
-    let start = match cursor {
-        None => 0,
+    let (start, missed) = match cursor {
+        None => (0, false),
         Some(c) => resume_index(&hits, c, boundary)?,
     };
+    let rank_of_boundary = start as u32 + u32::from(missed);
+    for (i, hit) in hits.iter_mut().enumerate() {
+        hit.rank = (i + 1) as u32 + u32::from(missed && i >= start);
+    }
     let end = hits.len().min(start + k as usize);
     let page: Vec<QueryHit> = hits.drain(..end).skip(start).collect();
     let after = |rank: u32, score: f32, doc_id: u64| {
@@ -207,7 +216,7 @@ pub(super) fn page(
             after(last.rank, last.score, last.doc_id)
         }
         (None, Some(c)) if more_may_follow && k > 0 => after(
-            (start as u32).max(1),
+            rank_of_boundary.max(1),
             f32::from_bits(c.score_bits),
             c.doc_id,
         ),
@@ -216,7 +225,7 @@ pub(super) fn page(
     Ok(Cut {
         hits: page,
         next,
-        boundary: start as u32,
+        boundary: rank_of_boundary,
     })
 }
 

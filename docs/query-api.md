@@ -1029,7 +1029,17 @@ search that may hold them.
 The count is the difference of two ranks, not a list of rows. A row that
 the search of one page lost and the search of a later page found again
 counts again, so the counts of a list can add up to more than the rows
-that no page gave. They never add up to fewer.
+that no page gave. They can also add up to fewer. When a deeper search
+loses one row before the boundary and finds another one there, the
+boundary stands at the same rank: the count is 0, the page is a plain
+`SUCCESS`, and a row was passed over all the same. On idle test fleets
+that is the case on up to 3 pages in 100 on a graph of few links with
+pages of 60, and on about 2 in 1,000 with default links and pages of 20.
+So a count above zero is a sign that rows were passed over, and a count of
+zero does not prove that none was. A list that must leave out nothing
+needs an exact selection (`DENSE_EXECUTION_MODE_EXHAUSTIVE` at `FP32`
+precision). One first page that asks for all its rows at once has no
+cursor to pass a row over, but it is as approximate as its search.
 
 The rows found late take places of the fetched list, which would leave
 the page short. The coordinator then runs the request again from the

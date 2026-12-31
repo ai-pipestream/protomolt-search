@@ -16899,9 +16899,13 @@ export type QueryResponse = Message<"ai.protomolt.search.v1.QueryResponse"> & {
    * and as a rule they are on no page of the list. The count is the
    * difference of two ranks: a row that one page's search lost and a later
    * one found again counts again, so over a list the counts can add up to
-   * more than the rows no page gave. Zero on a first page and whenever the
+   * more than the rows no page gave. And to fewer: a search that lost one
+   * row before the boundary and found another has the boundary at the same
+   * rank, so the count is zero though a row was passed over. A count of
+   * zero on a search that is not exact is therefore no proof that the
+   * list left out nothing. Always zero on a first page and whenever the
    * selection is exact; a graph walk that goes deeper for a later page can
-   * find them. The server keeps no list of the rows it gave, so it counts
+   * find such rows. The server keeps no list of the rows it gave, so it counts
    * them and cannot name them: a new first page that asks for more rows is
    * a new search that may hold them. With a count above zero the answer
    * carries QUERY_ISSUE_REASON_ROWS_BEFORE_CURSOR.

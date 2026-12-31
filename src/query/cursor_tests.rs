@@ -145,20 +145,30 @@ fn rows_gone_from_before_the_cursor_are_not_counted() {
 
 /// A deeper walk did not find the cursor's own row again, though nothing
 /// changed. In a list in the order of its scores the row has a place, and
-/// the page starts there: the rows after it are the same either way. A row
-/// found late beside it is still told by the rank.
+/// the page starts there: the rows after it are the same either way. The
+/// missed row keeps its rank, so a row found late beside it is counted, and
+/// the missed row is not when a later walk finds it again.
 #[test]
 fn a_page_starts_at_the_place_of_a_boundary_the_walk_missed() {
     let first = page(fetched(&[90, 80, 70]), 2, None, MustBeThere, true).unwrap();
     let cursor = resumed(&first);
     let missed = fetched(&[90, 70, 60, 50]);
     let cut = page(missed.clone(), 2, Some(&cursor), MayBeMissed, true).unwrap();
-    assert_eq!((ids(&cut), cut.boundary), (vec![70, 60], 1));
+    assert_eq!((ids(&cut), cut.boundary), (vec![70, 60], 2));
     assert_eq!(cut.found_before(Some(&cursor)), 0);
-    assert_eq!(resumed(&cut).rank, 3);
+    let ranks: Vec<u32> = cut.hits.iter().map(|hit| hit.rank).collect();
+    assert_eq!((ranks, resumed(&cut).rank), (vec![3, 4], 4));
     let late = fetched(&[90, 85, 70, 60, 50]);
     let cut = page(late, 2, Some(&cursor), MayBeMissed, true).unwrap();
-    assert_eq!((ids(&cut), cut.boundary), (vec![70, 60], 2));
+    assert_eq!((ids(&cut), cut.boundary), (vec![70, 60], 3));
+    assert_eq!(cut.found_before(Some(&cursor)), 1);
+    let next = resumed(&cut);
+    let found_again = fetched(&[90, 85, 80, 70, 60, 50, 40]);
+    let after = page(found_again, 2, Some(&next), MayBeMissed, true).unwrap();
+    assert_eq!(
+        (ids(&after), after.found_before(Some(&next))),
+        (vec![50, 40], 0)
+    );
     let refused = page(missed, 2, Some(&cursor), MustBeThere, true).unwrap_err();
     assert_eq!(refused.code(), tonic::Code::FailedPrecondition);
     assert!(refused.message().contains("no longer in the result set"));
@@ -193,6 +203,6 @@ fn a_missed_boundary_without_a_certain_place_refuses_the_page() {
     let last = page(fetched(&[90]), 2, Some(&cursor), MayBeMissed, false).unwrap();
     assert_eq!(
         (ids(&last), last.boundary, last.next.as_str()),
-        (vec![], 1, "")
+        (vec![], 2, "")
     );
 }

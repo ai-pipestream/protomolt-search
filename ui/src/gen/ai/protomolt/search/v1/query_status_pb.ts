@@ -472,7 +472,8 @@ export enum QueryIssueReason {
    * earlier search had missed. Only a search that is not exact does that: a
    * graph walk, or a staged scan. As a rule those rows are on no page of
    * the list, since a page holds what comes after its cursor;
-   * `rows_before_cursor` counts them, as the difference of two ranks. The
+   * `rows_before_cursor` counts them, as the difference of two ranks, so a
+   * page without this reason is no proof that nothing was passed over. The
    * page itself is whole: its rows are the next ones after
    * the boundary, none comes twice, and its cursor goes on. One issue for
    * the page, with no shard. No shard is lost, and a request that refuses a

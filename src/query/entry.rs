@@ -88,6 +88,8 @@ fn answer(
 /// The short page is kept in hand meanwhile. It is a proper answer, so it
 /// is served, with its cursor, when the deeper search gives none: it
 /// failed, ran out of time, or lost a shard and is no complete answer.
+/// Only a complete answer goes in hand: a short page that is none is not
+/// searched again, and does not take the place of the one in hand.
 pub(crate) async fn execute(
     coordinator: &CoordinatorServiceImpl,
     mut req: QueryRequest,
@@ -104,6 +106,9 @@ pub(crate) async fn execute(
         let depth = match routed {
             Routed::Done(response) => return answer(coordinator, in_hand, Ok(response)),
             Routed::Deepen(depth) => depth,
+            Routed::Deeper(_, page) if !coordinator.run_is_complete() => {
+                return answer(coordinator, in_hand, Ok(page));
+            }
             Routed::Deeper(boundary, page) => {
                 deeper = deeper.run_from(boundary)?;
                 let kept = coordinator.keep_run();
