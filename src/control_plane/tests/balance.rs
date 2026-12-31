@@ -358,3 +358,37 @@ fn balance_moves_stay_inside_the_pool_and_off_the_replicas_domain() {
     let c_after: Vec<&BalanceMove> = plan.moves.iter().collect();
     assert!(c_after.iter().all(|m| m.from_node == "a"));
 }
+
+/// Both shards of `a` have a ready copy on `c`, the only node a move may go to. While the
+/// copies follow, neither moves there. Copies in a log that `a` has not gone on with are
+/// no copies of its shards, so one of the two moves.
+#[test]
+fn a_copy_that_is_left_behind_keeps_no_shard_off_its_domain() {
+    for (log_of_copies, moves) in [("log-a", 0), ("log-before", 1)] {
+        let plane = DurableControlPlane::in_memory(ControlPolicy::default());
+        let now = 1_000_000;
+        let a = register(&plane, "a", "10.0.0.1:1", "z1", now);
+        let c = register(&plane, "c", "10.0.0.3:1", "z3", now);
+        for (lease, domain) in [(&a, "z1"), (&c, "z3")] {
+            measured(&plane, lease, domain, 100, now, NodeResidency::Server, now);
+        }
+        for shard_id in ["s0", "s1"] {
+            for (lease, role, log) in [
+                (&a, ShardReplicaRole::Primary, "log-a"),
+                (&c, ShardReplicaRole::Replica, log_of_copies),
+            ] {
+                let mut copy = replica_state(shard_id, role, 1_000, 1, 0..=u64::MAX);
+                copy.addr = format!("{shard_id}.{}:100", lease.node_id);
+                copy.log_position.as_mut().unwrap().log_id = log.into();
+                report_replica(&plane, lease, copy, now);
+            }
+        }
+        let pool = |_: &str| BalancePool {
+            leaf: "leaf-x".into(),
+            node_ids: Some(["c".to_string()].into_iter().collect()),
+        };
+        let request = PlanBalanceRequest::default();
+        let plan = plane.plan_balance(&request, 1, &pool, now).unwrap();
+        assert_eq!(plan.moves.len(), moves, "{log_of_copies}: {:?}", plan.moves);
+    }
+}
