@@ -133,40 +133,11 @@ async fn r153_a_completed_final_chunk_replays_only_its_exact_authenticated_conte
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn r153_a_cancelled_final_rpc_keeps_ownership_until_its_retry_can_complete() {
     let _serial = serial();
-    let group = kit::identity(kit::SEED);
-    let mut cluster =
-        Cluster::bootstrap("r153-final-cancel", &group, &kit::policy(), &kit::limits()).await;
-    propose_ok(cluster.leader(), &prepare_command(&group, 1)).await;
-    let (image, meta) = raft_kit::snapshot_image(&cluster.leader_dir, cluster.leader()).await;
-    cluster.start_member().await;
+    let (cluster, image, meta) = member_to_seed("r153-final-cancel").await;
     let mut peer =
         raft_kit::peer_client(cluster.member().listen_addr().unwrap(), raft_kit::PEER_ID).await;
     let vote = raft_kit::current_vote(cluster.leader());
-    let offset = (image.len() - 1) / raft_kit::CHUNK_BYTES * raft_kit::CHUNK_BYTES;
-    for (index, chunk) in image[..offset].chunks(raft_kit::CHUNK_BYTES).enumerate() {
-        peer.install_snapshot(raft_kit::timed(raft_kit::chunk_request(
-            &group,
-            raft_kit::PEER_ID,
-            raft_kit::MEMBER_ID,
-            &vote,
-            &meta,
-            index * raft_kit::CHUNK_BYTES,
-            chunk,
-            false,
-        )))
-        .await
-        .unwrap();
-    }
-    let final_chunk = raft_kit::chunk_request(
-        &group,
-        raft_kit::PEER_ID,
-        raft_kit::MEMBER_ID,
-        &vote,
-        &meta,
-        offset,
-        &image[offset..],
-        true,
-    );
+    let final_chunk = send_up_to_the_last_chunk(&mut peer, &vote, &meta, &image).await;
     let gate = cluster.member().arm_snapshot_install_gate();
     let first = final_chunk.clone();
     let mut sending =
