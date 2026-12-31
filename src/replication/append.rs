@@ -206,28 +206,19 @@ impl ReplicaWriter {
     }
 
     /// Hold an admitted document piece, joining the held document run when
-    /// it fits and sending whatever is held first when it does not. Held vectors
-    /// of rows without a document go before it.
+    /// it fits and sending whatever is held first when it does not.
     async fn hold_documents(
         &mut self,
         first_id: u64,
         mut piece: Piece<AddDocumentsRequest>,
     ) -> Result<(), String> {
-        let vectors = self.held.vectors.as_ref();
-        let have_documents =
-            vectors.is_none_or(|run| run.first_id + run.rows <= self.document_tip());
-        match &mut self.held.documents {
-            Some(run) if have_documents => match run.extend(piece) {
+        if let Some(run) = &mut self.held.documents {
+            match run.extend(piece) {
                 None => return Ok(()),
                 Some(refused) => piece = refused,
-            },
-            None if have_documents => {
-                self.held.documents = Some(Run::of(first_id, piece));
-                return Ok(());
             }
-            _ => {}
+            self.send_held().await?;
         }
-        self.send_held().await?;
         self.held.documents = Some(Run::of(first_id, piece));
         Ok(())
     }
