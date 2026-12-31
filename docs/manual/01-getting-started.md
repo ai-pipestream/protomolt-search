@@ -62,6 +62,10 @@ Vectors go in through `NodeService.AddVectors` in flat batches. Ids are assigned
 by the server and positional: the i-th vector of a shard is `slot_offset + i`.
 Document ids share that space. Each batch names the embedding model of its
 vectors (`embedding_model`), which must be the one the shard declares.
+Vectors for documents that are already there also name the row they begin at
+(`first_row`, from the answer of `AddDocuments`). `NodeService.IngestMapped`
+sends a document and its vector together; it is the better way when several
+clients write to one shard ([Writing data](10-writing-data.md)).
 
 For vectors the deployment order is fit, configure, ingest, search. Fit the
 provider state on a sample, push it to every shard with

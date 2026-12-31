@@ -62,7 +62,8 @@ a document still waits for its vector: this row and the ones behind it stay
 in the shard, the manifest counts them in `unsealed_rows`, and
 `HealthResponse.open_rows` of the shard names them. A replica gets
 them from the log once they are sealed. For an image with every row, send the
-vector, or call `Flush` to seal the document without one, and export again.
+vector, or delete the document (on a shard that has held no vector, call
+`Flush` to seal it without one), and export again.
 A shard that has not sealed a row yet refuses with `FAILED_PRECONDITION`.
 The same check protects shards without WAL; their cutoff is zero with
 `wal_clocked=false`. `copy_millis` includes lock acquisition and any additional flush retries.

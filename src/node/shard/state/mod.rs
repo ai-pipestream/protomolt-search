@@ -81,6 +81,9 @@ pub(crate) struct ShardState {
     /// What the rows outside every segment count for under the node's
     /// write memory.
     pub(crate) unsealed: UnsealedRows,
+    pub(crate) waiting: crate::node::WaitingRows,
+    /// How the last compaction numbered the rows that waited for their vectors.
+    pub(crate) renumbered: Option<crate::node::Renumbered>,
 }
 
 /// What an answer says of the rows it was read from: as
@@ -272,11 +275,15 @@ impl ShardState {
 }
 
 /// RAII release for the ingest gate.
-pub(in crate::node) struct IngestGuard(pub(in crate::node) Arc<std::sync::atomic::AtomicBool>);
+pub(in crate::node) struct IngestGuard {
+    pub(in crate::node) busy: Arc<std::sync::atomic::AtomicBool>,
+    /// The rows that earlier tries of the stream have stored.
+    pub(in crate::node) stored: crate::wal::CallRows,
+}
 
 impl Drop for IngestGuard {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+        self.busy.store(false, std::sync::atomic::Ordering::Release);
     }
 }
 

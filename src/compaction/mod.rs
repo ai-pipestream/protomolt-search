@@ -122,6 +122,8 @@ struct Preflight {
     gen_dir: PathBuf,
     cutoff_generation: u64,
     cutoff_clock: u64,
+    /// Whose rows the log holds up to that clock.
+    write_calls: wal::WriteCalls,
     manifest: wal::WalManifest,
     rows_now: u64,
     tombstones_now: u64,

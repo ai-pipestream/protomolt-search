@@ -21,6 +21,17 @@ type RecordTextsBatch<'a> = (
     Vec<Vec<usize>>,
 );
 
+impl Shadow {
+    /// The rows of `call` follow it here as they do in the live log.
+    fn note_write_call(&mut self, call: crate::pb::wal::LoggedWriteCall) -> Result<(), Status> {
+        let wal = self.state.wal.as_mut();
+        let wal = wal.ok_or_else(|| Status::internal("the shadow lost its log"))?;
+        wal.append(wal_record::Op::WriteCall(call))
+            .map_err(|e| Status::internal(format!("rewrite a write call: {e}")))?;
+        Ok(())
+    }
+}
+
 impl NodeServiceImpl {
     /// Apply the log through clock `watermark` to `shadow`, a piece of the log
     /// at a time. The rows are written out into another output each time they
@@ -233,6 +244,7 @@ impl NodeServiceImpl {
                     record.clock, snapshot.source_generation
                 )));
             }
+            Some(wal_record::Op::WriteCall(call)) => return shadow.note_write_call(call),
             Some(wal_record::Op::Flush(_)) => return Ok(()),
             None => return Err(Status::internal("WAL record without an operation")),
         }

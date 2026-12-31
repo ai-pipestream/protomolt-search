@@ -45,6 +45,7 @@ pub fn vector_batches(
             materialized_rows: Vec::new(),
             source_spans: spans.to_vec(),
             embedding_model: model.to_string(),
+            first_row: None,
         })
         .collect())
 }

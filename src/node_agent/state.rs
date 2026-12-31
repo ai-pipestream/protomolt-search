@@ -51,6 +51,10 @@ pub struct PlacedShard {
     /// (`leads`) and takes none.
     #[serde(default)]
     pub open: bool,
+    /// The copy leads and has not looked yet for rows at its end that a cut-off round
+    /// left without vectors. Until it has, no client gets in.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub may_be_cut_off: bool,
     /// What the copy held when it began to take rows from clients, after it had
     /// followed the node of its image: see `OpenedWith`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

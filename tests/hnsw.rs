@@ -28,6 +28,8 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::Request;
 
+#[path = "hnsw/both_copies_break.rs"]
+mod both_copies_break;
 #[path = "hnsw/default_floor_mode.rs"]
 mod default_floor_mode;
 #[path = "hnsw/fixtures.rs"]

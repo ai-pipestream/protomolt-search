@@ -114,7 +114,9 @@ async fn start_fixture(shards: usize, fake: bool) -> Fixture {
         .await
         .unwrap();
         drop(vtx);
-        client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+            .await
+            .unwrap();
         addrs.push(addr);
         handles.push(handle);
     }

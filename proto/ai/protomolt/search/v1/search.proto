@@ -92,6 +92,11 @@ service NodeService {
   // its config entry) in turbovec's atomic .tv format. A restarted node
   // with the same config comes back with all ingested vectors. On a shard
   // with no persistence path configured this is a no-op (`written=false`).
+  //
+  // Documents that wait for their vectors are FAILED_PRECONDITION on a shard
+  // that holds vectors: the next AddVectors call brings them. On a shard that
+  // has held none they are sealed as they are, and it takes no vector from
+  // then on.
   rpc Flush(FlushRequest) returns (FlushResponse);
 
   // Installs a centrally built shard image (the atomic .tv index plus its
@@ -179,7 +184,10 @@ service NodeService {
   // Doc ids are SERVER-ASSIGNED and share the shard's positional id space
   // with ingested vectors: the next id is max(vectors, documents) so the
   // vector side can later attach the same id. Global id = slot_offset +
-  // local id, as everywhere else.
+  // local id, as everywhere else. The AddVectors call that brings the vectors
+  // names the first of these rows (AddDocumentsResponse.first_row). Until it
+  // does, a shard that holds vectors takes no other rows, so IngestMapped,
+  // which brings both parts in one call, is the way for writers side by side.
   //
   // Fails UNAVAILABLE when the shard has no analysis sidecar configured,
   // INVALID_ARGUMENT on empty or oversized text.
@@ -187,6 +195,9 @@ service NodeService {
 
   // Idempotently hides immutable rows from every read path. IDs are global
   // and must belong to this shard. The overlay becomes durable at Flush.
+  // Documents whose vectors never came (HealthResponse.waits_for_vector) hold
+  // the shard's next rows up. Once all that one AddDocuments call brought
+  // are deleted, it goes on.
   rpc DeleteDocuments(DeleteDocumentsRequest) returns (DeleteDocumentsResponse);
 
   // Atomically retires old rows for replacements that have already been
@@ -1547,8 +1558,9 @@ message HealthResponse {
   SealedRows sealed_rows = 30;
   // The last rows of the shard, when they lack a part that can still come.
   // A copy or a split of the shard waits for it. Each parallel append leaves
-  // some for a moment; rows that stay here were given up by their client, and
-  // a Flush call seals them without their vectors. Unset on a relay.
+  // some for a moment; rows that stay here were given up by their client.
+  // AddVectors takes the vectors that are missing from anybody who names the
+  // rows. Unset on a relay.
   OpenRows open_rows = 31;
   // The log that a compaction made the live one from. Unset for a log that
   // starts in any other way.
@@ -1573,6 +1585,16 @@ message HealthResponse {
   // before its node took the shard over. A copy that stands in one of them, not
   // past that clock, has no row that this shard lacks.
   repeated LogEnd wal_took_in = 36;
+  // The first document that has no vector, for an AddVectors call that brings
+  // it when nobody has the answer to the AddDocuments call any more
+  // (AddVectorsRequest.first_row). Unset when each document has one, on a
+  // relay, and while rows are on their way back from the log.
+  RowRef waits_for_vector = 38;
+  // Since when that document is the first that waits, in milliseconds of Unix
+  // time, as this process has seen it. A client that is between its two calls
+  // is there for a moment. A shard that holds vectors takes no other rows until
+  // AddVectors brings what is missing, or DeleteDocuments gives those rows up.
+  optional uint64 waits_since_unix_ms = 39;
   // The first log of the shard: the identity of the one that it began with when
   // it had no row. A compaction and a restart leave it as it is, and a copy
   // names that of the shard whose rows it has. So a shard that names another
@@ -2714,7 +2736,8 @@ message ConfigureVectorBackendResponse {
 // gives the connection up. With this entry the next call says that the earlier one is over:
 // the node ends it, finishes what it had begun to store, and goes on with the new one. The
 // rows of the earlier call that had arrived by then are stored, although nobody told the
-// writer so.
+// writer so. If the writer sends the same stream again, it says so in `first_try`, and none
+// of them is stored twice.
 message WriteCall {
   // REQUIRED: 16 random bytes that the writer keeps for as long as it runs. Only who knows
   // them can end its calls. A process can be one writer for each address that it writes to.
@@ -2723,11 +2746,34 @@ message WriteCall {
   uint64 number = 2;
   // The earlier calls whose answers the writer still waits for. All the others up to
   // `number` are over. Metadata has little room, so a writer with very many of them sends
-  // no WriteCall.
+  // no WriteCall with a new stream, and then never sends that stream again.
   repeated uint64 still_open = 3;
+  // This call is the same stream again, from its first row on, because the writer has lost
+  // the answer to an earlier try. The number of the first try; 0 in the first try itself. The
+  // shard goes on behind the rows that the earlier tries have stored. If it can't tell how
+  // many those are, it refuses the call with FAILED_PRECONDITION and takes nothing of it.
+  // Until the writer gives the stream up, its later calls name the earlier tries among
+  // `still_open`; a try does not name those of its own stream.
+  uint64 first_try = 4;
+  // `still_open` of the first try, with `first_try` alone. A shard that has nothing of the
+  // stream tells by it whether its log goes back to before the first try.
+  repeated uint64 open_at_first_try = 5;
 }
 
 // One batch on the `AddVectors` stream.
+// A row of a shard, named so that no other row is ever taken for it. A
+// compaction numbers the rows anew and a restored copy goes on in a log of its
+// own, so the number alone does not say which row is meant.
+message RowRef {
+  // The global id.
+  uint64 id = 1;
+  // The log that held the row under that id (HealthResponse.wal_log_id). On a
+  // shard without a log, what it calls itself until its next start.
+  string log_id = 2;
+  // A clock of that log at which the row was in it; 0 without a log.
+  uint64 clock = 3;
+}
+
 message AddVectorsRequest {
   // Flat row-major batch: `vectors.len()` must be a multiple of the shard
   // dim. Every coordinate must be finite and |value| < 1e16 (turbovec's
@@ -2757,6 +2803,16 @@ message AddVectorsRequest {
   // declares no embedding is FAILED_PRECONDITION naming both. The node
   // checks it on receipt and does not store it with each vector.
   string embedding_model = 5;
+  // The row that the first vector of the stream belongs to, on the first
+  // message that carries vectors. REQUIRED when the vector joins a document
+  // that is there: AddDocumentsResponse.first_row names it. The node puts
+  // vectors on the documents that wait for one in order, so a missing name
+  // and that of another row are FAILED_PRECONDITION, nothing of the stream
+  // is stored, and the message names the rows that wait. When only the
+  // documents before the named row still wait, the code is UNAVAILABLE and
+  // the same call can be sent again. Without it the vectors open rows of
+  // their own.
+  RowRef first_row = 6;
 }
 
 // Terminal response of an `AddVectors` stream.
@@ -2774,6 +2830,9 @@ message AddVectorsResponse {
   // install renumbers the rows, and id-addressed mutations may claim
   // the generation they were issued under (docs/mutations.md).
   uint64 wal_generation = 4;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 5;
 }
 
 // Empty: flush whatever the shard holds.
@@ -3620,6 +3679,13 @@ message AddDocumentsRequest {
   // Versioned NLP mapping fingerprint written after materialization, including
   // empty extraction results. Replay keeps concrete columns and skips NLP.
   string nlp_materialization = 30;
+  // On the first message of a stream: the first row that this writer stored a
+  // document for and still owes the vector of (AddDocumentsResponse.first_row).
+  // A shard that holds vectors refuses a stream of documents while others wait
+  // for theirs (UNAVAILABLE, nothing stored), because the vectors behind them
+  // could not be stored. A writer that sends several streams of documents before
+  // their vectors says so here. Not stored with the document.
+  RowRef open_from = 31;
 }
 
 // One canonical concept posting derived from a glossary match. Aliases share
@@ -3697,6 +3763,15 @@ message AddDocumentsResponse {
   // Receiver's document contract used to admit this stream. Acknowledges
   // semantics, not fsync; durability still requires a successful Flush.
   uint32 document_contract_version = 5;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 6;
+  // The first document of this stream, for the AddVectors call that brings
+  // the vectors of the same rows (AddVectorsRequest.first_row). Of a stream that
+  // was sent again it is the first one of all tries. Unset when the stream has none,
+  // and when documents of others came between two tries, which only a shard without
+  // vectors lets in.
+  RowRef first_row = 7;
 }
 
 message DeleteDocumentsRequest {
@@ -4958,7 +5033,9 @@ message FacetFieldCounts {
   optional string map_key = 5;
 }
 
-// Reads raw texts from the doc store.
+// Reads raw texts from the doc store. The answer is one message, so all the
+// documents together have to fit into the largest one that the node sends and
+// the caller takes; ask for many documents in several calls.
 message GetDocumentsRequest {
   // Global doc ids.
   repeated uint64 doc_ids = 1;
@@ -8386,6 +8463,9 @@ message IngestMappedResponse {
   // The WAL generation the rows were logged in; see
   // AddVectorsResponse.wal_generation.
   uint64 wal_generation = 6;
+  // Rows of this stream that an earlier try had stored (WriteCall.first_try). They come on
+  // top of `added`.
+  uint64 already_stored = 7;
 }
 
 // First message on a routed mapped-ingest stream.
@@ -8421,13 +8501,59 @@ message RoutedShardIngest {
   uint64 added = 3;
   uint64 parents = 4;
   uint64 first_id = 5;
+  // Rows that the shard had stored when the coordinator lost its connection and sent the
+  // part again. They come on top of `added`, and `first_id` is the first row after them.
+  uint64 already_stored = 6;
 }
+
+// The detail of a failed RoutedIngestMapped, in the google.rpc.Status of the call as
+// type.googleapis.com/ai.protomolt.search.v1.RoutedWriteFailure. Each shard stores
+// its part by itself, so some can have theirs while others failed. The call may be
+// sent again as it is only under UNAVAILABLE, ABORTED or RESOURCE_EXHAUSTED: then no
+// shard has stored anything of it.
+message RoutedWriteFailure {
+  // Every shard that the call had rows for, in the order of the topology. An error
+  // has room for some kilobytes only (gRPC for Java takes 8 KiB of headers), so the
+  // messages are left out where they would take more, and then the addresses. With
+  // some hundred shards the whole detail can be missing. The code is always right.
+  repeated ShardWriteOutcome shards = 1;
+}
+
+message ShardWriteOutcome {
+  enum Outcome {
+    OUTCOME_UNSPECIFIED = 0;
+    // The shard has stored its part.
+    STORED = 1;
+    // The shard has stored nothing of it.
+    NOTHING_STORED = 2;
+    // The shard failed in the middle, its connection broke, or it did not answer
+    // before the caller's deadline. It can have stored some rows, all or none.
+    UNKNOWN = 3;
+  }
+  uint32 shard = 1;
+  string addr = 2;
+  Outcome outcome = 3;
+  // What a shard that has STORED its part answered, as in RoutedShardIngest.
+  uint64 added = 4;
+  uint64 parents = 5;
+  uint64 first_id = 6;
+  uint64 already_stored = 9;
+  // The gRPC code and the message that the shard failed with.
+  uint32 code = 7;
+  string message = 8;
+}
+
+// The detail of a node's refusal that has stored nothing of the call, as
+// type.googleapis.com/ai.protomolt.search.v1.NothingStored.
+message NothingStored {}
 
 message RoutedIngestMappedResponse {
   uint64 added = 1;
   uint64 parents = 2;
   uint64 served_topology_generation = 3;
   repeated RoutedShardIngest shards = 4;
+  // The sum over the shards. They come on top of `added`.
+  uint64 already_stored = 5;
 }
 
 message FreezeTopologyWritesRequest {

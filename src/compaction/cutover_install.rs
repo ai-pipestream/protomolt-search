@@ -5,6 +5,7 @@ use super::super::rollback::roll_back_own_cutover;
 use super::super::staged_commit::{KeptInputs, StagedCommit};
 use super::super::MARKER_FORMAT;
 use super::*;
+use crate::node::Renumbered;
 use crate::segments::CatalogCutover;
 use crate::vector::VectorIndex;
 use crate::wal;
@@ -62,9 +63,17 @@ impl NodeServiceImpl {
             settlement: Default::default(),
         });
         carry_acknowledged_retirements(shadow, live);
+        if let (Some(wal), Some(replaced)) = (shadow.state.wal.as_mut(), live.wal.as_ref()) {
+            // A stream can have its place here and no row yet.
+            wal.take_next_call(replaced);
+        }
         shadow.state.stats_epoch = live.stats_epoch;
         shadow.state.advance_stats_epoch();
         shadow.state.parents = Default::default();
+        shadow.state.renumbered = Renumbered::between(live, &shadow.state);
+        if let Some(moved) = &shadow.state.renumbered {
+            shadow.state.waiting.go_on_at(&live.waiting, moved.to);
+        }
         let previous = std::mem::replace(live, std::mem::take(&mut shadow.state));
         live.count_after_cutover();
         Ok(previous)

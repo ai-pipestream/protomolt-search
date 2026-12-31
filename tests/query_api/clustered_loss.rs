@@ -223,7 +223,7 @@ async fn losing_shard_1_once_its_live_rows_are_read(
 
 /// Shard 1 goes down when the provider is asked, so after its live rows were
 /// read. It cannot confirm at the end that it still numbers them so: a search
-/// runs again without them, or fails.
+/// runs again without them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     let fleet = FaultyFleet::start().await;
@@ -283,8 +283,11 @@ async fn a_shard_lost_once_its_live_rows_are_read_is_not_answered_for_later() {
     };
     let queried = query(&coordinator, request).await;
     fleet.faults.heal();
-    let queried = queried.expect_err("shard 1's rows cannot be certified");
-    assert_eq!(queried.code(), down, "{queried}");
+    let queried = queried.unwrap();
+    assert_eq!(queried.coverage, coverage(2, 1, 1));
+    assert_eq!(queried.hits.len(), SHARD_DOCS);
+    let mut ids = queried.hits.iter().map(|hit| hit.doc_id);
+    assert!(ids.all(|id| id < SHARD_DOCS as u64));
 }
 
 fn assert_without_shard_1(route: &str, partial: HybridSearchResponse) {

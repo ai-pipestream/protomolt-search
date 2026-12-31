@@ -112,7 +112,9 @@ impl Shard {
             pipestream_search::harness::TEST_MODEL,
         );
         let vectors = tokio_stream::iter([vectors]);
-        self.client.add_vectors(vectors).await.unwrap();
+        pipestream_search::harness::add_vectors(&self.client, vectors)
+            .await
+            .unwrap();
     }
 
     async fn flush(&mut self) {
@@ -143,7 +145,9 @@ impl Shard {
             pipestream_search::harness::TEST_MODEL,
         );
         let vector = tokio_stream::iter([vector]);
-        let refused = self.client.add_vectors(vector).await.expect_err(when);
+        let refused = pipestream_search::harness::add_vectors(&self.client, vector)
+            .await
+            .expect_err(when);
         assert_eq!(refused.code(), tonic::Code::FailedPrecondition, "{when}");
         let refused = refused.message();
         assert!(
@@ -298,7 +302,9 @@ async fn a_shard_whose_first_vector_follows_its_document_compacts() {
         pipestream_search::harness::TEST_MODEL,
     );
     let vectors = tokio_stream::iter([vectors]);
-    shard.client.add_vectors(vectors).await.unwrap();
+    pipestream_search::harness::add_vectors(&shard.client, vectors)
+        .await
+        .unwrap();
     shard.flush().await;
     let before = shard.says().await;
     shard.compact_without_the_first_row().await;

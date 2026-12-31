@@ -920,10 +920,10 @@ it) and mints no cursor. The selection is not run again, so a page that
 loses a shard in expansion can hold fewer than `k` documents, or none, while
 the other shards hold more that match. Chunks added to a lexical or fused page
 are scored under the term statistics its selection used, the lost shard's
-included. Three reads after the selection still need every shard that is
-left, and fail the request with the shard's error whatever it accepts: the
+included. Three reads after the selection need every shard that is left: the
 lineage read, the scoring of the added chunks, and the reads that close the
-query (identities and projections). A request that refuses a partial answer fails with
+query (identities and projections). A shard that fails one of them has the
+search [start over](query-status.md#a-search-that-starts-over) without it. A request that refuses a partial answer fails with
 the shard's error, and so does a decomposed hybrid, which
 [needs every shard](query-status.md#routes-that-need-every-shard). A primary that is down when the query admits its
 versions is read through its replica for both phases.

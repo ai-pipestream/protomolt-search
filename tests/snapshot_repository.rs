@@ -108,7 +108,7 @@ async fn ingest_range(addr: &str, from: usize, to: usize) {
         .collect();
     let added = ingest(addr, docs).await.unwrap().added;
     assert_eq!(added as usize, to - from);
-    let mut c = client(addr).await;
+    let c = client(addr).await;
     let corpus = unit_vectors(to, DIM, 0x5EED_CA11);
     let (tx, rx) = mpsc::channel(8);
     tokio::spawn(async move {
@@ -120,8 +120,7 @@ async fn ingest_range(addr: &str, from: usize, to: usize) {
         .await
         .unwrap();
     });
-    let added = c
-        .add_vectors(ReceiverStream::new(rx))
+    let added = pipestream_search::harness::add_vectors(&c, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()

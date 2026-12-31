@@ -352,15 +352,23 @@ async fn a_copy_names_the_rows_that_wait_for_their_vectors() {
     has_all_rows(scene).await;
 }
 
-/// The client never sends them, and says so.
+/// The client never sends them, and somebody deletes the documents.
 #[tokio::test]
-async fn a_flush_call_ends_the_waiting_of_a_copy() {
+async fn deleting_the_last_documents_ends_the_waiting_of_a_copy() {
     let scene = waiting("vectors-never-come").await;
     let mut primary = NodeServiceClient::connect(scene.a_addr.clone())
         .await
         .unwrap();
-    primary.flush(FlushRequest {}).await.unwrap();
-    has_all_rows(scene).await;
+    let first = ROWS + FIRST.len() as u64;
+    let request = DeleteDocumentsRequest {
+        doc_ids: (first..first + LATER.len() as u64).collect(),
+        ..Default::default()
+    };
+    primary.delete_documents(request).await.unwrap();
+    scene.a.report_all().await.unwrap();
+    scene.b.run_once().await.unwrap();
+    assert_eq!(texts_of(&scene.copy().unwrap()).await, FIRST);
+    scene.end();
 }
 
 /// `a` is lost right after the image has gone over the copy. The rows that only

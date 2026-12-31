@@ -41,10 +41,8 @@ async fn add_vectors(addr: &str, texts: [&str; 2]) {
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     });
-    client
-        .add_vectors(keyed(vectors.into(), &keys))
-        .await
-        .unwrap();
+    let vectors = crate::harness::beside(&client, keyed(vectors.into(), &keys)).await;
+    client.add_vectors(vectors).await.unwrap();
 }
 
 /// The documents of `node`, up to the ids that the tests here give: those of
@@ -94,7 +92,7 @@ async fn a_copy_begun_from_a_lost_primary_keeps_its_rows_from_the_next() {
     let mut copied = Vec::new();
     for _ in 0..2 {
         let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-        let caught_up = agent.catch_up("s0", &source, 3, Duration::ZERO);
+        let caught_up = agent.catch_up("s0", &source, 3, None);
         assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
         copied.push(documents_of(&node).await);
     }

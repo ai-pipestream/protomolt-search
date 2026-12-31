@@ -297,14 +297,16 @@ async fn write_row(
         }]))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([pb::AddVectorsRequest::vectors_only(
             common::unit_vectors(1, 8, 62880 + row as u64),
             8,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     if row == first + 1 {
         client.flush(pb::FlushRequest {}).await.unwrap();
     }

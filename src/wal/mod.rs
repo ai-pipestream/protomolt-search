@@ -40,6 +40,7 @@
 //! in.
 
 mod append;
+mod calls;
 mod crc;
 mod fence;
 mod frames;
@@ -59,6 +60,7 @@ mod tests;
 
 #[cfg(test)]
 pub(crate) use append::{MarkerFault, FAIL_MARKER_SYNC};
+pub(crate) use calls::{CallRows, Known, WriteCalls};
 pub use crc::crc32;
 pub(crate) use fence::{LogSync, Synced};
 pub use frames::{scan_records, RecordReader, RecordScan};

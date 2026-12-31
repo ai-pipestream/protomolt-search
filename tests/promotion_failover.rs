@@ -84,7 +84,7 @@ async fn a_refused_shard_does_not_hold_back_another_promotion() {
     // of s1 stands in a's old log and does not follow a in that round, so
     // the round's own result is not the point here; the writes below are.
     let _ = b.run_once().await;
-    ingest_documents(&c.route(0), DOCS..DOCS + 20).await;
+    ingest_rows(&c.route(0), DOCS..DOCS + 20).await;
     flush(&c.route(0)).await;
     // a's calls get through again.
     c.a.register().await.unwrap();
@@ -120,7 +120,7 @@ async fn a_copy_in_the_old_primary_log_is_not_promoted_after_a_second_failover()
     c.copies(&b, 1).await;
     let cc = c.placed_agent("c", 60_000).await;
     c.copies(&cc, 1).await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     for n in [&b, &cc] {
@@ -180,7 +180,7 @@ async fn a_restarted_plane_does_not_replace_a_primary_that_stayed_up() {
     c.copies(&b, 1).await;
     beat.stop().await;
     beat_b.stop().await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 30).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 30).await;
     flush(&c.addrs_a[0]).await;
     tokio::time::sleep(Duration::from_millis(2_300)).await;
     let coordinator = CoordinatorServiceImpl::new(vec![c.addrs_a[0].clone()])
@@ -242,8 +242,7 @@ async fn a_node_replaced_under_the_same_name_does_not_replace_the_rows_of_its_co
     // each a record of its own, until the new log's clock passes the one
     // b reached.
     let written = DOCS * 3 / 4;
-    ingest_documents(&addr, 0..written).await;
-    add_vectors(&addr, written).await;
+    ingest_rows(&addr, 0..written).await;
     let mut deleted = 0;
     while health(&addr).await.wal_high_watermark < b_clock {
         delete(&addr, deleted..deleted + 1).await;
@@ -291,7 +290,7 @@ async fn a_restarted_copy_keeps_its_place_and_takes_over_with_every_write() {
     c.copies(&b, 1).await;
     stop_agent(&b, &["s0"]).await;
     let b = c.placed_agent("b", 60_000).await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 10).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 10).await;
     flush(&c.addrs_a[0]).await;
     c.a.report_all().await.unwrap();
     b.run_once().await.unwrap();
@@ -402,7 +401,7 @@ async fn the_copy_with_the_rows_since_a_compaction_takes_over() {
     client(addr).await.compact_shard(compact).await.unwrap();
     c.a.report_all().await.unwrap();
     c.copies(&b, 2).await;
-    ingest_documents(addr, DOCS..DOCS + 5).await;
+    ingest_rows(addr, DOCS..DOCS + 5).await;
     flush(addr).await;
     let _ = b.run_once().await;
     b.report_all().await.unwrap();

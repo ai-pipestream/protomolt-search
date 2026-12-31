@@ -108,8 +108,7 @@ async fn banded_shard(dir: &Path, corpus: &[f32]) -> PathBuf {
             tx.send(batch).await.unwrap();
         }
     });
-    let added = client
-        .add_vectors(ReceiverStream::new(rx))
+    let added = pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
         .await
         .unwrap()
         .into_inner()

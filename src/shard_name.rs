@@ -11,6 +11,7 @@ use tonic::metadata::{MetadataMap, MetadataValue};
 use tonic::{Request, Status};
 
 use crate::pb::ShardIdentity;
+use crate::write_outcome::nothing_stored;
 
 /// Binary metadata entry holding the [`ShardIdentity`] a call is meant for.
 pub const SHARD_METADATA: &str = "x-protomolt-shard-bin";
@@ -48,9 +49,8 @@ pub(crate) fn check(metadata: &MetadataMap, own: &ShardIdentity) -> Result<(), S
             .map_err(|error| malformed(&error.to_string()))?;
         let meant = ShardIdentity::decode(bytes).map_err(|error| malformed(&error.to_string()))?;
         if meant != *own {
-            return Err(Status::unavailable(format!(
-                "the call is meant for {meant}, but this node is {own}"
-            )));
+            let refusal = format!("the call is meant for {meant}, but this node is {own}");
+            return Err(nothing_stored(Status::unavailable(refusal)));
         }
     }
     Ok(())

@@ -17,6 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         return Ok(());
     }
+    pipestream_search::open_files::raise_and_report(0);
     let raw_explorer = pipestream_search::console::raw_explorer_arg(&args)?;
     let config = pipestream_search::console::ConsoleConfig::from_args(&args)?;
     let mut console = pipestream_search::console::Console::bind(config).await?;

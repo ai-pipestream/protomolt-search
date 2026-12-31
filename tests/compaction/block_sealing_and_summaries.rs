@@ -33,13 +33,15 @@ async fn add_block(client: &mut NodeServiceClient<Channel>, rows: &[Row]) {
         .into_inner();
     assert_eq!(added.added as usize, rows.len());
     let vectors: Vec<f32> = rows.iter().flat_map(|row| row.vector.clone()).collect();
-    let added = client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    let added = pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors, DIM as u32, TEST_MODEL,
-        )]))
-        .await
-        .unwrap()
-        .into_inner();
+        )]),
+    )
+    .await
+    .unwrap()
+    .into_inner();
     assert_eq!(added.added as usize, rows.len());
 }
 
@@ -111,12 +113,14 @@ async fn documents_first_then_vectors_is_refused(
         .into_inner();
     assert_eq!(flushed.num_documents, 250);
     let vectors: Vec<f32> = rows[..250].iter().flat_map(|r| r.vector.clone()).collect();
-    let status = docs_first
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    let status = pipestream_search::harness::add_vectors(
+        &docs_first,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors, DIM as u32, TEST_MODEL,
-        )]))
-        .await
-        .expect_err("vectors after document-only seals");
+        )]),
+    )
+    .await
+    .expect_err("vectors after document-only seals");
     assert_eq!(
         status.code(),
         tonic::Code::FailedPrecondition,

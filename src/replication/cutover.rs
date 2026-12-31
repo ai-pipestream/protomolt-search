@@ -98,8 +98,9 @@ pub(super) async fn require_every_row(state: &LiveReshardState) -> Result<(), St
     if source.dim != 0 && source.document_slots > source.num_vectors {
         return Err(format!(
             "the source {} holds {} documents and {} vectors: a document waits for its vector, \
-             and the children do not get the row before it has one; send the vector, or call \
-             Flush on the source to seal the document without one, and cut over again",
+             and the children do not get the row before it has one; send the vector and cut over \
+             again. If none is to come, delete the document, and build the children again from a \
+             new baseline",
             state.source, source.document_slots, source.num_vectors
         ));
     }
