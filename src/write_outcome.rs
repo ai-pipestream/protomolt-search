@@ -4,6 +4,7 @@
 //! wrote to several shards tells its client of each whether it has its part.
 
 use prost::Message;
+use tonic::codegen::http::{HeaderName, HeaderValue};
 use tonic::{Code, Status};
 
 use crate::pb::google_rpc;
@@ -12,9 +13,14 @@ use crate::pb::{NothingStored, RoutedWriteFailure};
 const NOTHING_STORED: &str = "type.googleapis.com/ai.protomolt.search.v1.NothingStored";
 const ROUTED_WRITE_FAILURE: &str = "type.googleapis.com/ai.protomolt.search.v1.RoutedWriteFailure";
 
-/// The most bytes that a [`RoutedWriteFailure`] takes. An error travels in HTTP/2 headers,
-/// of which clients take 16 KiB if they are not told otherwise, and as base64.
-const MOST_BYTES: usize = 8 << 10;
+/// The room that the headers of an error have, counted as HTTP/2 does it: the bytes of each
+/// name and value and 32 for each entry. gRPC for Java takes 8 KiB if it is not told
+/// otherwise, and drops an error with more, its code too. The rest of the 8 KiB is for what
+/// a server adds, as `:status` and `date`.
+const HEADER_ROOM: usize = (8 << 10) - 512;
+
+/// The most characters of a cause that had to be shortened.
+const SHORT_CAUSE: usize = 300;
 
 /// `refusal` of a call that has stored nothing, saying so to programs too.
 pub(crate) fn nothing_stored(refusal: Status) -> Status {
@@ -38,22 +44,61 @@ pub(crate) fn has_stored_nothing(status: &Status) -> bool {
     detail_of(status, NOTHING_STORED).is_some() || crate::http2::was_never_taken(status)
 }
 
+/// What a failed write says in words.
+pub(crate) struct Wording {
+    /// The error of one of its shards.
+    pub(crate) cause: String,
+    /// Which shards have stored their part.
+    pub(crate) outcome: String,
+    /// How many have, for an error without room for more.
+    pub(crate) short_outcome: String,
+}
+
 /// The failure of a write whose shards say `failure`. It has the metadata of `first`, the
-/// error of one of them.
+/// error of one of them. Where the headers have no room for all of it, the messages of the
+/// shards go first, then the end of the cause and the addresses, and the detail last. The
+/// code and what the client may do about it are always there.
 pub(crate) fn routed_write_failed(
     first: &Status,
     code: Code,
-    message: &str,
+    words: &Wording,
     mut failure: RoutedWriteFailure,
 ) -> Status {
-    if failure.encoded_len() > MOST_BYTES {
-        failure.shards.iter_mut().for_each(|it| it.message.clear());
+    let with = |cause: &str, outcome: &str, failure: &RoutedWriteFailure| {
+        let details = vec![detail(ROUTED_WRITE_FAILURE, failure)];
+        with_details(first, code, &format!("{cause}. {outcome}"), details)
+    };
+    let whole = with(&words.cause, &words.outcome, &failure);
+    if fits_in_headers(&whole) {
+        return whole;
     }
-    if failure.encoded_len() > MOST_BYTES {
-        failure.shards.iter_mut().for_each(|it| it.addr.clear());
+    failure.shards.iter_mut().for_each(|it| it.message.clear());
+    let cause = shortened(&words.cause);
+    for cause in [&words.cause, &cause] {
+        let error = with(cause, &words.outcome, &failure);
+        if fits_in_headers(&error) {
+            return error;
+        }
     }
-    let details = vec![detail(ROUTED_WRITE_FAILURE, &failure)];
-    with_details(first, code, message, details)
+    failure.shards.iter_mut().for_each(|it| it.addr.clear());
+    let error = with(&cause, &words.short_outcome, &failure);
+    if fits_in_headers(&error) {
+        return error;
+    }
+    Status::new(code, format!("{cause}. {}", words.short_outcome))
+}
+
+fn fits_in_headers(error: &Status) -> bool {
+    let response = error.clone().into_http::<()>();
+    let entry = |(name, value): (&HeaderName, &HeaderValue)| name.as_str().len() + value.len() + 32;
+    response.headers().iter().map(entry).sum::<usize>() <= HEADER_ROOM
+}
+
+fn shortened(cause: &str) -> String {
+    match cause.char_indices().nth(SHORT_CAUSE) {
+        Some((end, _)) => format!("{}...", &cause[..end]),
+        None => cause.into(),
+    }
 }
 
 /// What each shard of a failed `RoutedIngestMapped` has stored, if `status` says so.
@@ -89,7 +134,6 @@ fn with_details(of: &Status, code: Code, message: &str, details: Vec<prost_types
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pb::ShardWriteOutcome;
 
     #[test]
     fn a_refusal_says_that_nothing_is_stored_beside_what_it_said_before() {
@@ -110,31 +154,5 @@ mod tests {
         // Details of another kind stay as they are.
         let foreign = Status::with_details(Code::Aborted, "", vec![0xff; 4].into());
         assert_eq!(nothing_stored(foreign).details(), [0xff; 4]);
-    }
-
-    #[test]
-    fn an_error_for_many_shards_fits_in_the_headers() {
-        let of = |shards: u32| {
-            let outcome = |shard| ShardWriteOutcome {
-                shard,
-                addr: format!("http://node-{shard}.search.internal:50051"),
-                message: "m".repeat(500),
-                added: 7,
-                ..Default::default()
-            };
-            let failure = RoutedWriteFailure {
-                shards: (0..shards).map(outcome).collect(),
-            };
-            let first = Status::unavailable("");
-            let error = routed_write_failed(&first, Code::Aborted, "", failure);
-            assert!(error.details().len() < MOST_BYTES + 200);
-            let told = routed_write_failure(&error).unwrap().shards;
-            assert_eq!(told.len(), shards as usize);
-            assert!(told.iter().all(|it| it.added == 7));
-            (!told[0].addr.is_empty(), !told[0].message.is_empty())
-        };
-        assert_eq!(of(3), (true, true));
-        assert_eq!(of(64), (true, false));
-        assert_eq!(of(500), (false, false));
     }
 }

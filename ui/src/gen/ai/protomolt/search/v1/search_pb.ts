@@ -18498,8 +18498,9 @@ export const RoutedShardIngestSchema: GenMessage<RoutedShardIngest> = /*@__PURE_
 export type RoutedWriteFailure = Message<"ai.protomolt.search.v1.RoutedWriteFailure"> & {
   /**
    * Every shard that the call had rows for, in the order of the topology. An error
-   * has room for some kilobytes only, so the messages are left out where they would
-   * take more, and then the addresses.
+   * has room for some kilobytes only (gRPC for Java takes 8 KiB of headers), so the
+   * messages are left out where they would take more, and then the addresses. With
+   * some hundred shards the whole detail can be missing. The code is always right.
    *
    * @generated from field: repeated ai.protomolt.search.v1.ShardWriteOutcome shards = 1;
    */

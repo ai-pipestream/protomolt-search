@@ -149,7 +149,8 @@ impl NodeServiceImpl {
                     format!("these vectors belong to the rows from {id} on")
                 }
                 None => format!(
-                    "these vectors name the row {} of the log {:?}, which this shard does not have",
+                    "these vectors name the row {} of the log {:?}, which this shard does not have. \
+                     Its document may be lost, so send that again first",
                     row.id, row.log_id
                 ),
             },
