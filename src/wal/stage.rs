@@ -99,11 +99,16 @@ impl WalWriter {
         Err(error)
     }
 
-    /// The shard has applied the write.
-    pub(crate) fn commit(&mut self, staged: Staged) {
+    /// The rows of an applied write are ones of their call.
+    pub(super) fn count_calls(&mut self, staged: &Staged) {
         for change in &staged.touched.calls {
             self.calls.change(change);
         }
+    }
+
+    /// The shard has applied the write.
+    pub(crate) fn commit(&mut self, staged: Staged) {
+        self.count_calls(&staged);
         self.trouble.is_over(&self.dir);
     }
 

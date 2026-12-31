@@ -59,6 +59,8 @@ impl WalWriter {
         let Err(error) = settled else {
             return self.commit(staged);
         };
+        // The rows are stored all the same.
+        self.count_calls(&staged);
         drop(staged);
         self.trouble
             .began(&self.dir, "say how vectors are stored in", &error);
