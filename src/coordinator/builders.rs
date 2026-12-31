@@ -63,6 +63,7 @@ impl CoordinatorServiceImpl {
             reads_at_pin: false,
             scans_under_claims: false,
             backends_at_pin: None,
+            last_looks: Arc::default(),
             vector_read_field: None,
             vector_read_model: None,
             #[cfg(feature = "net")]

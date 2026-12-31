@@ -5,7 +5,7 @@ use super::hybrid::{cold_over, hybrid};
 use super::hybrid_shards::{placed_over, relayed};
 use super::queries::{answer, of, vectors};
 use super::query_ruled_out::shapes;
-use super::ruled_out_down::{below_a_relay_of, beside_a_relay_of};
+use super::ruled_out_down::{below_a_relay_of, beside_a_relay_of, relay_over};
 use super::*;
 use pipestream_search::coordinator::FanoutLimits;
 
@@ -260,13 +260,18 @@ async fn scans(service: &CoordinatorServiceImpl, column: &str) -> Vec<Found> {
     found
 }
 
-/// The other searches, straight at the shards, above relays, and below a relay
-/// that knows the placement.
+/// The other searches, straight at the shards, above relays, and below one relay that
+/// knows the placement, or below two.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_search_may_name_a_column_of_a_ruled_out_shard() {
     let links = links().await;
     let above = [relayed(&links[0]).await, relayed(&links[1]).await];
     let limit = std::time::Duration::from_secs(5);
+    let beside = NodeLink::local(node(2000, None).await);
+    let below_two = |service| async {
+        let upper = relayed(&relay_over(service, limit).await).await;
+        cold_over(&[upper, beside.clone()], true)
+    };
     let mut not_served = Vec::new();
     for (route, placed, everywhere) in [
         ("direct", placed_over(&links), cold_over(&links, true)),
@@ -275,6 +280,11 @@ async fn a_search_may_name_a_column_of_a_ruled_out_shard() {
             "below",
             below_a_relay_of(placed_over(&links), limit).await,
             below_a_relay_of(cold_over(&links, true), limit).await,
+        ),
+        (
+            "below two",
+            below_two(placed_over(&links)).await,
+            below_two(cold_over(&links, true)).await,
         ),
     ] {
         let whole = searches(&everywhere, "only").await;
@@ -295,7 +305,8 @@ async fn a_search_may_name_a_column_of_a_ruled_out_shard() {
             assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{case}");
         }
     }
-    assert_eq!(not_served, ["TwoLevel, above", "TwoLevel, below"]);
+    let by_a_relay = ["above", "below", "below two"].map(|route| format!("TwoLevel, {route}"));
+    assert_eq!(not_served, by_a_relay);
 }
 
 /// The relay's own shards don't know the column, but one beside the relay does. The

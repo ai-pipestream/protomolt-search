@@ -334,3 +334,28 @@ fn a_boolean_query_waits_once_for_each_copy_of_a_relay() {
         },
     );
 }
+
+/// Each of two relays has a silent child, and neither has a copy. Both say so at the same
+/// time, and a search that takes what one says and not the other waits for that again.
+#[test]
+fn two_relays_that_wait_for_a_silent_child_are_waited_for_together() {
+    let cells = SEARCHES.map(|by| [false, true].map(|stream| (by, stream)));
+    each_by_its_own_clock(cells.as_flattened(), |(by, stream)| async move {
+        let case = format!("{by:?}, stream {stream}");
+        let shard_timeout = std::time::Duration::from_secs(2);
+        let fleet = fleet(FanoutLimits {
+            shard_timeout,
+            ..Default::default()
+        });
+        let over = fleet.over(stream, false).with_replicas(vec![None, None]);
+        by.ask(&over, &fleet.vectors).await.expect(&case);
+        fleet.copies[0][1].freeze();
+        fleet.copies[0][2].freeze();
+        let began = tokio::time::Instant::now();
+        let answer = by.ask(&over, &fleet.vectors).await.expect(&case);
+        let waited = began.elapsed();
+        let without_them = (0..4).chain(12..20).collect::<Vec<u64>>();
+        assert_eq!(answer, (without_them, (3, 2)), "{case}");
+        assert!(waited < shard_timeout, "{case}: {waited:?}");
+    });
+}

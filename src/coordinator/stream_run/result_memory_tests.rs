@@ -17,7 +17,11 @@ fn large_batch(collapse: bool) -> StreamSearchResponse {
         }
     }
     let identities = vec![identity(&[7; 16 * 1024]); ROWS as usize];
-    let batch = StreamSearchBatch { hits, identities };
+    let batch = StreamSearchBatch {
+        hits,
+        identities,
+        ..Default::default()
+    };
     StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),
     }

@@ -56,6 +56,7 @@ BM25 rounds fail.
 | `REPLICA_ANSWERED` | yes | A shard's replica answered before its primary, which was slower than the hedge delay. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
 | `STARTED_OVER` | yes | A copy of a shard failed in the middle of the search, which then ran once more with the shard's other copy ([below](#a-search-that-starts-over)). `target` is the copy that failed. `REPLICA_FAILOVER` stands beside it when the replica was that other copy. |
 | `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when this happened in the first pass and again in the one that replaced it, and the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
+| `SHARD_BEAM_FULL` | yes | A request set `shard_beam_multiple`, and a shard asked for a beam narrower than `k` returned all of it, with its lowest row still in the answer. The shard may hold more of the best `k` than one reply of its beam carries, as when the closest rows sit together on one shard. Its absence proves nothing: a shard whose walk ended before its beam filled, or whose reply ends below the answer's last row because the walk missed rows inside its beam, is not named. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -307,6 +308,8 @@ that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
   answer. When both copies failed or there is only one, a search that accepts a partial
   answer runs once more without the shard, and the answer names it as lost. A relay that
   says it has shards left is asked once more instead. It then goes on without the node it lost.
+  When that node answers the relay's first calls and fails only late ones, the relay loses
+  it again, and is then left out as a whole, with the shards it has left.
   Counts, facets and whatever else needs every shard end with the error, and so does a
   search whose last shard failed. Shards that die one after the other cost a run each. A search
   that shards end because they are overloaded does this for the last time in its third run.

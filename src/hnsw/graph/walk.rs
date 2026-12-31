@@ -17,6 +17,13 @@ struct AwareFilter<'a> {
     budget: Option<u64>,
 }
 
+/// Where a narrower unfiltered walk stopped: its `results` (best first) and
+/// its work, which a widened walk carries on.
+pub(in crate::hnsw) struct Frontier<'a> {
+    pub(in crate::hnsw) results: &'a [Scored],
+    pub(in crate::hnsw) stats: &'a mut SearchStats,
+}
+
 impl<L: LinkCells + ?Sized> View<'_, L> {
     /// Paper Algorithm 5: descend greedily from the entry to layer 1, then
     /// a beam of `ef` at layer 0, steered by `filter`, `patience`, and
@@ -33,6 +40,7 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             filter,
             patience,
             floor_prune,
+            settle,
         } = steering;
         let mut stats = SearchStats::default();
         if self.entry == NO_NODE {
@@ -47,6 +55,8 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             allow: None,
             patience,
             floor_prune,
+            start_over: true,
+            settle,
             locks: None,
         };
         let walk = match filter {
@@ -71,6 +81,112 @@ impl<L: LinkCells + ?Sized> View<'_, L> {
             }
         };
         (scratch.drain_results(), stats, walk)
+    }
+
+    /// Widen the last unfiltered walk on `scratch` to a beam of `ef`, from
+    /// where it stopped (`from`).
+    pub(in crate::hnsw) fn widen_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        ef: usize,
+        steering: Steering<'_>,
+        from: Frontier<'_>,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (Vec<Scored>, Walk) {
+        let Frontier { results, stats } = from;
+        let search = LayerSearch {
+            q,
+            ef,
+            layer: 0,
+            allow: None,
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            start_over: true,
+            settle: None,
+            locks: None,
+        };
+        let walk = self.widen_layer(&search, results, scratch, hook, stats);
+        (scratch.drain_results(), walk)
+    }
+
+    /// Take up the opportunistic phase of a layer-0 walk that `steering`
+    /// (deferring it) suspended at its deterministic end, on the beam that
+    /// walk ran: the walk's outcome stays the deterministic one.
+    pub(in crate::hnsw) fn resume_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        ef: usize,
+        steering: Steering<'_>,
+        suspended: super::Suspended,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (SearchStats, Walk) {
+        let mut stats = SearchStats::default();
+        let mut search = LayerSearch {
+            q,
+            ef,
+            layer: 0,
+            allow: None,
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            start_over: true,
+            settle: None,
+            locks: None,
+        };
+        let walk = match steering.filter {
+            Filter::Aware { allow, budget, .. } if suspended.aware => {
+                let request = AwareSearch {
+                    q,
+                    ef,
+                    allow,
+                    visit_budget: budget,
+                    patience: steering.patience,
+                    floor_prune: steering.floor_prune,
+                };
+                self.resume_layer_aware(&request, suspended, scratch, hook, &mut stats)
+            }
+            // A filter-aware walk the far probe routed plain ran the plain
+            // beam over the mask.
+            Filter::Plain(allow) | Filter::Aware { allow, .. } => {
+                search.allow = Some(allow);
+                self.resume_layer(&search, suspended, scratch, hook, &mut stats)
+            }
+            Filter::None => self.resume_layer(&search, suspended, scratch, hook, &mut stats),
+        };
+        (stats, walk)
+    }
+
+    /// Go on with a walk that paused unsettled, under the `steering` it ran
+    /// with but for what `settle` says now. The statistics count the rows
+    /// scored from here on, and every doubling of the whole walk.
+    pub(in crate::hnsw) fn go_on_walk<H: Hook>(
+        &self,
+        q: &[f32],
+        steering: Steering<'_>,
+        paused: super::PausedWalk,
+        scratch: &mut Scratch,
+        hook: &mut H,
+    ) -> (SearchStats, Walk) {
+        let mut stats = SearchStats::default();
+        let search = LayerSearch {
+            q,
+            ef: 0,
+            layer: 0,
+            // Only the plain beam pauses, a filter-aware search that was
+            // routed to it included.
+            allow: match steering.filter {
+                Filter::None => None,
+                Filter::Plain(allow) | Filter::Aware { allow, .. } => Some(allow),
+            },
+            patience: steering.patience,
+            floor_prune: steering.floor_prune,
+            start_over: true,
+            settle: steering.settle,
+            locks: None,
+        };
+        let walk = self.go_on(&search, paused, scratch, hook, &mut stats);
+        (stats, walk)
     }
 
     /// Score the entry and descend greedily to its best neighbor at layer 1.

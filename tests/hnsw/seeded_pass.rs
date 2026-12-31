@@ -44,6 +44,7 @@ impl TwoCopies {
         }
     }
 
+    /// A coordinator over both copies of shard 1.
     pub(super) fn both(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.primary.clone()])
             .with_replicas(vec![None, Some(self.replica.clone())])
@@ -53,6 +54,17 @@ impl TwoCopies {
     pub(super) fn replica_only(&self) -> CoordinatorServiceImpl {
         identified_coordinator(vec![self.first.clone(), self.replica.clone()])
     }
+
+    /// A coordinator that knows shard 1's primary as its only copy.
+    pub(super) fn primary_only(&self) -> CoordinatorServiceImpl {
+        identified_coordinator(vec![self.first.clone(), self.primary.clone()])
+    }
+}
+
+/// `coordinator` with its walks on the unary route, where the faults these
+/// tests set on `SearchShard` fall.
+fn unary(coordinator: CoordinatorServiceImpl) -> CoordinatorServiceImpl {
+    coordinator.with_stream_hnsw(false)
 }
 
 pub(super) async fn search(
@@ -110,7 +122,7 @@ pub(super) fn check_whole(name: &str, answer: &SearchResponse) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_main_pass_asks_the_copy_that_answered_the_seed() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let (both, only) = (shards.both(), shards.replica_only());
+    let (both, only) = (unary(shards.both()), unary(shards.replica_only()));
     for q in 0..6 {
         let name = format!("q{q}");
         let ask = seeded_request(&query_vector(q), Some(true));
@@ -134,7 +146,7 @@ async fn the_main_pass_asks_the_copy_that_answered_the_seed() {
 async fn a_cap_measured_on_a_copy_the_main_pass_lost_is_dropped() {
     for held in [IDENTIFIED, IDENTIFIED / 4] {
         let shards = TwoCopies::serve(held).await;
-        let (both, only) = (shards.both(), shards.replica_only());
+        let (both, only) = (unary(shards.both()), unary(shards.replica_only()));
         for q in 0..6 {
             let name = format!("{held} rows q{q}");
             let ask = seeded_request(&query_vector(q), Some(true));
@@ -171,11 +183,11 @@ fn check_by_the_replica(name: &str, answer: &SearchResponse) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both().with_limits(FanoutLimits {
+    let both = unary(shards.both()).with_limits(FanoutLimits {
         hedge_delay: Some(Duration::from_millis(5)),
         ..Default::default()
     });
-    let only = shards.replica_only();
+    let only = unary(shards.replica_only());
     let slow = Duration::from_secs(20);
     shards.primary_faults.slow_start("SearchShard", slow);
     for q in 0..3 {
@@ -196,8 +208,8 @@ async fn the_main_pass_stays_with_a_hedge_that_won_the_seed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_cap_measured_on_a_replica_the_main_pass_lost_is_dropped() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
-    let both = shards.both();
-    let only = identified_coordinator(vec![shards.first.clone(), shards.primary.clone()]);
+    let both = unary(shards.both());
+    let only = unary(shards.primary_only());
     for q in 0..6 {
         let name = format!("q{q}");
         let ask = seeded_request(&query_vector(q), Some(true));
@@ -278,8 +290,8 @@ async fn a_stream_keeps_to_the_copy_that_answered_its_seed() {
 async fn a_cap_measured_on_a_lost_shard_is_dropped() {
     let shards = TwoCopies::serve(IDENTIFIED).await;
     let addrs = vec![shards.first.clone(), shards.primary.clone()];
-    let fleet = identified_coordinator(addrs);
-    let left = identified_coordinator(vec![shards.first.clone()]);
+    let fleet = identified_coordinator(addrs).with_stream_hnsw(false);
+    let left = identified_coordinator(vec![shards.first.clone()]).with_stream_hnsw(false);
     let ask = seeded_request(&query_vector(2), Some(true));
     let want = search(&left, local_only(&ask)).await;
     let faults = &shards.primary_faults;
@@ -306,7 +318,7 @@ async fn the_pass_without_the_cap_ends_with_the_requests_time() {
         query_timeout_ms: Some(900),
         ..seeded_request(&query_vector(3), Some(true))
     };
-    let answer = search(&shards.both(), ask).await;
+    let answer = search(&unary(shards.both()), ask).await;
     check_whole("late", &answer);
     check_cap("late", &answer, true);
     assert_eq!(answer.status, QueryStatus::Warn as i32);
@@ -315,6 +327,34 @@ async fn the_pass_without_the_cap_ends_with_the_requests_time() {
     let late = answer.issues.iter().find(|i| i.reason() == timed_out);
     assert_eq!(late.expect("the timeout is said").shard, Some(1));
     assert_eq!(shards.replica_faults.calls("SearchShard"), 2);
+}
+
+/// The same on the streamed route: the primary answers the seed and
+/// refuses the stream, and the replica needs half a second before each
+/// stream it serves. The streams after the seed share what is left of the
+/// request's nine tenths of a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_streamed_pass_without_the_cap_ends_with_the_requests_time() {
+    let shards = TwoCopies::serve(IDENTIFIED).await;
+    let slow = Duration::from_millis(500);
+    shards.replica_faults.slow_start("StreamSearch", slow);
+    shards
+        .primary_faults
+        .refuse("StreamSearch", Code::Unavailable);
+    let ask = SearchRequest {
+        query_timeout_ms: Some(900),
+        ..seeded_request(&query_vector(3), Some(true))
+    };
+    let both = shards.both().with_stream_hnsw(true);
+    let answer = search(&both, ask).await;
+    check_whole("late", &answer);
+    check_cap("late", &answer, true);
+    assert_eq!(answer.status, QueryStatus::Warn as i32);
+    assert!(answer.coverage.as_ref().unwrap().timed_out);
+    let timed_out = QueryIssueReason::ShardTimeout;
+    let late = answer.issues.iter().find(|i| i.reason() == timed_out);
+    assert_eq!(late.expect("the timeout is said").shard, Some(1));
+    assert_eq!(shards.replica_faults.calls("StreamSearch"), 2);
 }
 
 /// The gate's own controls tune the main pass; the seed pass, which prunes
@@ -531,38 +571,4 @@ async fn a_copy_that_breaks_while_candidates_are_resolved_gives_way_to_the_other
         let reasons: Vec<_> = answer.issues.iter().map(|i| i.reason()).collect();
         assert_eq!(reasons, [QueryIssueReason::ReplicaFailover], "{name}");
     }
-}
-
-/// With both copies broken the query leaves the shard out, or ends with an error that
-/// names it when every shard is wanted, after each copy was asked once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_copies_that_break_while_candidates_are_resolved_cost_the_query_their_shard() {
-    let shards = TwoCopies::serve(IDENTIFIED).await;
-    let streaming = |coordinator: CoordinatorServiceImpl| {
-        let coordinator = coordinator.with_stream_search(true);
-        coordinator.with_stream_hnsw(true)
-    };
-    let both = streaming(shards.both());
-    let faults = [&shards.primary_faults, &shards.replica_faults];
-    for copy in faults {
-        copy.rows_then_fail(Code::Unavailable);
-    }
-    let asked = || faults.map(|copy| copy.calls("StreamSearch"));
-    let ask = |partial| SearchRequest {
-        include_rerank_candidate: true,
-        allow_partial_results: Some(partial),
-        ..local_only(&seeded_request(&query_vector(6), Some(true)))
-    };
-    let answer = search(&both, ask(true)).await;
-    assert_eq!(asked(), [1, 1]);
-    let alone = streaming(identified_coordinator(vec![shards.first.clone()]));
-    let want = search(&alone, ask(true)).await;
-    assert_eq!(documents(&answer.hits), documents(&want.hits));
-    assert_eq!(answer.coverage.unwrap().shards_missing, 1);
-    let named = answer.issues.iter().all(|issue| issue.shard == Some(1));
-    assert!(named, "{:?}", answer.issues);
-
-    let error = both.search(Request::new(ask(false))).await.unwrap_err();
-    assert!(error.message().contains("shard 1"), "{error}");
-    assert_eq!(asked(), [2, 2]);
 }

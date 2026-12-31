@@ -312,6 +312,14 @@ impl StreamFanout {
         }
     }
 
+    /// The copy that answers for `shard` failed after giving an answer that stands:
+    /// its health is marked, and the failure ended nothing.
+    pub(crate) fn did_without(&self, shard: usize, error: &Status) {
+        if let Some(scope) = &self.scope {
+            scope.did_without(shard, &self.addresses[shard], error);
+        }
+    }
+
     /// The replica that raced the copy that answers for `shard` failed.
     pub(in crate::coordinator) fn racer_failed(&self, shard: usize, error: &Status) {
         if let (Some(scope), Some(address)) = (&self.scope, self.other_address(shard)) {

@@ -435,11 +435,18 @@ impl CoordinatorServiceImpl {
             return Vec::new();
         };
         let late = |shard: &usize| {
-            let replica = self.replica_addrs.get(*shard).and_then(Option::as_deref);
-            replica.is_some_and(|it| scope.waited_for(*shard, &self.node_addrs[*shard], it))
+            let has_replica = self.replica_addrs.get(*shard).is_some_and(Option::is_some);
+            has_replica && scope.waited_for(*shard, &self.node_addrs[*shard])
         };
         let shards = (0..self.node_addrs.len()).filter(late);
         shards.map(|shard| shard as u32).collect()
+    }
+
+    /// `shard` gave an answer that may stand, though it can go on to more.
+    pub(crate) fn shard_gave_an_answer(&self, shard: usize) {
+        if let Some(scope) = &self.request_scope {
+            scope.gave_an_answer(shard);
+        }
     }
 
     /// Where `shard` is asked, or its replica when the request reads both.
@@ -472,6 +479,20 @@ impl CoordinatorServiceImpl {
     ) {
         if let Some(scope) = &self.request_scope {
             scope.pruned_by_dropped_rows(shard, stage);
+        }
+    }
+
+    /// Report that a shard returned a full reply of a beam narrower than
+    /// the answer, whose lowest row still made the answer.
+    pub(in crate::coordinator) fn shard_beam_full(
+        &self,
+        shard: usize,
+        stage: QueryStage,
+        beam: u32,
+        rows: usize,
+    ) {
+        if let Some(scope) = &self.request_scope {
+            scope.beam_full(shard, stage, beam, rows);
         }
     }
 

@@ -4,12 +4,16 @@ mod exact_scan;
 mod exact_stream;
 mod own_parents;
 mod own_top;
+mod scan_stamps;
 mod search_shard;
 mod stream_scan;
 mod stream_search;
+mod stream_widen;
 
 pub(crate) use own_top::check_kept;
 pub(crate) use search_shard::collapse_conflict;
+pub(crate) use stream_widen::{check_widen_offer, BarSlot};
+pub(in crate::node) use stream_widen::{PausedWalks, WalkBytes};
 
 use crate::node::*;
 
@@ -55,6 +59,8 @@ pub(super) fn collect_rerank_candidates(
 
 pub(super) struct DonePayload {
     pub hits: Vec<(u32, f32, u64)>,
+    /// `(slot, score)` of the rows found past the walks' deterministic end.
+    pub opportunistic: Vec<(u32, f32)>,
     pub stats: ScanStats,
     pub identities: crate::source_archive::IdentitySnapshot,
     pub rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
@@ -63,8 +69,8 @@ pub(super) struct DonePayload {
     /// The scan's own guard's `ShardState::parents_colocated`; false for
     /// a scan that tags no parents.
     pub parents_colocated: bool,
-    /// The scan's own guard's `ShardState::rows_version`.
-    pub rows_version: Vec<u8>,
+    /// The scan's own guard's `ShardState::rows_read`.
+    pub rows: crate::node::RowsSeen,
 }
 
 /// A plain scan's terminal payload: no parent tags, and no colocation
@@ -77,13 +83,18 @@ impl From<ScanOutcome> for DonePayload {
                 .into_iter()
                 .map(|h| (h.slot, h.score, 0))
                 .collect(),
+            opportunistic: outcome
+                .opportunistic
+                .into_iter()
+                .map(|h| (h.slot, h.score))
+                .collect(),
             stats: outcome.stats,
             identities: outcome.identities,
             rerank_candidates: outcome.rerank_candidates,
             geo_columns_known: outcome.geo_columns_known,
             filter_columns_known: outcome.filter_columns_known,
             parents_colocated: false,
-            rows_version: outcome.rows_version,
+            rows: outcome.rows,
         }
     }
 }
@@ -93,7 +104,19 @@ pub(super) fn build_search_shard_done(
     mut payload: DonePayload,
 ) -> SearchShardDone {
     let stats = payload.stats;
+    let opportunistic_hits = payload
+        .opportunistic
+        .into_iter()
+        .map(|(slot, score)| ScoredHit {
+            vector_id: slot_offset + u64::from(slot),
+            score,
+            identity: payload.identities.identity(slot),
+            opportunistic: true,
+            ..Default::default()
+        })
+        .collect();
     SearchShardDone {
+        opportunistic_hits,
         hits: payload
             .hits
             .into_iter()
@@ -103,13 +126,15 @@ pub(super) fn build_search_shard_done(
                 parent_id,
                 identity: payload.identities.identity(slot),
                 rerank_candidate: payload.rerank_candidates.remove(&slot),
+                ..Default::default()
             })
             .collect(),
         stats: Some(proto_scan_stats(stats)),
         geo_columns_known: payload.geo_columns_known,
         filter_columns_known: payload.filter_columns_known,
         parents_colocated: payload.parents_colocated,
-        rows_version: payload.rows_version,
+        rows_version: payload.rows.version,
+        rows_retired: payload.rows.retired,
         // A shard answers Done only for a search it finished; a relay
         // counts its children and names the ones it went on without.
         status: crate::pb::QueryStatus::Success as i32,

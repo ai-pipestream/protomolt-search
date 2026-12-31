@@ -12,7 +12,7 @@ use crate::query_status::{
 };
 
 /// The copies of the shards that failed a run of the request.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct CopiesRead {
     failed: Vec<FailedCopy>,
     /// The shards the run could not go on without when their copy failed.
@@ -39,6 +39,11 @@ enum Part {
 }
 
 impl CopiesRead {
+    /// Whether every copy asked so far answered in full.
+    pub(super) fn none_failed(&self) -> bool {
+        self.failed.is_empty() && self.needed.is_empty() && !self.refused_beside_a_part
+    }
+
     /// The copy of `shard` at `address`, which was asked, failed with `error`. One
     /// that refused the request did not fail: its other copy has nothing to add.
     pub(super) fn failed(&mut self, shard: usize, address: &str, error: &Status) {
@@ -219,19 +224,12 @@ impl RequestScope {
         }
     }
 
-    /// Whether the request waited for the copy of `shard` at `address` in vain, and not
-    /// for the one at `other`.
-    pub(in crate::coordinator) fn waited_for(
-        &self,
-        shard: usize,
-        address: &str,
-        other: &str,
-    ) -> bool {
-        let state = self.state();
-        let failed = &state.copies.failed;
+    /// Whether the request waited for the copy of `shard` at `address` in vain.
+    pub(in crate::coordinator) fn waited_for(&self, shard: usize, address: &str) -> bool {
         let late = |copy: &FailedCopy| copy.error.code() == Code::DeadlineExceeded;
-        let mut at = failed.iter().filter(|it| it.shard == shard);
-        at.any(|it| it.address == address && late(it)) && !state.copies.has_failed(shard, other)
+        let state = self.state();
+        let mut at = state.copies.failed.iter().filter(|it| it.shard == shard);
+        at.any(|it| it.address == address && late(it))
     }
 
     /// Mark the health of a shard whose failure at `address` fails the request. Nothing

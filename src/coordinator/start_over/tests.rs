@@ -493,7 +493,20 @@ async fn a_copy_that_refuses_leaves_the_search_to_the_part_of_the_other() {
         let told = crate::pb::RowsComingBack { rows: 1, shards: 1 };
         lose(run, 0, told.refusal(0, "http://a2"))
     };
-    for (second, runs) in [(forbids, 2), (moved, 2), (coming_back, 3)] {
+    // They end the run where it can't go on without the shard, once its rows are merged.
+    let ended_by_rows: Run = |run| {
+        let told = crate::pb::RowsComingBack { rows: 1, shards: 1 };
+        let refusal = told.refusal(0, "http://a2");
+        run.shard_failed(0, &refusal);
+        Err(refusal)
+    };
+    let seconds = [
+        (forbids, 2),
+        (moved, 2),
+        (coming_back, 3),
+        (ended_by_rows, 3),
+    ];
+    for (second, runs) in seconds {
         let (_, seen) = serve(&fleet(), partial(), &[lacks, second, whole]).await;
         assert_eq!(seen.len(), runs);
     }

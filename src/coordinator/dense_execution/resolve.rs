@@ -243,7 +243,7 @@ impl CoordinatorServiceImpl {
     ) -> Result<u64, Status> {
         // Only a staged selection's capability depends on the transport.
         let streaming = self
-            .raw_search_transport(raw.staged_selection, false)
+            .raw_search_transport(raw.staged_selection, false, false)
             .streams();
         self.validate_raw_controls_for_route(raw, streaming, true)
             .await

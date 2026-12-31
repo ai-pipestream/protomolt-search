@@ -19,6 +19,7 @@ mod every_column;
 mod expand_parents;
 mod filters;
 mod fleet_readiness;
+mod floor_mode;
 #[cfg(all(test, feature = "net"))]
 mod hanging_shard_tests;
 mod health_ledger;
@@ -48,6 +49,7 @@ mod lineage;
 mod lineage_read_tests;
 mod membership;
 mod membership_bitmaps;
+mod opportunistic;
 mod phrase;
 mod placement;
 mod query_progress;
@@ -196,7 +198,7 @@ pub(crate) use filters::BooleanFanoutPlan;
 use filters::FilterKnown;
 pub use filters::MembershipSet;
 pub(crate) use filters::PercentileScope;
-pub use filters::RequestFilters;
+pub use filters::{RequestFilters, RowsSince};
 pub use fleet_readiness::FleetReadiness;
 pub use hybrid_context::{CascadeQuery, HybridQuery};
 use lexical_context::LexicalExpansions;
@@ -217,7 +219,6 @@ use query_progress::QueryProgress;
 use query_progress::QueryProgressPublisher;
 use results::count_shards_floor_pruned;
 use results::summed_filter_regimes;
-use results::summed_patience_stopped;
 use results::summed_segments;
 use results::summed_tail_enumerated_rows;
 pub use results::CollapseStreamResult;
@@ -226,10 +227,14 @@ pub use results::HybridLegs;
 pub use results::StreamFanoutResult;
 #[cfg(feature = "net")]
 use results::StreamHeapEntry;
+use results::{
+    beam_doublings, entry_restarts, summed_patience_stopped, widenings_skipped, widest_beam,
+};
 use shard_asks::ShardCall;
 pub(crate) use stream_transport::StreamFanout;
 pub(crate) use stream_transport::StreamOpen;
 pub(crate) use stream_transport::{closed_after_summary, Inbound};
+pub(crate) use stream_transport::{relayed_scores, Together};
 pub use suggest::DEFAULT_PREFIX_EXPANSIONS;
 pub use suggest::DEFAULT_SUGGEST_LIMIT;
 pub use suggest::DEFAULT_SUGGEST_SCAN;
@@ -413,6 +418,8 @@ pub struct CoordinatorServiceImpl {
     /// What the shards said of their vector backends at those versions, for
     /// a query that asked beside the version reads.
     backends_at_pin: Option<Arc<dense_execution::BackendsAtPin>>,
+    /// What the last queries heard of the shards' versions.
+    last_looks: Arc<query_progress::LastLooks>,
     vector_read_field: Option<String>,
     /// The embedding model the query vector of that read came from.
     vector_read_model: Option<String>,

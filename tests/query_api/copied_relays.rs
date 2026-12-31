@@ -109,6 +109,36 @@ async fn silent_in_the_first_copy(search: Search, (stream, warm): (bool, bool)) 
     assert!(waited <= TIMEOUT, "{case}: {waited:?}");
 }
 
+/// A copy hangs in its scan, and the other one then refuses the search. That ends it: the
+/// first one is not asked again.
+#[test]
+fn a_copy_that_hung_is_not_asked_again_after_the_other_refused() {
+    each_by_its_own_clock(&[false, true], hung_beside_a_refusal);
+}
+
+async fn hung_beside_a_refusal(warm: bool) {
+    let fleet = FaultyFleet::start().await;
+    let over = over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], true);
+    if warm {
+        let whole = Search::Vector.ask(&over, &fleet.qvec, false).await;
+        whole.expect("a warm search");
+    }
+    let before = fleet.faults.calls("StreamSearch");
+    fleet.faults.hang("StreamSearch");
+    let no = Code::InvalidArgument;
+    fleet.steady_calls.refuse("StreamSearch", no);
+    let began = tokio::time::Instant::now();
+    let answer = Search::Vector.ask(&over, &fleet.qvec, false).await;
+    let waited = began.elapsed();
+    assert_eq!(answer.expect_err("both copies failed").code(), no);
+    assert_eq!(
+        fleet.faults.calls("StreamSearch") - before,
+        1,
+        "warm {warm}"
+    );
+    assert!(waited < TIMEOUT, "warm {warm}: {waited:?}");
+}
+
 /// A relay lost a child, and its replica refuses every call because of the state it is in,
 /// as when its shards lack rows. The answer has what the relay has. A primary that refuses
 /// ends the search, whatever its replica has.

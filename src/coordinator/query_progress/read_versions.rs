@@ -94,13 +94,13 @@ async fn read_version_hedged(
 }
 
 /// What the shards told of the versions they are at.
-struct VersionsRead {
+pub(super) struct VersionsRead {
     /// The copy that answered for each shard, and its version.
-    versions: Vec<(String, StatsClaim)>,
+    pub(super) versions: Vec<(String, StatsClaim)>,
     /// The shards taken at a remembered version, because they said nothing.
-    unheard: Vec<bool>,
+    pub(super) unheard: Vec<bool>,
     /// What each shard found for the prefixes asked with its version.
-    prefixes: Vec<Option<Vec<crate::pb::TermPrefixMatches>>>,
+    pub(super) prefixes: Vec<Option<Vec<crate::pb::TermPrefixMatches>>>,
 }
 
 type VersionTask = (usize, Duration, Result<HedgedRead, Status>);
@@ -391,22 +391,6 @@ impl CoordinatorServiceImpl {
         let remembered = self.remembered_versions(ruled_out.as_deref());
         let read = self.read_versions_or(true, &remembered).await?;
         Ok(self.pinned_at(read))
-    }
-
-    fn pinned_at(&self, read: VersionsRead) -> (Self, Vec<(String, StatsClaim)>) {
-        let mut reads = read.versions;
-        let mut pinned = self.clone();
-        let silent = reads.iter_mut().zip(read.unheard).enumerate();
-        let kept = silent.map(|(shard, ((_, claim), unheard))| {
-            unheard.then(|| self.remembered_counts(shard, claim))
-        });
-        pinned.unheard = Some(Arc::new(kept.collect()));
-        pinned.prefix_lookups = Arc::new(self.prefix_lookups.answered(read.prefixes));
-        pinned.node_addrs = reads.iter().map(|(address, _)| address.clone()).collect();
-        pinned.replica_addrs.clear();
-        pinned.query_read_versions =
-            Some(Arc::new(reads.iter().map(|(_, claim)| *claim).collect()));
-        (pinned, reads)
     }
 
     /// This request with every shard read at the rows its claim in `claims`

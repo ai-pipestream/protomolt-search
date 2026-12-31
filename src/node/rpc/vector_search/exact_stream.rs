@@ -7,9 +7,10 @@ use super::exact_scan::{
     vector_row_ranges, EXACT_SCAN_CHUNK_ROWS,
 };
 use super::own_top::OwnTop;
+use super::scan_stamps::stamp_rows;
 use super::stream_scan::{
     build_scan_identities, emit_stream_batch, poll_stream_control, scan_identity_snapshot,
-    BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult,
+    BatchPacking, EmittedRows, StreamScanCtx, StreamScanResult, StreamScanned,
 };
 use super::validate_query_dim;
 
@@ -171,6 +172,11 @@ fn build_exact_stream_summary(
         filter_regimes: None,
         tail_enumerated_rows: 0,
         patience_stopped: 0,
+        widest_beam: 0,
+        beam_doublings: 0,
+        entry_restarts: 0,
+        widening: None,
+        best_scores: Vec::new(),
         end_reason,
         floor_pruned: 0,
         parts_total: parts.total,
@@ -185,6 +191,11 @@ fn build_exact_stream_summary(
         fp32_tasks: totals.fp32_tasks,
         parents_colocated: false,
         rows_version: Vec::new(),
+        rows_retired: None,
+        first_floor_micros: 0,
+        first_floor: 0.0,
+        last_floor_micros: 0,
+        scan_end_micros: 0,
         data_version: Vec::new(),
         without_vectors: false,
     }
@@ -197,6 +208,16 @@ fn scoring_fingerprint_for(guard: &ShardState, dim: usize) -> String {
         .map(|i| i.descriptor().scoring_fingerprint)
         .filter(|fp| !fp.is_empty())
         .unwrap_or_else(|| format!("exact-fp32:dim={dim}"))
+}
+
+/// A completed exact scan scored every admitted row, or its answer is wrong.
+fn check_rows_scored(scored: u64, admitted: u64) -> Result<(), Status> {
+    if scored == admitted {
+        return Ok(());
+    }
+    Err(Status::internal(format!(
+        "exact FP32 stream scan scored {scored} rows, expected {admitted} admitted live vector rows"
+    )))
 }
 
 pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) -> StreamScanResult {
@@ -240,11 +261,8 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         lane,
     })?;
     let certified = !totals.stopped && !ctx.scan_signals.cancelled.load(AtomicOrdering::Acquire);
-    if certified && totals.fp32_rows != admitted {
-        return Err(Status::internal(format!(
-            "exact FP32 stream scan scored {} rows, expected {admitted} admitted live vector rows",
-            totals.fp32_rows
-        )));
+    if certified {
+        check_rows_scored(totals.fp32_rows, admitted)?;
     }
     let identities = ctx
         .identity_enabled
@@ -261,10 +279,10 @@ pub(super) fn run_exact_fp32_stream_scan(ctx: StreamScanCtx, lane: &HeldLane) ->
         .transpose()?;
     let mut terminal =
         build_exact_stream_summary(&totals, parts, prune, known, scoring_fingerprint, certified);
-    // Only a collapse scan answers, and from the guard it scanned under.
-    terminal.parents_colocated = parents.is_some() && guard.parents_colocated();
-    terminal.without_vectors = guard.holds_no_vectors();
-    terminal.rows_version = guard.rows_version()?;
-    terminal.data_version = guard.data_version_read(ctx.start.as_of.as_ref())?;
-    Ok((terminal, identities))
+    stamp_rows(&mut terminal, &guard, &ctx.start)?;
+    Ok(StreamScanned {
+        summary: terminal,
+        identities,
+        waiting: None,
+    })
 }
