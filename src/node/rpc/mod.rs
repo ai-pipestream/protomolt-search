@@ -225,7 +225,7 @@ impl NodeService for NodeServiceImpl {
         let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Vector));
-        let node = self.for_stream(brings);
+        let node = self.for_call(request.metadata(), brings).await?;
         crate::metrics::timed(Route::AddVectors, request, |request| {
             node.unless_fenced(node.handle_add_vectors(crate::metrics::nested(request)))
         })
@@ -278,7 +278,7 @@ impl NodeService for NodeServiceImpl {
         let request = self.meant_here(request)?;
         self.rows_restored().await?;
         let brings = self.brought_by(&request, Brings::Part(RowPart::Document));
-        let node = self.for_stream(brings);
+        let node = self.for_call(request.metadata(), brings).await?;
         crate::metrics::timed(Route::AddDocuments, request, |request| {
             node.unless_fenced(node.handle_add_documents(crate::metrics::nested(request)))
         })
@@ -309,8 +309,11 @@ impl NodeService for NodeServiceImpl {
     ) -> Result<Response<IngestMappedResponse>, Status> {
         let request = self.meant_here(request)?;
         self.rows_restored().await?;
+        let node = self
+            .for_call(request.metadata(), self.stream_brings)
+            .await?;
         crate::metrics::timed(Route::IngestMapped, request, |request| {
-            self.unless_fenced(self.handle_ingest_mapped(crate::metrics::nested(request)))
+            node.unless_fenced(node.handle_ingest_mapped(crate::metrics::nested(request)))
         })
         .await
     }
