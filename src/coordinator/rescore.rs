@@ -262,6 +262,9 @@ impl CoordinatorServiceImpl {
         let ruled_out = self.ruled_out.as_deref();
         let mut tasks = Vec::with_capacity(by_shard.len());
         let deadline = self.fanout_deadline();
+        // The scan waited for these and then went to their replicas. The search begins
+        // again at those, which another wait for the primary would only put off.
+        let silent = pool.map_or_else(Vec::new, |_| self.replicas_first());
         for (shard, ids) in by_shard {
             let node = self.node_addrs.get(shard as usize).ok_or_else(|| {
                 Status::failed_precondition("BM25 rescore candidate owner is outside the read set")
@@ -295,6 +298,7 @@ impl CoordinatorServiceImpl {
                 }),
             };
             let mut client = self.node_client(node)?;
+            let silent = silent.contains(&shard);
             let shard = shard as usize;
             let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
@@ -302,7 +306,14 @@ impl CoordinatorServiceImpl {
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
-                    let call = client.bm25_rescore(request);
+                    let call = async {
+                        match silent {
+                            true => Err(Status::deadline_exceeded(
+                                "the shard was silent in the scan of this search",
+                            )),
+                            false => client.bm25_rescore(request).await,
+                        }
+                    };
                     let answer = asked.answer("BM25 rescore", call).await;
                     (started.elapsed(), answer)
                 }),

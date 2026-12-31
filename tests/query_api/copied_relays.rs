@@ -75,6 +75,40 @@ async fn silent_in_both_copies(search: Search, (stream, warm): (bool, bool)) {
     assert!(waited < TIMEOUT * 9 / 4, "{case}: {waited:?}");
 }
 
+/// A child is silent in the first copy of a relay only, and the answer has to be complete.
+/// It comes from the other copy, after one wait.
+#[test]
+fn a_child_silent_in_the_first_copy_is_waited_for_once_by_a_complete_search() {
+    let ways = [(false, false), (false, true), (true, false), (true, true)];
+    let cells = SEARCHES.map(|search| ways.map(|way| (search, way)));
+    each_by_its_own_clock(cells.as_flattened(), |(search, way)| {
+        silent_in_the_first_copy(search, way)
+    });
+}
+
+async fn silent_in_the_first_copy(search: Search, (stream, warm): (bool, bool)) {
+    let case = format!("{search:?}, stream {stream}, warm {warm}");
+    let fleet = FaultyFleet::start().await;
+    let over = over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], stream);
+    let whole = search.ask(&over, &fleet.qvec, false).await.expect(&case);
+    let over = match warm {
+        true => over,
+        false => over_copied_relays(&fleet, [&fleet.primary, &fleet.steady], stream),
+    };
+    fleet.faults.freeze();
+    let began = tokio::time::Instant::now();
+    let answer = search.ask(&over, &fleet.qvec, false).await;
+    let waited = began.elapsed();
+    fleet.faults.heal();
+    let answer = answer.expect(&case);
+    assert_eq!(
+        (answer.shards, answer.rows),
+        (whole.shards, whole.rows),
+        "{case}"
+    );
+    assert!(waited <= TIMEOUT, "{case}: {waited:?}");
+}
+
 /// A relay lost a child, and its replica refuses every call because of the state it is in,
 /// as when its shards lack rows. The answer has what the relay has. A primary that refuses
 /// ends the search, whatever its replica has.
