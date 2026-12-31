@@ -194,6 +194,15 @@ fn a_live_log_that_the_shard_may_have_gone_on_in_is_not_passed_over() {
     }];
     write_manifest(&lost, &names_it).unwrap();
     assert!(newest_gen(&dir).unwrap().unwrap().is_lost);
+    // Also if it has nothing of that one.
+    names_it.after_loss = Some(AfterLoss {
+        folder: "gen-000000".into(),
+        log_id: names_it.earlier.remove(0).log_id,
+        shown_through: 0,
+        is_whole: false,
+    });
+    write_manifest(&lost, &names_it).unwrap();
+    assert!(newest_gen(&dir).unwrap().unwrap().is_lost);
     // One that was lost later, and knows only the log before it, changes nothing.
     let later = dir.join("gen-000002.broken");
     std::fs::create_dir(&later).unwrap();

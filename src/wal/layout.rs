@@ -124,7 +124,12 @@ pub fn newest_gen(wal_dir: &Path) -> io::Result<Option<NewestGen>> {
 fn is_continued(live: &Path, lost: &[PathBuf]) -> bool {
     let id = read_manifest(live).map_or_else(|_| String::new(), |it| it.log_id);
     let names_it = |lost: &PathBuf| {
-        read_manifest(lost).is_ok_and(|it| it.passed_through().iter().any(|log| log.log_id == id))
+        let Ok(lost) = read_manifest(lost) else {
+            return false;
+        };
+        // It may have had nothing of the live one to take in.
+        let began_after = lost.after_loss.as_ref().is_some_and(|it| it.log_id == id);
+        began_after || lost.passed_through().iter().any(|log| log.log_id == id)
     };
     !id.is_empty() && lost.iter().any(names_it)
 }

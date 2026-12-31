@@ -59,7 +59,7 @@ async fn heal(node: &NodeServiceImpl) {
 
 /// No file of the log can be synced, and none can be read back. The shard has every row, so
 /// it goes on in a new log, which knows the calls.
-async fn lose_the_log(dir: &Path, node: &(NodeServiceImpl, String, Server)) {
+pub(super) async fn lose_the_log(dir: &Path, node: &(NodeServiceImpl, String, Server)) {
     let logs = crate::wal::wal_dir(&dir.join("shard"));
     let log = crate::wal::newest_gen(&logs).unwrap().unwrap().dir;
     assert!(faults::fail_every_file(&log) > 0);
@@ -211,4 +211,39 @@ async fn a_repeated_write_is_stored_once_whatever_fails() {
         met.lost_logs,
     ];
     assert!(all.iter().all(|count| *count > 0), "{met:?}");
+}
+
+/// Older versions went on without a log after a failure. The next start begins one, which
+/// can't tell whether the shard has every row of a call: a call that comes again is refused,
+/// and nothing is stored twice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_log_that_begins_after_a_loss_knows_no_call() {
+    let dir = directory("again-after-loss");
+    let index = dir.join("shard");
+    let node = open_node(&index).await;
+    let documents = |rows: std::ops::Range<u64>| rows.map(document).collect::<Vec<_>>();
+    let mut client = client_of(&node.1).await.unwrap();
+    let (open, sent) = named(1, 0, documents(0..3));
+    drop(open);
+    client.add_documents(sent).await.unwrap();
+    client.flush(FlushRequest::default()).await.unwrap();
+    node.2.abort();
+    drop((client, node.0));
+    let log = crate::wal::gen_dir(&crate::wal::wal_dir(&index), 0);
+    std::fs::rename(&log, log.with_extension("broken")).unwrap();
+
+    let node = open_node(&index).await;
+    let mut client = client_of(&node.1).await.unwrap();
+    for (number, first_try, is_new) in [(2, 1, false), (3, 0, true), (4, 1, false), (5, 3, true)] {
+        let (open, sent) = named(number, first_try, documents(0..3));
+        drop(open);
+        let answer = client.add_documents(sent).await;
+        match is_new {
+            true => drop(answer.unwrap()),
+            false => assert_eq!(answer.unwrap_err().code(), Code::FailedPrecondition),
+        }
+    }
+    assert_eq!(stored(&node.0).await, 6);
+    node.2.abort();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
