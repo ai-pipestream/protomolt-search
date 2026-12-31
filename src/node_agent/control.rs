@@ -170,10 +170,6 @@ impl NodeAgent {
             None => (health.wal_generation, true),
         };
         let log_position = log_position_of(role, &health, shard.placed.as_ref());
-        let rows_past_position = match (&shard.placed, &log_position) {
-            (Some(placed), Some(_)) => placed.rows_past_cursor(&health),
-            _ => 0,
-        };
         let index_path = shard.node.config().index_path.clone();
         Ok(Some(ShardReplicaState {
             shard_id: shard.shard_id.clone(),
@@ -204,7 +200,7 @@ impl NodeAgent {
             removed: false,
             given_up: false,
             configured: shard.placed.is_none(),
-            rows_past_position,
+            rows_past_position: rows_past_position_of(shard, &health),
         }))
     }
 
@@ -223,6 +219,12 @@ impl NodeAgent {
             );
         }
     }
+}
+
+/// How many whole rows a copy has past the position that it states.
+fn rows_past_position_of(shard: &ServedShard, health: &HealthResponse) -> u64 {
+    let placed = shard.placed.as_ref();
+    placed.map_or(0, |placed| placed.rows_past_cursor(health))
 }
 
 /// Which shard the copy is one of. Before its first image it is one of none, and without a
