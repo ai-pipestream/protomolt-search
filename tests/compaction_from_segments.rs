@@ -229,10 +229,9 @@ async fn seed(addr: &str, rows: usize) {
             tx.send(doc_of(i)).await.unwrap();
         }
         drop(tx);
-        let documents = spans::keyed(ReceiverStream::new(rx), start..end);
-        client.add_documents(documents).await.unwrap();
-        let vectors = spans::vector_batch(start..end);
-        let vectors = tokio_stream::iter([vectors]);
+        let documents = client.add_documents(spans::keyed(ReceiverStream::new(rx), start..end));
+        documents.await.unwrap();
+        let vectors = tokio_stream::iter([spans::vector_batch(start..end)]);
         let added = pipestream_search::harness::add_vectors(&client, vectors);
         added.await.unwrap();
     }

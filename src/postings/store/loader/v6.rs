@@ -330,12 +330,12 @@ impl V6ColumnMetas {
                 self.sentences.push((field, view.u64_at(base)?));
                 Ok(base + 16)
             }
-            COLUMN_KIND_ROUTING_KEYS => {
-                self.routing_keys = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
-                Ok(base + 16)
-            }
-            COLUMN_KIND_SOURCES => {
-                self.sources = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
+            COLUMN_KIND_ROUTING_KEYS | COLUMN_KIND_SOURCES => {
+                let section = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
+                match kind {
+                    COLUMN_KIND_SOURCES => self.sources = section,
+                    _ => self.routing_keys = section,
+                }
                 Ok(base + 16)
             }
             COLUMN_KIND_POS_LENGTHS => {

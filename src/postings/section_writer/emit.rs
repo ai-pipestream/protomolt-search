@@ -208,14 +208,18 @@ fn write_column_table<W: Write>(
         w.write_all(&[COLUMN_KIND_VECTOR_SPAN])?;
         write_u64(w, off)?;
     }
-    if let Some((off, len)) = layout.routing_keys {
-        write_u16(w, ROUTING_KEYS_ENTRY_NAME.len() as u16)?;
-        w.write_all(ROUTING_KEYS_ENTRY_NAME.as_bytes())?;
-        w.write_all(&[COLUMN_KIND_ROUTING_KEYS])?;
-        write_u64(w, off)?;
-        write_u64(w, len)?;
-    }
-    Ok(())
+    write_routing_keys_entry(w, layout.routing_keys)
+}
+
+fn write_routing_keys_entry<W: Write>(w: &mut W, section: Option<(u64, u64)>) -> io::Result<()> {
+    let Some((off, len)) = section else {
+        return Ok(());
+    };
+    write_u16(w, ROUTING_KEYS_ENTRY_NAME.len() as u16)?;
+    w.write_all(ROUTING_KEYS_ENTRY_NAME.as_bytes())?;
+    w.write_all(&[COLUMN_KIND_ROUTING_KEYS])?;
+    write_u64(w, off)?;
+    write_u64(w, len)
 }
 
 fn write_early_columns<W: Write>(

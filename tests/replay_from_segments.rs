@@ -773,39 +773,19 @@ async fn the_transplant_refuses_by_name() {
     let gen = reshard::resolve_gen(&pipestream_search::wal::wal_dir(&index_path)).unwrap();
     // The column cut's refusals: the placement column, a zero bound, a
     // column that is not an integer column.
-    let err = split(
-        &gen,
-        &dir.join("placement-cut"),
-        reshard::TreeRowSource::Segments,
-        reshard::SpillCut::Column {
-            column: "placement".into(),
-            rows_per_cut: 10,
-        },
-    )
-    .unwrap_err();
-    assert!(err.contains("is the placement column"), "{err}");
-    let err = split(
-        &gen,
-        &dir.join("zero"),
-        reshard::TreeRowSource::Segments,
-        reshard::SpillCut::Column {
-            column: "year".into(),
-            rows_per_cut: 0,
-        },
-    )
-    .unwrap_err();
-    assert!(err.contains("positive row bound"), "{err}");
-    let err = split(
-        &gen,
-        &dir.join("not-a-column"),
-        reshard::TreeRowSource::Segments,
-        reshard::SpillCut::Column {
-            column: "pages".into(),
-            rows_per_cut: 10,
-        },
-    )
-    .unwrap_err();
-    assert!(err.contains("not an integer column"), "{err}");
+    for (name, column, rows_per_cut, reason) in [
+        ("placement-cut", "placement", 10, "is the placement column"),
+        ("zero", "year", 0, "positive row bound"),
+        ("not-a-column", "pages", 10, "not an integer column"),
+    ] {
+        let cut = reshard::SpillCut::Column {
+            column: column.into(),
+            rows_per_cut,
+        };
+        let source = reshard::TreeRowSource::Segments;
+        let err = split(&gen, &dir.join(name), source, cut).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
     // A leaf with several shards needs routing keys, and these rows have none.
     let mut two = band_tree();
     two.nodes[0].shards = 2;
