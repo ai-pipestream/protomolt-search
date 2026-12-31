@@ -68,6 +68,51 @@ none, or only some.
   `embedding_model` is not the shards' model is refused, and so is one over
   shards that state nothing.
 
+### The shard records its embedding
+
+A shard's segment catalog records the embedding at its first seal of
+vectors, in the same manifest that publishes them, and its log names it
+too. A node that states another embedding, or none, does not open a shard
+that records one; a snapshot of another embedding does not install; a
+shard that holds vectors and records nothing does not open at all, since
+which model made its vectors cannot be shown.
+
+### Recording the embedding in a shard built before the record
+
+A shard sealed before shards recorded the embedding holds vectors and no
+record. Rebuild it, or, when the model that made its vectors is known for
+certain, write the record with the node stopped:
+
+```text
+pipestream-search record-embedding --index=<index path> --model=<name> \
+    --dims=<n> --similarity=dot_product|max_inner_product|cosine \
+    --normalize=true|false
+```
+
+Every value is required and is written as given. **Nothing can check the
+name against the vectors: a wrong name makes every later answer wrong
+without any sign.** The shard then opens under that name and refuses every
+other, so take the four values from how the vectors were made, not from
+what a node was started with.
+
+- It refuses while another process on this host has any file of the shard
+  open or mapped, read from `/proc`, and when it cannot see the files of a
+  process run by the shard's owner (run it as that user or as root). It
+  does not see a node on another host that uses the same disk, so stop
+  every node of the shard first. It runs only on Linux.
+- It refuses a catalog that records another embedding (a record is never
+  replaced), a log that names another, a field binding that names another,
+  vectors wider than `--dims`, and a shard without vectors.
+- The catalog manifest is replaced atomically. A stop leaves the old
+  manifest or the new one; run the command again and it records, or says
+  the shard records that embedding already and writes nothing.
+- It leaves the log alone. A split from a log that names no embedding is
+  still refused.
+- Each copy of a shard is its own index: run the same command, with the
+  same values, on every copy. Copies recorded under different names never
+  serve together: a node of the other model refuses to open the copy, and
+  a search naming the other model is refused by it.
+
 A node embedded as a library (`NodeConfig::vector_embedding = None`) may
 state nothing; its vectors are then held to no model, no profile or policy
 binds to it, and it serves no vector read (below).
