@@ -230,16 +230,17 @@ async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> b
 
 /// Without a last flush the rows since the one before are lost. True if there are none.
 fn report_unsaved(node: &NodeServiceImpl) -> bool {
-    let rows = node.rows_no_flush_has_sealed();
-    if rows > 0 {
+    let lost = node.rows_a_stop_loses();
+    if lost.rows > 0 {
         let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
         eprintln!(
-            "shutdown: ROWS LOST: {rows} rows of {} were written since the last flush, and \
-             save_on_shutdown is off. Send them again after the start",
-            path.display()
+            "shutdown: ROWS LOST: {lost} in {}, written since the last flush, because \
+             save_on_shutdown is off. {}",
+            path.display(),
+            lost.advice()
         );
     }
-    rows == 0
+    lost.rows == 0
 }
 
 /// True if the next start has every row.
@@ -267,9 +268,15 @@ fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) -> bool {
             "shutdown: the log keeps {rows} rows of {path} for the next start, because the last \
              of them has a document and no vector yet"
         ),
+        Err(why) if last.lost.rows == 0 => eprintln!(
+            "shutdown: ROWS LOST: no row that was added to {path}, but deletes and updates since \
+             the flush before can be lost: {why}. Look at them after the start"
+        ),
         Err(why) => eprintln!(
-            "shutdown: ROWS LOST: what was written to {path} since the flush before is lost, \
-             {rows} rows among it: {why}. Send it again after the start"
+            "shutdown: ROWS LOST: {} in {path}, with the deletes and updates since the flush \
+             before: {why}. {}",
+            last.lost,
+            last.lost.advice()
         ),
     }
     last.kept.is_ok()

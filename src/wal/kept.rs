@@ -23,7 +23,7 @@ use super::writer::WalWriter;
 use crate::pb::wal::{wal_record, LoggedAddVectors, WalRecord};
 
 /// The last record that a stop kept.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Note {
     clock: u64,
@@ -229,6 +229,16 @@ impl KeptRows {
     }
 }
 
+/// How far the note of a stop goes that stands beside a log. The next start brings the rows
+/// back that it covers, also those that the shard has applied again since.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Noted {
+    /// The rows of the shard up to the last one that it covers.
+    rows: u64,
+    /// A later note may be there too: the folder's sync failed behind it.
+    maybe_more: bool,
+}
+
 /// The kept records in the order they were logged.
 pub(crate) struct KeptRecords {
     merge: Merge,
@@ -259,8 +269,8 @@ impl WalWriter {
         self.kept.is_some()
     }
 
-    /// Keep every record of this log over the end of the process.
-    pub(crate) fn keep_for_the_next_start(&mut self) -> io::Result<()> {
+    /// Keep every record of this log over the end of the process. The shard has `rows` rows.
+    pub(crate) fn keep_for_the_next_start(&mut self, rows: u64) -> io::Result<()> {
         if self.leave_rows_for_the_next_start() {
             return Ok(());
         }
@@ -270,8 +280,28 @@ impl WalWriter {
             clock: self.high_watermark(),
             crc32: self.last_crc,
         };
-        let noted = write_note(&self.dir, &note);
-        noted.inspect_err(|error| self.trouble.began(&self.dir, "leave a note in", error))
+        if let Err(error) = write_note(&self.dir, &note) {
+            self.trouble.began(&self.dir, "leave a note in", &error);
+            let stands = read_note(&self.dir);
+            self.noted.maybe_more = !stands.is_ok_and(|it| it.is_none_or(|it| it != note));
+            return Err(error);
+        }
+        self.noted = Noted {
+            rows,
+            maybe_more: false,
+        };
+        Ok(())
+    }
+
+    /// Up to which of its rows the shard has them in the note that stands, whatever it seals.
+    pub(crate) fn noted_rows(&self) -> u64 {
+        self.noted.rows
+    }
+
+    /// Whether the next start can say what of this log it has: not if records of it are gone,
+    /// and not if a note may stand or not.
+    pub(crate) fn is_sure_of_its_rows(&self) -> bool {
+        !self.noted.maybe_more && !self.cannot_log().is_some_and(|it| it.is_lost)
     }
 
     /// The rows of the last stop that the shard has not applied again yet.
@@ -291,6 +321,7 @@ impl WalWriter {
     pub(super) fn hold_kept(&mut self, kept: Option<KeptRows>) {
         if let Some(kept) = &kept {
             self.last_crc = kept.crc32;
+            self.noted.rows = kept.sealed_rows + kept.rows();
         }
         self.kept = kept;
     }

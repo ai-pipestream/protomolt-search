@@ -26,7 +26,7 @@ fn a_log_with_an_open_row(tag: &str) -> (PathBuf, WalWriter) {
 fn stopped(tag: &str) -> (PathBuf, PathBuf) {
     let (dir, mut writer) = a_log_with_an_open_row(tag);
     assert_eq!(writer.high_watermark(), 9);
-    writer.keep_for_the_next_start().unwrap();
+    writer.keep_for_the_next_start(4).unwrap();
     let generation = writer.dir().to_path_buf();
     let on_disk: Vec<u64> = (1..=9).collect();
     assert_eq!(clocks(&generation), on_disk, "ahead of the note");
@@ -183,7 +183,8 @@ fn a_stop_keeps_rows_that_are_not_back_yet() {
     std::fs::remove_file(&blocked).unwrap();
     std::fs::create_dir(&blocked).unwrap();
     assert!(writer.leave_rows_for_the_next_start());
-    writer.keep_for_the_next_start().unwrap();
+    writer.keep_for_the_next_start(4).unwrap();
+    assert_eq!(writer.noted_rows(), 4);
     std::fs::remove_dir(&blocked).unwrap();
     assert!(!writer.rows_are_back(), "the process ends");
     drop(writer);

@@ -79,6 +79,8 @@ fn is_unsyncable(file: &File) -> bool {
 /// Let every step below `dir` go through again. Returns whether one had still to fail.
 pub(crate) fn clear(dir: &Path) -> bool {
     let below = dir.canonicalize().expect("the folder is there");
+    // A new file can get the number of one that is gone.
+    (UNSYNCABLE.lock().unwrap()).retain(|(dir, _)| !dir.starts_with(&below));
     let mut faults = FAULTS.lock().unwrap();
     let left = faults.iter().any(|it| it.below == below);
     faults.retain(|it| it.below != below);

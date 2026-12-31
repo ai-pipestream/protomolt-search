@@ -58,6 +58,7 @@ fn a_file_that_fails_while_others_are_written_anew_is_written_anew_too() {
     let anew = write_shard(&node.state).wal.as_mut().unwrap().begin_anew();
     faults::fail_every_file(&log_dir(&node));
     node.flush_index().unwrap_err();
+    faults::clear(shard_dir(&config));
     let written = anew.unwrap().unwrap().write().unwrap();
     let mut guard = write_shard(&node.state);
     guard.wal.as_mut().unwrap().go_on(Some(written)).unwrap();

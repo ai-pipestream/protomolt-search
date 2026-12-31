@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::bucket::BucketWriter;
 use super::fence::FenceLedger;
 use super::frames::scan_records;
-use super::kept::{remove_note, reserve_note, KeptRows};
+use super::kept::{remove_note, reserve_note, KeptRows, Noted};
 use super::layout::{
     bucket_path, gen_dir, latest_gen, markers_path, parse_bucket_name, FORMAT_VERSION,
 };
@@ -146,6 +146,8 @@ pub struct WalWriter {
     pub(super) reopened: bool,
     /// Records behind the durable point that the shard has yet to apply.
     pub(super) kept: Option<KeptRows>,
+    /// What the note of a stop beside this log covers.
+    pub(super) noted: Noted,
     /// The files that the write being staged has gone to, and where they ended before.
     pub(super) touched: Option<Touched>,
     /// Whether a file still has records that were taken back.
@@ -193,6 +195,7 @@ impl WalWriter {
             sources: None,
             reopened: false,
             kept: None,
+            noted: Noted::default(),
             touched: None,
             owes_cut: false,
             owed_state: None,
@@ -261,6 +264,7 @@ impl WalWriter {
                         sources: None,
                         reopened: false,
                         kept: None,
+                        noted: Noted::default(),
                         touched: None,
                         owes_cut: false,
                         owed_state: None,
@@ -329,6 +333,7 @@ impl WalWriter {
             fence: FenceLedger::default(),
             reopened: true,
             kept: None,
+            noted: Noted::default(),
             touched: None,
             owes_cut: false,
             owed_state: None,

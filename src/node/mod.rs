@@ -56,7 +56,7 @@ pub use self::shard::Bm25Shard;
 pub use self::snapshot::SNAPSHOT_STREAM_CHUNK;
 pub use self::storage::{
     exact_vector_sidecar_path, live_docs_sidecar_path, recover_segments_swap, refuse_unnamed_logs,
-    segments_root, unnamed_log, LastFlush,
+    segments_root, unnamed_log, LastFlush, LostRows,
 };
 pub use self::vectors::MatryoshkaRead;
 pub(crate) use self::write_memory::UnsealedRows;
