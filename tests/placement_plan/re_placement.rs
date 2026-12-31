@@ -481,3 +481,19 @@ async fn the_children_of_a_shard_with_words_only_record_no_embedding() {
         .unwrap_or_else(|error| panic!("child {index} under model-b: {error}"));
     }
 }
+
+/// A split of a shard with vectors whose log records no model, as a log
+/// from before the record, is refused: no child would say which model made
+/// its vectors.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_split_of_vectors_whose_log_records_no_model_is_refused() {
+    let banded = Banded::new("children-without-a-model").await;
+    let mut log = pipestream_search::wal::read_manifest(&banded.gen).unwrap();
+    assert!(!log.vector_embedding.is_empty());
+    log.vector_embedding.clear();
+    pipestream_search::wal::write_manifest(&banded.gen, &log).unwrap();
+    let refused = banded
+        .split(&banded.tree, "bands", &[0, 1_000, 2_000])
+        .unwrap_err();
+    assert!(refused.contains("records no embedding"), "{refused}");
+}

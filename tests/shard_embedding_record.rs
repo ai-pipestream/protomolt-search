@@ -20,6 +20,9 @@ use pipestream_search::pb::{
 use pipestream_search::segments::SegmentCatalog;
 use tonic::transport::Channel;
 
+#[path = "shard_embedding_record/merge_inputs.rs"]
+mod merge_inputs;
+
 const DIM: usize = 16;
 
 fn config(path: &Path, model: Option<&str>) -> NodeConfig {
@@ -348,6 +351,22 @@ async fn a_compacted_shard_with_words_only_records_no_model() {
             stop(server).await;
         }
     }
+}
+
+/// A damaged record keeps the shard shut, under its own model too: which
+/// model made its vectors can't be read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_damaged_record_keeps_the_shard_shut() {
+    let dir = tempdir("damaged-record");
+    let path = shard(&dir, "one");
+    filled_shard(&path, "model-a").await;
+    let root = segments_root(&path);
+    let mut manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+    manifest.embedding.as_mut().unwrap().protobuf[0] ^= 1;
+    let written = SegmentCatalog::manifest_path(&root);
+    pipestream_search::segments::write_manifest_file(&written, &manifest).unwrap();
+    let error = open_error(&path, Some("model-a"));
+    assert!(error.contains("embedding checksum mismatch"), "{error}");
 }
 
 /// Take the record out of a shard's catalog, as a shard sealed before
