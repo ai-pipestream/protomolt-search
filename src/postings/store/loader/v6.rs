@@ -304,6 +304,14 @@ impl V6ColumnMetas {
         Ok(Some(next))
     }
 
+    /// Where the one section of `kind` lies: the sources or the routing keys.
+    fn note_section(&mut self, kind: u8, section: (u64, u64)) {
+        match kind {
+            COLUMN_KIND_SOURCES => self.sources = Some(section),
+            _ => self.routing_keys = Some(section),
+        }
+    }
+
     fn parse_meta_entry(
         &mut self,
         view: &PayloadView<'_>,
@@ -331,11 +339,8 @@ impl V6ColumnMetas {
                 Ok(base + 16)
             }
             COLUMN_KIND_ROUTING_KEYS | COLUMN_KIND_SOURCES => {
-                let section = Some((view.u64_at(base)?, view.u64_at(base + 8)?));
-                match kind {
-                    COLUMN_KIND_SOURCES => self.sources = section,
-                    _ => self.routing_keys = section,
-                }
+                let section = (view.u64_at(base)?, view.u64_at(base + 8)?);
+                self.note_section(kind, section);
                 Ok(base + 16)
             }
             COLUMN_KIND_POS_LENGTHS => {
