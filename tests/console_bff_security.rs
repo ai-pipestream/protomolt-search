@@ -72,7 +72,9 @@ async fn seed_shard(analysis: &str, corpus: &[f32], shard: usize) -> (String, Ha
     let rows = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     vtx.send(rows).await.unwrap();
     drop(vtx);
-    client.add_vectors(ReceiverStream::new(vrx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(vrx))
+        .await
+        .unwrap();
     (addr, handle)
 }
 

@@ -205,13 +205,12 @@ fn auto_query(vector: &[f32], k: u32, precision: PrecisionRequest) -> QueryReque
 }
 
 async fn ingest_vectors(addr: &str, corpus: &[f32]) {
-    let mut client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
+    let client = NodeServiceClient::connect(addr.to_string()).await.unwrap();
     let batches: Vec<AddVectorsRequest> = corpus
         .chunks(10_000 * DIM)
         .map(|chunk| AddVectorsRequest::vectors_only(chunk.to_vec(), DIM as u32, TEST_MODEL))
         .collect();
-    client
-        .add_vectors(tokio_stream::iter(batches))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter(batches))
         .await
         .unwrap();
 }

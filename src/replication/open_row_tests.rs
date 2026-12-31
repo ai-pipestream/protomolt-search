@@ -18,7 +18,7 @@ async fn rows(shard: &Shard) -> (u64, u64) {
     (health.num_vectors, health.document_slots)
 }
 
-async fn add_row(shard: &mut Shard, row: u64) {
+pub(super) async fn add_row(shard: &mut Shard, row: u64) {
     shard.add_document(row, format!("text of row {row}")).await;
     shard.add_vector(row).await;
 }
@@ -56,11 +56,11 @@ async fn a_cutover_says_which_row_is_open() {
     let state = catch_up_children_once(&state).await.unwrap();
     let refusal = require_every_row(&state).await.unwrap_err();
     assert!(
-        refusal.contains("2 documents and 1 vectors") && refusal.contains("call Flush"),
+        refusal.contains("2 documents and 1 vectors") && refusal.contains("send the vector"),
         "{refusal}"
     );
-    // The operator says that no vector comes.
-    source.client.flush(FlushRequest {}).await.unwrap();
+    source.client.flush(FlushRequest {}).await.unwrap_err();
+    source.add_vector(1).await;
     let state = catch_up_children_once(&state).await.unwrap();
     require_every_row(&state).await.unwrap();
     assert_eq!(rows(&child).await, (2, 2));
@@ -103,6 +103,34 @@ async fn a_replica_leaves_a_row_of_its_primary_open() {
     assert_eq!(replica.slot_of_vector(1).await, Some(1));
 }
 
+/// The writer of a document is gone, and somebody deletes it. The copy gets the vector
+/// that stands in for its own from the log, so it goes on beside its primary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_replica_follows_a_primary_past_a_document_that_was_given_up() {
+    let mut primary = Shard::start("given-up-primary").await;
+    let mut replica = Shard::start("given-up-replica").await;
+    add_row(&mut primary, 0).await;
+    primary.add_document(1, "text of row 1".to_string()).await;
+    let cursor = ReplicaCursor {
+        primary: primary.addr.clone(),
+        replica: replica.addr.clone(),
+        wal_generation: 0,
+        clock: 0,
+        log_id: String::new(),
+        log_earlier: Vec::new(),
+    };
+    let cursor = sync_once(&cursor).await.unwrap();
+    assert_eq!(rows(&replica).await, (0, 0));
+    delete(&mut primary, 1).await;
+    add_row(&mut primary, 2).await;
+    primary.client.flush(FlushRequest {}).await.unwrap();
+    sync_once(&cursor).await.unwrap();
+    for shard in [&primary, &replica] {
+        assert_eq!(whole_rows(shard).await, (3, 2, 1));
+    }
+    assert_eq!(replica.slot_of_vector(2).await, Some(2));
+}
+
 async fn delete(shard: &mut Shard, row: u64) {
     let request = DeleteDocumentsRequest {
         doc_ids: vec![row],
@@ -112,7 +140,7 @@ async fn delete(shard: &mut Shard, row: u64) {
 }
 
 /// Rows, live rows and deleted rows of a shard with whole rows alone.
-async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
+pub(super) async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
     let health = health(shard).await;
     assert_eq!(health.num_vectors, health.document_slots);
     (health.num_vectors, health.live_docs, health.deleted_docs)

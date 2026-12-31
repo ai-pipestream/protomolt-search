@@ -1,5 +1,6 @@
 //! Query RPC admission, execution, and response assembly.
 
+use super::floor_mode::{check_floor_mode, choose_floor_mode, floor_mode_run, prunes};
 use super::*;
 use crate::pb::FloorPruneMode;
 
@@ -52,14 +53,17 @@ impl CoordinatorServiceImpl {
             let req = request.into_inner();
             access::require_vector_field(&req.field, &req.embedding_model)?;
             let asks = request_policy::RequestAsks::from(&req);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                let search = |scoped: Self| {
-                    let req = req.clone();
-                    async move { scoped.search_with_evidence(req, false, None).await }
-                };
-                let (mut response, _) = scoped.run_confirmed(search).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
-                Ok(Response::new(response))
+            self.serve_search(asks, grpc_budget, |scoped| {
+                let req = req.clone();
+                async move {
+                    let search = |scoped: Self| {
+                        let req = req.clone();
+                        async move { scoped.search_with_evidence(req, false, None).await }
+                    };
+                    let (mut response, _) = scoped.run_confirmed(search).await?;
+                    response.set_outcome(scoped.disclosed_outcome()?);
+                    Ok(Response::new(response))
+                }
             })
             .await
         })
@@ -124,24 +128,29 @@ impl CoordinatorServiceImpl {
             req.request_id.clone()
         };
         let mut filters = search_filters(&req, k)?;
-        if exact_fp32_scan && filters.floor_prune_mode == crate::pb::FloorPruneMode::SeededCap {
-            return Err(Status::invalid_argument(
-                "floor_prune_mode SEEDED_CAP prunes a walk and cannot be combined with \
-                 an exact fp32 scan",
-            ));
-        }
+        let floor_choice = choose_floor_mode(&req, &mut filters, exact_fp32_scan);
+        check_floor_mode(&filters, exact_fp32_scan)?;
         filters.exact_fp32_scan = exact_fp32_scan;
         self.check_vector_scan(&filters, req.collapse_parents)?;
+        let shard_beam = req.shard_beam_multiple.is_some();
+        if shard_beam && planned.is_some_and(DenseTransport::streams) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple runs on the unary route only, and this search was planned to stream",
+            ));
+        }
         let raw_transport = |walks| {
             let walks = walks && !req.enumerate_all && !exact_fp32_scan;
-            planned.unwrap_or_else(|| self.raw_search_transport(req.staged_selection, walks))
+            planned.unwrap_or_else(|| {
+                self.raw_search_transport(req.staged_selection, shard_beam, walks)
+            })
         };
         let (mut response, exec) = self
             .search_fleet(request_id, &req, k, &filters, raw_transport)
             .await?;
-        if req.floor_prune == Some(true) {
+        if prunes(&req) {
             let ran = floor_mode_run(filters.floor_prune_mode, response.seeded_cap_dropped);
             response.set_floor_prune_mode(ran);
+            response.set_floor_prune_mode_choice(floor_choice);
         }
 
         if req.enumerate_all {
@@ -218,6 +227,7 @@ impl CoordinatorServiceImpl {
                     score,
                     parent_id: 0,
                     rerank_candidate: None,
+                    ..Default::default()
                 })
                 .collect();
             (hits, Vec::new(), 0.0, false, shards_skipped)
@@ -271,7 +281,7 @@ impl CoordinatorServiceImpl {
             .await?
         };
         let exec = self.evidence_from_fanout(&result, 0);
-        Ok((unary_search_response(request_id, result), exec))
+        Ok((unary_search_response(request_id, result, filters), exec))
     }
 
     /// Document mode on a streaming coordinator aggregates parents here
@@ -301,9 +311,11 @@ impl CoordinatorServiceImpl {
             0,
             run.shards_floor_pruned,
         );
-        let mut response = stream_search_response(request_id, &run.summaries, run.hits);
+        let hits = response_hits(filters, run.hits, run.opportunistic);
+        let mut response = stream_search_response(request_id, &run.summaries, hits);
         response.shards_floor_pruned = run.shards_floor_pruned;
         response.seeded_cap_dropped = run.seeded_cap_dropped;
+        response.seeded_cap_lowered = run.seeded_cap_lowered;
         if collapse {
             response.groups = run.groups;
             response.chunk_floor = run.chunk_floor;
@@ -326,6 +338,10 @@ fn stream_search_response(
         filter_regimes: summed_filter_regimes(summaries),
         tail_enumerated_rows: summed_tail_enumerated_rows(summaries),
         patience_stopped: summed_patience_stopped(summaries),
+        widest_beam: widest_beam(summaries),
+        beam_doublings: beam_doublings(summaries),
+        entry_restarts: entry_restarts(summaries),
+        widenings_skipped: widenings_skipped(summaries),
         request_id,
         hits,
         ..Default::default()
@@ -345,6 +361,8 @@ fn raw_search_controls(req: &SearchRequest) -> crate::dense_execution::RawDenseC
         floor_greediness_ppm: req.floor_greediness_ppm,
         floor_clamp_min: req.floor_clamp_min,
         floor_prune_mode: req.floor_prune_mode,
+        seed_depth_percent: req.seed_depth_percent,
+        max_opportunistic_hops: req.max_opportunistic_hops,
     }
 }
 
@@ -362,22 +380,50 @@ fn search_filters(req: &SearchRequest, k: u32) -> Result<RequestFilters, Status>
     filters.floor_k = Some(k);
     filters.floor_greediness_ppm = req.floor_greediness_ppm;
     filters.floor_clamp_min = req.floor_clamp_min;
+    filters.share_first_lambda = req.share_first_lambda;
+    filters.share_first_spare = req.share_first_spare;
+    if let Some(m) = req.shard_beam_multiple {
+        if !(m.is_finite() && m > 0.0) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple must be finite and above zero",
+            ));
+        }
+        if prunes(req) {
+            return Err(Status::invalid_argument(
+                "shard_beam_multiple runs with no cutoff; leave floor pruning off",
+            ));
+        }
+    }
+    filters.shard_beam_multiple = req.shard_beam_multiple;
+    filters.widen_alone = req.widen_alone;
     filters.floor_prune_mode = crate::pb::FloorPruneMode::try_from(req.floor_prune_mode)
         .map_err(|_| Status::invalid_argument("unknown floor_prune_mode"))?;
+    filters.seed_depth_percent = req.seed_depth_percent;
+    filters.max_opportunistic_hops = req.max_opportunistic_hops;
     filters.include_rerank_candidate = req.include_rerank_candidate;
     Ok(filters)
 }
 
-/// The mode the rows of a pruning request were found under.
-fn floor_mode_run(asked: FloorPruneMode, cap_dropped: bool) -> FloorPruneMode {
-    match asked {
-        FloorPruneMode::SeededCap if !cap_dropped => FloorPruneMode::SeededCap,
-        _ => FloorPruneMode::LocalOnly,
+/// A response's `hits`: the top k, and under `BOUNDED_SHARED` its ranks and
+/// the tagged rows beside it.
+fn response_hits(
+    filters: &RequestFilters,
+    hits: Vec<ScoredHit>,
+    opportunistic: Vec<ScoredHit>,
+) -> Vec<ScoredHit> {
+    if filters.floor_prune_mode == FloorPruneMode::BoundedShared {
+        super::opportunistic::ranked(hits, opportunistic)
+    } else {
+        hits
     }
 }
 
 /// The unary fan-out's response: hits plus the shards' summed scan stats.
-fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResponse {
+fn unary_search_response(
+    request_id: String,
+    result: FanoutResult,
+    filters: &RequestFilters,
+) -> SearchResponse {
     let (segments_total, segments_skipped) =
         result
             .shard_stats
@@ -392,6 +438,9 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
     let mut regimes = crate::vector::FilterRegimeCounts::default();
     let mut tail_enumerated_rows = 0u64;
     let mut patience_stopped = 0u32;
+    let mut widest_beam = 0u32;
+    let mut beam_doublings = 0u32;
+    let mut entry_restarts = 0u32;
     let mut shards_floor_pruned = 0u32;
     for stats in result.shard_stats.iter().flatten() {
         regimes.add(crate::vector::FilterRegimeCounts::from_proto(
@@ -399,6 +448,9 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         ));
         tail_enumerated_rows = tail_enumerated_rows.saturating_add(stats.tail_enumerated_rows);
         patience_stopped = patience_stopped.saturating_add(stats.patience_stopped);
+        widest_beam = widest_beam.max(stats.widest_beam);
+        beam_doublings = beam_doublings.max(stats.beam_doublings);
+        entry_restarts = entry_restarts.saturating_add(stats.entry_restarts);
         if stats.floor_pruned > 0 {
             shards_floor_pruned = shards_floor_pruned.saturating_add(1);
         }
@@ -407,15 +459,19 @@ fn unary_search_response(request_id: String, result: FanoutResult) -> SearchResp
         filter_regimes: regimes.to_proto(),
         tail_enumerated_rows,
         patience_stopped,
+        widest_beam,
+        beam_doublings,
+        entry_restarts,
         shards_floor_pruned,
         segments_total,
         segments_skipped,
         request_id,
-        hits: result.hits,
+        hits: response_hits(filters, result.hits, result.opportunistic),
         groups: Vec::new(),
         chunk_floor: 0.0,
         parents_colocated: result.parents_colocated,
         seeded_cap_dropped: result.seeded_cap_dropped,
+        seeded_cap_lowered: result.seeded_cap_lowered,
         ..Default::default()
     }
 }
@@ -441,10 +497,13 @@ impl CoordinatorServiceImpl {
                 .ok_or_else(|| Status::invalid_argument("PhraseSearchRequest.base is required"))?;
             let options = request.options.unwrap_or_default();
             let asks = request_policy::RequestAsks::from(&base);
-            self.serve_request(asks, grpc_budget, |scoped| async move {
-                let mut response = scoped.phrase_search_in_scope(base, options).await?;
-                response.set_outcome(scoped.disclosed_outcome()?);
-                Ok(Response::new(response))
+            self.serve_search(asks, grpc_budget, |scoped| {
+                let base = base.clone();
+                async move {
+                    let mut response = scoped.phrase_search_in_scope(base, options).await?;
+                    response.set_outcome(scoped.disclosed_outcome()?);
+                    Ok(Response::new(response))
+                }
             })
             .await
         })

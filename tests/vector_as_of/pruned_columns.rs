@@ -351,6 +351,10 @@ async fn a_relay_needs_no_skipped_child_for_a_column_that_another_shard_has() {
                 spared.push(name);
             }
         }
-        assert_eq!(spared, ["GlobalRank", "ScoreBlend"], "frozen {frozen}");
+        assert_eq!(
+            spared,
+            ["GlobalRank", "ScoreBlend", "Cascade"],
+            "frozen {frozen}"
+        );
     }
 }

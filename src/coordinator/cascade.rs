@@ -6,6 +6,14 @@ use super::*;
 
 type CascadePool = Vec<(u64, u32, f64)>;
 
+/// What a stage of a cascade came to.
+enum CascadeStage<T> {
+    Done(T),
+    /// The request goes on without a shard, or a node below a relay, whose rows
+    /// the stage may have held.
+    LostShard,
+}
+
 /// The vector half of a cascade: its candidates, and the pool they make.
 struct CascadeScan {
     candidates: FanoutResult,
@@ -64,7 +72,6 @@ impl CoordinatorServiceImpl {
         if input.k() == 0 || input.vector().is_empty() {
             return Ok(HybridAnswer::default());
         }
-        self.require_every_shard("cascade")?;
         let total = std::time::Instant::now();
         let (text, analysis_ms) = self.analyze_hybrid_input(input, false).await?;
         let (scan, rescore) = self.cascade_rounds(query, &text).await?;
@@ -104,59 +111,10 @@ impl CoordinatorServiceImpl {
     async fn cascade_candidates(
         &self,
         input: HybridInput<'_>,
-    ) -> Result<(FanoutResult, DenseScanExecution), Status> {
+    ) -> Result<CascadeStage<(FanoutResult, DenseScanExecution)>, Status> {
         #[cfg(feature = "net")]
         if self.clustered_vectors.is_some() {
-            self.check_vector_scan(input.filters(), false)?;
-            let rows = self
-                .clustered_quality_identity()
-                .await?
-                .map_or(0, |id| id.rows);
-            let candidates = self
-                .clustered_vector_candidates(
-                    input.request_id(),
-                    input.vector(),
-                    input.k(),
-                    None,
-                    true,
-                    input.filters(),
-                )
-                .await?;
-            let ranges = self
-                .product_label_ranges(candidates.mask.as_ref(), crate::pb::QueryStage::Hybrid)
-                .await?;
-            let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = (0..self.node_addrs.len())
-                .map(|shard| (shard as u32, Vec::new()))
-                .collect();
-            let shards_skipped = candidates.shards_skipped();
-            for (doc_id, score) in candidates.hits {
-                let owner = Self::product_owner(&ranges, doc_id)?;
-                shard_hits[owner as usize].1.push((doc_id, score));
-            }
-            let exec = DenseScanExecution {
-                shards_skipped,
-                ..clustered_scan_execution(rows)
-            };
-            return Ok((
-                FanoutResult {
-                    shard_stats: vec![None; self.node_addrs.len()],
-                    shard_wall_ms: (0..self.node_addrs.len())
-                        .map(|shard| (shard as u32, 0.0))
-                        .collect(),
-                    shard_hits,
-                    hits: Vec::new(),
-                    hedges_fired: 0,
-                    hedge_wins: 0,
-                    passes_dropped: 0,
-                    passes_dropped_other_copy: 0,
-                    rerank_candidates: HashMap::new(),
-                    shards_skipped: Vec::new(),
-                    parents_colocated: false,
-                    seeded_cap: None,
-                    seeded_cap_dropped: false,
-                },
-                exec,
-            ));
+            return self.clustered_cascade_candidates(input).await;
         }
         self.ensure_shard_vector_rows().await?;
         let result = self
@@ -169,12 +127,77 @@ impl CoordinatorServiceImpl {
             )
             .await?;
         let exec = self.evidence_from_fanout(&result, 0);
-        Ok((result, exec))
+        Ok(CascadeStage::Done((result, exec)))
+    }
+
+    /// The candidates of the clustered provider, which are lost when a shard is
+    /// that no longer says which of them are its own.
+    #[cfg(feature = "net")]
+    async fn clustered_cascade_candidates(
+        &self,
+        input: HybridInput<'_>,
+    ) -> Result<CascadeStage<(FanoutResult, DenseScanExecution)>, Status> {
+        self.check_vector_scan(input.filters(), false)?;
+        let rows = self
+            .clustered_quality_identity()
+            .await?
+            .map_or(0, |id| id.rows);
+        let candidates = self
+            .clustered_vector_candidates(
+                input.request_id(),
+                input.vector(),
+                input.k(),
+                None,
+                true,
+                input.filters(),
+            )
+            .await?;
+        let losses = self.losses();
+        let ranges = self
+            .product_label_ranges(candidates.mask.as_ref(), crate::pb::QueryStage::Hybrid)
+            .await?;
+        if self.losses() != losses {
+            return Ok(CascadeStage::LostShard);
+        }
+        let mut shard_hits: Vec<(u32, Vec<(u64, f32)>)> = (0..self.node_addrs.len())
+            .map(|shard| (shard as u32, Vec::new()))
+            .collect();
+        let shards_skipped = candidates.shards_skipped();
+        for (doc_id, score) in candidates.hits {
+            let owner = Self::product_owner(&ranges, doc_id)?;
+            shard_hits[owner as usize].1.push((doc_id, score));
+        }
+        let exec = DenseScanExecution {
+            shards_skipped,
+            ..clustered_scan_execution(rows)
+        };
+        let candidates = FanoutResult {
+            opportunistic: Vec::new(),
+            shard_stats: vec![None; self.node_addrs.len()],
+            shard_wall_ms: (0..self.node_addrs.len())
+                .map(|shard| (shard as u32, 0.0))
+                .collect(),
+            shard_hits,
+            hits: Vec::new(),
+            hedges_fired: 0,
+            hedge_wins: 0,
+            passes_dropped: 0,
+            passes_dropped_other_copy: 0,
+            rerank_candidates: HashMap::new(),
+            shards_skipped: Vec::new(),
+            parents_colocated: false,
+            seeded_cap: None,
+            seeded_cap_dropped: false,
+            seeded_cap_lowered: false,
+        };
+        Ok(CascadeStage::Done((candidates, exec)))
     }
 
     /// Read the statistics, scan for the pool and score it, every shard at the
     /// version its statistics counted. When one was written to since cached
-    /// statistics counted it, all of it runs again under fresh ones.
+    /// statistics counted it, all of it runs again under fresh ones. It also runs
+    /// again when the request goes on without a shard that the pool had rows of, or
+    /// may have had: other rows take their places.
     async fn cascade_rounds(
         &self,
         query: CascadeQuery<'_>,
@@ -194,7 +217,8 @@ impl CoordinatorServiceImpl {
                     fresh = true;
                 }
                 Err(error) => return Err(error),
-                Ok((scan, scored)) => {
+                Ok(CascadeStage::LostShard) => self.forget_dropped_run(),
+                Ok(CascadeStage::Done((scan, scored))) => {
                     let rescore = CascadeRescore {
                         terms: lexical.terms,
                         stats_ms,
@@ -221,12 +245,12 @@ impl CoordinatorServiceImpl {
         lexical: &LexicalLeg,
         claims: Vec<StatsClaim>,
         labels: &mut Option<CascadeScan>,
-    ) -> Result<(CascadeScan, CascadeScores), Status> {
+    ) -> Result<CascadeStage<(CascadeScan, CascadeScores)>, Status> {
         let (mut reader, mut claims) = self.reading_at(claims, false);
         let unproven = !reader.reads_at_pin;
         let mask = self.vector_scan_mask(query.input().filters().tree.as_ref());
         let scan = if let Some(scan) = labels.take() {
-            scan
+            CascadeStage::Done(scan)
         } else if let Some(checked) = reader.scanning_under(&claims).filter(|_| unproven) {
             let unasked = self.check_unasked_shards(mask.as_ref(), &claims);
             let (scan, ()) = tokio::try_join!(checked.cascade_scan(query), unasked)?;
@@ -236,18 +260,26 @@ impl CoordinatorServiceImpl {
         } else {
             reader.cascade_scan(query).await?
         };
+        let CascadeStage::Done(scan) = scan else {
+            return Ok(CascadeStage::LostShard);
+        };
         let started = std::time::Instant::now();
         let by_shard = scan.by_shard();
+        if !self.can_score(&by_shard) {
+            return Ok(CascadeStage::LostShard);
+        }
         let reader = reader.ruling_out(mask);
-        let scored = reader.bm25_rescore_round(lexical, &claims, &by_shard, &[]);
+        let filters = Some(query.input().filters());
+        let scored = reader.bm25_rescore_or_loss(lexical, &claims, &by_shard, &[], filters);
         match scored.await {
-            Ok((scores, shards)) => {
+            Ok(None) => Ok(CascadeStage::LostShard),
+            Ok(Some((scores, shards))) => {
                 let scored = CascadeScores {
                     started,
                     scores,
                     shards,
                 };
-                Ok((scan, scored))
+                Ok(CascadeStage::Done((scan, scored)))
             }
             Err(error) => {
                 *labels = self.has_clustered_vectors().then_some(scan);
@@ -256,15 +288,31 @@ impl CoordinatorServiceImpl {
         }
     }
 
-    async fn cascade_scan(&self, query: CascadeQuery<'_>) -> Result<CascadeScan, Status> {
+    /// Whether every row of a pool is on a shard the request still asks. A scan
+    /// that lost a shard may have kept the rows it had of it, which nobody can
+    /// score.
+    fn can_score(&self, by_shard: &HashMap<u32, Vec<u64>>) -> bool {
+        let scored = |(shard, ids): (&u32, &Vec<u64>)| {
+            !self.shard_lost(*shard as usize) && self.refuse_kept_rows(ids, "cascade").is_ok()
+        };
+        by_shard.iter().all(scored)
+    }
+
+    async fn cascade_scan(
+        &self,
+        query: CascadeQuery<'_>,
+    ) -> Result<CascadeStage<CascadeScan>, Status> {
         let started = std::time::Instant::now();
-        let (candidates, exec) = self.cascade_candidates(query.input()).await?;
-        Ok(CascadeScan {
+        let candidates = self.cascade_candidates(query.input()).await?;
+        let CascadeStage::Done((candidates, exec)) = candidates else {
+            return Ok(CascadeStage::LostShard);
+        };
+        Ok(CascadeStage::Done(CascadeScan {
             millis: started.elapsed().as_secs_f32() * 1e3,
             pool: cascade_pool(&candidates, query),
             candidates,
             exec,
-        })
+        }))
     }
 }
 

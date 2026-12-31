@@ -22,6 +22,12 @@ pub use self::hand_over::Closing;
 #[cfg(feature = "net")]
 pub(crate) use self::lacks::{GivenBy, KnowsTheRows, Lacks, IF_IT_IS_LOST};
 
+/// The memory the paused graph walks of a node process may hold together,
+/// over all the shards it serves. One walk of a million-row graph takes some
+/// hundred kilobytes; a walk that finds no room is not kept, it widens at
+/// once.
+pub const PAUSED_WALK_BYTES: usize = 64 << 20;
+
 /// The shard-owner gRPC service. Cheap to clone (state is shared).
 #[derive(Clone)]
 pub struct NodeServiceImpl {
@@ -58,6 +64,8 @@ pub struct NodeServiceImpl {
     /// The lanes exact FP32 scoring runs on, shared with the process's other
     /// shards.
     pub(in crate::node) exact_lanes: ExactLanes,
+    /// What the paused graph walks of this node's streams may hold.
+    pub(in crate::node) paused_walks: Arc<PausedWalks>,
     /// UDP fast-lane registry: stream token -> that stream's monotone floor
     /// and advisory cancellation flag. Fed by [`Self::spawn_floor_listener`]
     /// and polled by the streaming scan before every chunk.
@@ -201,6 +209,7 @@ impl NodeServiceImpl {
             principals: None,
             scan_jobs: Arc::new(std::sync::OnceLock::new()),
             exact_lanes,
+            paused_walks: Arc::new(PausedWalks::new(WalkBytes::of_process())),
             stream_signals: Arc::new(std::sync::Mutex::new(HashMap::new())),
             vocab,
             materialize_cache: Arc::new(std::sync::Mutex::new(None)),
@@ -218,6 +227,13 @@ impl NodeServiceImpl {
     /// Wake `notify` after every flush (the node agent's report trigger).
     pub fn with_flush_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
         self.flush_notify = Some(notify);
+        self
+    }
+
+    /// Let this shard's paused graph walks hold `bytes` together, on their
+    /// own, instead of sharing the process's [`PAUSED_WALK_BYTES`].
+    pub fn with_paused_walk_bytes(mut self, bytes: usize) -> Self {
+        self.paused_walks = Arc::new(PausedWalks::new(WalkBytes::new(bytes)));
         self
     }
 
@@ -343,6 +359,7 @@ impl NodeServiceImpl {
                 vectors: guard.index.as_ref().map_or(0, |i| i.len() as u64),
                 documents: guard.bm25.as_ref().map_or(0, |b| b.doc_count()),
                 stats_epoch: guard.stats_epoch,
+                held_up_seconds: guard.held_up_seconds(),
             }
         })
     }

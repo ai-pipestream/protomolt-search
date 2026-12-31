@@ -38,6 +38,8 @@ pub(super) struct ShardScan {
     pub(super) exact_fp32: bool,
     pub(super) missing_parts: bool,
     pub(super) hits: Vec<crate::pb::ScoredHit>,
+    /// The children's rows from past their walks' deterministic end.
+    pub(super) opportunistic: Vec<crate::pb::ScoredHit>,
     pub(super) stats: Option<ShardScanStats>,
     pub(super) done: Vec<bool>,
     /// Children the relay went on without; what they still send is ignored.
@@ -155,6 +157,22 @@ pub(super) fn add_scan_stats(
         child,
         "tail enumerated row count",
     )?;
+    add_walk_stats(acc, &share, child)?;
+    add_part_and_fp32_stats(acc, &share, child)?;
+    acc.without_vectors =
+        acc.parts_total == 0 && (acc.without_vectors || share.states_no_vectors());
+    Ok(())
+}
+
+/// The counters of the child's graph walks: its widest beam and most
+/// doublings, and the walks that stopped early or set out again.
+fn add_walk_stats(
+    acc: &mut ShardScanStats,
+    share: &ShardScanStats,
+    child: usize,
+) -> Result<(), Status> {
+    acc.widest_beam = acc.widest_beam.max(share.widest_beam);
+    acc.beam_doublings = acc.beam_doublings.max(share.beam_doublings);
     add_count32(
         &mut acc.patience_stopped,
         share.patience_stopped,
@@ -167,10 +185,12 @@ pub(super) fn add_scan_stats(
         child,
         "floor pruned count",
     )?;
-    add_part_and_fp32_stats(acc, &share, child)?;
-    acc.without_vectors =
-        acc.parts_total == 0 && (acc.without_vectors || share.states_no_vectors());
-    Ok(())
+    add_count32(
+        &mut acc.entry_restarts,
+        share.entry_restarts,
+        child,
+        "entry restart count",
+    )
 }
 
 fn add_part_and_fp32_stats(
@@ -273,7 +293,8 @@ impl ShardScan {
             &share.filter_columns_known,
         )?;
         self.colocation.answer(child, share.parents_colocated);
-        self.rows_versions.answer(child, share.rows_version);
+        self.rows_versions
+            .answer(child, share.rows_version, share.rows_retired);
         let nonempty = self.child_nonempty[child]
             || !share.hits.is_empty()
             || share.stats.as_ref().is_some_and(|s| {
@@ -293,6 +314,7 @@ impl ShardScan {
             )?;
         }
         self.hits.extend(share.hits);
+        self.opportunistic.extend(share.opportunistic_hits);
         Ok(())
     }
 

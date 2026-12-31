@@ -70,6 +70,7 @@ fn two_shard_fanout() -> StreamFanout {
         udp_key: None,
         udp_seq: Arc::new(std::sync::atomic::AtomicU32::new(0)),
         scope: None,
+        addresses: vec![String::new(); 2],
         failovers: (0..2).map(|_| None).collect(),
         broke_after_scan: None,
         races: (0..2).map(|_| None).collect(),
@@ -104,6 +105,7 @@ fn one_row() -> StreamSearchResponse {
     let batch = StreamSearchBatch {
         hits,
         identities: Vec::new(),
+        ..Default::default()
     };
     StreamSearchResponse {
         payload: Some(stream_search_response::Payload::Batch(batch)),

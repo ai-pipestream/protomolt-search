@@ -69,41 +69,14 @@ async fn start_shard(
     let feeder = tokio::spawn(async move {
         for (i, &opinion) in opinions.iter().enumerate() {
             tx.send(AddDocumentsRequest {
-                nlp_materialization: String::new(),
-                unsigned_integers: Vec::new(),
-                map_integers: Vec::new(),
-                map_unsigned_integers: Vec::new(),
-                derived_fingerprint: String::new(),
-                original_source: None,
-                source_chunk_ordinal: None,
-                identity: None,
-                collection: String::new(),
-                cased_field: String::new(),
-                sentence_fields: Vec::new(),
-                materialize: None,
-                map_numerics: Vec::new(),
-                map_facets: Vec::new(),
-                numerics: Vec::new(),
-                facets: Vec::new(),
                 text: format!("chunk {i} of opinion {opinion} with some plain words"),
-                analysis: None,
                 lineage: Some(DocLineage {
                     parent_id: opinion,
                     group_id: opinion,
                     span_start: 0,
                     span_end: 10,
                 }),
-                fields: Vec::new(),
-                integers: Vec::new(),
-                timestamps: Vec::new(),
-                geo_points: Vec::new(),
-                quality: None,
-                geography: None,
-                phrases: Vec::new(),
-                phrase_fingerprint: 0,
-                phrase_field: String::new(),
-                position_fields: Vec::new(),
-                bigram_fields: Vec::new(),
+                ..Default::default()
             })
             .await
             .unwrap();
@@ -115,7 +88,9 @@ async fn start_shard(
     let batch = AddVectorsRequest::vectors_only(vectors, DIM as u32, TEST_MODEL);
     tx.send(batch).await.unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
     (addr, handle)
 }
 
@@ -398,7 +373,9 @@ async fn lineage_free_shards_self_parent() {
     let batch = AddVectorsRequest::vectors_only(corpus.clone(), DIM as u32, TEST_MODEL);
     tx.send(batch).await.unwrap();
     drop(tx);
-    client.add_vectors(ReceiverStream::new(rx)).await.unwrap();
+    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        .await
+        .unwrap();
 
     let coordinator = CoordinatorServiceImpl::new(vec![addr])
         .with_stream_search(true)

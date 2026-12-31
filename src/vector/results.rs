@@ -11,6 +11,15 @@ pub struct PartCounts {
     pub enumerated: u32,
     pub scanned: u32,
     pub staged: u32,
+    /// The most candidates a graph walk kept for one query, over the parts
+    /// walked; 0 when no graph was.
+    pub widest_beam: u32,
+    /// The most often a graph walk doubled its beam because it had not
+    /// settled, over the parts walked.
+    pub beam_doublings: u32,
+    /// How often a graph walk set out again from the graph's entry, summed
+    /// over the queries and parts walked.
+    pub entry_restarts: u32,
 }
 
 impl PartCounts {
@@ -21,6 +30,9 @@ impl PartCounts {
         self.enumerated = self.enumerated.saturating_add(other.enumerated);
         self.scanned = self.scanned.saturating_add(other.scanned);
         self.staged = self.staged.saturating_add(other.staged);
+        self.widest_beam = self.widest_beam.max(other.widest_beam);
+        self.beam_doublings = self.beam_doublings.max(other.beam_doublings);
+        self.entry_restarts = self.entry_restarts.saturating_add(other.entry_restarts);
     }
 }
 
@@ -44,6 +56,9 @@ pub struct VectorSearchResults {
     pub patience_stopped: u32,
     /// Layer-0 graph walks that pruned candidates via the active score floor.
     pub floor_pruned: u32,
+    /// Rows the graph walks scored, summed over queries and parts; zero for
+    /// a provider without a walk.
+    pub graph_rows_scored: u64,
     /// One list per query of the opportunistic `(slot, score)` rows, best
     /// first: rows a walk found past its deterministic end
     /// (`VectorSearchOptions::opportunistic_hops`), none of them among the

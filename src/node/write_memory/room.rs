@@ -174,8 +174,8 @@ impl WriteMemory {
             reasons.push(format!(
                 "{others} bytes of them cannot be written out: documents wait for the vectors \
                  of the same rows, and a shard with no index path, or with vectors and no \
-                 documents, keeps its rows in memory. Send those vectors, flush the shard if \
-                 none are to come, give it an index path, or raise the limit"
+                 documents, keeps its rows in memory. Send those vectors, delete the documents \
+                 if none are to come, give it an index path, or raise the limit"
             ));
         }
         reasons.join(". Also, ")

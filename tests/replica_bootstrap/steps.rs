@@ -132,7 +132,7 @@ impl Cluster {
                     && agent_b.stats().installs.load(Ordering::Relaxed) == 0
                 {
                     let i = ingested.load(Ordering::Relaxed) as usize;
-                    ingest_documents(&addr, i, i + 1).await;
+                    ingest_range(&addr, i, i + 1).await;
                     ingested.store(i as u64 + 1, Ordering::Relaxed);
                     tokio::time::sleep(Duration::from_millis(15)).await;
                 }
@@ -181,7 +181,7 @@ impl Cluster {
                         let _ = handle.await;
                     }
                     let i = ingested.load(Ordering::Relaxed) as usize;
-                    ingest_documents(&addr, i, i + 3).await;
+                    ingest_range(&addr, i, i + 3).await;
                     ingested.store(i as u64 + 3, Ordering::Relaxed);
                     flush(&addr).await;
                 })

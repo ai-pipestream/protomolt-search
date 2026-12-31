@@ -5,7 +5,7 @@
 
 mod common;
 
-use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::harness::{add_vectors, TEST_MODEL};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -225,7 +225,7 @@ async fn populate_embedded(runtime: &EmbeddedSearch, corpus: &[f32]) {
 
     for shard in 0..2 {
         let global_base = if shard == 0 { 0 } else { 100 };
-        runtime
+        let documents = runtime
             .add_documents(
                 shard,
                 (0..SHARD_ROWS)
@@ -258,7 +258,8 @@ async fn populate_embedded(runtime: &EmbeddedSearch, corpus: &[f32]) {
                     corpus[start..end].to_vec(),
                     DIM as u32,
                     TEST_MODEL,
-                )],
+                )
+                .beside(documents.first_row)],
             )
             .await
             .unwrap();
@@ -296,12 +297,9 @@ async fn populate_network(addrs: &[String], corpus: &[f32], shift: &[f32], scale
             .unwrap();
         let start = shard * SHARD_ROWS * DIM;
         let end = start + SHARD_ROWS * DIM;
-        client
-            .add_vectors(tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-                corpus[start..end].to_vec(),
-                DIM as u32,
-                TEST_MODEL,
-            )]))
+        let batch =
+            AddVectorsRequest::vectors_only(corpus[start..end].to_vec(), DIM as u32, TEST_MODEL);
+        add_vectors(&client, tokio_stream::iter([batch]))
             .await
             .unwrap();
     }
@@ -423,7 +421,7 @@ async fn local_cluster_matches_network_service_and_streams_completion() {
 /// Write four private documents with their vectors, delete the second and
 /// replace the third with the fourth.
 async fn write_keep_delete_and_replace(runtime: &EmbeddedSearch, corpus: Vec<f32>) {
-    runtime
+    let documents = runtime
         .add_documents(
             0,
             [
@@ -445,9 +443,10 @@ async fn write_keep_delete_and_replace(runtime: &EmbeddedSearch, corpus: Vec<f32
     runtime
         .add_vectors(
             0,
-            vec![AddVectorsRequest::vectors_only(
-                corpus, DIM as u32, TEST_MODEL,
-            )],
+            vec![
+                AddVectorsRequest::vectors_only(corpus, DIM as u32, TEST_MODEL)
+                    .beside(documents.first_row),
+            ],
         )
         .await
         .unwrap();

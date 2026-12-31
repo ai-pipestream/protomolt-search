@@ -69,6 +69,7 @@ pub(in crate::node) fn selection_controls(
         filter_routing,
         enumerate_all,
         staged,
+        beam: None,
     })
 }
 
@@ -116,15 +117,15 @@ pub(in crate::node) fn check_patience_options(
 /// finite score.
 pub(in crate::node) fn check_prune_floor(
     prune_floor: Option<f32>,
-    floor_prune: Option<bool>,
+    prunes: bool,
     (collapse_parents, exact_fp32_scan): (bool, bool),
 ) -> Result<Option<f32>, Status> {
     let Some(floor) = prune_floor else {
         return Ok(None);
     };
-    if floor_prune != Some(true) {
+    if !prunes {
         return Err(Status::invalid_argument(
-            "prune_floor requires floor_prune = true",
+            "prune_floor requires floor pruning",
         ));
     }
     if collapse_parents || exact_fp32_scan {
@@ -138,6 +139,36 @@ pub(in crate::node) fn check_prune_floor(
         )));
     }
     Ok(Some(floor))
+}
+
+/// Validate a start's `max_opportunistic_hops`: a bound of at least 1 on
+/// what a pruning walk does past its deterministic end, on a scan that can
+/// carry the tag (`untagged` says this one cannot).
+pub(in crate::node) fn check_opportunistic_hops(
+    hops: Option<u32>,
+    prunes: bool,
+    untagged: bool,
+) -> Result<(), Status> {
+    let Some(hops) = hops else {
+        return Ok(());
+    };
+    if hops == 0 {
+        return Err(Status::invalid_argument(
+            "max_opportunistic_hops must be at least 1",
+        ));
+    }
+    if !prunes {
+        return Err(Status::invalid_argument(
+            "max_opportunistic_hops requires floor pruning",
+        ));
+    }
+    if untagged {
+        return Err(Status::invalid_argument(
+            "collapse_parents, exact_fp32_scan and include_rerank_candidate do not carry \
+             opportunistic rows; they refuse max_opportunistic_hops",
+        ));
+    }
+    Ok(())
 }
 
 pub(in crate::node) fn check_floor_prune_options(
@@ -154,8 +185,8 @@ pub(in crate::node) fn check_floor_prune_options(
             "floor_greediness_ppm and floor_clamp_min require floor_prune = true",
         ));
     }
-    let requested = floor_prune == Some(true)
-        || (floor_prune.is_none() && (floor_greediness_ppm.is_some() || floor_clamp_min.is_some()));
+    let requested =
+        crate::vector::FloorPruneSpec::asked(floor_prune, floor_greediness_ppm, floor_clamp_min);
     if let Some(share) = floor_share_ppm {
         if share > 1_000_000 {
             return Err(Status::invalid_argument(format!(
@@ -215,32 +246,30 @@ pub(in crate::node) fn check_floor_prune_options(
 
 #[cfg(test)]
 mod prune_floor_tests {
-    use super::check_prune_floor;
+    use super::{check_opportunistic_hops, check_prune_floor};
     use tonic::Code;
 
     #[test]
     fn no_prune_floor_is_always_accepted() {
-        assert_eq!(check_prune_floor(None, None, (true, true)).unwrap(), None);
+        assert_eq!(check_prune_floor(None, false, (true, true)).unwrap(), None);
     }
 
     #[test]
     fn a_finite_prune_floor_on_a_floor_pruning_row_walk_is_kept() {
-        let kept = check_prune_floor(Some(-0.25), Some(true), (false, false)).unwrap();
+        let kept = check_prune_floor(Some(-0.25), true, (false, false)).unwrap();
         assert_eq!(kept, Some(-0.25));
     }
 
     #[test]
     fn a_prune_floor_without_floor_pruning_is_refused() {
-        for floor_prune in [None, Some(false)] {
-            let refused = check_prune_floor(Some(0.5), floor_prune, (false, false)).unwrap_err();
-            assert_eq!(refused.code(), Code::InvalidArgument, "{floor_prune:?}");
-        }
+        let refused = check_prune_floor(Some(0.5), false, (false, false)).unwrap_err();
+        assert_eq!(refused.code(), Code::InvalidArgument);
     }
 
     #[test]
     fn a_prune_floor_on_parents_or_an_exact_scan_is_refused() {
         for modes in [(true, false), (false, true)] {
-            let refused = check_prune_floor(Some(0.5), Some(true), modes).unwrap_err();
+            let refused = check_prune_floor(Some(0.5), true, modes).unwrap_err();
             assert_eq!(refused.code(), Code::InvalidArgument, "{modes:?}");
         }
     }
@@ -248,8 +277,22 @@ mod prune_floor_tests {
     #[test]
     fn a_prune_floor_that_is_not_a_finite_score_is_refused() {
         for floor in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            let refused = check_prune_floor(Some(floor), Some(true), (false, false)).unwrap_err();
+            let refused = check_prune_floor(Some(floor), true, (false, false)).unwrap_err();
             assert_eq!(refused.code(), Code::InvalidArgument, "{floor}");
+        }
+    }
+
+    #[test]
+    fn an_opportunistic_bound_needs_a_floor_pruning_scan_that_carries_the_tag() {
+        assert!(check_opportunistic_hops(None, false, true).is_ok());
+        assert!(check_opportunistic_hops(Some(1), true, false).is_ok());
+        for (hops, prunes, untagged) in [(0, true, false), (8, false, false), (8, true, true)] {
+            let refused = check_opportunistic_hops(Some(hops), prunes, untagged);
+            assert_eq!(
+                refused.unwrap_err().code(),
+                Code::InvalidArgument,
+                "{hops} {prunes} {untagged}"
+            );
         }
     }
 }

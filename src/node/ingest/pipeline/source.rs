@@ -93,6 +93,16 @@ pub(in crate::node) struct MappedSource<'a> {
 }
 
 impl IngestSource<'_> {
+    /// Whether a client sends the rows, and not a log that has them already or the
+    /// publication that owns the shard.
+    pub(in crate::node) fn brings_new_rows(&self) -> bool {
+        match self {
+            Self::Plain { logged, .. } => !logged,
+            Self::Mapped(_) => true,
+            Self::Prepared(_) | Self::Kept(_) => false,
+        }
+    }
+
     pub(in crate::node) async fn next(&mut self) -> Result<Option<IngestDoc>, Status> {
         let projected = matches!(self, Self::Mapped(_) | Self::Prepared(_));
         let mut document = match self {

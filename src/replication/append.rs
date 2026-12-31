@@ -14,7 +14,7 @@ use super::sync::ReplicaWriter;
 use super::{from_source_model, to_replica, vector_row};
 use crate::replication_wire::{
     encode_replay_first_id, encode_stable_keys, plan_keyed_streams, STABLE_KEYS_METADATA,
-    WAL_REPLAY_METADATA,
+    VECTORS_FOLLOW_METADATA, WAL_REPLAY_METADATA,
 };
 
 const DIFFERENT_VECTOR_IDS: &str = "replica assigned different vector ids";
@@ -278,13 +278,17 @@ impl ReplicaWriter {
     /// under a contract version of at least `required`.
     async fn add_documents(
         &mut self,
-        request: tonic::Request<
+        mut request: tonic::Request<
             impl tokio_stream::Stream<Item = AddDocumentsRequest> + Send + 'static,
         >,
         required: u32,
         first_id: u64,
         rows: u64,
     ) -> Result<(), String> {
+        if self.brings_vectors {
+            let yes = tonic::metadata::MetadataValue::from_static("1");
+            request.metadata_mut().insert(VECTORS_FOLLOW_METADATA, yes);
+        }
         let response = self
             .client
             .add_documents(request)

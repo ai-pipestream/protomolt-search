@@ -13,6 +13,9 @@ struct QueuedQuerySpec {
     patience: Option<crate::vector::PatienceSpec>,
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     prune_floor: Option<f32>,
+    /// What the answer says of the rows it was read from.
+    rows: crate::node::RowsSeen,
+    opportunistic_hops: Option<usize>,
 }
 
 /// The shard snapshot one batch scans.
@@ -29,6 +32,7 @@ struct AdmittedJob {
     floor_prune: Option<crate::vector::FloorPruneSpec>,
     allow: Option<crate::boolean_bits::Bits>,
     prune: crate::segment_prune::PruneStats,
+    rows: crate::node::RowsSeen,
 }
 
 impl BatchContext<'_> {
@@ -44,12 +48,15 @@ impl BatchContext<'_> {
             )));
         }
         check_enumerate_threshold(index, job.enumerate_max_rows)?;
-        let controls = selection_controls(
-            index,
-            job.filter_strategy,
-            job.enumerate_all,
-            job.staged_selection,
-        )?;
+        let controls = crate::vector::SelectionControls {
+            beam: job.shard_beam.map(|b| b as usize),
+            ..selection_controls(
+                index,
+                job.filter_strategy,
+                job.enumerate_all,
+                job.staged_selection,
+            )?
+        };
         let patience =
             check_patience_options(index, job.patience_saturation_ppm, job.patience_hops)?;
         let floor_prune = check_floor_prune_options(
@@ -91,6 +98,7 @@ impl BatchContext<'_> {
             floor_prune,
             allow,
             prune,
+            rows: self.guard.rows_read(&job.rows_since)?,
         })
     }
 }
@@ -145,6 +153,8 @@ impl AdmittedBatch {
             patience: admitted.patience,
             floor_prune: admitted.floor_prune,
             prune_floor: job.prune_floor,
+            rows: admitted.rows,
+            opportunistic_hops: job.max_opportunistic_hops.map(|hops| hops as usize),
         });
         self.externals.push(job.external);
         self.publishers.push(job.publish);
@@ -156,7 +166,7 @@ impl AdmittedBatch {
         &mut self,
         index: &VectorIndex,
         chunk_blocks: usize,
-    ) -> Vec<(Vec<ChunkHit>, ScanStats)> {
+    ) -> Vec<crate::chunked::BatchAnswer> {
         let queries: Vec<BatchQuery> = self
             .specs
             .iter()
@@ -171,6 +181,7 @@ impl AdmittedBatch {
                 patience: spec.patience,
                 floor_prune: spec.floor_prune,
                 prune_floor: spec.prune_floor,
+                opportunistic_hops: spec.opportunistic_hops,
             })
             .collect();
         let (externals, publishers) = (&mut self.externals, &mut self.publishers);
@@ -196,14 +207,10 @@ impl AdmittedBatch {
     fn deliver(
         self,
         guard: &ShardState,
-        results: Vec<(Vec<ChunkHit>, ScanStats)>,
+        results: Vec<crate::chunked::BatchAnswer>,
         identities: crate::source_archive::IdentitySnapshot,
-        rows_version: Vec<u8>,
     ) {
-        for (
-            (((done, (hits, mut stats)), (geo_columns_known, filter_columns_known)), prune),
-            spec,
-        ) in self
+        for ((((done, answer), (geo_columns_known, filter_columns_known)), prune), spec) in self
             .dones
             .into_iter()
             .zip(results)
@@ -211,26 +218,28 @@ impl AdmittedBatch {
             .zip(self.prunes)
             .zip(self.specs)
         {
+            let mut stats = answer.stats;
             stats.without_vectors = guard.holds_no_vectors();
             stats.segments_total = prune.segments_total;
             stats.segments_skipped = prune.segments_skipped;
             crate::metrics::record_scan(&stats);
             let mut rerank_candidates = HashMap::new();
             if spec.include_rerank_candidate {
-                for h in &hits {
+                for h in &answer.hits {
                     if let Some(payload) = guard.rerank_candidate_for(h.slot) {
                         rerank_candidates.insert(h.slot, payload);
                     }
                 }
             }
             let _ = done.send(Ok(ScanOutcome {
-                hits,
+                hits: answer.hits,
+                opportunistic: answer.opportunistic,
                 identities: identities.clone(),
                 rerank_candidates,
                 stats,
                 geo_columns_known,
                 filter_columns_known,
-                rows_version: rows_version.clone(),
+                rows: spec.rows,
             }));
         }
     }
@@ -269,12 +278,8 @@ pub(in crate::node) fn run_scan_batch(
         return;
     }
     let identities = guard.bm25.as_ref().map(Bm25Shard::identity_snapshot);
-    let read = identities
-        .transpose()
-        .map_err(Status::internal)
-        .and_then(|identities| Ok((identities.unwrap_or_default(), guard.rows_version()?)));
-    let (identities, rows_version) = match read {
-        Ok(read) => read,
+    let identities = match identities.transpose().map_err(Status::internal) {
+        Ok(identities) => identities.unwrap_or_default(),
         Err(error) => {
             for done in admitted.dones {
                 let _ = done.send(Err(error.clone()));
@@ -283,5 +288,5 @@ pub(in crate::node) fn run_scan_batch(
         }
     };
     let results = admitted.scan(index, chunk_blocks);
-    admitted.deliver(&guard, results, identities, rows_version);
+    admitted.deliver(&guard, results, identities);
 }

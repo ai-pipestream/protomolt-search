@@ -56,6 +56,7 @@ BM25 rounds fail.
 | `REPLICA_ANSWERED` | yes | A shard's replica answered before its primary, which was slower than the hedge delay. The replica can lack the primary's newest rows ([below](#answers-of-a-replica)). |
 | `STARTED_OVER` | yes | A copy of a shard failed in the middle of the search, which then ran once more with the shard's other copy ([below](#a-search-that-starts-over)). `target` is the copy that failed. `REPLICA_FAILOVER` stands beside it when the replica was that other copy. |
 | `PRUNED_BY_DROPPED_ROWS` | yes | On the streamed route a shard's copy failed after its rows had raised the floor that pruned the other shards, and the answer keeps only the rows of the shard's other copy. Beside a lost shard, when that copy failed too after part of its scan: the answer may hold fewer than `k` rows or miss rows the other shards held. Without a loss, when this happened in the first pass and again in the one that replaced it, and the second copy's graph walk missed a row the first copy's had found, so that fewer than `k` rows of the answer score above that floor: the answer is short, or ends in rows that score below ones the floor pruned. |
+| `SHARD_BEAM_FULL` | yes | A request set `shard_beam_multiple`, and a shard asked for a beam narrower than `k` returned all of it, with its lowest row still in the answer. The shard may hold more of the best `k` than one reply of its beam carries, as when the closest rows sit together on one shard. Its absence proves nothing: a shard whose walk ended before its beam filled, or whose reply ends below the answer's last row because the walk missed rows inside its beam, is not named. |
 | `STAGE_TIMEOUT` | yes | The reranker did not answer in time. The order of the stage before it stands. |
 | `STAGE_UNAVAILABLE` | yes | The reranker could not be reached. The order of the stage before it stands. |
 | `MISSING_CANDIDATE` | yes | The reranker had no text for some shortlisted rows and left them as the stage before it ranked them. |
@@ -283,17 +284,20 @@ shard it lacks proved nothing about its parents.
 
 The calls of one search read one copy of each shard throughout, since each copy
 numbers its versions on its own. When that copy fails in the middle, the rest
-of the search can't go on with the other one. `Bm25Search`, `HybridSearch` and
-`Query` then run a second time as a whole, with the other copy of each shard
-that failed. Nothing of the first run is kept, so no answer mixes two copies.
+of the search can't go on with the other one. `Search`, `Bm25Search`,
+`PhraseSearch`, `HybridSearch` and `Query` then run a second time as a whole, with the other copy of each shard
+that failed. Nothing of an earlier run is kept, so no answer mixes two copies.
 
-- It happens once. A second run that fails too ends the search: with the first
-  run's partial answer if it had one, and otherwise with its error, which names
-  both failures. When the second run hears every shard and refuses the request
+- It happens once when the search has a partial answer, except for two relays that both
+  lack a shard (below). A search without an answer goes on: a run ends with the first
+  shard that fails it, and the next one may find another shard's copy dead too. Each
+  further run reads the other copy of at least one more shard. When a run fails and
+  there is none, the search ends: with the partial answer if it had one, and otherwise
+  with its error, which names the first failure and the last. When the second run hears every shard and refuses the request
   as invalid, that is the error.
 - It happens only when a copy failed: the errors a replica may answer for,
-  listed above. That includes one that refuses because it is overloaded: the
-  other shards are then asked up to twice. A refused request, a moved version or
+  listed above. A copy that refuses because it is overloaded (`RESOURCE_EXHAUSTED`)
+  starts one more run and no others, whatever that one finds. A refused request, a moved version or
   an error of the coordinator's own ends the search at once.
 - It happens only when another copy may help. A shard that ends the search and
   has no copy left to try ends it at once, whichever other shard has one,
@@ -304,8 +308,36 @@ that failed. Nothing of the first run is kept, so no answer mixes two copies.
   calls the column misspelled.
 - A search that accepts a partial answer starts over as well, so it lacks a
   shard only when both copies failed. A shard that has no replica and was lost
-  stays out of the second run, so it is not waited for again.
-- The query timeout covers both runs. The second one gets what the first left,
+  stays out of the second run, so it is not waited for again. A second run that has no
+  more shards than the first does not replace its answer.
+- A vector search asks the other copy within its run, also between its passes. When
+  that one fails as well, no copy is left to start over with.
+- A relay that answered a scan without a shard below it counts as a copy that
+  failed, when the relay has a replica. The search starts over there, and the
+  answer that more shards stand behind in full is returned. Until that shard is back, every
+  such search runs twice.
+- When both copies are relays that lack shards below them, the answer has what the
+  one with more shards left has. Two relays over the same shards are such a pair. A
+  relay asked for a whole answer refuses with the reason `relay-lacks-a-child`
+  (`psearch-refusal-reason`) and says in `psearch-shards-left` for how many shards
+  it could answer. One with none left gives no reason. To count them it waits for
+  its other nodes as long as a version check may take. When the other copy was
+  asked for a whole answer too and refused, a third run takes the part of the
+  better one, unless an earlier run's answer has it already. A relay that failed
+  because a node below it stayed silent has used up most of the shard timeout. The
+  other copy is told how little is left, so that it can still say what it lacks. If it
+  wasn't asked in that run, the next one asks it for its part at once, and a third run
+  takes the first copy's part if that has more shards.
+- When the primary relay lacks a shard and its replica refuses because of the state
+  it is in (`FAILED_PRECONDITION`, as when its shards lack rows), the answer has the
+  primary's part. The other way round the primary's refusal ends the search, as
+  everywhere. A search that wants every shard is refused, and so is one
+  whose request a copy calls invalid or forbidden.
+- Each run asks every shard again. A search whose shards fail one after the other
+  costs up to one more run for each of them, and up to one shard timeout for each
+  primary that stands still. With 16 shards that was up to 12 times the calls of a search
+  without a failure.
+- The query timeout covers all runs. Each gets what the ones before left,
   and ends early enough for a partial answer of the first to be returned.
 - The answer is WARN with one `STARTED_OVER` for each shard whose copy failed,
   beside `REPLICA_FAILOVER` when that copy was the primary: the replica can lack its
@@ -638,7 +670,7 @@ is not back.
 
 A missing shard fails these routes whatever the request accepts, because
 their answers are counts or exact sets that part of the fleet cannot give:
-decomposed hybrid, cascade, the boolean fan-out, aggregations and
+decomposed hybrid, the boolean fan-out, aggregations and
 percentiles, suggest, rescore, candidate fetch for reranking, membership
 reads, the quality-profile preflight of a dense query, and each arm of a
 `VariantSearch`. An arm is held to every shard whatever it asks: the
@@ -661,7 +693,12 @@ from such a shard fails the read, since only that shard knows its lineage,
 and so does a shard that fails the read itself. Document expansion has its
 own [rule](query-api.md#document-mode).
 
-The boolean fan-out, decomposed hybrid and cascade hold the whole
+A cascade is no such route either. It finds rows by their vectors, then scores
+their words, each row on its own shard. A shard that is lost to the scan is missing
+from the answer. One that is lost to the scoring had rows that kept others out, so
+the request forgets that run and does both steps again without the shard.
+
+The boolean fan-out and decomposed hybrid hold the whole
 request to this from their first step. A shard that fails any call of
 theirs, the statistics round included, fails the query with its own error.
 A request that already went on without a shard, one that was unreachable
@@ -800,11 +837,12 @@ itself refuses only a scan whose parent refuses a partial answer. For every
 other route the parent decides.
 
 A relay sends its coverage with a vector search (`SearchShard` and
-`StreamSearch`), with a search for words, with a listing (`BrowseShard`) and with
+`StreamSearch`), with a search for words, with the legs of a hybrid search
+(`ShardLegs`), with a listing (`BrowseShard`) and with
 the reads a request begins with (`TermStats` and `GetVectorBackend`). A relay the
 parent loses as a whole sends none, and neither does one that answers any other
-route, such as a hybrid or boolean query, so the parent counts such a relay as the leaf shards
-it last reported with one of those reads:
+route, such as a boolean query, so the parent counts such a relay as the leaf shards
+it last reported with one of those reads, or with a search for words or a listing:
 `GetVectorBackendResponse.leaf_shards` is 1 from a node and the children's sum
 from a relay, through relays of relays, and a relay refuses a child that
 reports 0. The parent keeps the count by the shard's primary address and takes
@@ -832,6 +870,13 @@ is away, too busy or silent:
   Once candidates or a floor of the child went up in a stream, other shards may
   have been pruned by them. The relay then ends the stream with WARN, no rows and
   an issue that names the child, and the parent runs the round again without it;
+- in the legs of a rank or blend hybrid, on `ShardLegs`. Where the vector leg
+  streams beside that call, each of the two may lose another child. The parent then
+  runs both again without either of them, as it does for a shard of its own. With a
+  clustered vector backend, whose rows are of every shard, the relay is lost as a
+  whole;
+- in the scoring of a cascade, on `Bm25Rescore`. The parent runs the scan again too,
+  as it does for a shard of its own;
 - in a vector search, on `SearchShard` unless the child's floor had counted (see
   the unary vector route above), and on a `StreamSearch` that asks for no
   identities: a relay asked for identities holds its children to the exchange, so
@@ -843,8 +888,7 @@ need every child again: some of those rows may be the child's, and only the rela
 knows which. A listing that adds rows to scored ones, as for a text that filters
 stand for in part, may lose a child, and the text is then scored again without it.
 
-The hybrid legs do not go on without a child yet: there the parent loses the relay
-as a whole, also when only its first reads lack the child. When every child of a relay failed, its error names them all, and the
+A decomposed hybrid needs every shard, over a relay too. When every child of a relay failed, its error names them all, and the
 parent goes on without the relay. A shard whose copies are two relays is read
 whole or not at all in the first reads: the other relay may have what the first
 one lacks.
@@ -858,8 +902,8 @@ child that stands still is given up while the parent still listens. For a
 relay reads its children's deliveries before it checks the time, so a child
 that keeps sending can hold it past it. A relay of an older version does not
 know the field: a silent child there costs the parent the whole relay, and the
-answer says so. A relay that reads past the names in a keyword call's `left_out`
-could give rows of a child that is back. An answer therefore states
+answer says so. A relay that reads past the names in the `left_out` of a keyword or
+`ShardLegs` call could give rows of a child that is back. An answer therefore states
 `left_out_heeded`, and the parent loses a relay whose answer does not.
 
 Before any shard is searched the coordinator asks each for its vector
@@ -904,10 +948,12 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   its arms accept.
 - `tests/query_api/behind_relays.rs`: a shard that is down, frozen, or fails or
   hangs only for the scan, behind no relay, one, two, and one beside a plain
-  shard: the same rows, coverage and named shard every way, for vector searches
-  and listings, on a coordinator that has heard of its shards and one that has not;
+  shard: the same rows, coverage and named shard every way, for vector searches,
+  listings, searches for words and hybrid ones, on a coordinator that has heard of its shards and one that has not;
   a shard that is back in the middle; an older relay.
-  `tests/relay/first_reads_without_a_child.rs`: what the version of such a read
+  `tests/relay/hybrid_without_a_child.rs`: the two calls of a hybrid search that
+  lose two children, a child that the filter rules out, and what a relay answers
+  for both legs. `tests/relay/first_reads_without_a_child.rs`: what the version of such a read
   stands for, and that a relay answers before its parent stops waiting.
 - `tests/query_api/listing_loss.rs`: a browse, by id and sorted, that loses a
   shard minting no cursor, the page after a cursor failing, an aggregation
@@ -921,7 +967,7 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
   with the statistics unchanged; a shard missing from both hybrid legs; a
   shard that hangs past the shard timeout; errors that fail the query
   whatever it accepts; a shard lost after its floor raised the shared one,
-  with the rest asked again; boolean, decomposed hybrid and cascade failing
+  with the rest asked again; boolean and decomposed hybrid failing
   at the statistics call their shard fails; a search call that breaks in
   transit counted as a shard that is away, and a version read, a scoring
   round, a boolean evaluation or a hybrid call that breaks in transit
@@ -933,8 +979,9 @@ shard counts and one line per issue. A SUCCESS answer shows nothing.
 - `tests/query_api/clustered_loss.rs`: a shard that fails the hybrid call
   under the clustered backend is missing from both legs; a shard that is
   down, or fails its deleted-row count, its filter bitmap or its label range,
-  is left out of a `Search`, a `Query` and a `GLOBAL_RANK` hybrid, and fails
-  a cascade and every strict request, a silent one after one shard timeout;
+  is left out of a `Search`, a `Query` and a hybrid, and fails
+  every strict request, a silent one after one shard timeout; a cascade whose
+  shard fails the scoring;
   a shard lost once its live rows were read.
 - `tests/query_api/replica_failover.rs`: complete rows under
   `REPLICA_FAILOVER`, health WARN and CRITICAL and the return to OK, and the

@@ -108,6 +108,10 @@ pub struct FloorPrune {
     /// Expansions the walk may take past the point where its deterministic
     /// walk stops at the floor; `None` stops there.
     pub opportunistic_hops: Option<usize>,
+    /// Stop where the deterministic walk ends and leave the opportunistic
+    /// phase in `Scratch::suspended`, for a resume after other walks'
+    /// deterministic rows are out.
+    pub defer_opportunistic: bool,
 }
 
 impl Default for FloorPrune {
@@ -122,6 +126,7 @@ impl FloorPrune {
         gate: 0,
         slack_per_norm: 0.0,
         opportunistic_hops: None,
+        defer_opportunistic: false,
     };
 }
 
@@ -160,6 +165,37 @@ pub struct Steering<'a> {
     pub filter: Filter<'a>,
     pub patience: Patience,
     pub floor_prune: FloorPrune,
+    /// What a plain beam that has not settled does. `None` keeps the width
+    /// asked for.
+    pub settle: Option<Settle>,
+}
+
+/// Judges at its end whether a walk has settled, and what it does when not.
+#[derive(Clone, Copy, Debug)]
+pub struct Settle {
+    /// It has not while many of its best this many rows are found late.
+    pub rows: usize,
+    pub otherwise: Unsettled,
+}
+
+/// What a walk that has not settled does.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unsettled {
+    /// Widen and go on at once.
+    Widen,
+    /// End, and leave what a later walk needs to go on in the scratch.
+    Pause,
+    /// Widen while a row found late scores at least this much, else end.
+    WidenFrom(f32),
+}
+
+impl Settle {
+    pub(in crate::hnsw) fn widen(rows: usize) -> Self {
+        Self {
+            rows,
+            otherwise: Unsettled::Widen,
+        }
+    }
 }
 
 impl<'a> Steering<'a> {
@@ -169,6 +205,7 @@ impl<'a> Steering<'a> {
             filter,
             patience: Patience::OFF,
             floor_prune: FloorPrune::OFF,
+            settle: None,
         }
     }
 }

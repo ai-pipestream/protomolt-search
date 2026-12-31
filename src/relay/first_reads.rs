@@ -7,7 +7,10 @@ use std::time::Duration;
 use tonic::{Request, Response, Status};
 
 use crate::coordinator::CoordinatorServiceImpl;
-use crate::pb::{Bm25QueryRequest, QueryCoverage, QueryIssue, QueryStage};
+use crate::pb::{
+    Bm25QueryRequest, Bm25RescoreRequest, QueryCoverage, QueryIssue, QueryStage, ShardLegsRequest,
+};
+use crate::placement::ShardMask;
 
 use super::stream_search::child_error;
 
@@ -23,6 +26,26 @@ pub(super) struct Terms<'a> {
 impl<'a> Terms<'a> {
     /// Those of a scoring round.
     pub(super) fn of_scoring(req: &'a Bm25QueryRequest, timeout: Option<Duration>) -> Self {
+        Self {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
+            timeout,
+            left_out: &req.left_out,
+        }
+    }
+
+    /// Those of a hybrid round.
+    pub(super) fn of_legs(req: &'a ShardLegsRequest, timeout: Option<Duration>) -> Self {
+        Self {
+            allow_partial: req.allow_partial_results,
+            caller_timeout_ms: req.caller_timeout_ms,
+            timeout,
+            left_out: &req.left_out,
+        }
+    }
+
+    /// Those of the scoring of a cascade's pool.
+    pub(super) fn of_rescoring(req: &'a Bm25RescoreRequest, timeout: Option<Duration>) -> Self {
         Self {
             allow_partial: req.allow_partial_results,
             caller_timeout_ms: req.caller_timeout_ms,
@@ -67,6 +90,8 @@ says_what_it_lacks!(
     crate::pb::BrowseShardResponse,
     crate::pb::Bm25QueryResponse,
     crate::pb::Bm25StreamCompletion,
+    crate::pb::ShardLegsResponse,
+    crate::pb::Bm25RescoreResponse,
 );
 
 /// Ask each child of `relaying` that is not left out for its share, by the
@@ -78,6 +103,24 @@ pub(super) async fn ask_children<Req, Resp, F, Fut>(
     requests: Vec<Option<Req>>,
     route: &'static str,
     stage: QueryStage,
+    call: F,
+) -> Result<Vec<(usize, Resp)>, Status>
+where
+    Req: Clone + Send + 'static,
+    Resp: SaysWhatItLacks + Send + 'static,
+    F: Fn(crate::link::NodeLink, Request<Req>) -> Fut,
+    Fut: std::future::Future<Output = Result<Response<Resp>, Status>> + Send + 'static,
+{
+    ask_wanted_children(relaying, None, requests, (route, stage), call).await
+}
+
+/// As [`ask_children`], for a request whose filter rules out the children of
+/// `mask`, which have no request. It may rule out all of them.
+pub(super) async fn ask_wanted_children<Req, Resp, F, Fut>(
+    relaying: &CoordinatorServiceImpl,
+    mask: Option<&ShardMask>,
+    requests: Vec<Option<Req>>,
+    (route, stage): (&'static str, QueryStage),
     call: F,
 ) -> Result<Vec<(usize, Resp)>, Status>
 where
@@ -98,15 +141,22 @@ where
         child_error(child, addr, route, error)
     };
     let children = (0..requests.len()).filter(|child| requests[*child].is_some());
-    let mut shares = relaying
-        .ask_shards_naming(stage, route, children, ask, named)
-        .await?;
+    let shares = relaying.ask_shards_naming(stage, route, children, ask, named);
+    let mut shares = match shares.await {
+        Ok(shares) => shares,
+        Err(refused) => return Err(super::shards_left::after_a_read(relaying, refused).await),
+    };
     for (child, share) in &mut shares {
         let (coverage, issues) = share.take_told();
-        relaying.first_read_told(*child, coverage, issues)?;
+        // What a relay says of a filtered read leaves out the shards that its
+        // filter rules out.
+        match mask {
+            None => relaying.first_read_told(*child, coverage, issues)?,
+            Some(_) => relaying.round_told(*child, coverage, issues)?,
+        }
     }
-    relaying.every_child_answered();
-    if shares.is_empty() {
+    relaying.children_answered(mask);
+    if shares.is_empty() && (mask.is_none() || relaying.require_an_answer().is_err()) {
         return Err(no_child_answered(relaying, route));
     }
     Ok(shares)

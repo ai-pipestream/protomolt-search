@@ -12,11 +12,12 @@ use super::host::node_health;
 use super::lead_tests::started_again;
 use super::moves::MOVES;
 use super::moves_tests::{Move, Writes};
-use super::split::retry_tests::{add_documents_of, add_vectors_of};
+use super::split::retry_tests::{add_documents_of, add_vectors_of, ROWS};
 use crate::compaction::segment_staging_hook::{install_at, Point};
 use crate::node::NodeServiceImpl;
 use crate::pb::node_service_client::NodeServiceClient;
-use crate::pb::{FlushRequest, PlacementAction, PlacementActionKind};
+use crate::pb::{DeleteDocumentsRequest, FlushRequest, PlacementAction, PlacementActionKind};
+use crate::write_outcome::has_stored_nothing;
 
 /// A move whose target has asked `a` to close, and the document that comes to `a`
 /// before that.
@@ -61,6 +62,11 @@ async fn begins_long_actions(it: &Move) -> bool {
 async fn assert_begins_no_row(it: &Move) {
     let refused = add_documents_of(&it.old_addr, &["too late".into()]).await;
     assert_can_be_sent_again(refused.unwrap_err());
+    let old = NodeServiceClient::connect(it.old_addr.clone()).await;
+    let mapped = old.unwrap().ingest_mapped(tokio_stream::empty()).await;
+    let refused = mapped.unwrap_err();
+    assert!(has_stored_nothing(&refused), "{refused:?}");
+    assert_can_be_sent_again(refused);
 }
 
 fn assert_can_be_sent_again(refused: Status) {
@@ -123,11 +129,11 @@ async fn a_shard_moves_although_a_row_is_open_at_each_look() {
 
 /// The vector doesn't come for a round, and may never. Clients begin rows again, the
 /// nodes do other work, and the move keeps its number and its image. It goes on with
-/// the vectors, or once the client says with a `Flush` that none will come.
+/// the vectors, or once somebody deletes the documents.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shard_whose_last_vector_does_not_come_opens_again() {
-    for is_flushed in [false, true] {
-        let it = with_an_open_row(&format!("vector-late-{is_flushed}")).await;
+    for are_deleted in [false, true] {
+        let it = with_an_open_row(&format!("vector-late-{are_deleted}")).await;
         let action = it.plan().await.actions[0].action_id;
         it.a.run_once().await.unwrap();
         assert_begins_no_row(&it).await;
@@ -142,9 +148,14 @@ async fn a_shard_whose_last_vector_does_not_come_opens_again() {
             assert_eq!(it.a.served("s0").unwrap().node.ingest_fence(), None);
             assert_eq!(it.plan().await.actions[0].action_id, action);
         }
-        if is_flushed {
+        if are_deleted {
             let mut client = client_at(&it.old_addr).await;
-            client.flush(FlushRequest {}).await.unwrap();
+            let request = DeleteDocumentsRequest {
+                doc_ids: vec![ROWS, ROWS + 1],
+                ..Default::default()
+            };
+            client.delete_documents(request).await.unwrap();
+            it.taken.lock().unwrap().clear();
         } else {
             let keys = ["first", "second"].map(String::from);
             add_vectors_of(&it.old_addr, &keys).await.unwrap();
@@ -153,8 +164,8 @@ async fn a_shard_whose_last_vector_does_not_come_opens_again() {
     }
 }
 
-/// The client flushes a document without a vector behind a row that has one, and `c`
-/// cannot take the two in. It tries again and again, and the shard is open meanwhile.
+/// A segment without vectors follows rows that have theirs, as earlier versions could
+/// leave it, and `c` cannot take the two in. It tries again and again, and the shard is open meanwhile.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shard_opens_again_when_the_copy_cannot_take_the_last_rows() {
     let it = with_an_open_row("cannot-follow").await;
@@ -163,7 +174,9 @@ async fn a_shard_opens_again_when_the_copy_cannot_take_the_last_rows() {
     vector.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     add_a_document(&it, "second").await;
-    client.flush(FlushRequest {}).await.unwrap();
+    client.flush(FlushRequest {}).await.unwrap_err();
+    let node = it.a.served("s0").unwrap().node;
+    node.flush_index().unwrap();
     it.a.run_once().await.unwrap();
     assert_begins_no_row(&it).await;
     for nth in 0..3 {

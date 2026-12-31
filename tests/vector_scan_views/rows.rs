@@ -43,24 +43,28 @@ pub(super) async fn write_rows(client: &mut NodeServiceClient<Channel>, vectors:
             .await
             .unwrap();
         if row == 1 {
-            client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            pipestream_search::harness::add_vectors(
+                client,
+                tokio_stream::iter([AddVectorsRequest::vectors_only(
                     vectors[..32].to_vec(),
                     16,
                     TEST_MODEL,
-                )]))
-                .await
-                .unwrap();
+                )]),
+            )
+            .await
+            .unwrap();
         }
     }
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             vectors[32..].to_vec(),
             16,
             TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     client
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: vec![102],

@@ -9,10 +9,12 @@ mod vector_search;
 
 #[cfg(feature = "net")]
 pub(crate) use admin_ingest::StagedImage;
-pub(crate) use vector_search::{check_kept, collapse_conflict};
+pub(crate) use vector_search::{check_kept, check_widen_offer, collapse_conflict, BarSlot};
+pub(in crate::node) use vector_search::{PausedWalks, WalkBytes};
 
 use crate::node::*;
 use crate::rows_coming_back::beside;
+use crate::write_outcome::nothing_stored;
 use tokio_stream::Stream;
 
 /// The request leg of one bidirectional stream; in service it is tonic's
@@ -308,10 +310,11 @@ impl NodeService for NodeServiceImpl {
         request: Request<Streaming<IngestMappedRequest>>,
     ) -> Result<Response<IngestMappedResponse>, Status> {
         let request = self.meant_here(request)?;
-        self.rows_restored().await?;
+        self.rows_restored().await.map_err(nothing_stored)?;
         let node = self
             .for_call(request.metadata(), self.stream_brings)
-            .await?;
+            .await
+            .map_err(nothing_stored)?;
         crate::metrics::timed(Route::IngestMapped, request, |request| {
             node.unless_fenced(node.handle_ingest_mapped(crate::metrics::nested(request)))
         })

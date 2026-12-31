@@ -87,7 +87,7 @@ fn search_digest(index: &HnswIndex, tied: &Tied, options: VectorSearchOptions<'_
     digest.finish()
 }
 
-/// Digest the stream of every query at `depth` under `options`: each batch
+/// Digest the stream of every query under `options`: each batch
 /// in emission order, then the summary's counters.
 fn stream_digest(index: &HnswIndex, tied: &Tied, options: VectorSearchOptions<'_>) -> u64 {
     let mut digest = Digest::new();
@@ -158,7 +158,8 @@ fn unary_digests(index: &HnswIndex, tied: &Tied) -> Vec<(&'static str, u64)> {
 }
 
 fn stream_digests(index: &HnswIndex, tied: &Tied) -> Vec<(&'static str, u64)> {
-    let at = |depth| VectorSearchOptions::new().with_candidate_depth(depth);
+    let spare = index.query_beam(0);
+    let at = |beam: usize| VectorSearchOptions::new().with_candidate_depth(beam - spare);
     let asks = [
         ("stream-64", at(64)),
         ("stream-1000", at(1000)),
@@ -248,11 +249,11 @@ const GOLDEN: [(&str, u64); 22] = [
     ("floor", 0xf1db_6b7c_4979_8833),
     ("patience", 0x0431_77dd_2a8d_ac05),
     ("floor-prune", 0x0a86_329c_2fc4_dfa8),
-    ("stream-64", 0x7e79_ee66_ecf2_5e5b),
-    ("stream-1000", 0x24e2_e8cd_93fc_fc93),
-    ("stream-half", 0x1c2d_4cb6_2b8f_b486),
-    ("stream-tenth", 0xaf29_1ae3_dcf4_87b6),
-    ("stream-tombstones-tenth", 0x0b09_f691_3877_fd0c),
+    ("stream-64", 0x1938_cebe_c1d2_2920),
+    ("stream-1000", 0x1150_23da_c494_96a1),
+    ("stream-half", 0x8173_0396_e60f_6c66),
+    ("stream-tenth", 0xe09a_e813_48ce_0e52),
+    ("stream-tombstones-tenth", 0xe45b_f444_c3f5_f6b4),
     ("merge-donor", 0x714e_b5c0_20e2_6163),
     ("merge-donor-search", 0xc5d9_48c1_569d_9525),
     ("merge-join-set", 0xe59a_eb15_66fe_450d),

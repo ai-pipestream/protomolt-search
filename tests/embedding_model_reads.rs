@@ -236,11 +236,14 @@ async fn matryoshka_node(
     // A node that declares no embedding takes no vectors; its refusal of a
     // rescore comes before it reads any.
     if let Some(embedding) = embedding {
-        link.add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
-            unit_vectors(2, 16, 0x392B_0003),
-            16,
-            &embedding.model,
-        )]))
+        pipestream_search::harness::add_vectors(
+            &link,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
+                unit_vectors(2, 16, 0x392B_0003),
+                16,
+                &embedding.model,
+            )]),
+        )
         .await
         .unwrap();
     }

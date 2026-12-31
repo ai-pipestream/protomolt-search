@@ -2,6 +2,13 @@
 //! issue reason, which reasons may leave a partial answer standing, and the
 //! helpers every producer of a status uses.
 
+mod both_copies;
+pub use both_copies::both_failed;
+pub(crate) use both_copies::{
+    copy_with_shards_left, is_of_both_copies, lacks_a_child_status, may_lack_a_child, shards_left,
+    ShardCopy,
+};
+
 use tonic::{Code, Status};
 
 use crate::pb::{
@@ -34,8 +41,8 @@ impl QueryOutcome {
 pub(crate) trait StatesOutcome {
     fn issues(&mut self) -> &mut Vec<QueryIssue>;
 
-    /// How many shards the answer lacks, wholly or in part.
-    fn shards_short(&self) -> u32;
+    /// How many shards stand behind the answer in full.
+    fn shards_complete(&self) -> u32;
 }
 
 impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
@@ -43,8 +50,8 @@ impl<T: StatesOutcome> StatesOutcome for tonic::Response<T> {
         self.get_mut().issues()
     }
 
-    fn shards_short(&self) -> u32 {
-        self.get_ref().shards_short()
+    fn shards_complete(&self) -> u32 {
+        self.get_ref().shards_complete()
     }
 }
 
@@ -54,8 +61,8 @@ impl<T: StatesOutcome, B> StatesOutcome for (T, B) {
         self.0.issues()
     }
 
-    fn shards_short(&self) -> u32 {
-        self.0.shards_short()
+    fn shards_complete(&self) -> u32 {
+        self.0.shards_complete()
     }
 }
 
@@ -76,11 +83,8 @@ macro_rules! carries_outcome {
                 &mut self.issues
             }
 
-            fn shards_short(&self) -> u32 {
-                let short = |coverage: &QueryCoverage| {
-                    coverage.shards_missing.saturating_add(coverage.shards_partial)
-                };
-                self.coverage.as_ref().map_or(0, short)
+            fn shards_complete(&self) -> u32 {
+                self.coverage.as_ref().map_or(0, |coverage| coverage.shards_complete)
             }
         }
     )*};
@@ -102,7 +106,8 @@ pub fn broke_in_transit(status: &Status) -> bool {
     matches!(
         status.code(),
         Code::Unknown | Code::Internal | Code::Cancelled | Code::ResourceExhausted
-    ) && std::error::Error::source(status).is_some_and(|source| !source.is::<BothCopies>())
+    ) && std::error::Error::source(status).is_some()
+        && !is_of_both_copies(status)
 }
 
 /// The code a failed shard call counts under: its own, or UNAVAILABLE for
@@ -261,6 +266,23 @@ pub fn redact_issue(issue: &mut QueryIssue) {
     *rows_retained = 0;
 }
 
+impl crate::pb::StreamWidening {
+    /// The shards that would have gone on and could not be told to.
+    pub fn skipped(&self) -> u32 {
+        self.skipped_wait_ended.saturating_add(self.skipped_failed)
+    }
+
+    /// Count in what became of another shard, or of another relay's.
+    pub fn add(&mut self, other: &Self) {
+        let sum = |into: &mut u32, from: u32| *into = into.saturating_add(from);
+        sum(&mut self.paused, other.paused);
+        sum(&mut self.went_on, other.went_on);
+        sum(&mut self.skipped_wait_ended, other.skipped_wait_ended);
+        sum(&mut self.skipped_failed, other.skipped_failed);
+        sum(&mut self.at_once, other.at_once);
+    }
+}
+
 impl crate::pb::ShardScanStats {
     /// Whether the scan had no part to count because the shard holds no row
     /// with a vector. One that found rows all the same is not believed.
@@ -379,52 +401,6 @@ pub fn kept_row_needs(stage: &str, id: u64) -> Status {
         "{stage} needs row {id}, kept from a shard that stopped answering; the query cannot be \
          completed without that shard"
     ))
-}
-
-/// The error of a shard whose primary and replica both failed. A failure
-/// that must fail the query keeps its code, so pairing it with an absent
-/// peer cannot turn it into one an answer may go on without. Of two
-/// failures an answer may go on without, a timeout is the shard's: a copy
-/// of it was still being waited for when the shard timeout ran out. Two
-/// copies that were both too busy leave the shard too busy.
-pub fn both_failed(shard: u32, primary: &Status, replica: &Status) -> Status {
-    let pair = [primary, replica];
-    let fatal = pair
-        .into_iter()
-        .find(|status| !may_degrade(shard_reason(status)));
-    let timed_out = pair
-        .into_iter()
-        .any(|status| status.code() == Code::DeadlineExceeded);
-    let busy = Code::ResourceExhausted;
-    let code = match fatal {
-        Some(fatal) => shard_code(fatal),
-        None if timed_out => Code::DeadlineExceeded,
-        None if primary.code() == busy && replica.code() == busy => busy,
-        None => Code::Unavailable,
-    };
-    let mut both = Status::new(
-        code,
-        format!("shard {shard}: primary failed ({primary}); replica failed ({replica})"),
-    );
-    both.set_source(std::sync::Arc::new(BothCopies));
-    both
-}
-
-/// The source of an error that stands for both copies of a shard.
-#[derive(Debug)]
-struct BothCopies;
-
-impl std::fmt::Display for BothCopies {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("both copies of the shard failed")
-    }
-}
-
-impl std::error::Error for BothCopies {}
-
-/// Whether `error` came from [`both_failed`], so no copy is left to ask.
-pub(crate) fn is_of_both_copies(error: &Status) -> bool {
-    std::error::Error::source(error).is_some_and(|source| source.is::<BothCopies>())
 }
 
 /// Whether `issue` names a shard the answer goes on without. A shard whose

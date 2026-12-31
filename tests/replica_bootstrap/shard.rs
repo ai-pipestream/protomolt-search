@@ -31,28 +31,19 @@ pub(crate) async fn client(addr: &str) -> NodeServiceClient<tonic::transport::Ch
     NodeServiceClient::connect(addr.to_string()).await.unwrap()
 }
 
-/// Documents `from..to` with a court facet, all but the last with a vector.
-///
-/// The rows that come after them in this file have no vectors. Until a
-/// `Flush` call says so, a shard with vectors waits for theirs and hands
-/// the documents to no copy. The caller flushes once the last one here is
-/// in, and that says it.
+/// The rows `from..to`: documents with a court facet, then their vectors.
 pub(crate) async fn ingest_range(addr: &str, from: usize, to: usize) {
-    let last = to - 1;
-    ingest_documents(addr, from, last).await;
-    let vectors = unit_vectors(last, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
-    let vectors = tokio_stream::iter([AddVectorsRequest::vectors_only(
-        vectors,
-        DIM as u32,
-        pipestream_search::harness::TEST_MODEL,
-    )]);
-    let added = client(addr).await.add_vectors(vectors).await.unwrap();
-    assert_eq!(added.into_inner().added as usize, last - from);
-    flush(addr).await;
-    ingest_documents(addr, last, to).await;
+    ingest_documents(addr, from, to).await;
+    let vectors = unit_vectors(to, DIM, 0x5EED_CA11)[from * DIM..].to_vec();
+    let model = pipestream_search::harness::TEST_MODEL;
+    let vectors = AddVectorsRequest::vectors_only(vectors, DIM as u32, model);
+    let client = client(addr).await;
+    let added =
+        pipestream_search::harness::add_vectors(&client, tokio_stream::iter([vectors])).await;
+    assert_eq!(added.unwrap().into_inner().added as usize, to - from);
 }
 
-pub(crate) async fn ingest_documents(addr: &str, from: usize, to: usize) {
+async fn ingest_documents(addr: &str, from: usize, to: usize) {
     let docs = (from..to)
         .map(|i| AddDocumentsRequest {
             text: doc_text(i),

@@ -23,6 +23,7 @@ use crate::read_to_end::ReadToEnd;
 use super::floors_seen::FloorsSeen;
 use super::map::MapSnapshot;
 use super::merge_util::{by_score_then_id, KnownFlags};
+use super::rows_versions::RowsVersions;
 use super::shard_scan::{map_moved, on_shard_event, ShardEvent, ShardScan};
 use super::shard_start::{read_start, shard_filters};
 use super::stream_search::{await_vector_rows, child_error, sync_map_changes};
@@ -98,10 +99,27 @@ fn child_start(
         floor_greediness_ppm: filters.floor_greediness_ppm,
         floor_clamp_min: filters.floor_clamp_min,
         prune_floor: filters.prune_floor,
+        rows_since: filters.rows_since_of(child),
+        max_opportunistic_hops: filters.max_opportunistic_hops,
         include_rerank_candidate: start.include_rerank_candidate,
         exact_fp32_scan: start.exact_fp32_scan,
+        shard_beam: child_beam(start.shard_beam, start.floor_share_ppm, floor_share_ppm),
         left_out: start.left_out.clone(),
         ask_every_child: start.ask_every_child,
+    }
+}
+
+/// A child's part of the relay's beam: the relay's beam times the child's
+/// share of the relay's rows, at least 1. Without both shares the child
+/// walks the relay's whole beam.
+fn child_beam(beam: Option<u32>, relay_ppm: Option<u32>, child_ppm: Option<u32>) -> Option<u32> {
+    let beam = beam?;
+    match (relay_ppm, child_ppm) {
+        (Some(relay), Some(child)) if relay > 0 => {
+            let part = (u64::from(beam) * u64::from(child)).div_ceil(u64::from(relay));
+            Some(u32::try_from(part).unwrap_or(u32::MAX).max(1))
+        }
+        _ => Some(beam),
     }
 }
 
@@ -345,12 +363,13 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
             n,
             mask.as_ref().map(|mask| mask.skipped.as_slice()),
         ),
-        rows_versions: Default::default(),
+        rows_versions: RowsVersions::new(n, &args.start.rows_since),
         children,
         child_nonempty,
         exact_fp32: args.start.exact_fp32_scan,
         missing_parts: false,
         hits: Vec::new(),
+        opportunistic: Vec::new(),
         stats: None,
         done: (0..n)
             .map(|c| left_out[c] || mask.as_ref().is_some_and(|m| m.skipped[c]))
@@ -368,15 +387,19 @@ fn new_scan(args: &ShardArgs, children: Vec<String>) -> ShardScan {
 async fn send_done(args: &ShardArgs, mut scan: ShardScan) -> Result<(), Status> {
     let outcome = args.coordinator.request_outcome()?;
     let stats = scan.finish_stats();
-    let mut hits = scan.hits;
-    hits.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
+    let (mut hits, mut opportunistic_hits) = (scan.hits, scan.opportunistic);
+    for rows in [&mut hits, &mut opportunistic_hits] {
+        rows.sort_by(|a, b| by_score_then_id((a.score, a.vector_id), (b.score, b.vector_id)));
+    }
     let done = crate::pb::SearchShardDone {
         hits,
+        opportunistic_hits,
         stats,
         geo_columns_known: scan.known.geo,
         filter_columns_known: scan.known.tree,
         parents_colocated: scan.colocation.proven(),
-        rows_version: scan.rows_versions.combined(&scan.left_out),
+        rows_version: scan.rows_versions.version(&scan.left_out),
+        rows_retired: scan.rows_versions.retired(&scan.left_out),
         status: outcome.status as i32,
         coverage: Some(outcome.coverage),
         issues: outcome.issues,
@@ -396,6 +419,7 @@ async fn run_shard_search(args: ShardArgs) {
     let mut probe = args.coordinator.shard_vector_row_probe();
     let tx = args.tx.clone();
     let deadline = args.deadline;
+    let relaying = args.coordinator.clone();
     let result = {
         let work = relay_shard_search(args, &mut probe);
         tokio::select! {
@@ -407,6 +431,7 @@ async fn run_shard_search(args: ShardArgs) {
     };
     probe.shutdown().await;
     if let Err(status) = result {
+        let status = super::shards_left::after_a_scan(&relaying, status).await;
         // The parent reads the error or closes its response; either ends
         // the wait, and no clock drops the error first.
         let _ = tx.send(Err(status)).await;

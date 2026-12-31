@@ -488,14 +488,23 @@ async fn the_check_of_a_dense_search_waits_for_a_shard_no_longer_than_the_shard_
         let asked = after(SHARD_TIMEOUT_MS, asked).await;
         fleet.faults.heal();
         let answer = answer.unwrap().into_inner();
-        assert!(answer.issues.iter().any(|issue| {
-            issue.reason() == QueryIssueReason::ShardTimeout
-                && issue.stage() == QueryStage::Admission
-                && issue.shard == Some(1)
-        }));
-        assert_eq!(refused.unwrap_err().code(), tonic::Code::DeadlineExceeded);
+        // With a replica each of them starts over there, once the shard timeout is over.
+        let reason = match replicated {
+            true => QueryIssueReason::StartedOver,
+            false => QueryIssueReason::ShardTimeout,
+        };
+        let told = |issue: &QueryIssue| issue.reason() == reason && issue.shard == Some(1);
+        assert!(answer.issues.iter().any(told), "{:?}", answer.issues);
+        match refused {
+            Ok(answer) => {
+                assert!(replicated && answer.into_inner().coverage == coverage(2, 2, 0));
+            }
+            Err(error) => {
+                assert!(!replicated, "{error}");
+                assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+            }
+        }
         match asked {
-            // It starts over on the replica, once the shard timeout is over.
             Ok(answer) => assert!(replicated && answer.coverage == coverage(2, 2, 0)),
             Err(error) => {
                 assert!(!replicated, "{error}");

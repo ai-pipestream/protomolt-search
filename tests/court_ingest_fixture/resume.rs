@@ -52,9 +52,9 @@ pub(super) async fn left_behind(addr: &str, kept: &[usize], rows: &[usize], vect
             })
             .collect(),
         embedding_model: super::MODEL.into(),
+        first_row: None,
     };
-    client
-        .add_vectors(tokio_stream::iter([batch]))
+    pipestream_search::harness::add_vectors(&client, tokio_stream::iter([batch]))
         .await
         .unwrap();
 }

@@ -36,14 +36,16 @@ async fn start_graph_fleet() -> (CoordinatorServiceImpl, Vec<f32>, Vec<ShardGuar
             .add_documents(tokio_stream::iter((start..start + per_shard).map(document)))
             .await
             .unwrap();
-        client
-            .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+        pipestream_search::harness::add_vectors(
+            &client,
+            tokio_stream::iter([AddVectorsRequest::vectors_only(
                 corpus[start * DIM..(start + per_shard) * DIM].to_vec(),
                 DIM as u32,
                 TEST_MODEL,
-            )]))
-            .await
-            .unwrap();
+            )]),
+        )
+        .await
+        .unwrap();
         client.flush(FlushRequest {}).await.unwrap();
         addrs.push(addr);
         handles.push(ShardGuard::from(handle));

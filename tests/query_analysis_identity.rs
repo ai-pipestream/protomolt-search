@@ -108,14 +108,16 @@ impl Fixture {
                 })))
                 .await
                 .unwrap();
-            client
-                .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+            pipestream_search::harness::add_vectors(
+                &client,
+                tokio_stream::iter([AddVectorsRequest::vectors_only(
                     vectors.clone(),
                     DIM as u32,
                     pipestream_search::harness::TEST_MODEL,
-                )]))
-                .await
-                .unwrap();
+                )]),
+            )
+            .await
+            .unwrap();
         }
         Self {
             addr,
@@ -531,14 +533,16 @@ async fn absent_optional_field_keeps_its_query_contract_after_restart() {
         }]))
         .await
         .unwrap();
-    client
-        .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
+    pipestream_search::harness::add_vectors(
+        &client,
+        tokio_stream::iter([AddVectorsRequest::vectors_only(
             fixture.vector.clone(),
             DIM as u32,
             pipestream_search::harness::TEST_MODEL,
-        )]))
-        .await
-        .unwrap();
+        )]),
+    )
+    .await
+    .unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     for reopened in [false, true] {
         if reopened {

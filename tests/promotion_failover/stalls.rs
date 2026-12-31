@@ -167,8 +167,7 @@ async fn a_silent_primary_does_not_hold_up_the_copy_of_another_shard() {
     let before = counts(&b_s1).await.0;
     c.stop_server(0).await;
     let silence = silence_at(&c.addrs_a[0]).await;
-    ingest_documents(&c.addrs_a[1], DOCS..DOCS + 5).await;
-    add_vectors(&c.addrs_a[1], 5).await;
+    ingest_rows(&c.addrs_a[1], DOCS..DOCS + 5).await;
     flush(&c.addrs_a[1]).await;
     let round = tokio::spawn({
         let b = b.clone();
@@ -212,8 +211,7 @@ async fn a_copy_follows_a_primary_that_reads_a_long_log() {
     c.stop_server(0).await;
     let slow = ("/ReadWal", Duration::from_secs(2));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], slow).await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 5).await;
-    add_vectors(&c.addrs_a[0], 5).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 5).await;
     flush(&c.addrs_a[0]).await;
     b.run_once().await.unwrap();
     let b_s0 = b.shard_addr("s0").unwrap();
@@ -231,11 +229,11 @@ async fn a_copy_gives_up_a_read_that_a_stuck_primary_does_not_answer() {
         .placed_agent_with("b", 60_000, Keepalive::from_millis(200, 1_000))
         .await;
     c.copies(&b, 1).await;
+    ingest_rows(&c.addrs_a[0], DOCS..DOCS + 5).await;
+    flush(&c.addrs_a[0]).await;
     c.stop_server(0).await;
     let stuck = ("/Health", Duration::from_secs(60));
     let server = serve_node_slow_at(c.nodes_a[0].clone(), &c.addrs_a[0], stuck).await;
-    ingest_documents(&c.addrs_a[0], DOCS..DOCS + 5).await;
-    flush(&c.addrs_a[0]).await;
     let began = Instant::now();
     let error = b.run_once().await.unwrap_err();
     assert!(error.contains("no answer within 1000 ms"), "{error}");

@@ -38,7 +38,8 @@ async fn add_row(addr: &str, key: &str) -> Result<(), tonic::Status> {
         embedding_model: crate::harness::TEST_MODEL.into(),
         ..Default::default()
     };
-    client.add_vectors(keyed(vec![vector], &keys)).await?;
+    let vector = crate::harness::beside(&client, keyed(vec![vector], &keys)).await;
+    client.add_vectors(vector).await?;
     Ok(())
 }
 

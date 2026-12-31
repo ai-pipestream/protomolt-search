@@ -13,12 +13,12 @@ resolver = "2"
 [dependencies]
 turbovec = { git = "https://github.com/ai-pipestream/turbovec.git", branch = "main" }
 turbovec-grpc = { git = "https://github.com/ai-pipestream/turbovec-grpc.git", rev = "24a04b6e891834d2fed8f2e3747c8bdd68e5fe20", optional = true }
-turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", default-features = false }
-turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
+turbo-client = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", default-features = false }
+turbo-analysis = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
 # Names the device of an in-process session. In the tree through turbo-client.
-turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", optional = true }
-turbo-query = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
-turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
+turbo-analysis-embed = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", optional = true }
+turbo-query = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
+turbo-sha256 = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
 # Control consensus (docs/raft-control-design.md). Pinned exactly: the
 # storage-v2 contracts are what the log store and state machine implement,
 # and the typed envelopes map to this version's types explicitly.
@@ -89,6 +89,15 @@ raft = ["dep:openraft"]
 # for out-of-crate crash-recovery harnesses (tests/*.rs). Never on in a
 # serving binary.
 fault-injection = []
+# Per-thread event counts of a graph walk (`hnsw::counters`), for
+# measuring where a walk's time goes. Never on in a serving binary.
+walk-counters = []
+# The share-first trial knobs read from the environment
+# (`PROTOMOLT_TRIAL_SHARE_FIRST_*`), for measuring a streamed HNSW search.
+# On in every test build of this crate through the dev-dependency on itself
+# below; never on in a serving binary, where a request names its share-first
+# shape and nothing in the environment changes a search.
+trial-knobs = []
 # The fork guard of `test_support` (docs/control-authority-test-harness.md,
 # "the fork window"): the exclusive lock takes call its handoff and the
 # module is public, so a test binary that spawns this same executable can
@@ -185,22 +194,22 @@ debug = false
 tonic-prost-build = "0.14"
 
 [dev-dependencies]
-turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f", default-features = false }
+turbo-glossary = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2", default-features = false }
 # tests/panic_policy_contained.rs gives the one-pass query analyzer a
 # gazetteer that panics on one name, the only seam where a test's own code
 # runs inside a real query annotator. Already in the tree through
 # turbo-client; TEST-ONLY.
-turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "aa7cee39d64e1e56722e74e8893a8f98a71bd22f" }
+turbo-geo = { git = "https://github.com/ai-pipestream/turboembed.git", rev = "d9ef64004c2a077d55fff972bd89781eb1dd3ec2" }
 # The embedder loop test (tests/embedder_loop.rs) proves the provider crate
 # and the embedded runtime compose; dev-only so the product gains no
 # dependency on the provider while the ownership question stands.
 protomolt-embedder = { path = "crates/protomolt-embedder" }
-# Turns `fork-guard`, `panic-probe` and `test-disk` on for the test targets of this
+# Turns `fork-guard`, `panic-probe`, `test-disk` and `trial-knobs` on for the test targets of this
 # crate and for no other build: cargo unifies a self dev-dependency's
 # features into the library the tests link, and `cargo build` of the
 # binaries does not see it. A build that names examples, tests or benches
 # next to a binary in one command does: keep those apart.
-pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "test-disk"] }
+pipestream-search = { path = ".", features = ["fork-guard", "panic-probe", "test-disk", "trial-knobs"] }
 tokio = { version = "1.49", features = ["macros", "rt-multi-thread", "test-util"] }
 bzip2 = "0.6"
 csv = "1"
