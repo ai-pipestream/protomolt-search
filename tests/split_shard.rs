@@ -121,7 +121,11 @@ async fn ingest_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
     add_vector_keyed(addr, i).await
 }
 
-async fn add_document_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
+/// Returns the name of the row, for its vector.
+async fn add_document_keyed(
+    addr: &str,
+    i: usize,
+) -> Result<Option<pipestream_search::pb::RowRef>, tonic::Status> {
     let key = format!("case-{i}");
     let mut request = Request::new(tokio_stream::iter([AddDocumentsRequest {
         text: doc_text(i),
@@ -136,8 +140,8 @@ async fn add_document_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {
         pipestream_search::replication::STABLE_KEYS_METADATA,
         stable_metadata(key.as_bytes()),
     );
-    client(addr).await.add_documents(request).await?;
-    Ok(())
+    let added = client(addr).await.add_documents(request).await?;
+    Ok(added.into_inner().first_row)
 }
 
 async fn add_vector_keyed(addr: &str, i: usize) -> Result<(), tonic::Status> {

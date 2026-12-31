@@ -112,6 +112,7 @@ async fn a_split_source_refuses_writes_after_a_restart() {
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vec![0.5; 8],
             8,
+            pipestream_search::harness::TEST_MODEL,
         )]))
         .await
         .expect_err("a write into the split-out source is refused");
@@ -147,6 +148,7 @@ async fn a_shard_with_no_split_marker_is_not_fenced() {
         .add_vectors(tokio_stream::iter([AddVectorsRequest::vectors_only(
             vec![0.5; 8],
             8,
+            pipestream_search::harness::TEST_MODEL,
         )]))
         .await;
     assert_eq!(

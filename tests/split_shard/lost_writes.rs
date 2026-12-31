@@ -2,7 +2,7 @@
 //! in a child. It is never acknowledged into a shard that no route names.
 
 use super::*;
-use pipestream_search::node_agent::restore_split_fence;
+use pipestream_search::node_agent::restore_fences;
 
 struct Splitting {
     dir: dir::TestDir,
@@ -139,7 +139,7 @@ async fn restarted(before: Splitting) -> (dir::TestDir, NodeServiceImpl, NodeAge
     drop(node);
     tokio::time::sleep(Duration::from_millis(300)).await;
     let node = NodeServiceImpl::open(shard_config(dir.join("a/shard")), None).unwrap();
-    restore_split_fence(&dir.join("a-data"), "", "s0", &node);
+    restore_fences(&dir.join("a-data"), "", "s0", &node);
     serve_again(&addr, node.clone()).await;
     let agent = agent_over(&dir, &control, &addr, node.clone());
     agent.register().await.unwrap();
@@ -225,7 +225,7 @@ async fn a_stream_open_across_the_split_is_refused_or_reaches_a_child() {
 async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child() {
     let split = splitting("open-vector-stream").await;
     let key = format!("case-{DOCS}");
-    add_document_keyed(&split.addr, DOCS).await.unwrap();
+    let row = add_document_keyed(&split.addr, DOCS).await.unwrap();
     let (rows, stream) = tokio::sync::mpsc::channel::<AddVectorsRequest>(1);
     let mut writer = client(&split.addr).await;
     let mut request = Request::new(tokio_stream::wrappers::ReceiverStream::new(stream));
@@ -247,9 +247,9 @@ async fn a_vector_stream_open_across_the_split_is_refused_or_reaches_its_child()
     let first = split.agent.run_once().await;
     let corpus = unit_vectors(DOCS + 1, DIM, 0x5EED_CA11);
     let vector = corpus[DOCS * DIM..].to_vec();
-    rows.send(AddVectorsRequest::vectors_only(vector, DIM as u32))
-        .await
-        .unwrap();
+    let vectors =
+        AddVectorsRequest::vectors_only(vector, DIM as u32, pipestream_search::harness::TEST_MODEL);
+    rows.send(vectors.beside(row)).await.unwrap();
     drop(rows);
     let answer = call.await.unwrap();
     let limit = tokio::time::Instant::now() + Duration::from_secs(30);
@@ -448,8 +448,11 @@ async fn an_open_vector_stream_is_turned_down_or_logs_its_row() {
     }
     let before = health.health(HealthRequest {}).await.unwrap().into_inner();
     node.fence_ingest("the shard has moved".to_string());
-    let row =
-        pipestream_search::pb::AddVectorsRequest::vectors_only(unit_vectors(1, DIM, 1), DIM as u32);
+    let row = pipestream_search::pb::AddVectorsRequest::vectors_only(
+        unit_vectors(1, DIM, 1),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     rows.send(row).await.unwrap();
     drop(rows);
     let answer = call.await.unwrap();

@@ -48,7 +48,11 @@ pub async fn send_every_write(
     };
     let r = client.add_documents(tokio_stream::iter([document])).await;
     out.push(("AddDocuments", r.map(drop)));
-    let vector = AddVectorsRequest::vectors_only(vec![0.5; dims], dims as u32);
+    let vector = AddVectorsRequest::vectors_only(
+        vec![0.5; dims],
+        dims as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
     let r = client.add_vectors(tokio_stream::iter([vector])).await;
     out.push(("AddVectors", r.map(drop)));
     let binding = ApplyWalBindingRequest {
