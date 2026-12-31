@@ -105,6 +105,9 @@ impl<'a> RawLegs<'a> {
             self.data_versions
                 .push((shard as usize, response.data_version));
         }
+        // A relay tells what its lists lack only after they counted as an answer. Unless
+        // that is noted, each run finds a copy of it that was not asked yet.
+        coordinator.gave_parts();
         Ok(())
     }
 
