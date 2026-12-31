@@ -43,7 +43,7 @@ pub(crate) struct KeptRow {
 pub(crate) struct ShardLoss<'a> {
     pub(crate) shard: usize,
     pub(crate) stage: QueryStage,
-    /// The address that was asked.
+    /// The address the request knows the shard by.
     pub(crate) target: &'a str,
     pub(crate) error: &'a Status,
     /// How many rows the answer keeps from the shard.
@@ -363,7 +363,6 @@ impl RequestScope {
                 elapsed_ms: loss.elapsed.as_secs_f32() * 1e3,
             });
         }
-        state.copies.failed(loss.shard, loss.target, loss.error);
         state.copies.lost(loss.shard);
         drop(state);
         self.ledger.issue(&self.primaries[loss.shard], reason);

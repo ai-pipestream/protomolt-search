@@ -50,6 +50,9 @@ impl StreamFanout {
         let Some(replica) = self.races[shard].take() else {
             return;
         };
+        if let Some(other) = self.other_address(shard).map(String::from) {
+            self.addresses[shard] = other;
+        }
         self.failovers[shard] = self.failovers[shard]
             .take()
             .map(super::failover::StreamFailover::back);

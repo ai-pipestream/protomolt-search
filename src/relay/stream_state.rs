@@ -211,6 +211,7 @@ impl ForwardState {
             held: Vec::new(),
             rows: self.forwarded[shard],
             elapsed: self.started.elapsed(),
+            by_replica: false,
         };
         if self.summaries[shard].is_some()
             || !coordinator.lose_shard_keeping(shard, QueryStage::Dense, error, keeping)

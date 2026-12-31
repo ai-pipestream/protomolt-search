@@ -1,11 +1,15 @@
 //! Shared dispatch of one unary vector fan-out and its reply stream.
 
 use super::*;
-use crate::coordinator::request_entry::ShardReport;
+use crate::coordinator::request_entry::{KeptRows, ShardReport};
 use crate::coordinator::stream_transport::shard_failure;
 use crate::pb::QueryStage;
 
-type ShardReply = (u32, Duration, Result<hedge::ShardAnswered, Status>);
+type ShardReply = (
+    u32,
+    Duration,
+    Result<hedge::ShardAnswered, hedge::ShardFailed>,
+);
 
 /// Whether the answers of a pass stand without the shards it lost and the
 /// copies whose answers it did not take. Those raised the shared floor as
@@ -211,10 +215,19 @@ impl ShardDispatch {
                     }
                     answered.push((shard, elapsed, reply));
                 }
-                Err(e) if coordinator.lose_shard(shard as usize, self.stage, &e, elapsed) => {
+                Err(hedge::ShardFailed { error, by_replica }) => {
+                    let keeping = KeptRows {
+                        held: Vec::new(),
+                        rows: 0,
+                        elapsed,
+                        by_replica,
+                    };
+                    let shard = shard as usize;
+                    if !coordinator.lose_shard_keeping(shard, self.stage, &error, keeping) {
+                        return Err(shard_failure(shard, &error));
+                    }
                     pruned_under = pruned_under.max(raised.by_either());
                 }
-                Err(e) => return Err(shard_failure(shard as usize, &e)),
             }
         }
         if answered.is_empty() && self.active > 0 {
@@ -427,8 +440,8 @@ impl CoordinatorServiceImpl {
                 let (admission, terms) = (ctx.admission.clone(), ctx.terms.clone());
                 let run = hedge::run_shard_with_hedge(shard as u32, copies, ctx, hedge_delay);
                 let result = run.await;
-                if let (Some(admission), Err(error)) = (admission, &result) {
-                    terms.settle(&admission, shard, error);
+                if let (Some(admission), Err(failed)) = (admission, &result) {
+                    terms.settle(&admission, shard, &failed.error);
                 }
                 let _ = done_tx.send((shard as u32, t0.elapsed(), result)).await;
             });
