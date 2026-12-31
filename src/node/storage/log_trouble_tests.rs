@@ -12,6 +12,8 @@ use crate::wal::faults::{self, Step};
 mod healing;
 #[path = "log_trouble_random_tests.rs"]
 mod random;
+#[path = "log_stops_random_tests.rs"]
+mod stops;
 
 const STEPS: [Step; 4] = [Step::Open, Step::Write, Step::Cut, Step::Sync];
 

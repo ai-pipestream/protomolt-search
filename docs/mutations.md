@@ -275,6 +275,9 @@ the process ends with exit code 1. The same holds for rows that no flush has
 sealed when `save_on_shutdown` is off. Rows that an earlier stop has kept are
 not counted: they come back. If the shard can't tell what the next start has,
 the message says "up to" and asks you to look before you send a row again.
+Confirmed deletes can be lost in the same way. The documents are then back after
+the start, and `DELETES LOST` names their number and ids. A replaced document
+counts as a deleted one.
 
 The next start serves the sealed rows at once and counts the others: a
 `Health` reply has the shard's old `document_slots` from the first moment

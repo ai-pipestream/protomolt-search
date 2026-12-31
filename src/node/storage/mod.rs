@@ -5,6 +5,7 @@ mod kept_rows;
 mod last_flush;
 mod log_hand_over;
 mod log_healing;
+mod lost_writes;
 mod open_rows;
 mod paths;
 mod seal;
@@ -14,7 +15,8 @@ mod sealed_tip;
 pub(in crate::node) mod vector_state;
 mod wal;
 
-pub use self::last_flush::{LastFlush, LostRows};
+pub use self::last_flush::LastFlush;
+pub use self::lost_writes::LostWrites;
 #[cfg(feature = "net")]
 pub(crate) use self::open_rows::told as open_rows_told;
 pub(crate) use self::paths::probe_path_exists;

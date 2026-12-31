@@ -314,6 +314,22 @@ impl WalWriter {
             .map(|(_, clock)| *clock)
     }
 
+    /// Clock of the last synced flush marker for `sealed_rows` that is not in force yet, and
+    /// whether there is a later one: a flush can fail behind its marker, and the next open
+    /// goes by the markers that it finds.
+    pub(super) fn markers_for(&self, sealed_rows: u64) -> (Option<u64>, bool) {
+        let markers = self.fence.markers.iter().rev();
+        let mut clocks = markers
+            .filter(|(rows, _)| *rows == sealed_rows)
+            .map(|it| it.1);
+        let last = clocks.next();
+        let is_synced = |clock: &u64| *clock <= self.fence.synced;
+        match last.filter(is_synced) {
+            Some(clock) => (Some(clock), false),
+            None => (clocks.find(is_synced), last.is_some()),
+        }
+    }
+
     /// `(clock, row)` of the deletes and replacements logged after
     /// `clock` and after the flush marker in force.
     pub(crate) fn retired_after(&self, clock: u64) -> impl Iterator<Item = (u64, u64)> + '_ {

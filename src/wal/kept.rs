@@ -235,6 +235,8 @@ impl KeptRows {
 pub(super) struct Noted {
     /// The rows of the shard up to the last one that it covers.
     rows: u64,
+    /// The clock of the last record that it covers.
+    clock: u64,
     /// A later note may be there too: the folder's sync failed behind it.
     maybe_more: bool,
 }
@@ -288,6 +290,7 @@ impl WalWriter {
         }
         self.noted = Noted {
             rows,
+            clock: note.clock,
             maybe_more: false,
         };
         Ok(())
@@ -296,6 +299,15 @@ impl WalWriter {
     /// Up to which of its rows the shard has them in the note that stands, whatever it seals.
     pub(crate) fn noted_rows(&self) -> u64 {
         self.noted.rows
+    }
+
+    /// Up to which clock the next start has the records of this log if the catalog seals
+    /// `sealed_rows` rows then, and whether it can have later ones: those before a flush
+    /// marker that no sync has confirmed.
+    pub(crate) fn clock_of_the_next_start(&self, sealed_rows: u64) -> (u64, bool) {
+        let (marked, maybe_more) = self.markers_for(sealed_rows);
+        let marked = marked.unwrap_or(0).max(self.durable_clock());
+        (marked.max(self.noted.clock), maybe_more)
     }
 
     /// Whether the next start can say what of this log it has: not if records of it are gone,
@@ -322,6 +334,7 @@ impl WalWriter {
         if let Some(kept) = &kept {
             self.last_crc = kept.crc32;
             self.noted.rows = kept.sealed_rows + kept.rows();
+            self.noted.clock = kept.through;
         }
         self.kept = kept;
     }

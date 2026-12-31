@@ -4,6 +4,7 @@
 use tokio::sync::OwnedRwLockWriteGuard;
 
 use super::log_healing::look_after;
+use super::lost_writes::LostWrites;
 use super::seal::{keep_state_of_unsealed_vectors, TailSeal};
 use crate::node::*;
 
@@ -24,38 +25,9 @@ pub struct LastFlush {
     /// Whether the next start has them, with everything else that was
     /// written, or why not.
     pub kept: Result<(), String>,
-    /// The rows among them that are lost when it has not.
-    pub lost: LostRows,
+    /// What is lost when it has not.
+    pub lost: LostWrites,
     _writes: Option<OwnedRwLockWriteGuard<()>>,
-}
-
-/// The last rows of a shard, which neither a segment nor its log keeps.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct LostRows {
-    pub rows: u64,
-    pub first_id: u64,
-    /// Whether the next start is known to lack them all. If not, it can have some.
-    pub is_sure: bool,
-}
-
-impl std::fmt::Display for LostRows {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let up_to = if self.is_sure { "" } else { "up to " };
-        write!(f, "{up_to}{} rows, from id {} on", self.rows, self.first_id)
-    }
-}
-
-impl LostRows {
-    /// What to do about them after the start.
-    pub fn advice(&self) -> &'static str {
-        match self.is_sure {
-            true => "Send them again after the start",
-            false => {
-                "The shard can't tell which of them the next start has: look there before you \
-                 send any again, or it has them twice"
-            }
-        }
-    }
 }
 
 impl NodeServiceImpl {
@@ -77,7 +49,7 @@ impl NodeServiceImpl {
                 flushed: Err(Status::internal(error.clone())),
                 unsealed: 0,
                 kept: Err(error),
-                lost: LostRows::default(),
+                lost: LostWrites::default(),
                 _writes: None,
             }
         })
@@ -111,34 +83,10 @@ impl NodeServiceImpl {
     }
 
     /// The rows that no segment holds. A shard that lives in memory alone has no next start.
-    fn rows_to_lose(&self, guard: &ShardState) -> u64 {
+    pub(super) fn rows_to_lose(&self, guard: &ShardState) -> u64 {
         match self.config.index_path {
             Some(_) => unsealed_rows(guard),
             None => 0,
-        }
-    }
-
-    /// The rows that a stop without a last flush loses. What an earlier stop has kept in the
-    /// log is not among them: its note stands, whether the shard has those rows back or not.
-    pub fn rows_a_stop_loses(&self) -> LostRows {
-        self.lost_rows(&read_shard(&self.state))
-    }
-
-    fn lost_rows(&self, guard: &ShardState) -> LostRows {
-        let unsealed = self.rows_to_lose(guard);
-        let log = guard.wal.as_ref();
-        let is_sure = self.check_the_next_start(guard).is_ok()
-            && log.is_none_or(WalWriter::is_sure_of_its_rows);
-        let all = guard.rows_with_the_log();
-        let sealed = all - unsealed;
-        let held = match log {
-            Some(log) if is_sure => sealed.max(log.noted_rows()).min(all),
-            _ => sealed,
-        };
-        LostRows {
-            rows: all - held,
-            first_id: self.config.slot_offset + held,
-            is_sure,
         }
     }
 
@@ -158,8 +106,8 @@ impl NodeServiceImpl {
             _ => self.keep_in_the_log(&mut guard),
         };
         let lost = match &kept {
-            Ok(()) => LostRows::default(),
-            Err(_) => self.lost_rows(&guard),
+            Ok(()) => LostWrites::default(),
+            Err(_) => self.lost_writes(&guard),
         };
         LastFlush {
             flushed,
@@ -187,7 +135,7 @@ impl NodeServiceImpl {
     }
 
     /// Refuse if the next open could take another catalog or log than the shard has now.
-    fn check_the_next_start(&self, guard: &ShardState) -> Result<(), String> {
+    pub(super) fn check_the_next_start(&self, guard: &ShardState) -> Result<(), String> {
         let refusal = |status: Status| status.message().to_string();
         // The next open would roll the cutover back and take the older log.
         guard.check_catalog_publication().map_err(refusal)?;

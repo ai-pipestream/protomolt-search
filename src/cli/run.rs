@@ -228,25 +228,20 @@ async fn flush_on_shutdown(cfg: &Config, node_services: &[NodeServiceImpl]) -> b
     is_kept
 }
 
-/// Without a last flush the rows since the one before are lost. True if there are none.
+/// Without a last flush the writes since the one before are lost. True if there are none.
 fn report_unsaved(node: &NodeServiceImpl) -> bool {
-    let lost = node.rows_a_stop_loses();
-    if lost.rows > 0 {
-        let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
-        eprintln!(
-            "shutdown: ROWS LOST: {lost} in {}, written since the last flush, because \
-             save_on_shutdown is off. {}",
-            path.display(),
-            lost.advice()
-        );
+    let lost = node.writes_a_stop_loses();
+    let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
+    for line in lost.report(path, "save_on_shutdown is off") {
+        eprintln!("shutdown: {line}");
     }
-    lost.rows == 0
+    lost.is_nothing()
 }
 
 /// True if the next start has every row.
 fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) -> bool {
-    let path = node.config().index_path.as_deref().unwrap_or(Path::new(""));
-    let (path, rows) = (path.display(), last.unsealed);
+    let file = node.config().index_path.as_deref().unwrap_or(Path::new(""));
+    let (path, rows) = (file.display(), last.unsealed);
     match &last.flushed {
         Ok(flushed) if flushed.written => {
             eprintln!(
@@ -268,16 +263,15 @@ fn report_last_flush(node: &NodeServiceImpl, last: &LastFlush) -> bool {
             "shutdown: the log keeps {rows} rows of {path} for the next start, because the last \
              of them has a document and no vector yet"
         ),
-        Err(why) if last.lost.rows == 0 => eprintln!(
-            "shutdown: ROWS LOST: no row that was added to {path}, but deletes and updates since \
-             the flush before can be lost: {why}. Look at them after the start"
+        Err(why) if last.lost.is_nothing() => eprintln!(
+            "shutdown: the log can't keep for the next start what was written to {path} since \
+             the flush before: {why}. No row and no delete is among it"
         ),
-        Err(why) => eprintln!(
-            "shutdown: ROWS LOST: {} in {path}, with the deletes and updates since the flush \
-             before: {why}. {}",
-            last.lost,
-            last.lost.advice()
-        ),
+        Err(why) => {
+            for line in last.lost.report(file, why) {
+                eprintln!("shutdown: {line}");
+            }
+        }
     }
     last.kept.is_ok()
 }

@@ -82,8 +82,20 @@ impl TailSealer {
         Ok(true)
     }
 
-    /// The deletes that the shard's files miss: a seal leaves those of older rows to the log.
+    /// The deletes that the log has to say, as records.
     fn deletes_of_the_log(&self, guard: &ShardState) -> Result<Vec<wal_record::Op>, Status> {
+        let delete = |row| LoggedDeleteDocument {
+            doc_id: self.config.slot_offset + row,
+        };
+        let missing = self.deletes_the_files_miss(guard)?;
+        Ok((missing.into_iter())
+            .map(|row| wal_record::Op::DeleteDocument(delete(row)))
+            .collect())
+    }
+
+    /// The deleted rows that are live in the shard's files: a seal leaves the deletes of
+    /// older rows to the log.
+    pub(super) fn deletes_the_files_miss(&self, guard: &ShardState) -> Result<Vec<u64>, Status> {
         let path = self.config.index_path.as_ref();
         let path = live_docs_sidecar_path(path.expect("a log has a path"));
         let kept = LiveDocs::open_if_present(&path)
@@ -92,14 +104,9 @@ impl TailSealer {
         if let Some(Bm25Shard::Segmented(shard)) = guard.bm25.as_ref() {
             (shard.snapshot().merge_tombstones(&mut kept)).map_err(Status::unavailable)?;
         }
-        let missing = (0..physical_rows(guard))
+        Ok((0..physical_rows(guard))
             .filter(|row| guard.live_docs.is_deleted(*row as usize))
-            .filter(|row| !kept.is_deleted(*row as usize));
-        let delete = |row| LoggedDeleteDocument {
-            doc_id: self.config.slot_offset + row,
-        };
-        Ok(missing
-            .map(|row| wal_record::Op::DeleteDocument(delete(row)))
+            .filter(|row| !kept.is_deleted(*row as usize))
             .collect())
     }
 }
