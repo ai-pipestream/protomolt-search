@@ -190,6 +190,10 @@ pub(super) struct StoredReplica {
     /// (`ShardReplicaState.keeps_its_rows`), as last reported.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) keeps_its_rows: bool,
+    /// Where this copy took the shard over, with the proof that it held no other
+    /// row then (`took_over`). `None` when the plane did not see that proof.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) took_over: Option<super::took_over::StoredTakeover>,
 }
 
 /// A promotion an operator forced, with what it gave up.

@@ -6,6 +6,7 @@ use tonic::Status;
 
 use super::absent::has_all_of;
 use super::old_copies::stands_apart;
+use crate::control_plane::log_position::StoredLogPosition;
 use crate::control_plane::actions::is_current;
 use crate::control_plane::state::{
     replica_key, ActionSpec, StoredAction, StoredNodeState, StoredRefusal, StoredReplica,
@@ -531,11 +532,18 @@ fn caught_up_replica<'a>(
     if let Some(refusal) = super::unplaced::unplaced_copies(shard, primary, target, candidates) {
         return Err(refusal);
     }
+    // A primary that wrote no record since it took over holds the rows of the log it
+    // followed, as far as it had read it, and no other (`took_over`).
+    let since_takeover = super::super::took_over::needs(primary);
     let caught_up = |replica: &&&StoredReplica| {
         replica.log_position.as_ref().is_some_and(|position| {
-            // A compaction drops the rows deleted before it.
-            let has_rows = replica.rows >= primary.rows || position.can_have_fewer_rows(target);
-            position.has_all_of(target) && has_rows
+            let has = |target: &StoredLogPosition| {
+                // A compaction drops the rows deleted before it.
+                let has_rows =
+                    replica.rows >= primary.rows || position.can_have_fewer_rows(target);
+                position.has_all_of(target) && has_rows
+            };
+            has(target) || since_takeover.is_some_and(has)
         })
     };
     let caught: Vec<&StoredReplica> = candidates.iter().filter(caught_up).copied().collect();

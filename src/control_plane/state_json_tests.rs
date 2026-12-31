@@ -1,6 +1,7 @@
 use crate::pb::{NodeResidency, PlacementActionKind};
 use crate::wal::MadeFrom;
 
+use super::took_over::StoredTakeover;
 use super::clock::time_of_day_ms;
 use super::state::{
     StoredAction, StoredCapacity, StoredForcedPromotion, StoredGrant, StoredLogPosition,
@@ -111,6 +112,20 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         configured: false,
         is_of_an_earlier_primary: false,
         keeps_its_rows: false,
+        took_over: Some(StoredTakeover {
+            log_id: "log-a".into(),
+            wal_generation: (1u64 << 53) + 7,
+            clock: (1u64 << 53) + 3,
+            followed: StoredLogPosition {
+                log_id: "log-followed".into(),
+                wal_generation: (1u64 << 53) + 5,
+                clock: (1u64 << 53) + 4,
+                made_from: None,
+                earlier: Vec::new(),
+                took_in: Vec::new(),
+                quiet_since: Some((1u64 << 53) + 2),
+            },
+        }),
     };
     let replica_b = StoredReplica {
         shard_id: "shard-a".into(),
@@ -140,6 +155,7 @@ fn complete_replicas(node_a: &StoredNode, node_b: &StoredNode) -> (StoredReplica
         configured: true,
         is_of_an_earlier_primary: true,
         keeps_its_rows: false,
+        took_over: None,
     };
     (replica_a, replica_b)
 }

@@ -1611,7 +1611,7 @@ message HealthResponse {
   // The clock since which the log holds no record that changes what the shard
   // serves, when that is where it took other logs in (wal_took_in): its rows are
   // those it had there. Unset while that is not shown, as after a restart since.
-  optional uint64 wal_quiet_since = 41;
+  optional uint64 wal_quiet_since = 43;
 }
 
 // What keeps a shard from logging, and so from taking writes.
