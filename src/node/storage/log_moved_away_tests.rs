@@ -157,3 +157,69 @@ fn a_shard_whose_only_log_is_moved_away_begins_the_next() {
     drop(node);
     remove_shard(&config);
 }
+
+/// A shard and its log come back from a backup, over a shard that has gone on. As a whole
+/// it starts as it was. With the newer note still there it is refused, and it starts once
+/// that is gone, as the refusal says.
+#[test]
+fn a_backup_starts_with_its_own_log() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _inside = runtime.enter();
+    for keeps_the_note in [false, true] {
+        let (config, node) = wal_shard("moved-away-backup");
+        flush_rows(&node, "row", 4);
+        delete(&node, &[1]).unwrap();
+        node.flush_index().unwrap();
+        let served = served_texts(&node);
+        drop(node);
+        let shard = shard_dir(&config);
+        let backup = files_in(shard);
+        let note = logs_of(&config).join("newest-log.toml");
+        assert!(backup.contains_key(&note));
+
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        flush_rows(&node, "later", 2);
+        compacts_to_what_it_serves(&node);
+        drop(node);
+        let newer = std::fs::read(&note).unwrap();
+        assert_ne!(newer, backup[&note]);
+        std::fs::remove_dir_all(shard).unwrap();
+        for (path, bytes) in &backup {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        if keeps_the_note {
+            std::fs::write(&note, newer).unwrap();
+            let before = files_in(shard);
+            let refused = refusal(&config);
+            assert!(refused.contains("are a backup"), "{refused}");
+            assert_eq!(files_in(shard), before);
+            std::fs::remove_file(&note).unwrap();
+        }
+        let node = NodeServiceImpl::open(config.clone(), None).unwrap();
+        assert_eq!(served_texts(&node), served);
+        flush_rows(&node, "again", 1);
+        let node = reopen(&config, node);
+        assert_eq!(served_texts(&node).len(), served.len() + 1);
+        replayable_log(&config, &node);
+        drop(node);
+        remove_shard(&config);
+    }
+}
+
+/// An image names no log of the shard that it is of.
+#[test]
+fn an_image_has_no_note_of_the_newest_log() {
+    let (config, node) = wal_shard("moved-away-export");
+    flush_rows(&node, "row", 3);
+    let staged = shard_dir(&config).join("export");
+    node.export_snapshot_blocking(&staged).unwrap();
+    let names = files_in(&staged).into_keys();
+    let names: Vec<_> = names.map(|path| path.display().to_string()).collect();
+    assert!(!names.is_empty());
+    assert!(!names
+        .iter()
+        .any(|it| it.contains("newest-log") || it.contains(".wal/")));
+    drop(node);
+    remove_shard(&config);
+}

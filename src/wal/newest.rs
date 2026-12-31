@@ -101,13 +101,14 @@ pub(super) fn is_missing(wal_dir: &Path, generation: u64, older: &Path) -> io::E
             "the shard's log was {} last, and that folder is gone. {} is an older one, whose \
              row numbers can mean other rows, so nothing is opened or changed. Put the folder \
              back. To start a new log over the rows that the shard's files hold, name it {}, \
-             or make an empty folder of that name if it is lost. Only if an older version of \
-             this program went on in {} since, remove {}",
+             or make an empty folder of that name if it is lost. Remove {} only if {} is \
+             the shard's log all the same: the shard's files are a backup from its time, or an \
+             older version of this program went on in it",
             missing.display(),
             older.display(),
             missing.with_extension("broken").display(),
-            older.display(),
-            place(wal_dir).display()
+            place(wal_dir).display(),
+            older.display()
         ),
     )
 }

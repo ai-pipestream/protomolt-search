@@ -184,6 +184,13 @@ does when the log is lost. With no other log there, the next one begins over the
 rows of the shard's files. A folder that is moved away before this version has
 started the shard once can't be missed.
 
+An image has no log and no such file: the shard that it is laid over begins its
+next log and writes that number down. A backup of the shard's folder has the file
+with its logs, so a shard restored as a whole starts as it was. If only its files
+and logs come back and the newer `newest-log.toml` stays, the open refuses, because
+it can't tell a backup from a log that was moved away. Remove `newest-log.toml`
+then: the files and the log are of the same time.
+
 **A log that is gone.** Versions before this one gave a log up when an append
 failed: they renamed its folder to `gen-000003.broken` and went on without one.
 When the newest generation is such a folder, the open begins the next one,
