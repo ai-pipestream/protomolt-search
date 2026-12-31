@@ -379,7 +379,9 @@ async fn a_relay_gives_both_legs_without_a_child_and_says_so() {
     assert_ne!(named.data_version, other.data_version);
     let strict = legs(&it.addrs[2..], false).await.unwrap();
     assert_eq!(rows(&strict), [8, 8]);
-    assert!(strict.coverage.is_none() && strict.issues.is_empty());
+    let coverage = strict.coverage.expect("it counts the child that was named");
+    assert_eq!((coverage.shards_complete, coverage.shards_missing), (2, 1));
+    assert!(strict.issues.is_empty());
 }
 
 /// A shard that stays silent when it is asked to describe its vectors has used up its

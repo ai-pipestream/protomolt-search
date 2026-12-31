@@ -474,6 +474,7 @@ impl CoordinatorServiceImpl {
             hedges: Arc::new(AtomicU64::new(0)),
             hedge_wins: Arc::new(AtomicU64::new(0)),
             terms: self.fanout_terms(),
+            asked: Arc::from(""),
             until: None,
         })
     }
@@ -505,7 +506,10 @@ impl CoordinatorServiceImpl {
                 false => asked.first(shard as u32),
             };
             let copies = alone.copies((shard as u32, first), primary, replica);
-            let ctx = ctx.clone();
+            let ctx = ShardQueryCtx {
+                asked: Arc::from(self.copy_address(shard, first == Leg::Replica)),
+                ..ctx.clone()
+            };
             let hedge_delay = self.knobs.hedge_delay();
             let done_tx = done_tx.clone();
             workers.spawn(async move {

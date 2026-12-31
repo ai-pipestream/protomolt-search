@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tonic::Status;
 
+pub(super) use self::awaited::{awaited_until, AwaitedCall};
 pub(crate) use self::lexical_basis::LexicalBasis;
 use super::health_ledger::HealthLedger;
 use super::request_policy::RequestPolicy;
@@ -19,8 +20,8 @@ use crate::pb::{
     ShardQueryStats,
 };
 use crate::query_status::{
-    complete_or_refused, is_shard_loss, lacks_a_child_status, lacks_rows, lost_shard_failure,
-    may_degrade, no_shard_answered, scan_status, shard_reason, QueryOutcome,
+    complete_or_refused, is_shard_loss, lacks_rows, lost_shard_failure, may_degrade,
+    no_shard_answered, scan_status, shard_reason, QueryOutcome,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,7 @@ pub(crate) struct ShardAnswer<'a> {
     pub(crate) elapsed: Duration,
 }
 
+#[derive(Clone)]
 struct ScopeState {
     shards: Vec<Coverage>,
     /// What a relay shard reported about the shards below it.
@@ -182,6 +184,7 @@ pub(crate) struct RequestScope {
     copied: Vec<bool>,
     ledger: Arc<HealthLedger>,
     state: Mutex<ScopeState>,
+    awaited: Mutex<awaited::Awaited>,
     /// The memory of the rows its finished streams collected.
     results: Mutex<Vec<super::ResultHold>>,
 }
@@ -200,6 +203,7 @@ impl RequestScope {
             ledger,
             results: Mutex::default(),
             state: Mutex::new(ScopeState::new(&primaries)),
+            awaited: Mutex::default(),
             copied: vec![false; primaries.len()],
             primaries,
         }
@@ -378,16 +382,7 @@ impl RequestScope {
                 below.shards_partial == 0 && below.shards_missing == 0 && !below.timed_out
             });
         let by_primary = self.primaries[answer.shard] == answer.target;
-        if let Some(lost) = state.loss_below(answer.shard) {
-            let left = state.below[answer.shard].map_or(0, |below| below.shards_complete);
-            // It waited for a silent one: the other copy has no time to do so too.
-            let error = match lost.reason() {
-                QueryIssueReason::ShardTimeout => Status::deadline_exceeded(&lost.detail),
-                _ => Status::unavailable(&lost.detail),
-            };
-            let error = lacks_a_child_status(error, left);
-            state.copies.gave_a_part(answer.shard, answer.target, error);
-        }
+        state.note_a_part(answer.shard, answer.target);
         if state.shards[answer.shard] == Coverage::Unplanned {
             state.shards[answer.shard] = Coverage::Complete;
         }
@@ -576,6 +571,8 @@ impl RequestScope {
     }
 }
 
+mod ahead;
+mod awaited;
 mod coming_back;
 mod copy_issues;
 #[cfg(test)]

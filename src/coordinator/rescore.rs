@@ -170,7 +170,15 @@ impl CoordinatorServiceImpl {
             let (elapsed, answer) = task
                 .await
                 .map_err(|error| Status::internal(format!("BM25 rescore task failed: {error}")))?;
-            let mut response = match self.wanted_answer(shard as usize, answer, &mut away) {
+            let answer = self
+                .wanted_answer(shard as usize, answer, &mut away)
+                .and_then(|answer| {
+                    if let Some(scored) = &answer {
+                        self.scored_every_node(shard as usize, scored)?;
+                    }
+                    Ok(answer)
+                });
+            let mut response = match answer {
                 Ok(Some(response)) => response,
                 Ok(None) => continue,
                 Err(error)
@@ -262,6 +270,10 @@ impl CoordinatorServiceImpl {
         let ruled_out = self.ruled_out.as_deref();
         let mut tasks = Vec::with_capacity(by_shard.len());
         let deadline = self.fanout_deadline();
+        // The scan waited for these and then went to their replicas. The search begins
+        // again at those, which another wait for the primary would only put off. A relay
+        // that scanned without a silent node knows of it, and scores the rest at once.
+        let silent = pool.map_or_else(Vec::new, |_| self.replicas_first());
         for (shard, ids) in by_shard {
             let node = self.node_addrs.get(shard as usize).ok_or_else(|| {
                 Status::failed_precondition("BM25 rescore candidate owner is outside the read set")
@@ -295,14 +307,24 @@ impl CoordinatorServiceImpl {
                 }),
             };
             let mut client = self.node_client(node)?;
+            let silent = silent.contains(&shard);
             let shard = shard as usize;
+            let scope = self.request_scope.as_ref();
+            let silent = silent && scope.is_some_and(|it| it.gave_nothing_in_time(shard, node));
             let asked = self.shard_call_if_heard(shard, deadline);
             tasks.push((
                 shard as u32,
                 requested,
                 tokio::spawn(async move {
                     let started = std::time::Instant::now();
-                    let call = client.bm25_rescore(request);
+                    let call = async {
+                        match silent {
+                            true => Err(Status::deadline_exceeded(
+                                "the shard was silent in the scan of this search",
+                            )),
+                            false => client.bm25_rescore(request).await,
+                        }
+                    };
                     let answer = asked.answer("BM25 rescore", call).await;
                     (started.elapsed(), answer)
                 }),

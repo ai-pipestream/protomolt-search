@@ -173,16 +173,19 @@ pub(super) fn no_child_answered(relaying: &CoordinatorServiceImpl, route: &str) 
     }
 }
 
-/// Say in `merged` which shards it stands for. A parent that does not accept a
-/// partial answer is not told of the nodes it left out itself.
+/// Say in `merged` how many shards it stands for, and what became of the others. A parent
+/// that does not accept a partial answer named those itself, and gets their number alone.
 pub(super) fn tell_parent(
     relaying: &CoordinatorServiceImpl,
     merged: &mut impl SaysWhatItLacks,
     allow_partial: bool,
 ) -> Result<(), Status> {
     let outcome = relaying.request_outcome()?;
-    if allow_partial || outcome.issues.is_empty() {
-        merged.tell(outcome.coverage, outcome.issues);
-    }
+    let issues = if allow_partial {
+        outcome.issues
+    } else {
+        Vec::new()
+    };
+    merged.tell(outcome.coverage, issues);
     Ok(())
 }

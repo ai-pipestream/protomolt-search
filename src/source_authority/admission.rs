@@ -17,7 +17,7 @@ pub struct AdmissionLease {
     ttl: std::time::Duration,
     // Fault injection: the clock the lease is anchored on and judged
     // against; the real clocks when absent.
-    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+    #[cfg(any(test, all(feature = "raft", feature = "fault-injection")))]
     clock: Option<std::sync::Arc<super::LeaseClock>>,
 }
 
@@ -73,13 +73,13 @@ impl AdmissionLease {
             anchor,
             anchor_wall,
             ttl,
-            #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+            #[cfg(any(test, all(feature = "raft", feature = "fault-injection")))]
             clock: None,
         }
     }
 
     /// A lease of `ttl` anchored now on `clock`, and judged against it.
-    #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+    #[cfg(any(test, all(feature = "raft", feature = "fault-injection")))]
     pub(crate) fn on_clock(
         clock: std::sync::Arc<super::LeaseClock>,
         ttl: std::time::Duration,
@@ -95,7 +95,7 @@ impl AdmissionLease {
 
     /// Now, on the clocks this lease is judged against.
     fn now(&self) -> (std::time::Instant, std::time::SystemTime) {
-        #[cfg(all(feature = "raft", any(test, feature = "fault-injection")))]
+        #[cfg(any(test, all(feature = "raft", feature = "fault-injection")))]
         if let Some(clock) = &self.clock {
             return clock.now();
         }
