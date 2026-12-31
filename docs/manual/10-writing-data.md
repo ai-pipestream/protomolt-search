@@ -60,6 +60,10 @@ of a stream therefore say which row they begin at:
 3. A writer that sends more documents before the vectors of its earlier ones
    names its own first waiting row as `AddDocumentsRequest.open_from`.
 
+A name is refused after a crash that took its row away. The documents are gone then,
+so send both parts again. `ABORTED` from any of these calls says that another
+stream was being served: nothing is stored, and the same call can be sent again.
+
 While documents wait on a shard that holds vectors, `AddDocuments` and
 `IngestMapped` refuse the rows of anyone else with `UNAVAILABLE`. Usually the
 other client is between its two calls, so send the call again. A `Flush` in that
