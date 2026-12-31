@@ -18925,6 +18925,11 @@ export type ShardReplicaState = Message<"ai.protomolt.search.v1.ShardReplicaStat
   role: ShardReplicaRole;
 
   /**
+   * The copy has its data and may be chosen to take over or be forced; it does
+   * not say that searches go to it (the published routes say that). A copy made
+   * before another one took over stays ready while it lacks the new primary's
+   * rows, because it can hold the only copy of a row.
+   *
    * @generated from field: bool ready = 11;
    */
   ready: boolean;

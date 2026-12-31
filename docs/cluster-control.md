@@ -587,8 +587,9 @@ plane has given it a lease that names the shard ("When a node takes writes" belo
 A copy that has led can have rows that no other copy has, and lack some that the
 next primary took under the same ids. So when it is a replica again, the log of the
 primary does not make it whole. A copy action for it installs another image first,
-whatever the counts say. Until then it gets no further rows, its node reports it as
-not ready, and it states the tip of its own log, as a primary does. When the new
+whatever the counts say. Until then it gets no further rows and no searches, its
+node still reports it as ready (it has its data, so it may be chosen to take over
+or be forced), and it states the tip of its own log, as a primary does. When the new
 primary read all of that log before it took over (its log names that one up to the
 tip), the plane plans the image and the copy is ready again with no step by an
 operator. A copy past that tip has records the new primary lacks: no image is
