@@ -183,19 +183,12 @@ impl RequestScope {
         self.state().copies.failed(shard, address, error);
     }
 
-    /// Whether the request waited for the copy of `shard` at `address` in vain, and not
-    /// for the one at `other`.
-    pub(in crate::coordinator) fn waited_for(
-        &self,
-        shard: usize,
-        address: &str,
-        other: &str,
-    ) -> bool {
-        let state = self.state();
-        let failed = &state.copies.failed;
+    /// Whether the request waited for the copy of `shard` at `address` in vain.
+    pub(in crate::coordinator) fn waited_for(&self, shard: usize, address: &str) -> bool {
         let late = |copy: &FailedCopy| copy.error.code() == Code::DeadlineExceeded;
-        let mut at = failed.iter().filter(|it| it.shard == shard);
-        at.any(|it| it.address == address && late(it)) && !state.copies.has_failed(shard, other)
+        let state = self.state();
+        let mut at = state.copies.failed.iter().filter(|it| it.shard == shard);
+        at.any(|it| it.address == address && late(it))
     }
 
     /// Mark the health of a shard whose failure at `address` fails the request. Nothing

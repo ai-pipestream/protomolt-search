@@ -430,8 +430,8 @@ impl CoordinatorServiceImpl {
             return Vec::new();
         };
         let late = |shard: &usize| {
-            let replica = self.replica_addrs.get(*shard).and_then(Option::as_deref);
-            replica.is_some_and(|it| scope.waited_for(*shard, &self.node_addrs[*shard], it))
+            let has_replica = self.replica_addrs.get(*shard).is_some_and(Option::is_some);
+            has_replica && scope.waited_for(*shard, &self.node_addrs[*shard])
         };
         let shards = (0..self.node_addrs.len()).filter(late);
         shards.map(|shard| shard as u32).collect()
