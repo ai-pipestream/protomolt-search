@@ -5,7 +5,7 @@
 
 mod common;
 
-use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::harness::{add_vectors, TEST_MODEL};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -28,8 +28,6 @@ use pipestream_search::pb::{
 };
 use pipestream_search::security::{PrincipalConfig, Principals};
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
-use tokio_stream::wrappers::ReceiverStream;
 use tokio_stream::StreamExt;
 use tonic::transport::{Channel, Server};
 use tonic::{Code, Request};
@@ -112,16 +110,9 @@ async fn load_shard(addr: &str) {
         ingest(addr, docs).await.unwrap();
         let start = block * PER_YEAR * DIM;
         let end = (start + chunk.len() * DIM).min(vectors.len());
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(
-            vectors[start..end].to_vec(),
-            DIM as u32,
-            TEST_MODEL,
-        ))
-        .await
-        .unwrap();
-        drop(tx);
-        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
+        let batch =
+            AddVectorsRequest::vectors_only(vectors[start..end].to_vec(), DIM as u32, TEST_MODEL);
+        add_vectors(&client, tokio_stream::iter([batch]))
             .await
             .unwrap();
     }

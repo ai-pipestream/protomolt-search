@@ -5,7 +5,7 @@
 
 mod common;
 
-use pipestream_search::harness::TEST_MODEL;
+use pipestream_search::harness::{add_vectors, TEST_MODEL};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -297,16 +297,11 @@ async fn populate_network(addrs: &[String], corpus: &[f32], shift: &[f32], scale
             .unwrap();
         let start = shard * SHARD_ROWS * DIM;
         let end = start + SHARD_ROWS * DIM;
-        pipestream_search::harness::add_vectors(
-            &client,
-            tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-                corpus[start..end].to_vec(),
-                DIM as u32,
-                TEST_MODEL,
-            )]),
-        )
-        .await
-        .unwrap();
+        let batch =
+            AddVectorsRequest::vectors_only(corpus[start..end].to_vec(), DIM as u32, TEST_MODEL);
+        add_vectors(&client, tokio_stream::iter([batch]))
+            .await
+            .unwrap();
     }
 }
 
