@@ -64,9 +64,11 @@ impl<'a> RawLegs<'a> {
             |legs: &crate::pb::ShardLegsResponse| legs.vector_hits.len() + legs.bm25_hits.len();
         for task in tasks {
             let reply = coordinator.hybrid_reply(task, admission, rows).await?;
-            let Some((shard, elapsed, response)) = reply else {
+            let Some((shard, elapsed, mut response)) = reply else {
                 continue;
             };
+            let issues = std::mem::take(&mut response.issues);
+            coordinator.round_told(shard as usize, response.coverage.take(), issues)?;
             self.answered += 1;
             let with_lexical = self.vector_leg == VectorLeg::WithLexical;
             if with_lexical {
@@ -169,8 +171,8 @@ fn scan_stats(summary: &crate::pb::StreamSearchSummary) -> ShardScanStats {
     }
 }
 
-/// Whether two calls that gave these `data_version`s read the same data. A
-/// relay that left a child out gives an empty one, which says nothing.
+/// Whether two calls that gave these `data_version`s read the same data, and from
+/// a relay that of the same children. An empty one says nothing.
 fn same_data(one: &[u8], other: &[u8]) -> bool {
     !one.is_empty() && one == other
 }

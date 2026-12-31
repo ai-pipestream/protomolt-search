@@ -50,7 +50,7 @@ impl Opened {
 
 /// One request per child (`None` asks that child nothing), the answers
 /// paired with their child index in child order; a child's error is
-/// named by child and address.
+/// named by child and address, and says what the relay has left without it.
 pub(super) async fn fan_out<Req, Resp, F, Fut>(
     frozen: &CoordinatorServiceImpl,
     children: &[String],
@@ -91,8 +91,13 @@ where
     for (shard, task) in tasks {
         let share = task
             .await
-            .map_err(|e| Status::internal(format!("relay {route} task: {e}")))??;
-        out.push((shard, share));
+            .map_err(|e| Status::internal(format!("relay {route} task: {e}")))?;
+        match share {
+            Ok(share) => out.push((shard, share)),
+            Err(error) => {
+                return Err(super::shards_left::without_children(frozen, &[shard], error).await)
+            }
+        }
     }
     Ok(out)
 }
@@ -268,8 +273,11 @@ impl RelayService {
         let claims = self.child_claims(claim, &children, left_out)?;
         let left_out: Vec<bool> = children.iter().map(|c| left_out.contains(c)).collect();
         if left_out.iter().all(|left_out| *left_out) {
-            return Err(Status::invalid_argument(format!(
-                "relay: {route} leaves out every child, so there is nothing to answer from"
+            // Each may have been lost to another call. The parent goes on without
+            // this relay, as when none of its children answers.
+            return Err(Status::unavailable(format!(
+                "relay: {route} leaves out every child, so there is nothing to answer from: {}",
+                children.join(", ")
             )));
         }
         Ok(Opened {
@@ -397,7 +405,7 @@ impl RelayService {
 
     /// The receipt over one share per child, `None` for a child left out:
     /// it stands under its expected claim, or its mark that it has none.
-    fn receipt_over<R: crate::visibility::ScopedReadResponse>(
+    pub(super) fn receipt_over<R: crate::visibility::ScopedReadResponse>(
         &self,
         pinned: &MapSnapshot,
         children: Vec<String>,

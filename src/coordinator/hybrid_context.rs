@@ -352,6 +352,8 @@ impl<'a> HybridRound<'a> {
             // Told by the fan-out that sends it.
             caller_timeout_ms: None,
             ask_every_child: false,
+            left_out: Vec::new(),
+            allow_partial_results: false,
         }
     }
 }

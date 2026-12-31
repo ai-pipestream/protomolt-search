@@ -322,9 +322,10 @@ fn child_failed(
     error: Status,
 ) -> Result<(), Status> {
     if !state.leave_out(&args.coordinator, shard, &error) {
-        return Err(Status::new(
+        return Err(Status::with_metadata(
             crate::query_status::shard_code(&error),
             format!("relay: child {shard} failed: {}", error.message()),
+            error.metadata().clone(),
         ));
     }
     fanout.leave_out(shard);

@@ -109,6 +109,7 @@ pub use result_memory::{ResultMemory, ResultMemoryUse, DEFAULT_RESULT_MEMORY_BYT
 pub(crate) use rpc::preview_snippet;
 #[cfg(feature = "net")]
 pub(crate) use rpc::{MAX_PREVIEW_IDS, PREVIEW_CHARS};
+pub(crate) use shard_asks::Refused;
 pub(crate) use vector_rows::ShardVectorRowProbe;
 
 use crate::stats_identity::StatsClaim;

@@ -323,26 +323,16 @@ async fn a_primary_that_refuses_the_request_or_runs_out_the_timeout_leaves_its_c
             assert_eq!(asked(), 0, "{route}, {code:?}");
         }
         // A primary that says nothing runs out the shard timeout its
-        // replica shares with it. A `Query` then starts over on the replica.
+        // replica shares with it. The search then starts over on the replica.
         fleet.faults.hang(rpc);
         let answer = after(SHARD_TIMEOUT_MS, ask(&fleet, route)).await;
         let (status, rows, _, issues) = answer.unwrap();
         fleet.faults.heal();
         assert_eq!(status, QueryStatus::Warn as i32, "{route}");
         let reasons: Vec<_> = issues.iter().map(|issue| issue.reason()).collect();
-        if route == "query" {
-            use QueryIssueReason::{ReplicaFailover, StartedOver};
-            assert_eq!(rows, well.1, "{route}");
-            assert_eq!(reasons, [StartedOver, ReplicaFailover], "{route}");
-            continue;
-        }
-        assert!(rows.len() < well.1.len(), "{route}: shard 1's rows");
-        assert_eq!(reasons, [QueryIssueReason::ShardTimeout], "{route}");
-        assert_eq!(
-            asked(),
-            0,
-            "{route}: the timeout was the primary's to spend"
-        );
+        use QueryIssueReason::{ReplicaFailover, StartedOver};
+        assert_eq!(rows, well.1, "{route}");
+        assert_eq!(reasons, [StartedOver, ReplicaFailover], "{route}");
     }
     // The backend read that opens a plain search follows the same rule.
     let asked = || fleet.steady_calls.calls("GetVectorBackend");

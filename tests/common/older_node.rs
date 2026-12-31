@@ -12,8 +12,8 @@ use pipestream_search::node::{NodeServiceImpl, WhileOpen};
 use pipestream_search::pb::node_service_server::NodeServiceServer;
 use pipestream_search::pb::{
     Bm25QueryRequest, Bm25QueryResponse, BrowseShardRequest, BrowseShardResponse,
-    GetVectorBackendRequest, GetVectorBackendResponse, HealthResponse, TermStatsRequest,
-    TermStatsResponse,
+    GetVectorBackendRequest, GetVectorBackendResponse, HealthResponse, ShardLegsRequest,
+    ShardLegsResponse, TermStatsRequest, TermStatsResponse,
 };
 use pipestream_search::relay::RelayService;
 use pipestream_search::MAX_MESSAGE_BYTES;
@@ -106,6 +106,8 @@ pub enum Lacks {
     Losses,
     /// To take names of nodes to leave out in the calls that score a text.
     KeywordNames,
+    /// To take them in the call for the legs of a hybrid search.
+    HybridNames,
 }
 
 #[derive(Clone)]
@@ -148,6 +150,19 @@ impl Service<http::Request<Body>> for OlderRelay {
         Box::pin(async move {
             let path = request.uri().path().to_string();
             Ok(match path.rsplit('/').next() {
+                Some("ShardLegs") => {
+                    let request = read_past(request, |asked: &mut ShardLegsRequest| {
+                        asked.left_out.clear();
+                        asked.allow_partial_results = false;
+                    });
+                    let answer = relay.call(request.await).await?;
+                    if answer.headers().contains_key("grpc-status") {
+                        return Ok(answer);
+                    }
+                    let silence = |answered: &mut ShardLegsResponse| answered.coverage = None;
+                    edited(answer, silence).await
+                }
+                _ if lacks == Lacks::HybridNames => relay.call(request).await?,
                 Some("Bm25Query") => {
                     let request = read_past(request, |asked: &mut Bm25QueryRequest| {
                         asked.left_out.clear();
