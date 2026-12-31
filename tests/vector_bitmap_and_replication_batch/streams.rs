@@ -99,6 +99,42 @@ async fn unkeyed_vector_records_share_one_stream_and_keep_their_records() {
     assert_eq!(pair.appends(), ["AddVectors", "AddVectors"]);
 }
 
+/// A client that brings row by row logs a document, its vector, the next document and
+/// so on. A copy that sent a stream for each would be no faster than that client.
+#[tokio::test]
+async fn rows_that_came_one_by_one_share_a_stream_of_documents_and_one_of_vectors() {
+    let mut pair = Pair::start("row-by-row", true).await;
+    for row in 0..200 {
+        pair.documents(row..row + 1, None).await;
+        pair.vectors(1, 0xB17_0700 + row as u64, None).await;
+    }
+    // Then blocks, whose vectors come in other parts than the documents.
+    pair.documents(200..205, None).await;
+    pair.vectors(2, 0xB17_0800, None).await;
+    pair.vectors(3, 0xB17_0801, None).await;
+    let start = pair.cursor.clone();
+    let advanced = pair.sync(&start).await;
+    assert_eq!(pair.appends(), ["AddDocuments", "AddVectors"]);
+    assert!(pair.sync(&start).await.clock >= advanced.clock);
+    assert_eq!(pair.appends().len(), 2, "each row is there");
+    let (mut documents, mut vectors) = (0, 0);
+    for op in appended(&pair.cursor.replica).await {
+        match op {
+            Op::AddDocuments(add) => {
+                assert_eq!(add.first_id, documents as u64);
+                assert_eq!(add.documents[0].text, document(documents).text);
+                documents += add.documents.len();
+            }
+            Op::AddVectors(add) => {
+                assert_eq!(add.first_id, vectors);
+                vectors += (add.batch.unwrap().vectors.len() / crate::pair::DIM) as u64;
+            }
+            other => panic!("unexpected record {other:?}"),
+        }
+    }
+    assert_eq!((documents, vectors), (205, 205));
+}
+
 #[tokio::test]
 async fn keyed_vector_rows_share_a_stream_apart_from_unkeyed_ones() {
     let mut pair = Pair::start("keyed-vectors", true).await;

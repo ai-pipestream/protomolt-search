@@ -58,7 +58,7 @@ pub(super) struct ReplicaWriter {
     /// flushing or acknowledging it. In-memory tips and already_bound do
     /// not prove durability, so retries must cross the flush boundary too.
     requires_flush: bool,
-    /// Admitted append records waiting to share one stream.
+    /// Admitted append records waiting to share streams.
     pub(super) held: Held,
     /// Whether the replica may hold a document of this catch-up that is not
     /// in a segment yet.
@@ -221,7 +221,7 @@ pub async fn sync_once_within(
         source_embedding: source.vector_embedding.clone(),
         brings_vectors: source.num_vectors > 0,
         requires_flush: false,
-        held: Held::Nothing,
+        held: Held::default(),
         unsealed_documents: false,
         turn,
     };

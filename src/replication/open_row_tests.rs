@@ -4,7 +4,10 @@
 use super::live_fixture::{empty_reshard, health, Shard};
 use super::{catch_up_children_once, health_of, sync_once, LiveReshardState, ReplicaCursor};
 use crate::pb::install_snapshot_from_request::Source;
-use crate::pb::{DeleteDocumentsRequest, FlushRequest, InstallSnapshotFromRequest};
+use crate::pb::{
+    CommitReplacementsRequest, DeleteDocumentsRequest, FlushRequest, InstallSnapshotFromRequest,
+    Replacement,
+};
 use crate::replication::cutover::require_every_row;
 
 /// Rows of the shard by their vectors and by their documents.
@@ -141,6 +144,42 @@ pub(super) async fn whole_rows(shard: &Shard) -> (u64, u64, u64) {
     let health = health(shard).await;
     assert_eq!(health.num_vectors, health.document_slots);
     (health.num_vectors, health.live_docs, health.deleted_docs)
+}
+
+/// A round holds rows back to send many at once. A delete or a replacement in the same
+/// round is of one of them, so they go first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_that_a_round_holds_go_before_a_delete_or_a_replacement() {
+    for (name, replaces) in [("held-delete", false), ("held-replacement", true)] {
+        let mut primary = Shard::start(&format!("{name}-primary")).await;
+        let replica = Shard::start(&format!("{name}-replica")).await;
+        for row in 0..3 {
+            add_row(&mut primary, row).await;
+        }
+        if replaces {
+            let request = CommitReplacementsRequest {
+                replacements: vec![Replacement {
+                    old_doc_id: 1,
+                    new_doc_id: 2,
+                }],
+                expected_wal_generation: None,
+            };
+            primary.client.commit_replacements(request).await.unwrap();
+        } else {
+            delete(&mut primary, 1).await;
+        }
+        add_row(&mut primary, 3).await;
+        let cursor = ReplicaCursor {
+            primary: primary.addr.clone(),
+            replica: replica.addr.clone(),
+            wal_generation: 0,
+            clock: 0,
+            log_id: String::new(),
+            log_earlier: Vec::new(),
+        };
+        sync_once(&cursor).await.expect(name);
+        assert_eq!(whole_rows(&replica).await, (4, 3, 1), "{name}");
+    }
 }
 
 /// The snapshot says how many rows it lacks. The log brings them to a copy
