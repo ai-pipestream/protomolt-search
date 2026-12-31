@@ -253,10 +253,10 @@ async fn a_vector_boost_scores_no_row_of_a_compacted_shard() {
 
 /// The scan of an exhaustive FP32 query runs on the shards, and keeps the
 /// rows a shard sent before it was lost. Nobody can say any more whether the
-/// backend knows those rows, so a vector boost for them is refused, as it is
-/// over the shards' own vectors.
+/// backend knows those rows, so none of them is in the answer that a vector boost
+/// scores, as over the shards' own vectors.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_vector_boost_is_refused_for_rows_kept_from_a_lost_shard() {
+async fn a_vector_boost_drops_the_rows_kept_from_a_lost_shard() {
     let fleet = FaultyFleet::start_with_identities(true).await;
     let clustered = fleet.over(clustered_backend().await).await;
     let request = |boosts| QueryRequest {
@@ -278,10 +278,17 @@ async fn a_vector_boost_is_refused_for_rows_kept_from_a_lost_shard() {
         assert_eq!(kept.status, QueryStatus::Warn as i32);
         assert_eq!(kept.issues[0].rows_retained, SHARD_DOCS as u64);
         let boosted = query(&coordinator, request(vec![boost.clone()])).await;
-        let refused = boosted.unwrap_err();
-        assert_eq!(refused.code(), tonic::Code::Unavailable, "{refused}");
-        let named = "dense boost needs row ";
-        assert!(refused.message().starts_with(named), "{refused}");
+        let boosted = boosted.unwrap();
+        assert_eq!(boosted.status, QueryStatus::Warn as i32);
+        assert_eq!(boosted.coverage, coverage(2, 1, 1));
+        let [lost] = &boosted.issues[..] else {
+            panic!("one lost shard: {:?}", boosted.issues);
+        };
+        let told = (lost.shard, lost.rows_retained, &lost.detail);
+        assert_eq!(told, (Some(1), 0, &kept.issues[0].detail));
+        assert_eq!(boosted.hits.len(), SHARD_DOCS);
+        let mut hits = boosted.hits.iter();
+        assert!(hits.all(|hit| hit.doc_id < SHARD_DOCS as u64 && hit.signals.len() == 2));
     }
     fleet.faults.heal();
 }

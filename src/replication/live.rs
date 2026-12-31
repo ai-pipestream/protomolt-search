@@ -269,7 +269,7 @@ impl LiveTail {
                     child.send_waiting().await?;
                 }
             }
-            None => {}
+            Some(wal_record::Op::WriteCall(_)) | None => {}
         }
         self.record(record.clock);
         Ok(())

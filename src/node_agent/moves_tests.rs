@@ -59,19 +59,33 @@ impl Move {
 
     /// `a` is not to be emptied yet, and the shard is to have so many copies.
     pub(super) async fn to_come(tag: &str, writes: Writes, copies: usize) -> Arc<Self> {
-        let it = Self::before_c(tag, writes, copies).await;
+        let it = Self::before_c(tag, writes, copies, None).await;
         it.c.register().await.unwrap();
         it
     }
 
     /// Two copies are wanted, and there is only the node `a`.
     pub(super) async fn alone(tag: &str) -> Arc<Self> {
-        let it = Self::before_c(tag, Writes::AsRouted, 2).await;
+        let it = Self::before_c(tag, Writes::AsRouted, 2, None).await;
         it.c.set_before_complete(None);
         it
     }
 
-    async fn before_c(tag: &str, writes: Writes, copies: usize) -> Arc<Self> {
+    /// As [`Self::begun`], and the worker of each node looks so often.
+    pub(super) async fn with_ticks_of(tag: &str, reconcile_ms: u64) -> Arc<Self> {
+        let ticks = Some(reconcile_ms);
+        let it = Self::before_c(tag, Writes::ToTheOldNode, 1, ticks).await;
+        it.c.register().await.unwrap();
+        it.empty_a().await;
+        it
+    }
+
+    async fn before_c(
+        tag: &str,
+        writes: Writes,
+        copies: usize,
+        reconcile_ms: Option<u64>,
+    ) -> Arc<Self> {
         let dir = directory(tag);
         let plane = DurableControlPlane::in_memory(ControlPolicy {
             replication_factor: copies,
@@ -85,7 +99,9 @@ impl Move {
         let plane = channel_to(ClusterControlService::new(plane).into_server(1 << 20));
         let [a, c] = ["a", "c"].map(|node_id| {
             let agent = agent_with(&dir.join(node_id), node_id, "http://plane", Vec::new());
-            over(plane.clone(), agent.inner.config.clone())
+            let mut config = agent.inner.config.clone();
+            config.reconcile_ms = reconcile_ms.unwrap_or(config.reconcile_ms);
+            over(plane.clone(), config)
         });
         let placed = PlacedShard {
             shard_id: "s0".into(),

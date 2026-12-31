@@ -26,7 +26,9 @@ fn append_document(node: &NodeServiceImpl, text: &str) -> RowRef {
     let mut guard = write_shard(&node.state);
     node.apply_document_locked(&mut guard, document, &mut 0, &mut 0)
         .unwrap();
-    node.first_of_the_last(&guard, 1).unwrap().unwrap()
+    node.first_of_the_call(&guard, crate::wal::CallRows::default(), 1)
+        .unwrap()
+        .unwrap()
 }
 
 /// The first vector of a stream that names `row`: the id it got.

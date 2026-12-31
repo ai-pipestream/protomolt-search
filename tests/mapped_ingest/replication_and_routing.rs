@@ -144,7 +144,7 @@ async fn clocked_wal_catches_a_replica_up_idempotently_and_preserves_the_binding
 }
 
 pub(crate) const SPLIT: u64 = u64::MAX / 2;
-const FIRST_IDS: [u64; 2] = [0, 1_000];
+pub(crate) const FIRST_IDS: [u64; 2] = [0, 1_000];
 
 /// Two shards that halve the hash space, behind a served coordinator at
 /// topology generation 10.

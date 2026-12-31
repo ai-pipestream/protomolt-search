@@ -81,9 +81,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     let out_dir = PathBuf::from(out_dir);
-    match reshard::raise_open_files_limit() {
-        Some(limit) => eprintln!("reshard: open-files limit {limit}"),
-        None => eprintln!("reshard: open-files limit left as is"),
+    match pipestream_search::open_files::raise_limit() {
+        Ok(limit) => eprintln!("reshard: open-files limit {}", limit.to),
+        Err(error) => eprintln!("reshard: open-files limit left as is: {error}"),
     }
     let analysis_addr = arg("analysis-addr", "http://127.0.0.1:50051");
     let vectors_only = std::env::args().any(|a| a == "--vectors-only");

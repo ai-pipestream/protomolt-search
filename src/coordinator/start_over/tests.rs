@@ -8,24 +8,24 @@ use crate::pb::{Bm25SearchResponse, QueryCoverage, QueryIssue, QueryIssueReason,
 use crate::query_status::{both_failed, lacks_a_child_status};
 
 /// What one run of the search does: loses shards, or fails.
-type Run = fn(&CoordinatorServiceImpl) -> Result<(), Status>;
+pub(super) type Run = fn(&CoordinatorServiceImpl) -> Result<(), Status>;
 
 /// Three shards, the first two with a replica.
-fn fleet() -> CoordinatorServiceImpl {
+pub(super) fn fleet() -> CoordinatorServiceImpl {
     let at = |names: &[&str]| -> Vec<String> { names.iter().map(|it| it.to_string()).collect() };
     let replicas = at(&["http://a2", "http://b2"]).into_iter().map(Some);
     CoordinatorServiceImpl::new(at(&["http://a", "http://b", "http://c"]))
         .with_replicas(replicas.chain([None]).collect())
 }
 
-fn partial() -> RequestAsks {
+pub(super) fn partial() -> RequestAsks {
     RequestAsks {
         allow_partial_results: Some(true),
         ..Default::default()
     }
 }
 
-fn strict() -> RequestAsks {
+pub(super) fn strict() -> RequestAsks {
     RequestAsks {
         allow_partial_results: Some(false),
         ..Default::default()
@@ -34,7 +34,7 @@ fn strict() -> RequestAsks {
 
 /// Serve a search whose runs do as `runs` say, in turn; one past them never ends.
 /// Returns its answer and the request each run was given.
-async fn serve(
+pub(super) async fn serve(
     service: &CoordinatorServiceImpl,
     asks: RequestAsks,
     runs: &[Run],
@@ -102,11 +102,11 @@ fn scan_without_a_child(run: &CoordinatorServiceImpl) -> Result<(), Status> {
     Ok(())
 }
 
-fn whole(_: &CoordinatorServiceImpl) -> Result<(), Status> {
+pub(super) fn whole(_: &CoordinatorServiceImpl) -> Result<(), Status> {
     Ok(())
 }
 
-fn reasons(answer: &Bm25SearchResponse) -> Vec<(Option<u32>, QueryIssueReason)> {
+pub(super) fn reasons(answer: &Bm25SearchResponse) -> Vec<(Option<u32>, QueryIssueReason)> {
     let told = answer.issues.iter();
     told.map(|issue| (issue.shard, issue.reason())).collect()
 }
@@ -365,7 +365,8 @@ async fn a_search_that_no_run_answered_names_the_first_failure_and_the_last() {
     let (answer, runs) = serve(&fleet(), strict(), &[lose_first, lose_second, lose_last]).await;
     let error = answer.unwrap_err();
     assert_eq!((runs.len(), error.code()), (3, Code::Unavailable));
-    let told = "gone; the search started over 2 times on other copies, the last time: gone too";
+    let told =
+        "gone; the search started over 2 times, the last time on the shard's other copy: gone too";
     assert_eq!(error.message(), told);
     let (answer, _) = serve(&fleet(), strict(), &[lose_first, lose_last]).await;
     let told = "gone; the search started over on the shard's other copy: gone too";

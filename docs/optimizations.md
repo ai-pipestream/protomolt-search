@@ -116,8 +116,14 @@ shard range over the same node list; block offsets are computed globally,
 so any partition of the ranges reproduces the same cluster. A writer whose connection
 died gets past its own dead call: its next one says that the earlier is over
 (`WriteCall` in the metadata), and the node ends that one first. Our own clients do so
-by themselves. What had arrived of the earlier call is stored, so a writer that sends
-its rows again has to look at the shard's counts first. A call that was given up can
+by themselves. What had arrived of the earlier call is stored. A writer that sends the
+stream again names the call that it repeats (`WriteCall.first_try`), and the shard goes on
+behind the rows that it has. The log counts them, so a restart and a compaction keep the
+count, and a crash that loses rows loses them in the count too. A shard that can't tell
+refuses the stream and takes nothing of it: one without a log, one whose copy has taken
+over, or one that lost the start of the call in a crash and knows no earlier call of the
+writer. The coordinator sends a part of a routed write again by itself when its connection
+is lost, once. A call that was given up can
 arrive late. The shard refuses it if the writer has begun another one there since; if not,
 it is stored.
 

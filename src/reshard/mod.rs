@@ -332,54 +332,6 @@ pub fn shards_toml(out: &ReshardOutput) -> String {
     s
 }
 
-/// The process's soft open-files limit, from `/proc/self/limits` on
-/// Linux; `None` where that file is absent or unreadable.
-pub fn open_files_soft_limit() -> Option<u64> {
-    let text = std::fs::read_to_string("/proc/self/limits").ok()?;
-    let line = text
-        .lines()
-        .find(|line| line.starts_with("Max open files"))?;
-    let mut fields = line["Max open files".len()..].split_whitespace();
-    let soft = fields.next()?;
-    if soft == "unlimited" {
-        return Some(u64::MAX);
-    }
-    soft.parse().ok()
-}
-
-/// Raise the soft open-files limit to the hard limit, so a spill plan
-/// sized for the machine is not stopped by the shell's default of
-/// 1024. Returns the limit in force afterwards; `None` when the build
-/// cannot set limits (no `net` feature) or the call failed.
-#[cfg(feature = "net")]
-pub fn raise_open_files_limit() -> Option<u64> {
-    // SAFETY: getrlimit/setrlimit read and write a plain struct the
-    // caller owns; no memory is shared past the calls.
-    unsafe {
-        let mut limit = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) != 0 {
-            return None;
-        }
-        if limit.rlim_cur < limit.rlim_max {
-            limit.rlim_cur = limit.rlim_max;
-            if libc::setrlimit(libc::RLIMIT_NOFILE, &limit) != 0 {
-                return None;
-            }
-        }
-        // rlim_t is u64 on the fleet's targets and wider elsewhere.
-        #[allow(clippy::unnecessary_cast)]
-        Some(limit.rlim_cur as u64)
-    }
-}
-
-#[cfg(not(feature = "net"))]
-pub fn raise_open_files_limit() -> Option<u64> {
-    None
-}
-
 #[cfg(all(test, feature = "net"))]
 mod baseline_tail_tests;
 #[cfg(test)]

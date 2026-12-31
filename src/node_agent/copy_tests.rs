@@ -91,7 +91,7 @@ async fn a_copy_begun_from_a_lost_primary_starts_again_from_the_next() {
         // The second time goes on with what is there.
         for _ in 0..2 {
             let node = agent.install_copy(&action, &source, &plan).await.unwrap();
-            let caught_up = agent.catch_up("s0", &source, 3, Duration::ZERO);
+            let caught_up = agent.catch_up("s0", &source, 3, None);
             assert_eq!(caught_up.await.map(|behind| behind.clocks), Ok(0));
             copied.push(documents_of(&node).await);
         }

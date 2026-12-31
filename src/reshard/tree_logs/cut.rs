@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use super::super::cuts::{partition_key_of, plan_cuts, ChildCutPlan};
-use super::super::open_files_soft_limit;
 use super::super::reconstruct::reconstruct_document;
 use super::super::replay::{read_gen_manifest, replay_buckets_through, Replay};
 use super::super::tree_split::SpillCut;
@@ -183,7 +182,7 @@ pub(super) fn check_open_files(
     let needed = spill_files.saturating_add(source_files).saturating_add(64);
     let limit = match plan.options.open_files_limit {
         Some(limit) => Some(limit),
-        None => open_files_soft_limit(),
+        None => crate::open_files::soft_limit(),
     };
     let Some(limit) = limit else {
         return Ok(());

@@ -166,36 +166,28 @@ async fn a_copy_of_the_new_primary_follows_it_past_the_dropped_documents() {
     assert_eq!(next.slot_of_vector(5).await, Some(4));
 }
 
-/// Nobody brings vectors to a shard for text alone. Its documents are whole without them.
+/// Nobody brings vectors to a shard for text alone. Its documents are whole without them,
+/// also when it could take vectors and has sealed the documents, which counts them among
+/// its vector slots.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn documents_that_have_no_vectors_on_the_primary_stay() {
-    let mut primary = Shard::without_vectors("text-alone-primary").await;
-    let mut copy = Shard::without_vectors("text-alone-copy").await;
+    let primary = Shard::without_vectors("text-alone-primary").await;
+    let copy = Shard::without_vectors("text-alone-copy").await;
+    text_alone_stays(primary, copy, 0).await;
+    let primary = Shard::start("sealed-text-primary").await;
+    text_alone_stays(primary, Shard::start("sealed-text-copy").await, 3).await;
+}
+
+async fn text_alone_stays(mut primary: Shard, mut copy: Shard, sealed_slots: u64) {
     add_documents(&mut primary, 0..3).await;
+    primary.client.flush(FlushRequest {}).await.unwrap();
+    assert_eq!(health(&primary).await.num_vectors, sealed_slots);
     let cursor = from_the_start(&primary, &copy);
     round_without("/Flush", &cursor, &copy.node).await;
     takes_over(&copy, (0, 3, 0)).await;
     copy.add_document(3, "text of row 3".into()).await;
     let held = health(&copy).await;
     assert_eq!((held.live_docs, held.document_slots), (4, 4));
-}
-
-/// The first round of a shard is cut off, so the copy has no vector that would say that
-/// documents get them here. The round says it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_first_round_says_that_vectors_follow() {
-    let mut primary = Shard::start("first-round-primary").await;
-    let mut copy = Shard::start("first-round-copy").await;
-    add_documents(&mut primary, 0..3).await;
-    add_vectors(&mut primary, 0..3).await;
-    cut_off_round(&from_the_start(&primary, &copy), &copy.node).await;
-    takes_over(&copy, (0, 3, 0)).await;
-    let held = health(&copy).await;
-    assert_eq!((held.live_docs, held.deleted_docs), (0, 3));
-    is_told_to_send_the_document(&primary, &mut copy, 0).await;
-    add_row(&mut copy, 1).await;
-    assert_eq!(whole_rows(&copy).await, (4, 1, 3));
-    assert_eq!(copy.slot_of_vector(1).await, Some(3));
 }
 
 /// A copy from a snapshot, and a shard that is restored from one, taken while the vectors

@@ -221,6 +221,7 @@ fn invalid_vector_bindings_leave_no_record() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+mod calls;
 mod clocked;
 mod frames;
 mod identity;

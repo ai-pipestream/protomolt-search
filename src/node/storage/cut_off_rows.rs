@@ -12,12 +12,14 @@ use crate::node::*;
 
 impl ShardState {
     /// The slots of the documents whose vectors a round did not bring any more. None on
-    /// a shard whose documents have no vectors on the primary either.
+    /// a copy without vectors: nothing there says that its documents have any on the
+    /// primary.
     fn cut_off_rows(&self) -> Range<u64> {
-        let have_vectors = self.waiting.vectors_follow || !self.holds_no_vectors();
         let documents = self.bm25.as_ref().map_or(0, Bm25Shard::next_doc_id);
         match self.waits_from() {
-            Some(first) if have_vectors && check_sealed_rows_have_vectors(self).is_ok() => {
+            Some(first)
+                if !self.holds_no_vectors() && check_sealed_rows_have_vectors(self).is_ok() =>
+            {
                 first..u64::from(documents)
             }
             _ => 0..0,
@@ -26,11 +28,6 @@ impl ShardState {
 }
 
 impl NodeServiceImpl {
-    /// The rest of the round that is being replayed has vectors for its documents.
-    pub(in crate::node) fn note_vectors_follow(&self) {
-        write_shard(&self.state).waiting.vectors_follow = true;
-    }
-
     /// Delete the rows that a cut-off round left without vectors, so the shard ends with
     /// its last whole row. Nobody writes to it yet: it was a copy until now.
     pub(in crate::node) fn end_with_a_whole_row(
@@ -44,10 +41,7 @@ impl NodeServiceImpl {
         let offset = self.config.slot_offset;
         let ids: Vec<u64> = rows.map(|slot| offset + slot).collect();
         let deleted = self.delete_documents_locked(guard, &ids, None)?.deleted;
-        // Before the first vector of a shard they get their stand-ins once one comes.
-        if !guard.holds_no_vectors() {
-            self.close_deleted_rows(guard, u64::MAX, None)?;
-        }
+        self.close_deleted_rows(guard, u64::MAX, None)?;
         if let ([first, ..], [.., last]) = (&ids[..], &ids[..]) {
             eprintln!(
                 "shard at {offset}: this copy is the primary now, and the one before was lost \

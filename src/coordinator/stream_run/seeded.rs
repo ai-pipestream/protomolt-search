@@ -58,6 +58,16 @@ pub(super) struct KnownCopies {
     pub(super) replica_failed: Vec<(usize, Status)>,
 }
 
+impl KnownCopies {
+    /// What the request of `coordinator` found out before its first run.
+    pub(super) fn of(coordinator: &CoordinatorServiceImpl) -> Self {
+        Self {
+            on_replica: coordinator.replicas_first(),
+            ..Default::default()
+        }
+    }
+}
+
 /// What joining a seed to a collected run came to.
 pub(super) enum Joined {
     /// The rows prove the cap: what else the seed gives the answer.
