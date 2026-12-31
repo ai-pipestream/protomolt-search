@@ -80,6 +80,7 @@ async fn fast_peer_stays_under_backpressure_until_the_whole_read_set_is_admitted
         payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
             hits: vec![7; 12],
             identities: Vec::new(),
+            ..Default::default()
         })),
     };
     tx.send(Ok(batch.clone())).await.unwrap();
@@ -168,6 +169,7 @@ async fn no_floor_candidate_or_completion_can_substitute_for_read_ready() {
             payload: Some(stream_search_response::Payload::Batch(StreamSearchBatch {
                 hits: vec![0; 12],
                 identities: Vec::new(),
+                ..Default::default()
             })),
         },
         StreamSearchResponse {

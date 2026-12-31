@@ -19,14 +19,16 @@ file is a binary `DenseExecutionPolicyDocument` protobuf (`search.proto`),
 fingerprinted by SHA-256 of its bytes and persisted atomically via
 `OpenOptions::create_new` on a unique `.tmp.<pid>.<seq>` file, `sync_all`,
 `rename`, and a mandatory parent-directory `sync_all`. `format_version` is
-`3` and requires the full field set (coordinators, relays, nodes, and policy
+`4` and requires the full field set (coordinators, relays, nodes, and policy
 artifacts upgrade together). Loading
 is strict and fails startup by name. A configured path with no file there
 fails startup too: a coordinator told to serve a policy never starts without
 one.
 
-- `format_version` must be `3`. Earlier versions are refused at load: the
-  version-1 TOML schema, and version 2, which predates the speed rule below.
+- `format_version` must be `4`. Earlier versions are refused at load: the
+  version-1 TOML schema, version 2, which predates the speed rule below, and
+  version 3, whose graph walks kept no spare candidates (`docs/hnsw.md`, "The
+  beam"), so its times and recall are not those of a walk today.
   Rebuild such a file as **First policy** describes.
 - The file is exactly the bytes this version writes for the document. A file
   carrying any other field (a control an earlier build put on a point, say)
@@ -146,10 +148,12 @@ whose merged `k`-th best becomes every shard's deterministic floor, so a
 shard whose rows cannot reach the answer stops early without reading a live
 floor (`docs/hnsw.md`, "Shared floor pruning"). That answer is the same on
 every run only while every shard answers; a shard lost during the seed pass
-is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. The cap costs a little
-recall (7,992 of the 8,000 true top rows against 7,999 without it on the
-four-shard test fleet at `k = 200`; `docs/hnsw.md`). No point sets it; a request
-asks for it alongside `floor_prune = true`.
+is reported as a WARN under `QUERY_STAGE_DENSE_SEED`. The seed's depth decides
+how many of the best rows are found, and the same depth finds fewer the more
+rows a shard holds (`docs/hnsw.md` has the numbers by shard size);
+`seed_depth_percent` sets it. `BOUNDED_SHARED` adds a bounded walk past each
+deterministic end and returns what it finds tagged `opportunistic`. No point
+sets any of these; a request asks for them alongside `floor_prune = true`.
 
 `clustered-turbovec` exposes no approximate policy techniques (`walks = false`,
 `staged = false`); `AUTO` there serves single-leaf `FP32` exhaustively from
@@ -183,7 +187,8 @@ has; that request runs unary and returns what a unary coordinator returns:
 |---|---|---|
 | `BALANCED` (or a raw `staged_selection`) served by staged top-k | `UNARY` | `STAGED_SELECTION` |
 | `AUTO` qualified by a `UNARY` point when no `STREAMING` point qualifies | `UNARY` | `UNARY_POLICY_POINT` |
-| an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`, the default) | `UNARY` | `HNSW_WALK` |
+| a raw `Search` that names `shard_beam_multiple` (a fixed reply per shard) | `UNARY` | `SHARD_BEAM` |
+| an HNSW walk, unless only a `STREAMING` point qualified it, on a coordinator that streams no walks (`--stream-hnsw=false`) | `UNARY` | `HNSW_WALK` |
 | any, on a coordinator started with `--stream-search=false` | `UNARY` | `STREAMING_DISABLED` |
 | the dense leg of a `CASCADE` composite, or of an `RRF` or `SCORE_BLEND` that needs both legs in one call per shard | `UNARY` | `COMPOSITE_LEG` |
 | anything else | `STREAMING` | `UNSPECIFIED` |
@@ -204,8 +209,11 @@ request: those measured for it, then those measured for another `k`, filter or
 precision.
 `DenseExecutionOutcome.shape` names the transport that ran.
 
-A walk gets one answer per shard by default because streaming made it slower:
-1.7 to 3.2 times as long for the same rows (#251). `--stream-hnsw` streams it.
+A walk streams by default: its shards widen their unsettled walks together
+under a bar the coordinator shares, which finds the hard queries' rows for a
+few percent more work, and from `k = 100` on it answers faster than one reply
+per shard (`docs/hnsw.md`, Widening together). `--stream-hnsw=false` asks each
+shard for one answer instead.
 `optimize()` measures the transport the fleet's searches run over. `QueryStream`
 always streams, because its progress comes from the stream.
 

@@ -18,10 +18,10 @@ pub const STREAM_SEARCH_BY_DEFAULT: bool = true;
 pub const BM25_STREAM_BY_DEFAULT: bool = true;
 
 /// Whether a streaming coordinator streams HNSW walks too (`--stream-hnsw`).
-/// Off: on the same rows a streamed walk took 1.7 to 3.2 times as long as one
-/// answer per shard. The builder, the server and the embedded engine start
-/// from it.
-pub const STREAM_HNSW_BY_DEFAULT: bool = false;
+/// On: the shards send rows as their walks find them, and widen their
+/// unsettled walks together. The builder, the server and the embedded
+/// engine start from it.
+pub const STREAM_HNSW_BY_DEFAULT: bool = true;
 
 /// The transport a dense selection runs over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,16 +68,20 @@ fn plan_walks(plan: &ResolvedDensePlan) -> bool {
 impl CoordinatorServiceImpl {
     /// The transport of a plain vector `Search`, whose raw controls name its
     /// technique: it streams on a streaming coordinator unless it asks for
-    /// staged selection, or walks a graph (`walks`) where walks do not stream.
+    /// staged selection or a fixed beam per shard (`shard_beam`), or walks a
+    /// graph (`walks`) where walks do not stream.
     pub(crate) fn raw_search_transport(
         &self,
         staged_selection: bool,
+        shard_beam: bool,
         walks: bool,
     ) -> DenseTransport {
         if !self.stream_search {
             DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
         } else if staged_selection {
             DenseTransport::Unary(DenseUnaryReason::StagedSelection)
+        } else if shard_beam {
+            DenseTransport::Unary(DenseUnaryReason::ShardBeam)
         } else if walks && !self.stream_hnsw {
             DenseTransport::Unary(DenseUnaryReason::HnswWalk)
         } else {
@@ -233,29 +237,35 @@ mod tests {
         let streaming = CoordinatorServiceImpl::new(Vec::new()).with_stream_hnsw(true);
         let unary = streaming.clone().with_stream_search(false);
         assert_eq!(
-            streaming.raw_search_transport(false, false),
+            streaming.raw_search_transport(false, false, false),
             DenseTransport::Streaming
         );
         assert_eq!(
-            streaming.raw_search_transport(true, false),
+            streaming.raw_search_transport(true, false, false),
             DenseTransport::Unary(DenseUnaryReason::StagedSelection)
         );
         assert_eq!(
-            streaming.raw_search_transport(false, true),
+            streaming.raw_search_transport(false, false, true),
             DenseTransport::Streaming
         );
+        for walks in [false, true] {
+            assert_eq!(
+                streaming.raw_search_transport(false, true, walks),
+                DenseTransport::Unary(DenseUnaryReason::ShardBeam)
+            );
+        }
         let unary_walks = streaming.with_stream_hnsw(false);
         assert_eq!(
-            unary_walks.raw_search_transport(false, true),
+            unary_walks.raw_search_transport(false, false, true),
             DenseTransport::Unary(DenseUnaryReason::HnswWalk)
         );
         assert_eq!(
-            unary_walks.raw_search_transport(false, false),
+            unary_walks.raw_search_transport(false, false, false),
             DenseTransport::Streaming
         );
         for staged in [false, true] {
             assert_eq!(
-                unary.raw_search_transport(staged, staged),
+                unary.raw_search_transport(staged, staged, staged),
                 DenseTransport::Unary(DenseUnaryReason::StreamingDisabled)
             );
         }

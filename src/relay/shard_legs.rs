@@ -14,7 +14,7 @@ use crate::stats_identity::StatsClaim;
 use super::fanout::Opened;
 use super::first_reads::{ask_wanted_children, tell_parent, Terms};
 use super::merge_util::KnownFlags;
-use super::rows_versions::RowsVersions;
+use super::rows_versions::DataVersions;
 use super::shard_scan::{add_scan_stats, check_child_part_stats, clear_part_counts};
 use super::{grpc_timeout, RelayService};
 
@@ -218,7 +218,7 @@ fn merge_leg_shares(
     let mut binding = None;
     let runs_vector = req.k > 0 && !req.vector.is_empty();
     let mut missing_parts = false;
-    let mut versions = RowsVersions::default();
+    let mut versions = DataVersions::default();
     merged.left_out_heeded =
         !req.left_out.is_empty() && shares.iter().all(|(_, share)| share.left_out_heeded);
     for (shard, share) in shares {

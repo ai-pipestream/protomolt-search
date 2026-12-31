@@ -16,6 +16,8 @@ pub(crate) struct StreamOpen<'a> {
     /// the shards send.
     keep_rows: Option<u32>,
     keep_parents: Option<u32>,
+    /// What the shards are offered when the caller tells paused ones a bar.
+    widen_together: Option<crate::pb::StreamWidenOffer>,
     collapse_parents: bool,
     filters: &'a RequestFilters,
     identity_limits: Option<crate::pb::StreamIdentityLimits>,
@@ -48,6 +50,7 @@ impl<'a> StreamOpen<'a> {
             candidate_depth,
             keep_rows: None,
             keep_parents: None,
+            widen_together: None,
             collapse_parents,
             filters,
             identity_limits,
@@ -69,6 +72,16 @@ impl<'a> StreamOpen<'a> {
     pub(crate) fn keeping(mut self, rows: Option<u32>, parents: Option<u32>) -> Self {
         self.keep_rows = rows;
         self.keep_parents = parents;
+        self
+    }
+
+    /// Offer every shard to pause a walk that has not settled until the
+    /// caller tells it a bar (`together.rs`).
+    pub(crate) fn with_widen_together(
+        mut self,
+        offer: Option<crate::pb::StreamWidenOffer>,
+    ) -> Self {
+        self.widen_together = offer;
         self
     }
 
@@ -111,6 +124,7 @@ impl<'a> StreamOpen<'a> {
                 candidate_depth: self.candidate_depth,
                 keep_rows: self.keep_rows,
                 keep_parents: self.keep_parents,
+                widen_together: self.widen_together,
                 enumerate_max_rows: filters.enumerate_max_rows,
                 filter_strategy: filters.filter_strategy,
                 enumerate_all: filters.enumerate_all,
@@ -125,9 +139,13 @@ impl<'a> StreamOpen<'a> {
                 floor_prune: filters.floor_prune,
                 floor_k: filters.floor_k.or(self.candidate_depth),
                 floor_share_ppm: asked.floor_share_ppm,
+                rows_since: asked.rows_since,
                 floor_greediness_ppm: filters.floor_greediness_ppm,
                 floor_clamp_min: filters.floor_clamp_min,
+                share_first_lambda: filters.share_first_lambda,
+                share_first_spare: filters.share_first_spare,
                 prune_floor: filters.prune_floor,
+                max_opportunistic_hops: filters.max_opportunistic_hops,
                 include_rerank_candidate: filters.include_rerank_candidate,
                 inline_identities: self.inline_identities,
                 allow_partial_results: terms.allows_partial(),
@@ -146,6 +164,7 @@ struct ShardAsk {
     every_child: bool,
     filter: Option<crate::pb::FilterExpr>,
     floor_share_ppm: Option<u32>,
+    rows_since: Vec<u8>,
 }
 
 /// The vector field every shard's Start names, and the model the query
@@ -288,6 +307,7 @@ impl CoordinatorServiceImpl {
                     every_child: self.asks_every_shard,
                     filter: Self::shard_filter_tree(query.filters, open.mask, shard),
                     floor_share_ppm: open.floor_shares.get(shard).copied().flatten(),
+                    rows_since: query.filters.rows_since_of(shard),
                 },
                 open.terms,
             ))

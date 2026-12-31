@@ -32,6 +32,7 @@ impl HnswIndex {
                 config.seed,
                 kernel,
             )),
+            largest_norm: Default::default(),
         })
     }
 
@@ -44,6 +45,7 @@ impl HnswIndex {
             config,
             kernel,
             backing: Backing::Heap(store),
+            largest_norm: Default::default(),
         })
     }
 
@@ -57,6 +59,7 @@ impl HnswIndex {
             config: mapped.header().config,
             kernel,
             backing: Backing::Mapped(mapped),
+            largest_norm: Default::default(),
         })
     }
 

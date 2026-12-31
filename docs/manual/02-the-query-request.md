@@ -131,6 +131,24 @@ cancellation produces `QUERY_STATUS_FAILED` with a gRPC code and message and
 no response, so a short result is not mistaken for a finished one. Clients
 must not infer completeness from end-of-stream.
 
+## Floor pruning of graph searches
+
+A vector `Search` can let its graph walks stop at a score floor. Nothing
+prunes unless the request asks. A request that asks without naming
+`floor_prune_mode` gets the seeded cap where it can run, and the answer says
+what ran (`floor_prune_mode`) and why (`floor_prune_mode_choice`):
+
+| Asked | Runs | Choice |
+|---|---|---|
+| nothing, or `floor_prune = false` | no pruning | `UNSPECIFIED` |
+| `floor_prune = true`, or `floor_greediness_ppm` / `floor_clamp_min` alone | `SEEDED_CAP` | `DEFAULT` |
+| the same with `collapse_parents` | `LOCAL_ONLY` | `LOCAL_FOR_COLLAPSE` |
+| the same on an exact fp32 scan | `LOCAL_ONLY` | `LOCAL_FOR_EXACT_SCAN` |
+| a named `floor_prune_mode` | that mode, or a refusal where it cannot run | `NAMED` |
+| `HybridSearch` with `floor_prune = true` | `LOCAL_ONLY` on the dense leg | not reported |
+
+Reference: docs/hnsw.md, "Shared floor pruning".
+
 ## Status, coverage and issues
 
 Every response states a `status`. `QUERY_STATUS_WARN` means the rows are valid

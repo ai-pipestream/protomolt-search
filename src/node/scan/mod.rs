@@ -32,10 +32,14 @@ pub(in crate::node) fn proto_scan_stats(stats: ScanStats) -> ShardScanStats {
         parts_enumerated: stats.parts.enumerated,
         parts_scanned: stats.parts.scanned,
         parts_staged: stats.parts.staged,
+        widest_beam: stats.parts.widest_beam,
+        beam_doublings: stats.parts.beam_doublings,
+        entry_restarts: stats.parts.entry_restarts,
         fp32_rows_scored: stats.fp32_rows_scored,
         fp32_logical_bytes: stats.fp32_logical_bytes,
         fp32_pages_touched: stats.fp32_pages_touched,
         fp32_tasks: stats.fp32_tasks,
+        graph_rows_scored: stats.graph_rows_scored,
         without_vectors: stats.without_vectors,
     }
 }
@@ -161,13 +165,15 @@ pub fn scan_batch_counters() -> (u64, u64) {
 /// coordinator refuse a filter column no shard resolves.
 pub(in crate::node) struct ScanOutcome {
     pub(in crate::node) hits: Vec<ChunkHit>,
+    /// The rows found past the walks' deterministic end, best first.
+    pub(in crate::node) opportunistic: Vec<ChunkHit>,
     pub(in crate::node) identities: crate::source_archive::IdentitySnapshot,
     pub(in crate::node) rerank_candidates: HashMap<u32, crate::pb::RerankCandidatePayload>,
     pub(in crate::node) stats: ScanStats,
     pub(in crate::node) geo_columns_known: Vec<bool>,
     pub(in crate::node) filter_columns_known: Vec<bool>,
-    /// The scan's own guard's `ShardState::rows_version`.
-    pub(in crate::node) rows_version: Vec<u8>,
+    /// The scan's own guard's `ShardState::rows_read`.
+    pub(in crate::node) rows: crate::node::RowsSeen,
 }
 
 /// One shard scan queued for a batched kernel pass.
@@ -205,6 +211,13 @@ pub(in crate::node) struct ScanJob {
     pub(in crate::node) floor_clamp_min: Option<u32>,
     /// The deterministic floor a walk may prune against (`StartShardSearch`).
     pub(in crate::node) prune_floor: Option<f32>,
+    /// The version whose rows the answer accounts for (`StartShardSearch`).
+    pub(in crate::node) rows_since: Vec<u8>,
+    /// How far each walk may go on past its deterministic end
+    /// (`StartShardSearch`).
+    pub(in crate::node) max_opportunistic_hops: Option<u32>,
+    /// The graph beam asked for in place of `k` (`StartShardSearch.shard_beam`).
+    pub(in crate::node) shard_beam: Option<u32>,
     /// Polled between chunks for the best coordinator-pushed floor
     /// (returns `None` when floor sharing is off or no floor arrived).
     pub(in crate::node) external: Box<dyn FnMut() -> Option<f32> + Send>,
@@ -369,10 +382,23 @@ impl NodeServiceImpl {
             start.floor_greediness_ppm,
             start.floor_clamp_min,
         )?;
+        if start.shard_beam == Some(0) {
+            return Err(Status::invalid_argument("shard_beam must be at least 1"));
+        }
+        let prunes = crate::vector::FloorPruneSpec::asked(
+            start.floor_prune,
+            start.floor_greediness_ppm,
+            start.floor_clamp_min,
+        );
         check_prune_floor(
             start.prune_floor,
-            start.floor_prune,
+            prunes,
             (start.collapse_parents, start.exact_fp32_scan),
+        )?;
+        check_opportunistic_hops(
+            start.max_opportunistic_hops,
+            prunes,
+            start.collapse_parents || start.exact_fp32_scan || start.include_rerank_candidate,
         )?;
         Ok(())
     }
