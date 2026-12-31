@@ -72,9 +72,7 @@ pub(in crate::control_plane) fn is_left_behind(
     primary: &StoredReplica,
 ) -> bool {
     let positions = (primary.log_position.as_ref()).zip(copy.log_position.as_ref());
-    copy.node_id != primary.node_id
-        && (positions.is_some_and(|(of, at)| of.has_left_behind(at))
-            || stands_past_the_end(copy, primary))
+    positions.is_some_and(|(of, at)| of.has_left_behind(at)) || stands_past_the_end(copy, primary)
 }
 
 /// Whether `copy` gets the rows that `primary` takes. One that does not lacks them until
@@ -108,9 +106,8 @@ impl DurableControlPlane {
         target: &str,
     ) -> &'static str {
         let there = state.replicas.get(&replica_key(&primary.shard_id, target));
-        let lost_its_log = there.is_some_and(|it| {
-            it.ready && !it.is_of_an_earlier_primary && is_left_behind(it, primary)
-        });
+        let lost_its_log =
+            there.is_some_and(|it| !it.is_of_an_earlier_primary && is_left_behind(it, primary));
         match primary_state {
             StoredNodeState::Draining => "graceful drain",
             StoredNodeState::Expired => "replace expired primary",

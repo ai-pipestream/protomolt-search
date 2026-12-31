@@ -788,8 +788,11 @@ gives the copy that the shard lacks to another node, and names it in
 `refused_actions` with the command that frees its node. Once the primary's log
 covers the copy again, as when the right backup goes in after a wrong one, the plane
 plans its image, and the node takes it by the same comparison. A copy that is only not
-ready, such as one still catching up, does not say so and is waited for. Since a
-kept copy is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
+ready, such as one still catching up, does not say so and is waited for. The node has to
+turn an image down only when the plane could not see it coming, as when the primary's
+report names no place in a log. Otherwise the plane spares the copy by the same
+comparison: it stays ready, no search goes to it, and an operator can force it to lead.
+Since a copy that turned an image down is not ready, `ForcePromoteReplica`, which takes only a ready copy, cannot
 make it the primary: if the primary is then lost for good, its rows can be kept only
 by bringing that primary back (a planned change lets an operator force such a copy
 and names what may be missing). A known limit: a takeover takes in the log that the new primary read, not the

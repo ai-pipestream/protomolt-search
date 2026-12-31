@@ -169,9 +169,6 @@ impl DurableControlPlane {
         let replica = request
             .replica
             .ok_or_else(|| Status::invalid_argument("shard report is missing replica state"))?;
-        if replica.shard_id.trim().is_empty() {
-            return Err(Status::invalid_argument("shard report needs shard_id"));
-        }
         let role = Self::checked_report(&replica)?;
         let mut state = self.lock_state()?;
         let revision = state
@@ -208,9 +205,7 @@ impl DurableControlPlane {
         let is_of_an_earlier_primary = held.is_some_and(|it| it.is_of_an_earlier_primary);
         let log_position = Self::position_of(&state, &replica, &request.node_id);
         let primary_reports = held.map_or(0, |it| it.primary_reports_at(log_position.as_ref()));
-        if role == StoredRole::Primary {
-            Self::primary_has_reported(&mut state, &replica.shard_id, &request.node_id);
-        }
+        Self::count_report(&mut state, &replica.shard_id, &request.node_id, role);
         state.replicas.insert(
             key,
             StoredReplica {
@@ -295,8 +290,12 @@ impl DurableControlPlane {
         Some(position)
     }
 
-    /// Count the report of the primary on `node_id` for each other copy of the shard.
-    fn primary_has_reported(state: &mut StoredState, shard_id: &str, node_id: &str) {
+    /// Count a report for each other copy of the shard, when the copy on `node_id` that it
+    /// is about has the `role` of the primary.
+    fn count_report(state: &mut StoredState, shard_id: &str, node_id: &str, role: StoredRole) {
+        if role != StoredRole::Primary {
+            return;
+        }
         let copies = state.replicas.values_mut();
         for copy in copies.filter(|it| it.shard_id == shard_id && it.node_id != node_id) {
             copy.primary_reports = (copy.primary_reports + 1).min(PRIMARY_HAS_SPOKEN);
@@ -332,11 +331,14 @@ impl DurableControlPlane {
         )))
     }
 
-    /// The role a report states, after the checks that need no plane state: a
+    /// The role a report states, after the checks that need no plane state: a shard, a
     /// known role, an ordered hash range, tombstones within the rows, a slot
     /// range that holds the rows, no copy that is both ready and closed, and a
     /// log position that names its log.
     fn checked_report(replica: &ShardReplicaState) -> Result<StoredRole, Status> {
+        if replica.shard_id.trim().is_empty() {
+            return Err(Status::invalid_argument("shard report needs shard_id"));
+        }
         let role = match ShardReplicaRole::try_from(replica.role) {
             Ok(ShardReplicaRole::Primary) => StoredRole::Primary,
             Ok(ShardReplicaRole::Replica) => StoredRole::Replica,

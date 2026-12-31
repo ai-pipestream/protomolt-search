@@ -103,14 +103,19 @@ fn a_copy_goes_on_over_a_restart_of_its_primary() {
 }
 
 /// `c` has a whole copy, so `b` is not needed as one. The plan still says that it is
-/// left behind, and that no search goes to it.
+/// left behind with its rows, and that no search goes to it. It has nothing that `a` lacks,
+/// so nobody has to do anything about it. A copy that is not ready, as one that its node has
+/// removed, is not named so.
 #[test]
 fn a_copy_that_is_left_behind_and_not_needed_is_named() {
     let plane = DurableControlPlane::in_memory(policy());
-    let [a, _b] = a_and_b(&plane);
+    let [a, b] = a_and_b(&plane);
+    let mut of_b = copy_of(Replica, 100, Some("log-a"));
+    of_b.tombstones = 3;
+    report_replica(&plane, &b, of_b.clone(), 2);
     let c = join(&plane, "c", 2);
-    report_replica(&plane, &a, a_in("log-new", |_| ()), 3);
-    let mut of_c = a_in("log-new", |_| ());
+    report_replica(&plane, &a, a_in("log-new", compacted), 3);
+    let mut of_c = a_in("log-new", compacted);
     of_c.role = Replica as i32;
     report_replica(&plane, &c, of_c, 3);
     let plan = plane.reconcile(false, 4).unwrap().0;
@@ -119,10 +124,33 @@ fn a_copy_that_is_left_behind_and_not_needed_is_named() {
     let [refused] = &plan.refused_actions[..] else {
         panic!("{:?}", plan.refused_actions);
     };
-    assert!(
-        refused.reason.contains("on node \"b\" can't follow"),
-        "{refused:?}"
-    );
+    for said in ["on node \"b\" can't follow", "its 97 rows"] {
+        assert!(refused.reason.contains(said), "{said}: {refused:?}");
+    }
+    assert!(!refused.reason.contains("give-up-copy"), "{refused:?}");
+    for is_removed in [false, true] {
+        of_b.ready = false;
+        of_b.removed = is_removed;
+        report_replica(&plane, &b, of_b.clone(), 5);
+        let plan = plane.reconcile(false, 6).unwrap().0;
+        assert!(plan.refused_actions.is_empty(), "{is_removed}: {plan:?}");
+    }
+}
+
+/// While no primary is on record there is none to follow: only a copy made before the last
+/// one took over is known to be out of date.
+#[test]
+fn without_a_primary_a_copy_counts_unless_an_earlier_one_made_it() {
+    let plane = DurableControlPlane::in_memory(policy());
+    a_and_b(&plane);
+    let mut state = plane.lock_state().unwrap();
+    state.replicas.remove(&replica_key("s0", "a")).unwrap();
+    let mut of_b = state.replicas[&replica_key("s0", "b")].clone();
+    for is_outdated in [false, true] {
+        of_b.is_of_an_earlier_primary = is_outdated;
+        let counts = DurableControlPlane::follows_its_primary(&state, &of_b);
+        assert_eq!(counts, !is_outdated);
+    }
 }
 
 /// `a` was restored from an older image: its log went on from `log-a` at clock 90, and `b`

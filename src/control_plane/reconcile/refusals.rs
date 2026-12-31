@@ -139,8 +139,10 @@ impl DurableControlPlane {
         let named: Vec<StoredRefusal> = of_shard
             .filter(|it| is_named_as_left_behind(it, primary) && !gets_an_image(it))
             .map(|copy| {
-                let spared = own.contains(&copy.node_id);
-                let spared = spared.then(|| Self::spared_copy(state, primary, &copy.node_id));
+                let node_id = &copy.node_id;
+                let spared = own.contains(node_id);
+                let spared = spared.then(|| Self::spared_copy(state, primary, node_id));
+                let way_out = spared.flatten().unwrap_or_default();
                 StoredRefusal {
                     shard_id: shard_id.clone(),
                     kind: PlacementActionKind::CopyReplica as i32,
@@ -148,11 +150,10 @@ impl DurableControlPlane {
                         "the copy of shard {shard_id:?} on node {:?} can't follow the log of its \
                          primary on node {:?} any more, as after a compaction, a restore or a \
                          backup laid in there, and gets no image of it now: it keeps its {} rows, \
-                         no search goes to it, and it counts as none of the shard's copies{}",
-                        copy.node_id,
+                         no search goes to it, and it counts as none of the shard's copies{way_out}",
+                        node_id,
                         primary.node_id,
-                        copy.rows,
-                        spared.flatten().unwrap_or_default()
+                        copy.rows.saturating_sub(copy.tombstones),
                     ),
                 }
             })
@@ -196,12 +197,10 @@ impl DurableControlPlane {
 
 /// Whether the plan has a line of its own for `copy` while it gets no image
 /// ([`DurableControlPlane::name_left_behind`]). One made before the primary took over is
-/// not one that this log left behind, and one that is not ready is named for that.
+/// not one that this log left behind. One that is not ready, as while it is made or once
+/// it is removed, has no rows that anyone could count on.
 fn is_named_as_left_behind(copy: &StoredReplica, primary: &StoredReplica) -> bool {
-    copy.ready
-        && !copy.removed
-        && !copy.is_of_an_earlier_primary
-        && super::old_copies::is_left_behind(copy, primary)
+    copy.ready && !copy.is_of_an_earlier_primary && super::old_copies::is_left_behind(copy, primary)
 }
 
 /// Why no copy of `shard` can take over from `primary`, whose last reported
