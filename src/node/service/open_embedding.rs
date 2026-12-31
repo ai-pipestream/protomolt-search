@@ -15,18 +15,23 @@ impl NodeServiceImpl {
             return Ok(());
         };
         let set = shard.snapshot();
-        // A stored binding states the embedding, and the node's settings
-        // must state the same, for a placed copy as for a configured shard.
-        guard
-            .check_declared_vector_field()
-            .map_err(|status| status.message().to_string())?;
-        let stated = guard
-            .stated_embedding()
-            .map_err(|status| status.message().to_string())?;
         let shard_name = self.config.index_path.as_ref().map_or_else(
             || "this shard".to_string(),
             |p| format!("shard {}", p.display()),
         );
+        // A stored binding states the embedding, and the node's settings
+        // must state the same, for a placed copy as for a configured shard.
+        let bound = guard
+            .stored_vector_binding()
+            .map_err(|status| status.message().to_string())?;
+        if let Some(bound) = bound {
+            guard
+                .check_bound_embedding(&bound)
+                .map_err(|status| format!("{shard_name}: {}", status.message()))?;
+        }
+        let stated = guard
+            .stated_embedding()
+            .map_err(|status| status.message().to_string())?;
         match (set.embedding(), stated) {
             (Some(held), Some(stated)) if held == stated => Ok(()),
             (Some(held), stated) => Err(format!(

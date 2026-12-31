@@ -197,7 +197,7 @@ impl PreparedSegments {
                 })?;
         match incoming {
             Some(binding) => {
-                guard.check_bound_vector(&binding)?;
+                guard.check_bound_embedding(&binding)?;
                 Ok(binding.embedding)
             }
             None => Ok(guard.vector_embedding.clone()),

@@ -15,6 +15,8 @@ use crate::vector::EMBEDDED_TURBOVEC;
 mod first_log;
 #[path = "install_crash_tests.rs"]
 mod install_crash;
+#[path = "kept_embedding_tests.rs"]
+mod kept_embedding;
 #[path = "kept_rows_tests.rs"]
 mod kept_rows;
 #[path = "last_flush_tests.rs"]

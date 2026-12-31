@@ -309,3 +309,70 @@ async fn a_shard_with_vector_settings_and_words_only_opens_under_any_model() {
         stop(server).await;
     }
 }
+
+/// Take the record out of a shard's catalog, as a shard sealed before
+/// shards recorded the model has none.
+fn without_record(path: &Path) {
+    let root = segments_root(path);
+    let mut manifest = SegmentCatalog::read_manifest(&root).unwrap().unwrap();
+    assert!(manifest.embedding.take().is_some());
+    pipestream_search::segments::write_manifest_file(
+        &SegmentCatalog::manifest_path(&root),
+        &manifest,
+    )
+    .unwrap();
+}
+
+/// A shard with vectors and no record does not open, under any model or
+/// none: which model made its vectors cannot be shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shard_with_vectors_and_no_record_does_not_open() {
+    let dir = tempdir("no-record");
+    let path = shard(&dir, "one");
+    filled_shard(&path, "model-a").await;
+    without_record(&path);
+    // Nor does its log name one, as a log from before the record.
+    let wal = pipestream_search::wal::wal_dir(&path);
+    let (_, generation) = pipestream_search::wal::latest_gen(&wal).unwrap().unwrap();
+    let mut log = pipestream_search::wal::read_manifest(&generation).unwrap();
+    log.vector_embedding.clear();
+    pipestream_search::wal::write_manifest(&generation, &log).unwrap();
+    for model in [Some("model-a"), Some("model-b"), None] {
+        let error = open_error(&path, model);
+        assert!(
+            error.contains("records no embedding") && error.contains(&*path.to_string_lossy()),
+            "{model:?}: {error}"
+        );
+    }
+}
+
+/// An image with vectors and no record installs nowhere, also on a shard
+/// of the model that made them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_snapshot_with_vectors_and_no_record_does_not_install() {
+    let dir = tempdir("install-no-record");
+    let source = shard(&dir, "source");
+    let (addr, _source) = harness::start_empty_node(config(&source, Some("model-a"))).await;
+    let mut c = client(&addr).await;
+    configure(&mut c).await;
+    add_documents(&mut c, 0..4).await;
+    add_vectors(&mut c, "model-a", 4, 1).await;
+    c.flush(FlushRequest {}).await.unwrap();
+    without_record(&source);
+    let (receiver, _r) =
+        harness::start_empty_node(config(&shard(&dir, "receiver"), Some("model-a"))).await;
+    let mut r = client(&receiver).await;
+    let refused = r
+        .install_snapshot_from(InstallSnapshotFromRequest {
+            source: Some(install_snapshot_from_request::Source::PeerAddr(addr)),
+            ..Default::default()
+        })
+        .await
+        .expect_err("an image with vectors and no record");
+    assert!(
+        refused.message().contains("records no embedding"),
+        "{}",
+        refused.message()
+    );
+    assert_eq!(counts(&mut r).await, (0, 0));
+}

@@ -101,31 +101,9 @@ async fn banded_shard(dir: &Path, corpus: &[f32], with_vectors: bool) -> PathBuf
         .into_inner()
         .added;
     assert_eq!(added as usize, N);
-    if !with_vectors {
-        assert!(
-            client
-                .flush(FlushRequest {})
-                .await
-                .unwrap()
-                .into_inner()
-                .written
-        );
-        return index_path;
+    if with_vectors {
+        add_banded_vectors(&client, corpus).await;
     }
-    let (tx, rx) = mpsc::channel(8);
-    let vectors = corpus.to_vec();
-    tokio::spawn(async move {
-        for chunk in vectors.chunks(50 * DIM) {
-            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
-            tx.send(batch).await.unwrap();
-        }
-    });
-    let added = pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
-        .await
-        .unwrap()
-        .into_inner()
-        .added;
-    assert_eq!(added as usize, N);
     assert!(
         client
             .flush(FlushRequest {})
@@ -135,6 +113,24 @@ async fn banded_shard(dir: &Path, corpus: &[f32], with_vectors: bool) -> PathBuf
             .written
     );
     index_path
+}
+
+/// A vector of `corpus` for each of the shard's [`N`] rows.
+async fn add_banded_vectors(client: &NodeServiceClient<tonic::transport::Channel>, corpus: &[f32]) {
+    let (tx, rx) = mpsc::channel(8);
+    let vectors = corpus.to_vec();
+    tokio::spawn(async move {
+        for chunk in vectors.chunks(50 * DIM) {
+            let batch = AddVectorsRequest::vectors_only(chunk.to_vec(), 0, TEST_MODEL);
+            tx.send(batch).await.unwrap();
+        }
+    });
+    let added = pipestream_search::harness::add_vectors(client, ReceiverStream::new(rx))
+        .await
+        .unwrap()
+        .into_inner()
+        .added;
+    assert_eq!(added as usize, N);
 }
 
 async fn count_where(c: &CoordinatorServiceImpl, cel: &str, pruning_expected: u32) -> Vec<u64> {
