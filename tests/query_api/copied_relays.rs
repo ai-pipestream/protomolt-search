@@ -270,6 +270,42 @@ async fn one_call_fails(search: Search, stream: bool) {
     assert!(wrong.is_empty(), "{case}, not {:?}: {wrong:#?}", whole.rows);
 }
 
+/// A shard below one relay or two in a row fails one call, and no relay has a copy. The
+/// answer has every shard, or goes on without that one. A later read that is silent takes
+/// the only relay with it, and the search ends by its time. Nothing else ends it.
+#[test]
+fn relays_in_a_row_go_on_without_a_child_that_fails_one_call() {
+    let cells = [false, true].map(|stream| SEARCHES.map(move |search| (search, stream)));
+    each_by_its_own_clock(&cells.concat(), |(search, stream)| async move {
+        let fleet = FaultyFleet::start().await;
+        for relays in [1, 2] {
+            for calls in 0.. {
+                let case = format!("{search:?}, stream {stream}, {relays} relays, call {calls}");
+                let over = over_relays_in_a_row(&fleet, relays, stream).with_replicas(vec![None]);
+                let silence = async { tokio::time::sleep(3 * TIMEOUT).await };
+                fleet.faults.change_after_any(calls, silence);
+                let answer = search.ask(&over, &fleet.qvec, true).await;
+                let was_silent = fleet.faults.changed();
+                fleet.faults.heal();
+                match answer {
+                    Ok(answer) => {
+                        let shards = answer.shards;
+                        let rows = search.rows_of(shards.0 as usize);
+                        assert!([(2, 0), (1, 1)].contains(&shards), "{case}: {shards:?}");
+                        assert_eq!(answer.rows.len(), rows, "{case}");
+                    }
+                    Err(status) => {
+                        assert_eq!(status.code(), Code::DeadlineExceeded, "{case}: {status:?}")
+                    }
+                }
+                if !was_silent {
+                    break;
+                }
+            }
+        }
+    });
+}
+
 /// A coordinator over `relays` relays, one above the other, whose lowest has both shards. A
 /// copy of them stands beside, with the steady address of the second shard.
 fn over_relays_in_a_row(
