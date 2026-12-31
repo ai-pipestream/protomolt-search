@@ -12,6 +12,7 @@ fn call(writer: u8, number: u64, still_open: &[u64]) -> MetadataMap {
         writer: vec![writer; 16],
         number,
         still_open: still_open.to_vec(),
+        ..WriteCall::default()
     };
     let mut metadata = MetadataMap::new();
     let value = MetadataValue::from_bytes(&name.encode_to_vec());

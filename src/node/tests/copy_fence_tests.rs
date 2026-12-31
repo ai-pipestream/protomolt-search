@@ -228,11 +228,6 @@ const OTHER_WAYS: [(&str, usize, &str); 18] = [
         "notes the logs a new primary has taken in, and no row",
     ),
     (
-        "node/storage/cut_off_rows.rs",
-        1,
-        "notes what a round says, and changes no row",
-    ),
-    (
         "node/storage/kept_rows.rs",
         2,
         "brings back what its log has",
@@ -249,6 +244,11 @@ const OTHER_WAYS: [(&str, usize, &str); 18] = [
         "puts to disk what the shard has",
     ),
     ("node/service/closed.rs", 1, "changes no row"),
+    (
+        "node/service/write_call.rs",
+        1,
+        "changes no row, and the claim asks after it",
+    ),
     ("node/vectors/mod.rs", 1, "asks on the next line"),
     ("replication/live_fixture.rs", 1, "belongs to tests"),
 ];

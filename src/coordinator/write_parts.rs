@@ -32,6 +32,7 @@ pub(super) fn stored_by_all(parts: Vec<Part>) -> Result<Vec<RoutedShardIngest>, 
             added: answer.added,
             parents: answer.parents,
             first_id: answer.first_id,
+            already_stored: answer.already_stored,
         })
     };
     parts.into_iter().map(stored).collect()
@@ -91,6 +92,7 @@ fn outcome_of(part: &Part) -> ShardWriteOutcome {
             told.added = answer.added;
             told.parents = answer.parents;
             told.first_id = answer.first_id;
+            told.already_stored = answer.already_stored;
         }
         Err(error) => {
             told.set_outcome(if has_stored_nothing(error) {

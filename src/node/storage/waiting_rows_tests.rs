@@ -108,14 +108,13 @@ async fn documents_on_a_shard_without_vectors_hold_nobody_up() {
 }
 
 /// A copy that has sealed documents without vectors takes no vector any more. So it keeps
-/// what it has, also when a round has said that vectors follow.
+/// what it has.
 #[tokio::test]
 async fn a_copy_that_sealed_documents_alone_drops_none_when_it_leads() {
     let mut copy = Shard::new("sealed-alone");
     copy.document().await.unwrap();
     copy.node.seal_tail().unwrap();
     copy.document().await.unwrap();
-    copy.node.note_vectors_follow();
     let held = copy.node.lead_holding(true).unwrap();
     assert_eq!(held, Some((0, 2, 0)));
     let deleted = read_shard(&copy.node.state).deleted_with_the_log();

@@ -12,7 +12,7 @@ use prost::Message;
 use tokio::sync::OwnedRwLockWriteGuard;
 
 use crate::node::*;
-use crate::wal::{KeptRecords, KeptRows};
+use crate::wal::{CallRows, KeptRecords, KeptRows};
 
 /// What one step holds in memory beside the shard.
 const STEP_RECORDS: usize = 512;
@@ -246,7 +246,9 @@ impl Restorer {
             Status::unavailable("no analysis backend configured for this shard (analysis_addr)")
         })?;
         let mut source = IngestSource::Kept(documents);
-        self.node.run_ingest_source(&addr, &mut source).await?;
+        self.node
+            .run_ingest_source(&addr, &mut source, CallRows::default())
+            .await?;
         Ok(())
     }
 }

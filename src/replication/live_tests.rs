@@ -219,7 +219,9 @@ async fn a_row_of_an_unsealed_source(name: &str) -> (Shard, Shard, LiveReshardSt
     let mut state = empty_reshard(&source.addr, &[&child.addr]);
     state.source_log_id = source.log_id().await;
     let row = vec![add_document(0), add_vector(0)];
-    let state = round(&state, row, 1).await.unwrap();
+    let mut state = round(&state, row, 1).await.unwrap();
+    // The log of the source also says which calls the row came with.
+    state.source_clock = end_of_log(&source).await;
     (source, child, state)
 }
 
