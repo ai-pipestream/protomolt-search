@@ -2,10 +2,31 @@
 
 use super::*;
 
+/// 2024-01-01T00:00:00Z.
+const JAN_2024: i64 = 1_704_067_200;
+/// 2024-07-01T00:00:00Z.
+const JUL_2024: i64 = 1_719_792_000;
+
+async fn send(addr: String, reqs: Vec<AddDocumentsRequest>) -> Result<(), tonic::Status> {
+    let mut client = NodeServiceClient::connect(addr).await.unwrap();
+    let added = client.add_documents(tokio_stream::iter(reqs)).await;
+    added.map(|_| ())
+}
+
+fn stamped(text: &str, seconds: i64, nanos: i32) -> AddDocumentsRequest {
+    AddDocumentsRequest {
+        text: text.to_string(),
+        timestamps: vec![TimestampValue {
+            field: "filed_at".to_string(),
+            value: Some(prost_types::Timestamp { seconds, nanos }),
+        }],
+        ..Default::default()
+    }
+}
+
 /// Timestamp ingest is sugar over kind 4: the instant lands in the
 /// named i64 column as epoch micros, queryable through range facets
-/// with hand-computed micro edges, and every conversion that could lie
-/// refuses instead.
+/// with hand-computed micro edges.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn timestamps_land_as_epoch_micros_in_the_integer_column() {
     let (analysis, mock) = start_mock_analysis().await;
@@ -16,57 +37,14 @@ async fn timestamps_land_as_epoch_micros_in_the_integer_column() {
     })
     .await;
 
-    // 2024-01-01T00:00:00Z and 2024-07-01T00:00:00Z, plus one instant
-    // before the epoch. Hand-computed epoch micros: seconds * 1e6 plus
-    // the nanos floor-divided by 1000.
-    const JAN_2024: i64 = 1_704_067_200;
-    const JUL_2024: i64 = 1_719_792_000;
+    // Beside the two instants above, one before the epoch. Hand-computed
+    // epoch micros: seconds * 1e6 plus the nanos floor-divided by 1000.
     const PRE_EPOCH: i64 = -1_000;
     let docs: [(&str, i64, i32); 3] = [
         ("rust search rust fast", JAN_2024, 0),
         ("vector search rust", JUL_2024, 500_999),
         ("rust rust", PRE_EPOCH, 0),
     ];
-    let send = |addr: String, reqs: Vec<AddDocumentsRequest>| async move {
-        let mut client = NodeServiceClient::connect(addr).await.unwrap();
-        let (tx, rx) = mpsc::channel(8);
-        for r in reqs {
-            tx.send(r).await.unwrap();
-        }
-        drop(tx);
-        client
-            .add_documents(ReceiverStream::new(rx))
-            .await
-            .map(|_| ())
-    };
-    let stamped = |text: &str, seconds: i64, nanos: i32| AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
-        text: text.to_string(),
-        analysis: None,
-        lineage: None,
-        fields: Vec::new(),
-        facets: Vec::new(),
-        numerics: Vec::new(),
-        map_facets: Vec::new(),
-        map_numerics: Vec::new(),
-        integers: Vec::new(),
-        timestamps: vec![TimestampValue {
-            field: "filed_at".to_string(),
-            value: Some(prost_types::Timestamp { seconds, nanos }),
-        }],
-        ..Default::default()
-    };
     send(
         addr.clone(),
         docs.iter().map(|(t, s, n)| stamped(t, *s, *n)).collect(),
@@ -112,7 +90,22 @@ async fn timestamps_land_as_epoch_micros_in_the_integer_column() {
     .unwrap();
     assert_eq!(buckets_of(&wide_ranges[0]), vec![(wider[0], wider[1], 2)]);
 
-    // Refusals: an unknown field, an overflowing instant, and a field
+    handle.abort();
+    mock.abort();
+}
+
+/// Every conversion that could lie refuses instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn timestamps_that_would_be_stored_wrong_are_refused() {
+    let (analysis, mock) = start_mock_analysis().await;
+    let (addr, handle) = start_empty_node(NodeConfig {
+        analysis_addr: Some(analysis),
+        integer_fields: vec!["filed_at".to_string()],
+        ..Default::default()
+    })
+    .await;
+
+    // An unknown field, an overflowing instant, and a field
     // valued by BOTH lists in one document (they name the same column).
     let mut unknown = stamped("some text", JAN_2024, 0);
     unknown.timestamps[0].field = "filed".to_string();

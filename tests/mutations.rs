@@ -143,16 +143,14 @@ async fn descending_deletes_and_replacement_stay_hidden_after_reopen() {
     })))
     .await
     .unwrap();
-    pipestream_search::harness::add_vectors(
-        &node,
-        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            corpus.clone(),
-            DIM as u32,
-            pipestream_search::harness::TEST_MODEL,
-        )]),
-    )
-    .await
-    .unwrap();
+    let model = pipestream_search::harness::TEST_MODEL;
+    let vectors = [AddVectorsRequest::vectors_only(
+        corpus.clone(),
+        DIM as u32,
+        model,
+    )];
+    let added = pipestream_search::harness::add_vectors(&node, tokio_stream::iter(vectors));
+    added.await.unwrap();
     let deleted = node
         .delete_documents(DeleteDocumentsRequest {
             doc_ids: vec![129, 64, 0],

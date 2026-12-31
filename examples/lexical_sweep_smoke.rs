@@ -29,22 +29,6 @@ async fn add_documents(addr: &str, texts: &[&str]) {
     let (tx, rx) = mpsc::channel(8);
     for text in texts {
         tx.send(AddDocumentsRequest {
-            unsigned_integers: Vec::new(),
-            map_integers: Vec::new(),
-            map_unsigned_integers: Vec::new(),
-            derived_fingerprint: String::new(),
-            nlp_materialization: String::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
-            collection: String::new(),
-            cased_field: String::new(),
-            sentence_fields: Vec::new(),
-            materialize: None,
-            map_numerics: Vec::new(),
-            map_facets: Vec::new(),
-            numerics: Vec::new(),
-            facets: Vec::new(),
             text: text.to_string(),
             ..Default::default()
         })

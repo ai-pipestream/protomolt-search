@@ -51,25 +51,7 @@ const OFFSETS: [u64; 2] = [0, 3];
 
 fn doc_request(body: &str, name: Option<&str>) -> AddDocumentsRequest {
     AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
-        map_numerics: Vec::new(),
-        map_facets: Vec::new(),
-        numerics: Vec::new(),
-        facets: Vec::new(),
         text: body.to_string(),
-        analysis: None,
-        lineage: None,
         fields: name
             .map(|n| {
                 vec![DocumentField {
@@ -167,25 +149,7 @@ async fn multi_field_ingest_validation_refuses_bad_fields() {
     };
 
     let bad = |field: &str, text: &str| AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
-        map_numerics: Vec::new(),
-        map_facets: Vec::new(),
-        numerics: Vec::new(),
-        facets: Vec::new(),
         text: "a body".to_string(),
-        analysis: None,
-        lineage: None,
         fields: vec![DocumentField {
             field: field.to_string(),
             text: text.to_string(),
@@ -248,22 +212,6 @@ async fn shard_legs_bm25_params_reach_scoring() {
         "court of appeals for the ninth circuit en banc",
     ] {
         tx.send(AddDocumentsRequest {
-            nlp_materialization: String::new(),
-            unsigned_integers: Vec::new(),
-            map_integers: Vec::new(),
-            map_unsigned_integers: Vec::new(),
-            derived_fingerprint: String::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
-            collection: String::new(),
-            cased_field: String::new(),
-            sentence_fields: Vec::new(),
-            materialize: None,
-            map_numerics: Vec::new(),
-            map_facets: Vec::new(),
-            numerics: Vec::new(),
-            facets: Vec::new(),
             text: text.to_string(),
             ..Default::default()
         })

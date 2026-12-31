@@ -69,24 +69,7 @@ async fn start_shard(
     let feeder = tokio::spawn(async move {
         for (i, &opinion) in opinions.iter().enumerate() {
             tx.send(AddDocumentsRequest {
-                nlp_materialization: String::new(),
-                unsigned_integers: Vec::new(),
-                map_integers: Vec::new(),
-                map_unsigned_integers: Vec::new(),
-                derived_fingerprint: String::new(),
-                original_source: None,
-                source_chunk_ordinal: None,
-                identity: None,
-                collection: String::new(),
-                cased_field: String::new(),
-                sentence_fields: Vec::new(),
-                materialize: None,
-                map_numerics: Vec::new(),
-                map_facets: Vec::new(),
-                numerics: Vec::new(),
-                facets: Vec::new(),
                 text: format!("chunk {i} of opinion {opinion} with some plain words"),
-                analysis: None,
                 lineage: Some(DocLineage {
                     parent_id: opinion,
                     group_id: opinion,

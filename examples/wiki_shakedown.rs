@@ -75,22 +75,6 @@ async fn add_documents(addr: &str, texts: Vec<String>, spec: &AnalysisSpec, shar
                 eprintln!("  shard {shard}: {i}/{n} documents analyzed");
             }
             tx.send(AddDocumentsRequest {
-                unsigned_integers: Vec::new(),
-                map_integers: Vec::new(),
-                map_unsigned_integers: Vec::new(),
-                derived_fingerprint: String::new(),
-                nlp_materialization: String::new(),
-                original_source: None,
-                source_chunk_ordinal: None,
-                identity: None,
-                collection: String::new(),
-                cased_field: String::new(),
-                sentence_fields: Vec::new(),
-                materialize: None,
-                map_numerics: Vec::new(),
-                map_facets: Vec::new(),
-                numerics: Vec::new(),
-                facets: Vec::new(),
                 text,
                 analysis: Some(spec.clone()),
                 ..Default::default()

@@ -80,28 +80,7 @@ async fn add_documents_geo(
     let (tx, rx) = mpsc::channel(64);
     for (text, points) in docs {
         tx.send(AddDocumentsRequest {
-            nlp_materialization: String::new(),
-            unsigned_integers: Vec::new(),
-            map_integers: Vec::new(),
-            map_unsigned_integers: Vec::new(),
-            derived_fingerprint: String::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
-            collection: String::new(),
-            cased_field: String::new(),
-            sentence_fields: Vec::new(),
-            materialize: None,
             text: text.to_string(),
-            analysis: None,
-            lineage: None,
-            fields: Vec::new(),
-            facets: Vec::new(),
-            numerics: Vec::new(),
-            map_facets: Vec::new(),
-            map_numerics: Vec::new(),
-            integers: Vec::new(),
-            timestamps: Vec::new(),
             geo_points: points
                 .iter()
                 .map(|(field, lat, lon)| GeoPointValue {

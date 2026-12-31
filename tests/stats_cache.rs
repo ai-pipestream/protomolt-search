@@ -33,22 +33,6 @@ async fn add_documents(addr: &str, texts: &[&str]) {
     let (tx, rx) = mpsc::channel(8);
     for text in texts {
         tx.send(AddDocumentsRequest {
-            nlp_materialization: String::new(),
-            unsigned_integers: Vec::new(),
-            map_integers: Vec::new(),
-            map_unsigned_integers: Vec::new(),
-            derived_fingerprint: String::new(),
-            original_source: None,
-            source_chunk_ordinal: None,
-            identity: None,
-            collection: String::new(),
-            cased_field: String::new(),
-            sentence_fields: Vec::new(),
-            materialize: None,
-            map_numerics: Vec::new(),
-            map_facets: Vec::new(),
-            numerics: Vec::new(),
-            facets: Vec::new(),
             text: text.to_string(),
             ..Default::default()
         })
@@ -320,25 +304,7 @@ async fn fused_repeated_query_reuses_cached_stats() {
         let (tx, rx) = mpsc::channel(8);
         for (body, name) in *docs {
             tx.send(AddDocumentsRequest {
-                nlp_materialization: String::new(),
-                unsigned_integers: Vec::new(),
-                map_integers: Vec::new(),
-                map_unsigned_integers: Vec::new(),
-                derived_fingerprint: String::new(),
-                original_source: None,
-                source_chunk_ordinal: None,
-                identity: None,
-                collection: String::new(),
-                cased_field: String::new(),
-                sentence_fields: Vec::new(),
-                materialize: None,
-                map_numerics: Vec::new(),
-                map_facets: Vec::new(),
-                numerics: Vec::new(),
-                facets: Vec::new(),
                 text: body.to_string(),
-                analysis: None,
-                lineage: None,
                 fields: vec![DocumentField {
                     field: "case_name".to_string(),
                     text: name.to_string(),
@@ -356,30 +322,12 @@ async fn fused_repeated_query_reuses_cached_stats() {
     }
     let coordinator = CoordinatorServiceImpl::new(addrs.clone())
         .with_bm25(Some(analysis.clone()), Default::default());
-    let fields = vec![
-        QueryField {
-            field: "body".to_string(),
-            analysis: None,
-            weight: 1.0,
-            k1: 0.0,
-            b: 0.0,
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
-        },
-        QueryField {
-            field: "case_name".to_string(),
-            analysis: None,
-            weight: 2.0,
-            k1: 0.0,
-            b: 0.0,
-            phrase: None,
-            prefixes: Vec::new(),
-            synonyms: Vec::new(),
-            synonyms_off: false,
-        },
-    ];
+    let field = |name: &str, weight| QueryField {
+        field: name.to_string(),
+        weight,
+        ..Default::default()
+    };
+    let fields = vec![field("body", 1.0), field("case_name", 2.0)];
 
     let first = coordinator
         .fanout_bm25_fused("rust search", 4, &fields, 0.0)

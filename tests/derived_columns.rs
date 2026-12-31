@@ -233,18 +233,14 @@ async fn ingest_aligned(addr: &str, docs: Vec<AddDocumentsRequest>) {
         drop(tx);
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
         let start = block * (SEAL / 2) * DIM;
-        let (tx, rx) = mpsc::channel(1);
-        tx.send(pipestream_search::pb::AddVectorsRequest::vectors_only(
+        let vectors = pipestream_search::pb::AddVectorsRequest::vectors_only(
             vectors[start..start + chunk.len() * DIM].to_vec(),
             DIM as u32,
             TEST_MODEL,
-        ))
-        .await
-        .unwrap();
-        drop(tx);
-        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
-            .await
-            .unwrap();
+        );
+        let vectors = tokio_stream::iter([vectors]);
+        let added = pipestream_search::harness::add_vectors(&client, vectors);
+        added.await.unwrap();
     }
 }
 

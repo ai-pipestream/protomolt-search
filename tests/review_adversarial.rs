@@ -350,16 +350,14 @@ async fn setup_single_pass_rerank_fixture() -> (
     )))
     .await
     .unwrap();
-    pipestream_search::harness::add_vectors(
-        &link,
-        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            vecs.clone(),
-            DIM as u32,
-            pipestream_search::harness::TEST_MODEL,
-        )]),
-    )
-    .await
-    .unwrap();
+    let vectors = AddVectorsRequest::vectors_only(
+        vecs.clone(),
+        DIM as u32,
+        pipestream_search::harness::TEST_MODEL,
+    );
+    let vectors = tokio_stream::iter([vectors]);
+    let added = pipestream_search::harness::add_vectors(&link, vectors);
+    added.await.unwrap();
 
     let mut rerank_spec = RerankSpec::new(RerankBackend::DeterministicCalibrated {
         platt_slope: 2.0,
@@ -560,16 +558,11 @@ async fn matryoshka_active_tier_indexes_compact_prefix_and_rescores_higher_tier_
     ))
     .await
     .unwrap();
-    pipestream_search::harness::add_vectors(
-        &link,
-        tokio_stream::iter(vec![AddVectorsRequest::vectors_only(
-            raw_vectors,
-            16,
-            pipestream_search::harness::TEST_MODEL,
-        )]),
-    )
-    .await
-    .unwrap();
+    let vectors =
+        AddVectorsRequest::vectors_only(raw_vectors, 16, pipestream_search::harness::TEST_MODEL);
+    let vectors = tokio_stream::iter([vectors]);
+    let added = pipestream_search::harness::add_vectors(&link, vectors);
+    added.await.unwrap();
 
     assert_eq!(node.multi_res_row(0).unwrap().prefixes[0].0, 8);
     assert_eq!(node.multi_res_row(0).unwrap().full.len(), 16);

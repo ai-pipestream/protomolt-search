@@ -7,6 +7,7 @@
 
 mod common;
 
+use pipestream_search::harness;
 use pipestream_search::harness::TEST_MODEL;
 use std::path::{Path, PathBuf};
 
@@ -100,7 +101,7 @@ fn corpus() -> Vec<f32> {
 
 fn config(index_path: PathBuf) -> NodeConfig {
     NodeConfig {
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        vector_embedding: harness::test_embedding(DIM),
         index_path: Some(index_path),
         analysis_addr: Some(NATIVE_ANALYSIS_BACKEND.to_string()),
         seal_tail_docs: SEAL as u32,
@@ -121,7 +122,7 @@ fn config(index_path: PathBuf) -> NodeConfig {
 fn calibration() -> pipestream_search::pb::ConfigureVectorBackendRequest {
     let vectors = corpus();
     let (shift, scale) = fit_calibration(DIM, BIT_WIDTH, &vectors[..64 * DIM]);
-    pipestream_search::harness::embedded_backend_request(DIM, BIT_WIDTH, &shift, &scale)
+    harness::embedded_backend_request(DIM, BIT_WIDTH, &shift, &scale)
 }
 
 fn document(i: usize, archive: i64, with_code: bool) -> AddDocumentsRequest {
@@ -199,7 +200,7 @@ async fn source_shard_at(
 ) -> (PathBuf, String) {
     let index_path = dir.join(name);
     let (addr, _handle) = start_empty_node(NodeConfig {
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        vector_embedding: harness::test_embedding(DIM),
         slot_offset,
         ..config(index_path.clone())
     })
@@ -224,18 +225,13 @@ async fn source_shard_at(
         }
         drop(tx);
         client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-        let (tx, rx) = mpsc::channel(2);
-        tx.send(AddVectorsRequest::vectors_only(
+        let vectors = AddVectorsRequest::vectors_only(
             vectors[start * DIM..end * DIM].to_vec(),
             DIM as u32,
             TEST_MODEL,
-        ))
-        .await
-        .unwrap();
-        drop(tx);
-        pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
-            .await
-            .unwrap();
+        );
+        let vectors = tokio_stream::iter([vectors]);
+        harness::add_vectors(&client, vectors).await.unwrap();
     }
     client
         .delete_documents(DeleteDocumentsRequest {
@@ -304,8 +300,8 @@ async fn serve(out: &reshard::TreeReshardOutput) -> Served {
     let mut addrs = Vec::new();
     let mut handles = Vec::new();
     for (image, child) in out.images.children.iter().zip(&out.children) {
-        let (addr, handle) = pipestream_search::harness::start_opened_node(NodeConfig {
-            vector_embedding: pipestream_search::harness::test_embedding(DIM),
+        let (addr, handle) = harness::start_opened_node(NodeConfig {
+            vector_embedding: harness::test_embedding(DIM),
             slot_offset: image.slot_offset,
             placement_column: Some("placement".into()),
             placement_leaf: Some(child.code),
@@ -925,8 +921,8 @@ async fn serve_child(out: &reshard::TreeReshardOutput, index: usize) -> Served {
     let tree = band_tree();
     let image = &out.images.children[index];
     let child = &out.children[index];
-    let (addr, handle) = pipestream_search::harness::start_opened_node(NodeConfig {
-        vector_embedding: pipestream_search::harness::test_embedding(DIM),
+    let (addr, handle) = harness::start_opened_node(NodeConfig {
+        vector_embedding: harness::test_embedding(DIM),
         slot_offset: image.slot_offset,
         placement_column: Some("placement".into()),
         placement_leaf: Some(child.code),
@@ -1075,18 +1071,10 @@ async fn sources_with_different_analyzers_are_refused() {
     }
     drop(tx);
     client.add_documents(ReceiverStream::new(rx)).await.unwrap();
-    let (tx, rx) = mpsc::channel(1);
-    tx.send(AddVectorsRequest::vectors_only(
-        corpus()[..8 * DIM].to_vec(),
-        DIM as u32,
-        TEST_MODEL,
-    ))
-    .await
-    .unwrap();
-    drop(tx);
-    pipestream_search::harness::add_vectors(&client, ReceiverStream::new(rx))
-        .await
-        .unwrap();
+    let vectors =
+        AddVectorsRequest::vectors_only(corpus()[..8 * DIM].to_vec(), DIM as u32, TEST_MODEL);
+    let vectors = tokio_stream::iter([vectors]);
+    harness::add_vectors(&client, vectors).await.unwrap();
     client.flush(FlushRequest {}).await.unwrap();
     let gens = vec![
         reshard::resolve_gen(&pipestream_search::wal::wal_dir(&a_path)).unwrap(),

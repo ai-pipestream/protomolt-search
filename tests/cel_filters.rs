@@ -154,22 +154,7 @@ fn timestamp_of(rfc3339: &str) -> prost_types::Timestamp {
 
 fn ingest_request(doc: &Doc) -> AddDocumentsRequest {
     AddDocumentsRequest {
-        nlp_materialization: String::new(),
-        unsigned_integers: Vec::new(),
-        map_integers: Vec::new(),
-        map_unsigned_integers: Vec::new(),
-        derived_fingerprint: String::new(),
-        original_source: None,
-        source_chunk_ordinal: None,
-        identity: None,
-        collection: String::new(),
-        cased_field: String::new(),
-        sentence_fields: Vec::new(),
-        materialize: None,
         text: doc.text.to_string(),
-        analysis: None,
-        lineage: None,
-        fields: Vec::new(),
         facets: doc
             .court
             .iter()

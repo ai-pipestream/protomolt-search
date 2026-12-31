@@ -20,6 +20,21 @@ fn arg(key: &str, default: &str) -> String {
         .unwrap_or_else(|| default.to_string())
 }
 
+/// Real chunk texts when asked: the synthetic sentence below exercises
+/// neither long documents nor the corpus's own byte content.
+fn chunk_texts(path: &str, docs: usize) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    if path.is_empty() {
+        return Ok(Vec::new());
+    }
+    let lines = std::io::BufReader::new(std::fs::File::open(path)?).lines();
+    let texts = lines.take(docs).map(|line| {
+        let chunk: serde_json::Value = serde_json::from_str(&line?)?;
+        Ok(chunk["text"].as_str().unwrap_or_default().to_string())
+    });
+    texts.collect()
+}
+
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let node = arg("node", "127.0.0.1:59800");
@@ -32,24 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let with_field = std::env::args().any(|a| a == "--with-field");
 
     let spec = pipestream_search::analyzer::body_spec();
-    // Real chunk texts when asked: the synthetic sentence below exercises
-    // neither long documents nor the corpus's own byte content.
-    let chunks_path = arg("chunks", "");
-    let texts: Vec<String> = if chunks_path.is_empty() {
-        Vec::new()
-    } else {
-        use std::io::BufRead;
-        let file = std::fs::File::open(&chunks_path)?;
-        std::io::BufReader::new(file)
-            .lines()
-            .take(docs)
-            .map(|l| -> Result<String, Box<dyn std::error::Error>> {
-                let line = l?;
-                let chunk: serde_json::Value = serde_json::from_str(&line)?;
-                Ok(chunk["text"].as_str().unwrap_or_default().to_string())
-            })
-            .collect::<Result<_, _>>()?
-    };
+    let texts = chunk_texts(&arg("chunks", ""), docs)?;
 
     let mut client = NodeServiceClient::connect(node.clone()).await?;
     let (tx, rx) = tokio::sync::mpsc::channel::<AddDocumentsRequest>(256);
@@ -60,22 +58,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let feeder = tokio::spawn(async move {
         for i in 0..docs {
             tx.send(AddDocumentsRequest {
-                unsigned_integers: Vec::new(),
-                map_integers: Vec::new(),
-                map_unsigned_integers: Vec::new(),
-                derived_fingerprint: String::new(),
-                nlp_materialization: String::new(),
-                original_source: None,
-                source_chunk_ordinal: None,
-                identity: None,
-                collection: String::new(),
-                cased_field: String::new(),
-                sentence_fields: Vec::new(),
-                materialize: None,
-                map_numerics: Vec::new(),
-                map_facets: Vec::new(),
-                numerics: Vec::new(),
-                facets: Vec::new(),
                 text: texts.get(i).cloned().unwrap_or_else(|| {
                     format!("the appellant filed a motion number {i} in the district court")
                 }),
